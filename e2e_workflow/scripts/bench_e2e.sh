@@ -35,6 +35,9 @@
 #                     median.
 # All three emit the same acceptance contract.
 #
+# A backend need not be a server: adapters/hip_ep.sh runs a batch benchmark that loads, measures
+# and exits, so its launch is a placeholder and its health is immediate.
+#
 # The adapter contract (each scripts/adapters/<BACKEND>.sh must define):
 #   adapter_default_port            -> echo a sensible default port for this stack
 #   adapter_launch                  -> launch the server in background; set global SERVER_PID; write $LOG.

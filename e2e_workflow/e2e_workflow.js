@@ -164,6 +164,9 @@ const MATRIX_CORE_NAME = GPU_FAMILY.matrixCore;
 const E2E_FAMILY = {
   'RDNA 3.5': {
     vllmOnly: true,
+    // hip-ep (scripts/adapters/hip_ep.sh) is the second serving backend validated on this family:
+    // the ONNX Runtime EP the client stack ships, measured on gfx1151 in tools/hip_ep_e2e/DESIGN.md.
+    alsoBackends: ['hip_ep'],
     noFp8Matrix: true,
     archConstraints: `${EXPECTED_GFX}: WMMA and wave32, no MFMA (matrix_instr_nonkdim / kpack and MFMA tile ` +
       'tables do not apply); no fp8 matrix instruction (an fp8 GEMM saves bytes only); leave ' +
@@ -330,9 +333,12 @@ if (W7900_E2E && BACKEND !== 'vllm') {
   throw new Error(`W7900 E2E is vLLM-only (got backend=${BACKEND}): there is no validated W7900 image for it; pass args.backend=vllm`);
 }
 // Model mode only: a single-kernel pass-through never starts a server.
-if (MODEL_PATH && E2E_FAMILY.vllmOnly && BACKEND !== 'vllm') {
-  throw new Error(`${EXPECTED_GFX} E2E is vLLM-only (got backend=${BACKEND}): no other serving backend is validated on ${GPU_FAMILY.name}; pass args.backend=vllm (framework=vllm in a run_e2e.py handoff)`);
+if (MODEL_PATH && E2E_FAMILY.vllmOnly
+    && !['vllm', ...(E2E_FAMILY.alsoBackends || [])].includes(BACKEND)) {
+  const allowed = ['vllm', ...(E2E_FAMILY.alsoBackends || [])];
+  throw new Error(`${EXPECTED_GFX} E2E is ${allowed.join('/')}-only (got backend=${BACKEND}): no other serving backend is validated on ${GPU_FAMILY.name}; pass args.backend=${allowed.join(' or args.backend=')} (framework in a run_e2e.py handoff)`);
 }
+const HIP_EP_BACKEND = BACKEND === 'hip_ep';
 const GPU_IDS = String(A.gpu_ids != null ? A.gpu_ids : '0');
 const GPU_LIST = GPU_IDS.split(',').map(s => s.trim()).filter(Boolean);
 // Serving TP + GPU set, used for EVERY e2e serving launch (baseline, sweep, integrate, validate,
@@ -948,6 +954,7 @@ const METRIC_BASIS_OF_AXIS = {
   e2e_norm_intvty_p50: 'e2e_norm_intvty_p50',
   e2e_norm_intvty_p90: 'e2e_norm_intvty_p90',
   p90_intvty_inferencex: 'p90_intvty_inferencex',
+  ttft: 'prefill_rate_p50',
 };
 // The E2E_METRIC the declaration sets for each basis: the basis itself wherever _BASES takes it.
 const AXIS_OF_METRIC_BASIS = {
@@ -956,6 +963,7 @@ const AXIS_OF_METRIC_BASIS = {
   e2e_norm_intvty_p50: 'e2e_norm_intvty_p50',
   e2e_norm_intvty_p90: 'e2e_norm_intvty_p90',
   p90_intvty_inferencex: 'p90_intvty_inferencex',
+  prefill_rate_p50: 'ttft',
 };
 const AXIS_LABEL = {
   aggregate_output_tok_s: 'OUTPUT tok/s',
@@ -963,6 +971,7 @@ const AXIS_LABEL = {
   e2e_norm_intvty_p50: 'TTFT-inclusive P50 interactivity: 1 / P50(E2EL/OSL) in tok/s/user',
   p90_intvty_inferencex: 'InferenceX P90 interactivity: 1000 / P90(ITL) in tok/s/user, decode only',
   e2e_norm_intvty_p90: 'TTFT-inclusive P90 interactivity: 1 / P90(E2EL/OSL) in tok/s/user',
+  prefill_rate_p50: 'PREFILL rate: 1000 / P50(TTFT ms)',
 };
 // Precedence: the declared basis; else an exported E2E_METRIC (it outranks bench_env.sh); else
 // the standalone default. An axis bench_summarize.py can't measure fails here, before the baseline.
@@ -1757,6 +1766,15 @@ function mnRoleBlock(role) {
   return `\n\nThis run is multi-node: also Read ${WORKFLOW_DIR}/roles/_fragments/${role}_mn.md and follow it.`;
 }
 
+// hip-ep is a batch ONNX Runtime EP, not a Python serving stack: no server to attach to, no import
+// seam to patch, and its kernels live in one shared library. The roles that would otherwise reach
+// for those get the fragment that names the tools under tools/hip_ep_e2e/ instead.
+const HIP_EP_ROLES = new Set(['director', 'profiler', 'e2e_integrator', 'tuning_specialist']);
+function hipEpBlock(role) {
+  if (!HIP_EP_BACKEND || !HIP_EP_ROLES.has(role)) return '';
+  return `\n\nThis run serves on hip-ep: also Read ${WORKFLOW_DIR}/roles/_fragments/hip_ep.md and follow it.`;
+}
+
 function correctnessEnvBlock(role) {
   const env = CORRECTNESS_UNSET_ENV.length > 0, spec = !!CORRECTNESS_SPEC_CONFIG;
   if (!(env || spec) || !CORRECTNESS_PROBE_ROLES.has(role)) return '';
@@ -1897,7 +1915,7 @@ ${workloadIdentityBlock()}
 ${cfg(inall)}
 
 Return ONLY the structured JSON the ${standaloneExtraction ? 'workflow handoff reference' : 'role file'} specifies (a StructuredOutput tool is forced).`;
-  return base + expertSkillsBlock(role) + warmStartBlock(role) + kernelExtractBlock(role) + pdFragmentBlock(role) + mnRoleBlock(role) + correctnessEnvBlock(role);
+  return base + expertSkillsBlock(role) + warmStartBlock(role) + kernelExtractBlock(role) + pdFragmentBlock(role) + mnRoleBlock(role) + hipEpBlock(role) + correctnessEnvBlock(role);
 }
 
 // Resilient agent wrapper: retry a failed agent a few times, then degrade to null for the callers'
