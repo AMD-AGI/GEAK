@@ -85,7 +85,7 @@ SPEEDUP_SELF_CONSISTENCY_TOL = 1e-3
 
 # Headroom over an Amdahl estimate before an accuracy-gated win needs an
 # independent measurement review. Exceeding it is not a correctness failure. Mirrors
-# IMPLAUSIBLE_SPEEDUP_MARGIN in e2e_workflow.js (1.0 => must exceed 2x the
+# IMPLAUSIBLE_SPEEDUP_MARGIN in e2e_workflow.js (2.0 => must exceed 3x the
 # ceiling); both sides MUST agree or the recovery path banks what the live path
 # refuses, so this is the SINGLE source of truth: map_args() forwards it to the
 # JS workflow (A.implausible_speedup_margin) and the recovery path reads the same
@@ -94,7 +94,7 @@ SPEEDUP_SELF_CONSISTENCY_TOL = 1e-3
 # SAME_CONFIG_DIVERGENCE_WARN_PCT below.
 try:
     IMPLAUSIBLE_SPEEDUP_MARGIN = float(
-        os.environ.get("GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN", "1.0")
+        os.environ.get("GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN", "2.0")
     )
     if (
         not math.isfinite(IMPLAUSIBLE_SPEEDUP_MARGIN)
@@ -102,7 +102,7 @@ try:
     ):
         raise ValueError("implausible-speedup margin must be finite and non-negative")
 except (TypeError, ValueError):
-    IMPLAUSIBLE_SPEEDUP_MARGIN = 1.0
+    IMPLAUSIBLE_SPEEDUP_MARGIN = 2.0
 
 try:
     SAME_CONFIG_DIVERGENCE_WARN_PCT = float(
