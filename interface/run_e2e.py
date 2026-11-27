@@ -4452,15 +4452,42 @@ def _material_overlay_path(eval_dir: Path, wf: dict) -> str:
     return ""
 
 
+def _tuning_data_in_final_bundle(eval_dir: Path, wf: dict) -> bool:
+    """True when the final bundle may hold the data half of an accepted tuning win.
+
+    Tuned config tables are the one part of a product an overlay cannot carry:
+    Finalize concatenates their diff into ``final_patch.diff`` and copies the
+    deploy bundle to ``final/tuning``. Either sign counts, because a patch
+    withheld while it holds them costs the caller the tuning.
+    """
+    tuning = wf.get("tuning_skillset")
+    if isinstance(tuning, dict) and tuning.get("gate") == "accepted":
+        return True
+    return (eval_dir / "final" / "tuning").is_dir()
+
+
 def _material_patch_path(eval_dir: Path, wf: dict) -> str:
-    """Path to a patch that carries at least one hunk, or ``""``."""
+    """Path to the patch a caller has to apply to reproduce the run, or ``""``.
+
+    A diff with no hunk changes nothing. A diff beside a loadable overlay is a
+    record, not a deliverable: every code change travels in the overlay, the
+    run was measured with the overlay alone, and Finalize concatenates the
+    kernel lanes' patches with the working-copy paths they were made against.
+    A caller handed both has to place a diff that matches no installed tree
+    before it may measure the overlay that already holds the change. So the
+    path is published only for what an overlay cannot carry: a product with no
+    loadable overlay, and the data half of an accepted tuning win. The file
+    stays in ``final/`` either way.
+    """
     recorded = str(wf.get("final_patch") or "").strip()
     candidates: list[Path] = [Path(recorded)] if recorded else []
     candidates.append(eval_dir / "final" / "final_patch.diff")
-    for candidate in candidates:
-        if _patch_has_hunks(candidate):
-            return str(candidate)
-    return ""
+    patch = next((c for c in candidates if _patch_has_hunks(c)), None)
+    if patch is None:
+        return ""
+    if _material_overlay_path(eval_dir, wf) and not _tuning_data_in_final_bundle(eval_dir, wf):
+        return ""
+    return str(patch)
 
 
 def _same_session_baseline(
