@@ -616,10 +616,17 @@ round explores alternatives instead of repeating one. Every direction follows th
     - Large WAIT with baseline-level work means overlap is unfinished: keep building.
     - Rewind or park only when (a) the lane's committed structure violates a blocking
       invariant that cannot be restored incrementally (e.g. the work unit was
-      coarsened), or (b) work plus unavoidable wait already exceeds the target
-      latency even with perfect overlap. When the breakdown is missing, the next
-      direction is the measurement (ablation: disable one component, re-time), not a
-      rewrite.
+      coarsened), or (b) the hardware floor of the work (bytes / measured peak bandwidth,
+      FLOPs / peak MFMA rate, unavoidable cross-rank rounds) plus unavoidable wait
+      already exceeds the target latency even with perfect overlap. Never use the
+      lane's CURRENT component time as that floor: a rewritable core (GEMM, attention,
+      dispatch/combine) that is slower than the frozen library kernel is an
+      implementation defect to keep fixing, not a work deficit. When the breakdown is
+      missing, the next direction is the measurement (ablation: disable one component,
+      re-time), not a rewrite.
+    - `LANE_MIN_ATTEMPTS` is an investment floor: the controller refuses to park an
+      authoring/runnable lane before it has had that many author attempts. Spend those
+      attempts on the lane's largest measured gap to its hardware floor.
 11. `MEGA_STALL.rounds >= MEGA_STALL.limit` means the lane produced no new runtime
     evidence for that many rounds. The next direction must produce evidence on the
     banked HEAD (bounded on-card smoke, the bounded `{observed,target}` diagnostic of

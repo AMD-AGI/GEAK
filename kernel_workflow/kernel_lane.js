@@ -2618,6 +2618,10 @@ const MEGA_CANDIDATE_TIMEOUT_S = Math.max(300, Number(A.mega_candidate_timeout_s
   3600));
 const MEGA_FINAL_TIMEOUT_S = Math.max(600, Number(A.mega_final_timeout_s ||
   (MEGA_PRODUCTION ? 7200 : 3600)));
+// Planner parks of an active WIP lane are refused below this many author attempts (investment floor).
+const MEGA_LANE_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null
+  ? A.mega_lane_min_attempts : Math.ceil(BUDGET / 2), 10) || 0);
+const megaParkAllowed = (c) => !c || Number(c.attempts || 0) >= MEGA_LANE_MIN_ATTEMPTS;
 const MEGA_TIME_BUDGET_S = Math.max(1800, Number(A.mega_time_budget_s ||
   28800));
 const MEGA_FINAL_RESERVE_S = Math.max(600, Math.min(MEGA_TIME_BUDGET_S / 2,
@@ -4951,6 +4955,7 @@ function megaPlanPrompt(currentRound, remaining, pool) {
         MEGA_CANDIDATE_REGISTRY: megaRegistryForSearch(megaCandidateRegistry),
         MEASUREMENT_CALIBRATION: megaMeasurementCalibration,
         MEGA_STALL: { rounds: megaStall, limit: MEGA_STALL_LIMIT },
+        LANE_MIN_ATTEMPTS: MEGA_LANE_MIN_ATTEMPTS,
         ...(MEGA_DIRECTIONS > 1 ? { MAX_DIRECTIONS: MEGA_DIRECTIONS } : {}),
         ...(megaRefusal ? { PREVIOUS_PLAN_REFUSED: megaRefusal.reason } : {}),
         MEGA_PROFILE, CANDIDATE_TIMEOUT_S: MEGA_CANDIDATE_TIMEOUT_S,
@@ -5053,7 +5058,9 @@ function normalizePlannedMegaDirection(currentRound, planned, extra) {
   const parkId = String(raw.park_candidate_id || '');
   const parked = parkId && String(raw.park_reason || '').trim() && megaCandidateById(parkId);
   const parkedNow = !!parked && ['authoring', 'runnable'].includes(parked.status) &&
-    String(raw.candidate_id || '') !== parkId;
+    String(raw.candidate_id || '') !== parkId && megaParkAllowed(parked);
+  if (parked && !megaParkAllowed(parked)) log(`Mega round ${currentRound}: park of ${parkId} refused: ` +
+    `${parked.attempts || 0}/${MEGA_LANE_MIN_ATTEMPTS} author attempts (investment floor); it continues.`);
   if (parkedNow) {
     megaCandidateRegistry = megaCandidateRegistry.map((c) => c.id !== parkId ? c
       : normalizeMegaCandidate({ ...c, status: 'parked',
@@ -5212,7 +5219,7 @@ function megaEngineerTurn(currentRound, d) {
   }
   const engineerBudgetS = MEGA_PRODUCTION
     ? Math.max(240, Math.min(
-      Math.floor(turnBudgetS * 0.60),
+      Math.floor(turnBudgetS * (existing && Number(existing.attempts) > 0 ? 0.85 : 0.60)),
       Math.floor(availableAfterPrepS - Math.max(360, 60 + MEGA_POST_AUTHOR_RESERVE_S))))
     : MEGA_CANDIDATE_TIMEOUT_S;
   const commandBudgetS = Math.max(180, engineerBudgetS - 60);
@@ -5388,7 +5395,10 @@ function megaEngineerTurn(currentRound, d) {
         const gpuWaitBudgetS = Math.max(30, Math.min(300 * MEGA_DIRECTIONS,
           Math.floor(verifyBudgetS / (MEGA_DIRECTIONS > 1 ? 2 : 4))));
         const gpuRunBudgetS = Math.max(60, verifyBudgetS - gpuWaitBudgetS - 60);
-        const shouldVerify = eng && eng.claim_complete === true && expectedHead &&
+        // A construction checkpoint the author itself measured at <=1.0x skips score Verify (never delivered).
+        const slowWip = !!eng && eng.gpu_executed === true && ['authoring', 'runnable'].includes(
+          String(eng.candidate_status || '')) && Number(eng.absolute_score) > 0 && Number(eng.absolute_score) <= 1.0;
+        const shouldVerify = !slowWip && eng && eng.claim_complete === true && expectedHead &&
           (!MEGA_PRODUCTION || verifyBudgetS >= 300) &&
           (postAuthoringVerify ||
             ['runnable', 'scored', 'finalist'].includes(String(eng.candidate_status || '')));
@@ -5523,7 +5533,7 @@ function megaEngineerTurn(currentRound, d) {
             };
           }
 
-          const hasEvidence = !!(ver && ver.claim_complete === true);
+          const hasEvidence = !!(ver && ver.claim_complete === true) || slowWip;
           const reachedHardware = !!(ver &&
             String(ver.activation_on_hardware || '').toLowerCase() === 'yes');
           // Source-only checkpoints do not consume the hardware-failure budget; only a complete candidate that
@@ -6143,6 +6153,9 @@ async function megaLoopInit() {
 // mode=mega before the lane's plan call: the modeled-clock deadline, calibration recovery and the GPU pool.
 // Returns {stop} or {pool}.
 async function megaBeforePlan(currentRound) {
+  // A deadline_epoch run spends wall-clock time, not per-turn allocations.
+  const wallLeft = DEADLINE_EPOCH ? await secondsLeft(`mega-r${currentRound}`) : Infinity;
+  if (Number.isFinite(wallLeft)) MEGA_CLOCK_MS = Math.max(0, (MEGA_TIME_BUDGET_S - wallLeft) * 1000);
   const elapsedS = (megaNowMs() - WORKFLOW_STARTED_MS) / 1000;
   if (elapsedS >= MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) {
     stopReason = `${MEGA_PROFILE} dispatch deadline reached after ${Math.round(elapsedS / 60)} minutes; ` +

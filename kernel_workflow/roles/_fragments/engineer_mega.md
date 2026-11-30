@@ -177,6 +177,10 @@ subdirectory.
 7. **Time.** You get `ENGINEER_BUDGET_S` seconds and every GPU command is bounded by
    `CANDIDATE_TIMEOUT_S`. A timeout or force-emit returns claim_complete:false and status authoring; it is
    not score 0.
+   Use the budget: keep the measure -> fix loop going while time remains, and return early only when the
+   target is met, you are blocked outside the tree, or under 10% of the budget is left. A correct but
+   slower checkpoint in the middle of a rewrite is expected: commit it and take the next fix in the same
+   turn rather than handing it back.
 
 ## Load only the knowledge for your specialty (keeps context focused)
 - algorithm  → `hip_optimization.md` (P0/P1) or `triton_optimization.md`, + `geomean_levers.md`
