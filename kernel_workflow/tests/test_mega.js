@@ -55,6 +55,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(!s.megaGate({ ...good(), correctness: 'fail' }, 4).pass, 'failed correctness fails');
   ok(!s.megaGate({ ...good(), graph_replay: 'fail' }, 4).pass, 'a failed graph replay fails');
   ok(!s.megaGate(good(), 8).pass, 'fewer target pairs than required fails');
+  ok(!s.megaGate({ ...good(), null_pairs: [] }, 4).pass, 'a verify without null pairs fails');
   const noisy = good(); noisy.null_pairs = [{ case: 't64', a_ms: 208, b_ms: 160 }];
   ok(!s.megaGate(noisy, 4).pass, 'a gain inside the null spread fails');
   const oneLoss = good(); oneLoss.pairs[1] = { case: 't64', base_ms: 208, cand_ms: 210 };
@@ -90,6 +91,13 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(p.lanes().find((l) => l.id === 'fuse').closed !== true, 'closing a lane under its floor is refused');
   ok(r2.directions.map((d) => d.lane.id).join() === 'core,fuse', 'an under-floor lane the plan skipped keeps its slot');
   ok(p.lanes().find((l) => l.id === 'core').rewind_to === 'abc1234', 'rewind_to reaches the lane');
+  const idle = sandbox({ replies: { 'mega:plan r3': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
+  idle.lanes().push({ id: 'x', attempts: 9, idle_until: 3 }, { id: 'y', attempts: 9 });
+  const r3 = await idle.MEGA_STRATEGY.plan(3, 10, { left: Infinity });
+  ok(r3.skip === true, 'a round whose only planned lane is sitting out is skipped, not the end of the run');
+  idle.lanes()[1].attempts = 0;
+  const r3b = await idle.MEGA_STRATEGY.plan(3, 10, { left: Infinity });
+  ok(r3b.directions.map((d) => d.lane.id).join() === 'y', 'the idle lane is not dispatched while another can run');
 
   console.log('# verify only above the best; the gate decides');
   const v = sandbox({ replies: { 'mega:verify': good() } });

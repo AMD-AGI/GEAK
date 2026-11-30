@@ -2580,7 +2580,7 @@ const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object
     expected_pct_hi: -4 };
 let stopReason = null;
 let megaLanes = [];      // {id, parent, parent_tree, parent_head, tree, head, attempts, author_score, score,
-let megaBest = null;     //  per_case, launches, note, next, closed, rewind_to, verified_head}
+let megaBest = null;     //  per_case, launches, note, next, closed, rewind_to, verified_head, idle_until}
 let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
@@ -2613,6 +2613,7 @@ function megaGate(ver, pairsNeeded) {
     .map((p) => p.base_ms / p.cand_ms);
   const noise = Math.max(0, ...(ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms))
     .map((p) => Math.abs(p.a_ms / p.b_ms - 1)));
+  if (!(ver.null_pairs || []).length) return { pass: false, why: 'no null pairs' };
   const t = ratios(target);
   const per_case = cases.map((c) => ({ name: c, speedup: megaMedian(ratios(c)), pairs: ratios(c).length }));
   const score = megaMedian(t);
@@ -2642,7 +2643,7 @@ function megaVerify(lane, head, outDir, pairs, label) {
     CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs, OUTPUT_DIR: outDir,
     TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
     SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-  }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA });
+  }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 2 * MEGA_TURN_S * 1000, timeout_marker: true });
 }
 
 // One small agent turn that does exactly one command (state file I/O, installing the winner).
@@ -2678,7 +2679,7 @@ const MEGA_STRATEGY = {
       else if (l) log(`Mega r${round}: close of ${id} refused (${l.attempts}/${MEGA_MIN_ATTEMPTS} attempts).`);
     }
     const picked = [];
-    const take = (l, goal, rewind) => { if (picked.length < slots && !picked.some((d) => d.lane === l)) {
+    const take = (l, goal, rewind) => { if (picked.length < slots && l.idle_until !== round && !picked.some((d) => d.lane === l)) {
       l.rewind_to = /^[0-9a-f]{7,40}$/.test(String(rewind || '')) ? rewind : '';
       picked.push({ id: `r${round}_${l.id}`, lane: l, goal: String(goal || l.next || 'continue'), specialty: 'mega' }); } };
     for (const a of (reply && reply.lanes) || []) {
@@ -2691,6 +2692,7 @@ const MEGA_STRATEGY = {
       }
     }
     for (const l of megaLanes) if (!l.closed && l.attempts < MEGA_MIN_ATTEMPTS) take(l, l.next);   // floor keeps its slot
+    if (!picked.length && megaLanes.some((l) => !l.closed && l.idle_until === round)) return { skip: true };
     if (!picked.length) { stopReason = (reply && reply.reasoning) || 'no lane planned'; return { stop: true }; }
     return { directions: picked };
   },
@@ -2707,7 +2709,11 @@ const MEGA_STRATEGY = {
       BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
     }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
       timeout_ms: (turnS + 900) * 1000, timeout_marker: true, max_retries: 1 });
-    if (!eng || eng.__agent_timed_out) { log(`Mega r${round}: ${l.id} returned nothing.`); return { d, eng: null }; }
+    if (!eng || eng.__agent_timed_out) {   // the agent may still be writing: the lane sits out next round
+      l.idle_until = round + 1;
+      log(`Mega r${round}: ${l.id} returned nothing; it sits out round ${round + 1}.`);
+      return { d, eng: null };
+    }
     Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
       launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
     return { d, eng };
