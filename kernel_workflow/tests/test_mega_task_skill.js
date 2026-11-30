@@ -55,23 +55,12 @@ ok(/schema_version: expert-skill-validation-v1/.test(validation) &&
 ok(/G1 and G2 are chosen inside the same loop[\s\S]*no grid barrier/i.test(skill),
   'expert knowledge carries the tile-pipeline mechanism, not merely launch fusion');
 
-console.log('\n# runtime uses the same roles and candidate source');
-ok(/EXPERIMENTAL TRANSFER, EXPLICIT PIN/.test(wf),
-  'enabled skill is appended to the common planner/engineer prompt');
-ok(/pinned authoring usage requires mega_structural_only=true/.test(wf) &&
-   /pinned candidate_validation requires contract diagnostics/.test(wf),
-  'experimental usage is mechanically limited to explicit authoring or validation');
-ok(/expert_skill_id must be a safe slug/.test(wf) &&
-   /PINNED_MEGA_SKILL/.test(wf) &&
-   /explicitly pinned Expert Skill requires validation status/.test(wf),
-  'explicit Skill status and component paths cannot float independently');
-ok(/pinned candidate_validation missing gates/.test(wf) &&
-   /required_replays>=256/.test(wf) &&
-   /direct_graph_accuracy/.test(wf),
-  'experimental candidate validation requires the full runtime evidence profile');
-ok(!/\[REQUIRE_OVERLAP[^\]]*'require_overlap'\]/.test(wf) &&
-   /\[LAUNCH_TARGET === 1 \|\| LAUNCH_TARGET === 2, 'launch_target in \{1,2\}'\]/.test(wf),
-  'pinned candidate validation takes a one- or two-launch target and does not require overlap');
+console.log('\n# a task skill is knowledge on the common lifecycle; Verify owns admission');
+ok(/## MEGA TASK SKILL/.test(wf) &&
+   /Independent Verify owns admission; the Skill is knowledge, not a gate/.test(wf),
+  'an enabled skill is appended to the common planner/engineer prompt as knowledge');
+ok(!/PINNED_MEGA_SKILL|STRUCTURAL_ONLY|verify_structure|candidate_validation|emit-bundle/.test(wf),
+  'no pinned-skill validation, structural-only mode or structure-verify phase remains');
 ok(/Candidate source remains search\/integrated/.test(wf),
   'expert guidance does not introduce a validated-skill candidate');
 ok(!/role = source === 'validated_skill' \? 'mega_engineer'/.test(wf) &&
@@ -79,38 +68,13 @@ ok(!/role = source === 'validated_skill' \? 'mega_engineer'/.test(wf) &&
   'a special Skill executor is absent from dispatch');
 ok(!/id: MEGA_SKILL_CANDIDATE_ID, source: 'validated_skill'/.test(wf),
   'no reserved reproduction lane is registered');
-ok(/authoringContractNeedsPreflight/.test(wf) &&
-   /const stagedGpuAuthoring/.test(wf) &&
-   /gpuCandidateDevelopment \? 0\.85 : 0\.60/.test(wf) &&
-   /STAGED_GPU_AUTHORING/.test(wf) &&
-   /STRUCTURAL_PREFLIGHT_REQUIRED_NO_GPU/.test(wf) &&
-   /AUTHORING_CONTRACT_PREFLIGHT_REQUIRED/.test(wf),
-  'candidate validation permits staged GPU smoke while structural-only remains GPU-forbidden');
-ok(/fail-closed GPU prohibition unless/.test(engineer) &&
-   /earliest construction\/JIT\/small-correctness smoke/.test(engineer) &&
-   /Do not scaffold-and-bail/.test(
-     fs.readFileSync(path.resolve(__dirname, '..', '..',
-       'perf_knowledge/expert_skills/skills/megamoe_ep_mega_fusion/author_guide.md'), 'utf8')) &&
+ok(/earliest construction\/JIT\/small-correctness smoke/.test(engineer) &&
    /temporary compile-time[\s\S]*earns no correctness\/performance credit/.test(engineer) &&
-   /ONE input, `AUTHOR_GPU_MODE`/.test(engineer) &&
    /A production fix does NOT revoke GPU access/.test(engineer) &&
-   !/GPU authorization is revoked/.test(engineer) &&
-   /AUTHOR_GPU_MODE: authorGpuProhibited \? 'forbidden' : 'bounded_smoke'/.test(wf),
-  'one AUTHOR_GPU_MODE decides Author GPU use; a production fix reruns the smoke instead of revoking it');
-ok(/preserve every failing contract check ID as its own entry/.test(engineer) &&
-   /never collapse them into a summary/.test(engineer) &&
-   /GPU absence is not a reason to defer source authoring/.test(engineer),
-  'structural-only authoring keeps exact failures and commits coherent GPU-free source progress');
-ok(/postAuthoringVerify/.test(wf) &&
-   /priorLaneHead/.test(wf) &&
-   /structuralPassThisTurn/.test(wf) &&
-   /meta\.structural_candidate_head === expectedHead/.test(wf) &&
-   /postAuthoringVerify \|\|/.test(wf),
-  'a new structurally verified authoring HEAD reaches independent on-card Verify in the same turn');
-ok(/required_changed_files_missing/.test(verifier) &&
-   /Never synthesize failures from informational/.test(verifier) &&
-   /resources\.parameters/.test(verifier),
-  'structural verifier preserves exact PlanIR and does not promote reference parity advisories');
+   /AUTHOR_GPU_MODE: 'bounded_smoke'/.test(wf),
+  'every Author turn may run bounded smokes; a production fix reruns the smoke');
+ok(/postAuthoringVerify/.test(wf) && /priorLaneHead/.test(wf) && /postAuthoringVerify \|\|/.test(wf),
+  'a new authoring HEAD reaches independent on-card Verify in the same turn');
 ok(/CANDIDATE_IMPORT_MODULES/.test(wf) &&
    /CANDIDATE_PYTHONPATH/.test(wf) &&
    /every module in\s+`CANDIDATE_IMPORT_MODULES` resolves under `CANDIDATE_TREE`/.test(megaRole('engineer')),
@@ -121,6 +85,6 @@ ok(/IMPORT_IDENTITY_VOID/.test(engineer) &&
   'author, verifier and final arbiter reject installed/global module resolution');
 
 console.log(failures === 0
-  ? '\nPASS: experimental transfer knowledge is explicit and workflow-owned.'
+  ? '\nPASS: a task skill is knowledge on the common Mega lifecycle.'
   : `\nFAIL: ${failures} assertion(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

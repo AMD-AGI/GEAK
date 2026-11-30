@@ -313,12 +313,8 @@ Inputs: `WORKSPACE`, `EVAL_DIR`, `TASK`, `SKILL_DIR`,
 `REQUIRE_TASK_GRAPH`,
 `TARGET_GUARDS`, `REGRESSION_GUARDS`, `PROMOTION_METRIC`,
 `LAUNCH_TARGET`, `REQUIRE_OVERLAP`, `REQUIRED_REPLAYS`,
-`REQUIRED_PAIRS`, `REQUIRED_PAIRS_BY_GUARD`, and, when a matched Skill
-provides one, `EXPERT_SKILL_PLANNER_EXTENSION` plus
-`EXPERT_SKILL_ID`, `EXPERT_SKILL_REVISION`, `EXPERT_SKILL_BUNDLE_TOOL`,
-`EXPERT_SKILL_BUNDLE_SHA256`, `EXPERT_SKILL_PLANNER_EXTENSION_SHA256`, and
-`EXPERT_SKILL_CONTRACT_SHA256`, plus `EXPERT_SKILL_VALIDATION_STATUS` and
-`EXPERT_SKILL_USAGE`.
+`REQUIRED_PAIRS`, `REQUIRED_PAIRS_BY_GUARD`, and, when a task Skill
+provides one, `EXPERT_SKILL_PLANNER_EXTENSION` plus `EXPERT_SKILL_ID`.
 
 Analyze only frozen source, the fixed task, generic knowledge, and an explicitly
 injected matched Expert Skill. Never read candidate state, sibling worktrees,
@@ -368,13 +364,7 @@ unlocalized. Current lane identity and completed Verify evidence belong to
    under the relevant `parameters` object. If `primary_loop` declares the
    truthful scalar `queue_selection`, preserve it and its `carried_state`
    exactly; do not invent a global `queue_priority`. Extensions that declare
-   `queue_priority` keep the existing behavior. Before use, run
-   `EXPERT_SKILL_BUNDLE_TOOL EXPERT_SKILL_ID --emit-bundle` and require all
-   three supplied SHA-256 identities and the supplied validation status to
-   match. For an experimental Skill, require `auto_apply:false` and
-   `explicit_pin_modes` to contain `EXPERT_SKILL_USAGE`. Emit those fields with
-   the Skill id, revision and digests in `mega_plan_ir`; a mismatch is an
-   incomplete Analyze contract.
+   `queue_priority` keep the existing behavior.
    In `plan_round`, a path ending in `planner_guide.md` is intentionally the
    compact routing projection: follow it together with the already-derived
    `MEGA_PLAN_IR` and current `contract_failures`; do not require it to repeat
@@ -435,13 +425,6 @@ Return the ordinary analysis schema with this lowerable IR shape:
   "resource_timeline": {},
   "mega_plan_ir": {
     "plan_version": "mega-plan-v2",
-    "expert_skill_id": "matched id or null",
-    "expert_skill_revision": "matched revision or null",
-    "expert_skill_bundle_sha256": "matched bundle digest or null",
-    "expert_skill_planner_extension_sha256": "matched extension digest or null",
-    "expert_skill_validation_status": "validated|experimental|null",
-    "expert_skill_auto_apply": false,
-    "expert_skill_explicit_pin_modes": ["authoring", "candidate_validation"],
     "target": {
       "launch_count": 1,
       "required_regions": ["region_a", "region_b"],
@@ -558,19 +541,18 @@ work domains.
 When an Expert Skill is supplied, inspect its PlanIR assertions before
 returning. Every `schedule.policies` key referenced by those assertions MUST be
 present with the exact required semantic value; never return an empty policies
-mapping for a pinned Skill. These values are the machine-checkable bridge from
-the Skill to Author and structural Verify, not optional roadmap prose.
+mapping when the Skill names them. These values carry the Skill to the Author,
+not optional roadmap prose.
 
 ## PHASE=plan_round
 
 Inputs include `ROUND`, `BUDGET_REMAINING`, `PROFILE_SUMMARY`,
 `CURRENT_BEST_PER_CASE`, `HISTORY`, `MEGA_CANDIDATE_REGISTRY`,
 `MEASUREMENT_CALIBRATION`, `ROADMAP_LADDER`, `OPEN_RUNGS`, `TASK_GRAPH`,
-`RESOURCE_TIMELINE`, `MEGA_PLAN_IR`, guards, score configuration, and optional
-`STRUCTURAL_ONLY`, plus `BASELINE_OPERATOR_MAP`, `MEGA_STALL` (`rounds` without new runtime
+`RESOURCE_TIMELINE`, `MEGA_PLAN_IR`, guards, score configuration,
+`BASELINE_OPERATOR_MAP`, `MEGA_STALL` (`rounds` without new runtime
 evidence, and its `limit`) and optional `MAX_DIRECTIONS`. A Skill-enabled run may additionally provide
-`EXPERT_SKILL_PLANNER_EXTENSION`, Skill identity, and the bundle/component
-digests listed for Analyze.
+`EXPERT_SKILL_PLANNER_EXTENSION` and `EXPERT_SKILL_ID`.
 
 Plan one complete candidate direction per lane. Without `MAX_DIRECTIONS`, return exactly one. With
 `MAX_DIRECTIONS`, return up to that many, each on a different `candidate_id`; their lanes are authored
@@ -589,7 +571,7 @@ round explores alternatives instead of repeating one. Every direction follows th
      `parked`) and start a structurally different lane from `frozen_baseline` or a scored parent.
      A parked lane is resumed later by naming it as `candidate_id` (parking the then-active lane
      in the same direction).
-   Use an exit only for a structural reason stated in the reason field (see 11); never to escape a
+   Use an exit only for a structural reason stated in the reason field (see 10); never to escape a
    bug that is merely unlocalized.
    To keep pushing a direction that is right but unfinished, name it again: put the essential task
    (what to change or measure, and why, in one sentence) in `title` and its files in `focus_files`.
@@ -601,9 +583,8 @@ round explores alternatives instead of repeating one. Every direction follows th
    `schedule` → `performance`. Required failures are blockers; each carries a
    `tier`: `semantic` failures (a broken behavioral invariant) are routed like
    runtime blockers, `surface` failures (spelling/plumbing of names) never
-   outrank runtime evidence. `STRUCTURAL_CONTRACT_POLICY` is authoritative: when
-   it is `advisory`, no contract failure keeps a coherent checkpoint off the card,
-   even if the TASK text calls the contract a preflight gate. If a matching
+   outrank runtime evidence. No contract failure keeps a coherent checkpoint off
+   the card, even if the TASK text calls the contract a preflight gate. If a matching
    `failure_routes` entry exists in the Planner Extension, use its
    `repair_intent`, checkpoint, focus files and proof requirement; do not
    replace the structured route with a prose guess.
@@ -624,9 +605,7 @@ round explores alternatives instead of repeating one. Every direction follows th
 5. Keep any verified above-baseline candidate as fallback. While budget remains,
    continue toward the configured Skill target; budget exhaustion is a normal
    stop.
-6. Under `STRUCTURAL_ONLY=1`, finish the declared target topology without GPU
-   claims and stop only at a current-revision contract pass.
-7. When a `performance` blocker is actually a graph-replay **liveness** failure —
+6. When a `performance` blocker is actually a graph-replay **liveness** failure —
    the fused kernel deadlocks or is reaped as a hang under capture+replay and the
    round retreats to a coarse cross-rank barrier that serializes the stages —
    treat *diagnosis* as the blocker, not another speculative overlap rewrite.
@@ -643,7 +622,7 @@ round explores alternatives instead of repeating one. Every direction follows th
    diagnostic loop seconds rather than a full round. A round that lands this
    instrumentation is progress even with no speedup; the fast overlap the Skill
    describes only becomes reachable once the deadlock is *located*, not guessed.
-8. Do not regress a landed, replay-safe partial win while chasing overlap. If the
+7. Do not regress a landed, replay-safe partial win while chasing overlap. If the
    stage1 per-bucket tuned tile schedule is already wired (dispatch rules
    populated, its isolated time at the Skill's target), keep it wired across
    resumes and rungs — the coarse-barrier base plus the tuned tile table is the
@@ -654,7 +633,7 @@ round explores alternatives instead of repeating one. Every direction follows th
    HEAD). An `awaiting_measurement`/low-confidence result may only choose the NEXT
    MEASUREMENT, never a code direction; a baseline-only route comparison is not a
    fused-vs-baseline delta.
-9. Suspect your implementation before the Skill's contract. The Skill is a
+8. Suspect your implementation before the Skill's contract. The Skill is a
    deconstruction of a known-working reference, so when your implementation of a
    Skill-specified invariant deadlocks or misbehaves, the null hypothesis is that
    *your realization of it is wrong*, not that the invariant is wrong. You MUST
@@ -670,7 +649,7 @@ round explores alternatives instead of repeating one. Every direction follows th
    Abandoning a proven contract on a deadlock you have not yet localized is the
    failure this rung exists to stop; record the localized cause in `notes` so the
    next round inherits the conclusion instead of re-litigating it.
-10. Judge progress against the frozen denominator, not a moving self-reference.
+9. Judge progress against the frozen denominator, not a moving self-reference.
     The headline speedup is the fused candidate's rank-max over the **frozen
     scattered baseline** rank-max on the same machine, which is fixed and needs no
     re-measurement. Do not treat a prior candidate's own scattered fallback arm
@@ -684,7 +663,7 @@ round explores alternatives instead of repeating one. Every direction follows th
     base drifted >5% from the frozen row and records `denominator_mismatch`; a lane
     carrying it has a shared-code regression (or ran the wrong tree) that is its
     first blocker.
-11. Judge the ARCHITECTURE by its ceiling, not by the current end-to-end score. Fusion
+10. Judge the ARCHITECTURE by its ceiling, not by the current end-to-end score. Fusion
     only removes waiting (launch gaps, tails, cross-rank barriers); it never removes
     work (GEMM compute, data movement, atomics). Read the lane's
     `component_breakdown` (per-component busy vs wait time, standalone or ablation
@@ -702,10 +681,10 @@ round explores alternatives instead of repeating one. Every direction follows th
       latency even with perfect overlap. When the breakdown is missing, the next
       direction is the measurement (ablation: disable one component, re-time), not a
       rewrite.
-12. `MEGA_STALL.rounds >= MEGA_STALL.limit` means the lane produced no new runtime
+11. `MEGA_STALL.rounds >= MEGA_STALL.limit` means the lane produced no new runtime
     evidence for that many rounds. The next direction must produce evidence on the
     banked HEAD (bounded on-card smoke, the bounded `{observed,target}` diagnostic of
-    rule 7, or an ablation), not another GPU-free authoring batch. At twice the limit
+    rule 6, or an ablation), not another GPU-free authoring batch. At twice the limit
     the controller stops the wave.
 
 Return the ordinary `PLAN_SCHEMA` with at most one `search|integrated`

@@ -73,24 +73,23 @@ ok(mriUses.filter((l) => /\.\.\.MRI\b/.test(l)).length === 7, 'MRI spread at the
 ok(mriUses.every((l) => /\.\.\.GMI, \.\.\.MRI\b/.test(l) || /MRI\.MEGA_REGIMES_GUIDE \?/.test(l)),
   'every MRI use is a spread next to GMI or the Skill block\'s guide reference');
 
-// The generic graph-contract runner is the default only for generic mega; a pinned skill keeps its
-// runtime, and an explicit graph_contract_tool arg still wins.
+// The generic graph-contract runner is the default only for generic mega; an explicit
+// graph_contract_tool arg still wins.
 const gct = src.match(/const GRAPH_CONTRACT_TOOL = ([\s\S]*?);\n/);
 ok(!!gct, 'GRAPH_CONTRACT_TOOL is defined');
-const tool = (MODE, USE_EXPERT_SKILLS, PINNED_MEGA_SKILL, A = {}) =>
+const tool = (MODE, USE_EXPERT_SKILLS, A = {}) =>
   // eslint-disable-next-line no-new-func
-  new Function('MODE', 'USE_EXPERT_SKILLS', 'PINNED_MEGA_SKILL', 'A', 'WORKFLOW_DIR',
-    `return ${gct[1]};`)(MODE, USE_EXPERT_SKILLS, PINNED_MEGA_SKILL, A, '/wf');
-ok(tool('mega', true, true) === '/wf/scripts/mega/expert_skill_runtime.py', 'pinned skill keeps its runtime');
-ok(tool('mega', true, false) === '', 'unpinned skill-on mega keeps an empty tool');
-ok(tool('mega', false, false) === '/wf/scripts/mega/generic_graph_contract.py', 'generic mega gets the runner');
-ok(tool('mega', false, false, { graph_contract_tool: '/x.py' }) === '/x.py', 'explicit arg still wins');
+  new Function('MODE', 'USE_EXPERT_SKILLS', 'A', 'WORKFLOW_DIR',
+    `return ${gct[1]};`)(MODE, USE_EXPERT_SKILLS, A, '/wf');
+ok(tool('mega', true) === '', 'skill-on mega keeps an empty tool');
+ok(tool('mega', false) === '/wf/scripts/mega/generic_graph_contract.py', 'generic mega gets the runner');
+ok(tool('mega', false, { graph_contract_tool: '/x.py' }) === '/x.py', 'explicit arg still wins');
 
 // Every use is either a spread (adds nothing when {}) or the guard of the generic-only Profile call.
 const uses = fullSrc.split('\n').filter((l) => /\bGMI\b/.test(l) && !/const GMI =/.test(l));
 // profile guard + profile, analysis, benchmark setup, planner, engineer, verify, finalist spreads.
 ok(uses.length === 8, `GMI used at 8 sites (got ${uses.length})`);
-ok(uses.every((l) => /\.\.\.GMI\b/.test(l) || /MEGA \? GMI\.MEGA_MEASUREMENT_GUIDE && /.test(l)),
+ok(uses.every((l) => /\.\.\.GMI\b/.test(l) || /MEGA \? GMI\.MEGA_MEASUREMENT_GUIDE : /.test(l)),
   'every GMI use is a spread or the generic-only guard');
 ok(/profileSummary = \{ \.\.\.profileSummary, \.\.\.mp \}/.test(src) &&
   !/mp\.__agent_timed_out/.test(src), 'a failed baseline measurement keeps the stub, never ends the wave');

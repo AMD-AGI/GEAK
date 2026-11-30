@@ -209,13 +209,10 @@ keeps a portfolio of independent whole-kernel **candidates**:
 - **Validate** re-measures the finalists and delivers the fastest fully verified candidate (or none).
 
 Every job needs the operator's full rank count, so pass `gpus_per_job` (or `job_gpu_ids`) with
-`gpu_ids`; see "Multi-GPU jobs". Without a skill this runs the generic lifecycle. To use a MegaMoE
-skill, add `expert_skill_id` (e.g. `megamoe_small_mtpr_fusion`): the run reads the skill's status and
-digests once at start (`skill:pin`), refuses a skill that is not validated or experimental, and turns on
-the gates a skill validation needs (graph capture and direct graph accuracy, hardware activation,
-distinct artifacts, attribution, no partial fusion); args passed explicitly win. To pin an exact skill
-version, also pass the three digests from `validate_skill.py <skill id> --emit-bundle`. Optional
-`analysis_skill=moe_bottleneck` adds a route-attribution pass after Profile.
+`gpu_ids`; see "Multi-GPU jobs". Without a skill this runs the generic lifecycle. A task skill
+(`expert_skill_id`, e.g. `megamoe_small_mtpr_fusion`) adds knowledge only: the planner and author read
+its guides, and independent Verify still owns every gate. Optional `analysis_skill=moe_bottleneck`
+adds a route-attribution pass after Profile.
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
@@ -389,7 +386,7 @@ kernel_lane.js         WORKER: the deterministic optimize/author pipeline (calle
                        backend (multi-rank whole-kernel candidate search, hooks on the same phases)
 roles/_fragments/*_mega.md  what mode=mega changes in each role (sections replace the role's same-named ones)
 scripts/mega/          mode=mega helpers: mega_graph_ab, mega_regime, generic_graph_contract,
-                       expert_skill_contract/runtime, ab_retry, rebase_commandment, state_chunks,
+                       ab_retry, rebase_commandment, state_chunks,
                        region_ut_args, replay_runs.js
 tests/                 mode=mega regression tests (`node tests/<t>.js`, `python -m pytest tests/`)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)

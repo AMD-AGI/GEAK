@@ -11,9 +11,8 @@ const match = src.match(
 );
 if (!match) throw new Error('megaTopologyVerdict not found');
 // eslint-disable-next-line no-new-func
-const { verdict, claimsTarget, needsPreflight } = new Function(
-  `${match[1]}\nreturn { verdict: megaTopologyVerdict, ` +
-  `claimsTarget: candidateClaimsPlanTarget, needsPreflight: authoringContractNeedsPreflight };`,
+const { verdict, claimsTarget } = new Function(
+  `${match[1]}\nreturn { verdict: megaTopologyVerdict, claimsTarget: candidateClaimsPlanTarget };`,
 )();
 
 let failures = 0;
@@ -50,65 +49,6 @@ ok(claimsTarget({ target_topology: { launch_count: 1 } }, plan),
   ok(!more.pass && /partial fusion is disabled/.test(more.reason),
     'a 3-launch terminal is refused when partial fusion is disabled');
 }
-ok(needsPreflight(
-  { target_topology: { launch_count: 2 } }, plan, null, true,
-), 'a new full-target candidate is GPU-forbidden before structural Verify');
-ok(needsPreflight(
-  { target_topology: { launch_count: 2 } },
-  plan,
-  { head: 'new', structural_candidate_head: 'old', structural_verified: true },
-  true,
-), 'a structural pass for another HEAD cannot authorize authoring GPU use');
-ok(!needsPreflight(
-  { target_topology: { launch_count: 2 } },
-  plan,
-  { head: 'same', structural_candidate_head: 'same', structural_verified: true },
-  true,
-), 'the exact independently verified full-target HEAD may use a GPU');
-const identity = {
-  skillId: 'skill', revision: 'v6', bundle: 'bundle',
-  planner: 'planner', contract: 'contract',
-};
-ok(!needsPreflight(
-  { target_topology: { launch_count: 2 } },
-  plan,
-  {
-    head: 'scored-old',
-    working_head: 'working-new',
-    working_snapshot: {
-      head: 'working-new',
-      structural_verified: true,
-      structural_skill_id: 'skill',
-      structural_candidate_head: 'working-new',
-      structural_skill_bundle_sha256: 'bundle',
-      structural_planner_extension_sha256: 'planner',
-      structural_contract_revision: 'v6',
-      structural_contract_sha256: 'contract',
-    },
-  },
-  true,
-  identity,
-), 'an exact current-identity working certificate authorizes the next GPU turn');
-ok(needsPreflight(
-  { target_topology: { launch_count: 2 } },
-  plan,
-  {
-    working_head: 'working-new',
-    working_snapshot: {
-      head: 'working-new', structural_verified: true,
-      structural_candidate_head: 'working-new',
-      structural_skill_id: 'skill', structural_contract_revision: 'v6',
-      structural_skill_bundle_sha256: 'stale',
-      structural_planner_extension_sha256: 'planner',
-      structural_contract_sha256: 'contract',
-    },
-  },
-  true,
-  identity,
-), 'a stale working bundle cannot authorize GPU use');
-ok(!needsPreflight(
-  { target_topology: { launch_count: 3 } }, plan, null, true,
-), 'a complete partial fallback is not forced through the full-target Skill contract');
 
 ok(!verdict({}, plan).pass,
   'a Mega direction cannot omit target_topology');
@@ -231,10 +171,10 @@ ok(!verdict({ ...small, bucket: undefined }, byBucket, false).pass &&
      included_queues: ['upstream', 'downstream'], capabilities: ['item_overlap'] } }, byBucket, false).pass,
   'a direction without a bucket keeps the shared-target behaviour');
 
-ok(/allow_partial_fusion=false/.test(src) &&
+ok(/const ALLOW_PARTIAL_FUSION =/.test(src) &&
    /SEARCH_ACCEPTS_PARTIAL_FUSION: ALLOW_PARTIAL_FUSION \? '1' : '0'/.test(src) &&
    /allowPartialFusion: ALLOW_PARTIAL_FUSION/.test(src),
-  'pinned exact-target policy also reaches score verification and promotion');
+  'the partial-fusion policy reaches score verification and promotion');
 
 ok(/const wip = raws\.length > 1 \? megaWipContinuationDirection\(currentRound\) : null;/.test(src) &&
    /bindAt = parks \? -1 : named >= 0 \? named : raws\.length - 1;/.test(src) &&

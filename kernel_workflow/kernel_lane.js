@@ -2229,7 +2229,6 @@ const MEGA_MIN_SEARCH_ATTEMPTS = Math.max(0, Number(A.mega_min_search_attempts !
   ? A.mega_min_search_attempts : 2));
 const MEGA_CANDIDATE_TIMEOUT_S = Math.max(300, Number(A.mega_candidate_timeout_s ||
   3600));
-const MEGA_STRUCTURAL_ONLY = String(A.mega_structural_only != null ? A.mega_structural_only : 'false') === 'true';
 const MEGA_FINAL_TIMEOUT_S = Math.max(600, Number(A.mega_final_timeout_s ||
   (MEGA_PRODUCTION ? 7200 : 3600)));
 const MEGA_TIME_BUDGET_S = Math.max(1800, Number(A.mega_time_budget_s ||
@@ -2241,19 +2240,11 @@ const EXPERT_SKILL_ID = String(A.expert_skill_id || '');
 if (MEGA && EXPERT_SKILL_ID && !/^[a-z0-9][a-z0-9_-]*$/.test(EXPERT_SKILL_ID)) {
   throw new Error('expert_skill_id must be a safe slug');
 }
-const EXPERT_SKILL_REVISION = String(A.expert_skill_revision || '');
-// A mega run that validates a named skill on-card gets that validation's gates unless args set them.
-const SKILL_GATES = MEGA && !!EXPERT_SKILL_ID && !MEGA_STRUCTURAL_ONLY &&
-  String(A.use_expert_skills != null ? A.use_expert_skills : 'true') === 'true' &&
-  String(A.expert_skill_usage || 'candidate_validation') === 'candidate_validation';
-const gateArg = (value) => String(value != null ? value : SKILL_GATES) === 'true';
+const gateArg = (value) => String(value) === 'true';
 const optionalNumber = (value) => {
   const number = Number(value);
   return value == null || value === '' || !Number.isFinite(number) ? null : number;
 };
-const EXPERT_SKILL_RECORDED_SCORE = optionalNumber(A.expert_skill_recorded_score);
-const EXPERT_SKILL_RECORDED_LOW = optionalNumber(A.expert_skill_recorded_low);
-const EXPERT_SKILL_RECORDED_HIGH = optionalNumber(A.expert_skill_recorded_high);
 const MEGA_FINAL_TOP_K = Math.max(1, Number(A.mega_final_top_k ||
   (MEGA_PRODUCTION ? 1 : 2)));
 const MEGA_FINAL_FALLBACK_K = Math.max(MEGA_FINAL_TOP_K,
@@ -2263,8 +2254,8 @@ const MEGA_TIE_NOISE_PCT = Math.max(0, Number(
 // Graph-captured targets require an isolated capture/replay smoke.
 const MEGA_REQUIRE_GRAPH_CAPTURE = A.require_graph_capture != null
   ? String(A.require_graph_capture) === 'true'
-  : SKILL_GATES || !!(OP_SPEC && OP_SPEC.cuda_graph_safe === true);
-const DIRECT_GRAPH_ACCURACY = String(A.direct_graph_accuracy || SKILL_GATES) === 'true';
+  : !!(OP_SPEC && OP_SPEC.cuda_graph_safe === true);
+const DIRECT_GRAPH_ACCURACY = String(A.direct_graph_accuracy) === 'true';
 const argList = (value) => (Array.isArray(value) ? value : String(value || '').split(','))
   .map((s) => String(s).trim()).filter(Boolean);
 // Guards that create credit are separate from guards that can only veto, so a win on a
@@ -2280,140 +2271,29 @@ const PROMOTION_METRIC = String(A.promotion_metric || 'legacy').trim();
 if (MEGA && !['legacy', 'operator_e2e', 'changed_kernel'].includes(PROMOTION_METRIC)) {
   throw new Error(`args.promotion_metric must be 'legacy', 'operator_e2e' or 'changed_kernel', got ${PROMOTION_METRIC}`);
 }
-// Strict proof runs must state the metric; inheriting historical mixed behavior is not auditable.
+// An optional task skill (expert_skill_id) contributes knowledge only: its planner and author guides.
 const EXPERT_SKILL_DIR = EXPERT_SKILL_ID
   ? `${EXPERT_SKILLS_DIR}/skills/${EXPERT_SKILL_ID}` : '';
-const PINNED_MEGA_SKILL = USE_EXPERT_SKILLS && !!EXPERT_SKILL_DIR;
 const EXPERT_SKILL_PLANNER_GUIDE_FILE = `${EXPERT_SKILL_DIR}/planner_guide.md`;
 const EXPERT_SKILL_AUTHOR_GUIDE_FILE = `${EXPERT_SKILL_DIR}/author_guide.md`;
-const EXPERT_SKILL_BUNDLE_TOOL = PINNED_MEGA_SKILL
-  ? `${EXPERT_SKILLS_DIR}/_contribute/validate_skill.py`
-  : String(A.expert_skill_bundle_tool || `${EXPERT_SKILLS_DIR}/_contribute/validate_skill.py`);
-const EXPERT_SKILL_PLAYBOOK_FILE = PINNED_MEGA_SKILL
-  ? `${EXPERT_SKILL_DIR}/skill.md` : String(A.expert_skill_playbook || '');
-const EXPERT_SKILL_PLANNER_EXTENSION_FILE =
-  PINNED_MEGA_SKILL ? `${EXPERT_SKILL_DIR}/planner_extension.yaml`
-    : String(A.expert_skill_planner_extension || '');
-const EXPERT_SKILL_CONTRACT_FILE = PINNED_MEGA_SKILL
-  ? `${EXPERT_SKILL_DIR}/contract.yaml` : String(A.expert_skill_contract || '');
-const EXPERT_SKILL_VALIDATION_FILE = PINNED_MEGA_SKILL
-  ? `${EXPERT_SKILL_DIR}/validation.yaml` : String(A.expert_skill_validation || '');
-const EXPERT_SKILL_RUNTIME_FILE = PINNED_MEGA_SKILL
-  ? `${EXPERT_SKILL_DIR}/runtime_validation.py` : String(A.expert_skill_runtime_file || '');
-// expert_skill_id alone pins a mega skill: a missing status or digest is read once from the skill files
-// here, before Setup, so the checks below fail as early as when the caller passes them.
-const SKILL_PIN_KEYS = ['validation_status', 'bundle_sha256', 'planner_extension_sha256', 'contract_sha256'];
-let SKILL_PIN = {};
-if (MEGA && PINNED_MEGA_SKILL && SKILL_PIN_KEYS.some((k) => !A[`expert_skill_${k}`])) {
-  phase('Setup')
-  SKILL_PIN = (await agent(
-    `Run exactly: python3 ${EXPERT_SKILL_BUNDLE_TOOL} ${EXPERT_SKILL_ID} --emit-bundle\n` +
-    `It prints one JSON object. Return its ${SKILL_PIN_KEYS.join(', ')} values verbatim. If the ` +
-    `command fails, return error with its last output lines. Do nothing else.`,
-    { phase: 'Setup', label: 'skill:pin', schema: { type: 'object', additionalProperties: true,
-      properties: Object.fromEntries([...SKILL_PIN_KEYS, 'error'].map((k) => [k, STR])),
-      required: [] } })) || {};
-  if (SKILL_PIN.error || !SKILL_PIN.bundle_sha256) {
-    throw new Error(`expert skill ${EXPERT_SKILL_ID}: --emit-bundle failed: ${SKILL_PIN.error || 'no output'}`);
-  }
-  log(`expert skill ${EXPERT_SKILL_ID}: ${SKILL_PIN.validation_status}, bundle ${String(SKILL_PIN.bundle_sha256).slice(0, 8)}`);
-}
-const EXPERT_SKILL_BUNDLE_SHA256 = String(A.expert_skill_bundle_sha256 || SKILL_PIN.bundle_sha256 || '');
-const EXPERT_SKILL_PLANNER_EXTENSION_SHA256 =
-  String(A.expert_skill_planner_extension_sha256 || SKILL_PIN.planner_extension_sha256 || '');
-const EXPERT_SKILL_CONTRACT_SHA256 =
-  String(A.expert_skill_contract_sha256 || SKILL_PIN.contract_sha256 || '');
-const EXPERT_SKILL_VALIDATION_STATUS = String(
-  A.expert_skill_validation_status || SKILL_PIN.validation_status || ''
-);
-// A pinned mega skill runs on-card unless the run is structural-only.
-const EXPERT_SKILL_USAGE = String(A.expert_skill_usage ||
-  (MEGA && PINNED_MEGA_SKILL ? (MEGA_STRUCTURAL_ONLY ? 'authoring' : 'candidate_validation') : ''));
-const REQUIRE_EXPERT_SKILL_BUNDLE_IDENTITY = USE_EXPERT_SKILLS &&
-  (PINNED_MEGA_SKILL ||
-   String(A.require_expert_skill_bundle_identity || 'false') === 'true');
-const validSha256 = (value) => /^[a-f0-9]{64}$/.test(String(value || ''));
-if (MEGA && (REQUIRE_EXPERT_SKILL_BUNDLE_IDENTITY &&
-    (!EXPERT_SKILL_ID ||
-     !EXPERT_SKILL_PLANNER_EXTENSION_FILE || !EXPERT_SKILL_CONTRACT_FILE ||
-     !validSha256(EXPERT_SKILL_BUNDLE_SHA256) ||
-     !validSha256(EXPERT_SKILL_PLANNER_EXTENSION_SHA256) ||
-     !validSha256(EXPERT_SKILL_CONTRACT_SHA256)))) {
-  throw new Error(
-    'require_expert_skill_bundle_identity needs skill id/revision, Planner Extension/contract ' +
-    'paths, and canonical bundle/extension/contract SHA-256 values'
-  );
-}
-const EXPERT_SKILL_CONTRACT_TOOL = PINNED_MEGA_SKILL
-  ? `${WORKFLOW_DIR}/scripts/mega/expert_skill_contract.py`
-  : String(A.expert_skill_contract_tool || `${WORKFLOW_DIR}/scripts/mega/expert_skill_contract.py`);
-const EXPERT_SKILL_REFERENCE_PATH = String(A.expert_skill_reference_path || '').replace(/\/+$/, '');
-const CHECK_EXPERT_SKILL_CONTRACT = USE_EXPERT_SKILLS &&
-  !!EXPERT_SKILL_ID && !!EXPERT_SKILL_CONTRACT_FILE &&
-  String(A.verify_expert_skill_contract != null
-    ? A.verify_expert_skill_contract : 'true') === 'true';
-const REQUIRE_EXPERT_SKILL_CONTRACT = CHECK_EXPERT_SKILL_CONTRACT &&
-  (PINNED_MEGA_SKILL || MEGA_STRUCTURAL_ONLY ||
-    String(A.require_expert_skill_contract || 'false') === 'true');
-// Skill source-shape checks are advisory diagnostics. Runtime admission is
-// decided by the activated on-card behavior gates below.
-const STRUCTURAL_CONTRACT_BLOCKING =
-  String(A.block_on_expert_skill_contract || 'false') === 'true';
-// Structure check + on-card Verify are reserved before the Author is sized (else Verify got <300s).
+const EXPERT_SKILL_PLANNER_EXTENSION_FILE = EXPERT_SKILL_DIR ? `${EXPERT_SKILL_DIR}/planner_extension.yaml` : '';
+// On-card Verify is reserved before the Author is sized (else Verify got <300s).
 const MEGA_VERIFY_RESERVE_S = Math.max(300, Number(A.mega_verify_reserve_s || 1200));
-const MEGA_POST_AUTHOR_RESERVE_S = MEGA_STRUCTURAL_ONLY ? 0
-  : (CHECK_EXPERT_SKILL_CONTRACT ? 600 : 0) + MEGA_VERIFY_RESERVE_S;
+const MEGA_POST_AUTHOR_RESERVE_S = MEGA_VERIFY_RESERVE_S;
 const MEGA_STALL_LIMIT = Math.max(0, Number(A.mega_stall_limit != null ? A.mega_stall_limit : 3));
 // Candidate lanes advanced per round. Their GPU work shares one lease pool and queues on it.
 const MEGA_DIRECTIONS = Math.max(1, Math.floor(Number(A.mega_directions_per_round || 1)) || 1);
 if (MEGA && MEGA_PRODUCTION &&
     MEGA_CANDIDATE_TIMEOUT_S - 150 - MEGA_POST_AUTHOR_RESERVE_S < 900) {
   throw new Error(`mega_candidate_timeout_s=${MEGA_CANDIDATE_TIMEOUT_S} cannot fit a 900s Author ` +
-    `plus the ${MEGA_POST_AUTHOR_RESERVE_S}s structural+on-card Verify reserve`);
+    `plus the ${MEGA_POST_AUTHOR_RESERVE_S}s on-card Verify reserve`);
 }
-if (MEGA && MEGA_STRUCTURAL_ONLY && !CHECK_EXPERT_SKILL_CONTRACT) {
-  throw new Error('mega_structural_only requires an enabled Expert Skill contract');
-}
-if (MEGA && USE_EXPERT_SKILLS && EXPERT_SKILL_VALIDATION_STATUS &&
-    !['validated', 'experimental'].includes(EXPERT_SKILL_VALIDATION_STATUS)) {
-  throw new Error('only validated or explicitly pinned experimental Expert Skills may run');
-}
-if (MEGA && USE_EXPERT_SKILLS && EXPERT_SKILL_ID && !EXPERT_SKILL_VALIDATION_STATUS) {
-  throw new Error('an explicitly pinned Expert Skill requires validation status');
-}
-if (MEGA && USE_EXPERT_SKILLS && PINNED_MEGA_SKILL) {
-  if (!['authoring', 'candidate_validation'].includes(EXPERT_SKILL_USAGE) ||
-      !REQUIRE_EXPERT_SKILL_BUNDLE_IDENTITY || !EXPERT_SKILL_VALIDATION_FILE) {
-    throw new Error(
-      'pinned Mega Expert Skill requires exact bundle identity, validation file, and ' +
-      'expert_skill_usage=authoring|candidate_validation'
-    );
-  }
-  if (EXPERT_SKILL_USAGE === 'authoring' && !MEGA_STRUCTURAL_ONLY) {
-    throw new Error('pinned authoring usage requires mega_structural_only=true');
-  }
-  if (EXPERT_SKILL_USAGE === 'candidate_validation' &&
-      !CHECK_EXPERT_SKILL_CONTRACT) {
-    throw new Error('pinned candidate_validation requires contract diagnostics');
-  }
-}
-const GRAPH_CONTRACT_TOOL = PINNED_MEGA_SKILL
-  ? `${WORKFLOW_DIR}/scripts/mega/expert_skill_runtime.py` : String(A.graph_contract_tool ||
-    (!USE_EXPERT_SKILLS ? `${WORKFLOW_DIR}/scripts/mega/generic_graph_contract.py` : ''));
-// Only the skill runtime injects arrival jitter into graph replays; generic_graph_contract.py does not,
-// so a generic finalist cannot report jittered replays and is not asked to.
-const ARRIVAL_JITTER_CONTRACT = PINNED_MEGA_SKILL;
-const BENCH_HARNESS = String(A.benchmark_harness || '');
+const GRAPH_CONTRACT_TOOL = String(A.graph_contract_tool ||
+  (!USE_EXPERT_SKILLS ? `${WORKFLOW_DIR}/scripts/mega/generic_graph_contract.py` : ''));
 const CANDIDATE_IMPORT_MODULES = Object.freeze(argList(
   A.candidate_import_modules || [],
 ));
-const EXPERT_SKILL_SOURCE_FILES = argList(A.expert_skill_source_files || []);
-const EXPERT_SKILL_ACCURACY_CASES = Object.freeze(argList(A.expert_skill_accuracy_cases || []));
-const REQUIRED_ACCURACY_CASES = Object.freeze(argList(A.required_accuracy_cases != null
-  ? A.required_accuracy_cases : (USE_EXPERT_SKILLS ? EXPERT_SKILL_ACCURACY_CASES : [])));
-const FORBIDDEN_CANDIDATE_TREE_DIGESTS = new Set(argList(
-  A.forbidden_candidate_tree_digests || [],
-).filter(validSha256));
+const REQUIRED_ACCURACY_CASES = Object.freeze(argList(A.required_accuracy_cases || []));
 const MEGA_EXPERT_SKILL_ROLES = new Set(['tech_lead', 'author_engineer', 'engineer', 'deep_engineer']);
 const megaPlanner = (role, phase) => role === 'tech_lead' && (phase === 'analyze' || phase === 'plan_round');
 
@@ -2440,26 +2320,7 @@ const launchTargetArg = Number(A.launch_target != null ? A.launch_target : 2);
 const LAUNCH_TARGET = Number.isSafeInteger(launchTargetArg) && launchTargetArg > 0
   ? launchTargetArg : 2;
 const ALLOW_PARTIAL_FUSION =
-  String(A.allow_partial_fusion != null ? A.allow_partial_fusion : !SKILL_GATES) === 'true';
-if (MEGA && PINNED_MEGA_SKILL &&
-    EXPERT_SKILL_USAGE === 'candidate_validation') {
-  const missing = [
-    [!MEGA_STRUCTURAL_ONLY, 'mega_structural_only=false'],
-    [MEGA_REQUIRE_GRAPH_CAPTURE, 'require_graph_capture'],
-    [DIRECT_GRAPH_ACCURACY, 'direct_graph_accuracy'],
-    [REQUIRE_HW_ACTIVATION, 'require_hardware_activation'],
-    [REQUIRE_ARTIFACT_DISTINCT, 'require_artifact_distinct'],
-    [REQUIRE_ATTRIBUTION, 'require_attribution'],
-    [REQUIRED_REPLAYS >= 256, 'required_replays>=256'],
-    [REQUIRED_PAIRS >= 5, 'required_pairs>=5'],
-    [LAUNCH_TARGET === 1 || LAUNCH_TARGET === 2, 'launch_target in {1,2}'],
-    [!ALLOW_PARTIAL_FUSION, 'allow_partial_fusion=false'],
-    [REQUIRED_ACCURACY_CASES.length > 0, 'required_accuracy_cases'],
-  ].filter(([ok]) => !ok).map(([, label]) => label);
-  if (missing.length) {
-    throw new Error(`pinned candidate_validation missing gates: ${missing.join(', ')}`);
-  }
-}
+  String(A.allow_partial_fusion != null ? A.allow_partial_fusion : 'true') === 'true';
 
 // Optional profile-analysis skill (knowledge/analysis_skills/INDEX.md), run after Profile. Default none.
 const ANALYSIS_SKILL = String(A.analysis_skill != null ? A.analysis_skill : 'none').trim();
@@ -2567,19 +2428,10 @@ const MEGA_CANDIDATE_SCHEMA = obj({
     description: 'True when this turn finalized its committed artifact, including a GPU-free static checkpoint; hardware gates are separate fields.',
   },
   checkpoint_complete: BOOL,
-  structural_verified: BOOL,
   runtime_verified: BOOL,
   score_complete: BOOL,
   verification_status: STR,
   gpu_executed: BOOL,
-  structural_report: STR,
-  structural_skill_id: STR,
-  structural_candidate_head: STR,
-  structural_candidate_tree_digest: STR,
-  structural_skill_bundle_sha256: STR,
-  structural_planner_extension_sha256: STR,
-  structural_contract_revision: STR,
-  structural_contract_sha256: STR,
   contract_failures: { type: 'array', items: obj({
     id: STR, category: STR,
     severity: STR,
@@ -2620,47 +2472,6 @@ const MEGA_CANDIDATE_SCHEMA = obj({
   }, []),
 }, ['candidate_id', 'candidate_source', 'candidate_status', 'claim_complete',
   'contract_failures']);
-
-const EXPERT_SKILL_CONTRACT_VERIFY_SCHEMA = obj({
-  candidate_id: STR,
-  candidate_head: STR,
-  candidate_tree_digest: STR,
-  skill_id: STR,
-  skill_bundle_sha256: STR,
-  planner_extension_sha256: STR,
-  claim_complete: BOOL,
-  report_path: STR,
-  structural_compatible: BOOL,
-  independent_structure_pass: BOOL,
-  capability_eligible: BOOL,
-  reference_copy_detected: BOOL,
-  reference_copy_suspected: BOOL,
-  provenance_status: STR,
-  contract_revision: STR,
-  contract_sha256: STR,
-  contract_failures: { type: 'array', items: obj({
-    id: STR, category: STR,
-    severity: STR,
-    messages: STRS,
-  }, ['id', 'category', 'severity', 'messages']) },
-  plan_consistent: BOOL,
-  semantic_features_passed: NUM,
-  semantic_features_total: NUM,
-  hardware_verified: BOOL,
-  accuracy_verified: BOOL,
-  performance_verified: BOOL,
-  next_blocker: STR,
-  notes: STR,
-}, [
-  'candidate_id', 'candidate_head', 'claim_complete', 'structural_compatible',
-  'candidate_tree_digest', 'skill_id', 'skill_bundle_sha256',
-  'planner_extension_sha256',
-  'independent_structure_pass', 'capability_eligible', 'hardware_verified',
-  'accuracy_verified', 'performance_verified', 'plan_consistent',
-  'contract_revision', 'contract_sha256', 'contract_failures',
-  'failed_required_checks', 'plan_consistency_errors', 'input_errors',
-  'provenance_attestation_valid',
-]);
 
 const MEGA_TOPOLOGY_SCHEMA = obj({
   launch_count: NUM,
@@ -3252,9 +3063,7 @@ const MEGA_SELECTION_SCHEMA = obj({
       guard: STR, count: NUM,
       status: { type: 'string', enum: ['pass', 'fail'] },
       graph_safe: { type: 'string', enum: ['pass', 'fail'] },
-      arrival_jitter: { type: 'boolean',
-        description: 'True only when the graph contract injected arrival jitter (Expert Skill runtime).' },
-    }, ['guard', 'count', 'status', 'graph_safe', 'arrival_jitter']) },
+    }, ['guard', 'count', 'status', 'graph_safe']) },
     paired_readings: { type: 'array', items: obj({
       guard: STR, base: NUM, cand: NUM,
     }, ['guard', 'base', 'cand']) },
@@ -3305,41 +3114,6 @@ function megaNowMs() { return WORKFLOW_STARTED_MS + MEGA_CLOCK_MS; }
 function megaAdvanceMs(ms) { MEGA_CLOCK_MS += Math.max(0, Number(ms) || 0); }
 function megaChargeMs(allocatedMs) { megaAdvanceMs(allocatedMs); }
 
-// <<REPLAY:structural_evidence_identity>>
-function structuralEvidenceIdentityVerdict(report, expected) {
-  const r = report || {};
-  const e = expected || {};
-  const reasons = [];
-  const requireEqual = (field, wanted, label = field) => {
-    if (String(r[field] || '') !== String(wanted || '')) {
-      reasons.push(`${label} mismatch: got ${String(r[field] || '(missing)')}, ` +
-        `expected ${String(wanted || '(missing)')}`);
-    }
-  };
-  requireEqual('candidate_id', e.candidateId, 'candidate id');
-  requireEqual('candidate_head', e.candidateHead, 'candidate HEAD');
-  requireEqual('skill_id', e.skillId, 'Skill id');
-  requireEqual('contract_revision', e.skillRevision, 'Skill revision');
-  if (e.contractSha256) {
-    requireEqual('contract_sha256', e.contractSha256, 'contract digest');
-  }
-  if (e.plannerExtensionSha256) {
-    requireEqual(
-      'planner_extension_sha256',
-      e.plannerExtensionSha256,
-      'Planner Extension digest'
-    );
-  }
-  if (e.skillBundleSha256) {
-    requireEqual('skill_bundle_sha256', e.skillBundleSha256, 'Skill bundle digest');
-  }
-  if (!String(r.candidate_tree_digest || '')) {
-    reasons.push('candidate tree digest missing');
-  }
-  return { pass: reasons.length === 0, reasons };
-}
-// <</REPLAY:structural_evidence_identity>>
-
 // <<REPLAY:mega_topology_contract>>
 function topologyLaunchCount(topo) {
   if (!topo || typeof topo !== 'object') return NaN;
@@ -3361,24 +3135,6 @@ function megaEffectiveLaneCheckpoint(candidate) {
     ? c.working_snapshot : {};
   return String(c.working_head || '') && String(w.head || '') === String(c.working_head)
     ? w : c;
-}
-
-function authoringContractNeedsPreflight(
-  direction, planIr, candidate, contractEnabled, expected = {}
-) {
-  if (!contractEnabled || !candidateClaimsPlanTarget(direction, planIr)) return false;
-  const c = megaEffectiveLaneCheckpoint(candidate);
-  const identityMatches =
-    (!expected.skillId || c.structural_skill_id === expected.skillId) &&
-    (!expected.revision || c.structural_contract_revision === expected.revision) &&
-    (!expected.bundle || c.structural_skill_bundle_sha256 === expected.bundle) &&
-    (!expected.planner ||
-      c.structural_planner_extension_sha256 === expected.planner) &&
-    (!expected.contract || c.structural_contract_sha256 === expected.contract);
-  return !(c.structural_verified === true &&
-    String(c.structural_candidate_head || '') &&
-    String(c.structural_candidate_head) === String(c.head || '') &&
-    identityMatches);
 }
 
 // Convert the operator-neutral descriptor into Verify's historical TARGET_SHAPE vocabulary.
@@ -3463,28 +3219,16 @@ function megaExpertSkillsBlock(role, phase) {
       ? (phase === 'analyze' ? EXPERT_SKILL_PLANNER_EXTENSION_FILE
         : EXPERT_SKILL_PLANNER_GUIDE_FILE)
       : EXPERT_SKILL_AUTHOR_GUIDE_FILE;
-    return `\n\n## MEGA EXPERT SKILL — ${
-      EXPERT_SKILL_VALIDATION_STATUS === 'experimental'
-        ? 'EXPERIMENTAL TRANSFER, EXPLICIT PIN' : 'VALIDATED PRIOR'
-    }\n` +
+    return `\n\n## MEGA TASK SKILL\n` +
       `Read ${guide}. ${
         megaPlanner(role, phase) && phase === 'analyze'
-          ? 'Use its canonical Planner Extension to derive MegaPlanIR.'
-          : 'Do not read or restate the full Skill contract; independent Verify owns it.'
+          ? 'Use its Planner Extension to derive MegaPlanIR.'
+          : 'Independent Verify owns admission; the Skill is knowledge, not a gate.'
       } ` +
       `The Skill is one validated solution for its stated size range (its skill.md "When to use"): ` +
       `inside that range treat it as a seed recipe — reproduce it first, then search beyond it; ` +
       `outside the range use it only for mechanisms${MRI.MEGA_REGIMES_GUIDE ? ' and let MEGA_REGIMES_GUIDE decide what transfers' : ''}. ` +
-      `validation_status=${
-        EXPERT_SKILL_VALIDATION_STATUS || 'legacy_validated'}, usage=${
-        EXPERT_SKILL_USAGE || 'legacy'}. Candidate source remains search/integrated.` +
-      (megaPlanner(role, phase) && REQUIRE_EXPERT_SKILL_BUNDLE_IDENTITY
-        ? ` Before using the Skill, run python ${EXPERT_SKILL_BUNDLE_TOOL} ${EXPERT_SKILL_ID} ` +
-          `--emit-bundle and require bundle_sha256=${EXPERT_SKILL_BUNDLE_SHA256}, ` +
-          `planner_extension_sha256=${EXPERT_SKILL_PLANNER_EXTENSION_SHA256}, and ` +
-          `contract_sha256=${EXPERT_SKILL_CONTRACT_SHA256}. A mismatch is a RunContract failure, ` +
-          `not a reason to reinterpret stale knowledge.`
-        : '');
+      `Candidate source remains search/integrated.`;
   }
   return `\n\n## Expert skills (ADVISORY — opt-in, enabled this run)\n` +
     `Also Read ${WORKFLOW_DIR}/roles/_fragments/expert_skills.md and follow it: query ` +
@@ -3601,47 +3345,10 @@ let megaMeasurementCalibration = {
 
 // <<REPLAY:analyze_resume_fallback>>
 // A resumed Analyze with no ladder did not resume anything; rerun it once without the fast path.
-function megaPlanIRVerdict(
-  plan,
-  expectedSkillRevision = '',
-  expectedSkillId = '',
-  expectedPlannerExtensionSha256 = '',
-  expectedSkillBundleSha256 = '',
-  expectedValidationStatus = '',
-  expectedSkillUsage = ''
-) {
+function megaPlanIRVerdict(plan) {
   const errors = [];
   if (!plan || typeof plan !== 'object') return { pass: false, errors: ['plan missing'] };
   if (plan.plan_version !== 'mega-plan-v2') errors.push('plan_version must be mega-plan-v2');
-  if (expectedSkillRevision &&
-      String(plan.expert_skill_revision || '') !== String(expectedSkillRevision)) {
-    errors.push(`expert_skill_revision must be ${expectedSkillRevision}`);
-  }
-  if (expectedSkillId && String(plan.expert_skill_id || '') !== String(expectedSkillId)) {
-    errors.push(`expert_skill_id must be ${expectedSkillId}`);
-  }
-  if (expectedPlannerExtensionSha256 &&
-      String(plan.expert_skill_planner_extension_sha256 || '') !==
-        String(expectedPlannerExtensionSha256)) {
-    errors.push('expert_skill_planner_extension_sha256 does not match the RunContract');
-  }
-  if (expectedSkillBundleSha256 &&
-      String(plan.expert_skill_bundle_sha256 || '') !== String(expectedSkillBundleSha256)) {
-    errors.push('expert_skill_bundle_sha256 does not match the RunContract');
-  }
-  if (expectedValidationStatus &&
-      String(plan.expert_skill_validation_status || '') !== expectedValidationStatus) {
-    errors.push('expert_skill_validation_status does not match bundle metadata');
-  }
-  if (expectedValidationStatus === 'experimental') {
-    if (plan.expert_skill_auto_apply !== false) {
-      errors.push('experimental Skill must report auto_apply=false');
-    }
-    if (!Array.isArray(plan.expert_skill_explicit_pin_modes) ||
-        !plan.expert_skill_explicit_pin_modes.includes(expectedSkillUsage)) {
-      errors.push('experimental Skill bundle does not permit the requested usage');
-    }
-  }
   const collections = [
     'work_domains', 'regions', 'buffers', 'counters', 'queues', 'events',
     'compiler_constraints', 'known_unknowns',
@@ -3752,13 +3459,7 @@ function analyzeResumeDegenerate(
   incremental,
   ver,
   requireCompleteGraph,
-  requireMegaPlan = false,
-  expectedSkillRevision = '',
-  expectedSkillId = '',
-  expectedPlannerExtensionSha256 = '',
-  expectedSkillBundleSha256 = '',
-  expectedValidationStatus = '',
-  expectedSkillUsage = ''
+  requireMegaPlan = false
 ) {
   const rungs = (ver && Array.isArray(ver.candidate_directions) ? ver.candidate_directions : [])
     .filter((c) => c && (c.id || c.title));
@@ -3767,15 +3468,7 @@ function analyzeResumeDegenerate(
        ver.task_graph.nodes.length) ||
      !(ver && ver.resource_timeline && Array.isArray(ver.resource_timeline.pipes)));
   const plan = ver && ver.mega_plan_ir;
-  const planVerdict = megaPlanIRVerdict(
-    plan,
-    expectedSkillRevision,
-    expectedSkillId,
-    expectedPlannerExtensionSha256,
-    expectedSkillBundleSha256,
-    expectedValidationStatus,
-    expectedSkillUsage
-  );
+  const planVerdict = megaPlanIRVerdict(plan);
   const megaPlanMissing = !!requireMegaPlan && !planVerdict.pass;
   if (rungs.length && !graphMissing && !megaPlanMissing) return { retry: false, reason: '' };
   if (!incremental && !graphMissing && !megaPlanMissing) return { retry: false, reason: '' };
@@ -4184,35 +3877,19 @@ function normalizeContractFailures(raw) {
 }
 function normalizeMegaWorkingSnapshot(raw) {
   const w = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const failures = normalizeContractFailures(w.contract_failures);
-  const structuralConflict = w.structural_verified === true &&
-    failures.some((failure) => failure.severity === 'required');
   return {
     head: String(w.head || ''),
     status: String(w.status || ''),
     patch: String(w.patch || ''),
     attempt_id: String(w.attempt_id || ''),
     checkpoint_complete: w.checkpoint_complete === true,
-    structural_verified: w.structural_verified === true && !structuralConflict,
-    structural_report: String(w.structural_report || ''),
-    structural_skill_id: String(w.structural_skill_id || ''),
-    structural_candidate_head: String(w.structural_candidate_head || ''),
-    structural_candidate_tree_digest: String(w.structural_candidate_tree_digest || ''),
-    structural_skill_bundle_sha256: String(w.structural_skill_bundle_sha256 || ''),
-    structural_planner_extension_sha256:
-      String(w.structural_planner_extension_sha256 || ''),
-    structural_contract_revision: String(w.structural_contract_revision || ''),
-    structural_contract_sha256: String(w.structural_contract_sha256 || ''),
     evidence_manifest: String(w.evidence_manifest || ''),
     activation: normalizeMegaActivation(w.activation),
     topology_sig: String(w.topology_sig || ''),
     topology: w.topology && typeof w.topology === 'object' && !Array.isArray(w.topology)
       ? { ...w.topology } : {},
     changed_files: Array.isArray(w.changed_files) ? w.changed_files.map(String) : [],
-    contract_failures: structuralConflict ? [{
-      id: 'structural_state_conflict', category: 'plan', severity: 'required',
-      messages: ['working structural pass conflicts with required failures'],
-    }] : failures,
+    contract_failures: normalizeContractFailures(w.contract_failures),
     next_blocker: String(w.next_blocker || ''),
     notes: String(w.notes || ''),
   };
@@ -4238,14 +3915,6 @@ function normalizeMegaCandidate(raw) {
     : (candidateStates.includes(c.status) ? c.status : 'authoring');
   const score = Number(c.absolute_score);
   const launches = Number(c.launches);
-  const rawContractFailures = normalizeContractFailures(c.contract_failures);
-  const structuralConflict = c.structural_verified === true &&
-    rawContractFailures.some((failure) => failure.severity === 'required');
-  const contractFailures = structuralConflict ? [{
-    id: 'structural_state_conflict', category: 'plan', severity: 'required',
-    messages: [`legacy structural pass conflicts with failures: ${
-      rawContractFailures.map((failure) => failure.id).join(', ')}`],
-  }] : rawContractFailures;
   return {
     id: String(c.id || ''),
     id_valid: idValid,
@@ -4267,23 +3936,13 @@ function normalizeMegaCandidate(raw) {
     provenance: String(c.provenance || source),
     claim_complete: c.claim_complete === true,
     checkpoint_complete: c.checkpoint_complete === true,
-    structural_verified: c.structural_verified === true && !structuralConflict,
     runtime_verified: c.runtime_verified === true,
     score_complete: c.score_complete === true,
     verification_status: String(c.verification_status || ''),
     correctness: String(c.correctness || ''),
     gpu_executed: c.gpu_executed === true,
     activation_on_hardware: String(c.activation_on_hardware || ''),
-    structural_report: String(c.structural_report || ''),
-    structural_skill_id: String(c.structural_skill_id || ''),
-    structural_candidate_head: String(c.structural_candidate_head || ''),
-    structural_candidate_tree_digest: String(c.structural_candidate_tree_digest || ''),
-    structural_skill_bundle_sha256: String(c.structural_skill_bundle_sha256 || ''),
-    structural_planner_extension_sha256:
-      String(c.structural_planner_extension_sha256 || ''),
-    structural_contract_revision: String(c.structural_contract_revision || ''),
-    structural_contract_sha256: String(c.structural_contract_sha256 || ''),
-    contract_failures: contractFailures,
+    contract_failures: normalizeContractFailures(c.contract_failures),
     attempt_id: String(c.attempt_id || ''),
     changed_files: Array.isArray(c.changed_files) ? c.changed_files.map(String) : [],
     evidence_manifest: String(c.evidence_manifest || ''),
@@ -4321,35 +3980,11 @@ function normalizeMegaCandidate(raw) {
 
 function upsertMegaCandidate(registry, incoming) {
   const list = Array.isArray(registry) ? registry.map(normalizeMegaCandidate) : [];
-  let next = normalizeMegaCandidate(incoming);
+  const next = normalizeMegaCandidate(incoming);
   if (!next.id) return list;
   const i = list.findIndex((c) => c.id === next.id);
   if (i < 0) return [...list, next];
   const prev = list[i];
-  const priorStructural = megaEffectiveLaneCheckpoint(prev);
-  const sameStructuralHead = priorStructural.structural_verified === true &&
-    !!priorStructural.structural_candidate_head &&
-    next.head === priorStructural.structural_candidate_head &&
-    next.head === priorStructural.head;
-  const runtimeOnlyExactHeadFailure = sameStructuralHead &&
-    !next.structural_verified && next.contract_failures.length === 0;
-  if (runtimeOnlyExactHeadFailure) {
-    next = normalizeMegaCandidate({
-      ...next,
-      checkpoint_complete: priorStructural.checkpoint_complete,
-      structural_verified: true,
-      structural_report: priorStructural.structural_report,
-      structural_skill_id: priorStructural.structural_skill_id,
-      structural_candidate_head: priorStructural.structural_candidate_head,
-      structural_candidate_tree_digest: priorStructural.structural_candidate_tree_digest,
-      structural_skill_bundle_sha256: priorStructural.structural_skill_bundle_sha256,
-      structural_planner_extension_sha256:
-        priorStructural.structural_planner_extension_sha256,
-      structural_contract_revision: priorStructural.structural_contract_revision,
-      structural_contract_sha256: priorStructural.structural_contract_sha256,
-      contract_failures: [],
-    });
-  }
   if (prev.claim_complete && !next.claim_complete) {
     list[i] = normalizeMegaCandidate({
       ...prev,
@@ -4362,16 +3997,6 @@ function upsertMegaCandidate(registry, incoming) {
         patch: next.patch,
         attempt_id: next.attempt_id,
         checkpoint_complete: next.checkpoint_complete,
-        structural_verified: next.structural_verified,
-        structural_report: next.structural_report,
-        structural_skill_id: next.structural_skill_id,
-        structural_candidate_head: next.structural_candidate_head,
-        structural_candidate_tree_digest: next.structural_candidate_tree_digest,
-        structural_skill_bundle_sha256: next.structural_skill_bundle_sha256,
-        structural_planner_extension_sha256:
-          next.structural_planner_extension_sha256,
-        structural_contract_revision: next.structural_contract_revision,
-        structural_contract_sha256: next.structural_contract_sha256,
         evidence_manifest: next.evidence_manifest,
         activation: next.activation,
         topology_sig: next.topology_sig,
@@ -4411,18 +4036,8 @@ function megaRegistryForSearch(registry) {
       working_status: c.working_status,
       status: c.status,
       checkpoint_complete: effective.checkpoint_complete === true,
-      structural_verified: effective.structural_verified === true,
       runtime_verified: c.runtime_verified,
       score_complete: c.score_complete,
-      structural_report: effective.structural_report || '',
-      structural_skill_id: effective.structural_skill_id || '',
-      structural_candidate_head: effective.structural_candidate_head || '',
-      structural_candidate_tree_digest: effective.structural_candidate_tree_digest || '',
-      structural_skill_bundle_sha256: effective.structural_skill_bundle_sha256 || '',
-      structural_planner_extension_sha256:
-        effective.structural_planner_extension_sha256 || '',
-      structural_contract_revision: effective.structural_contract_revision || '',
-      structural_contract_sha256: effective.structural_contract_sha256 || '',
       contract_failures: effective.contract_failures || [],
       verification_status: c.verification_status,
       correctness: c.correctness,
@@ -4478,10 +4093,7 @@ function megaCandidateHardPass(c) {
     ? '' : TARGET_GUARDS.join(',');
   const targetReadout = megaTargetsReadout(n.paired_readings,
     String(configuredTarget || n.target_guard).split(','));
-  const structuralPass = typeof STRUCTURAL_CONTRACT_BLOCKING === 'undefined' ||
-    !STRUCTURAL_CONTRACT_BLOCKING || n.structural_verified;
-  return structuralPass &&
-    n.claim_complete && n.correctness_pass && n.activation_pass && n.head_pass &&
+  return n.claim_complete && n.correctness_pass && n.activation_pass && n.head_pass &&
     n.launch_pass && n.liveness_pass && n.graph_pass && n.guards_pass &&
     n.artifact_distinct && n.id_valid && n.source_valid && n.source_id_valid &&
     n.measurement_pass && String(n.attempt_id) && String(n.evidence_manifest) &&
@@ -4705,8 +4317,7 @@ function megaFinalSelectionVerdict(selection, finalists, opts) {
       const needed = Number(o.requiredReplays || 0);
       if (!replay || Number(replay.count || 0) < needed ||
           String(replay.status || '').toLowerCase() !== 'pass' ||
-          String(replay.graph_safe || '').toLowerCase() !== 'pass' ||
-          (o.requireArrivalJitter !== false && replay.arrival_jitter !== true)) {
+          String(replay.graph_safe || '').toLowerCase() !== 'pass') {
         fail.push(`replay ${guard}`);
       }
     }
@@ -4948,8 +4559,6 @@ function recordRungOutcome(id, outcome) {
   rungTally.set(key, e);
 }
 
-const structuralGuardNames = [...new Set([...TARGET_GUARDS, ...REGRESSION_GUARDS])];
-const noGpuFrontMatter = MEGA_STRUCTURAL_ONLY;
 
 let PC_OVERSHOOT = '';
 let PC_UNDERSHOOT = '';
@@ -5064,12 +4673,10 @@ function promotionScore(result, metric, targetGuards, regressionGuards, fallback
 }
 // <</REPLAY:bimodal_split>>
 
-const ATTRIBUTION_METRIC = PROMOTION_METRIC === 'legacy' ? 'changed_kernel' : PROMOTION_METRIC;
-
 // A COMPLETE control that failed the gate is re-measured fresh (bounded); the gate never changes.
 async function remeasureMegaCalibration(label, prior) {
   if (megaMeasurementCalibration.ready || !POSITIVE_CONTROL ||
-      MEGA_STRUCTURAL_ONLY || megaPcRemeasured >= 2 ||
+      megaPcRemeasured >= 2 ||
       !prior || prior.claim_complete !== true) return;
   megaPcRemeasured += 1;
   const r = await agentT(
@@ -5379,12 +4986,7 @@ function megaPlanPrompt(currentRound, remaining, pool) {
         MEGA_STALL: { rounds: megaStall, limit: MEGA_STALL_LIMIT },
         ...(MEGA_DIRECTIONS > 1 ? { MAX_DIRECTIONS: MEGA_DIRECTIONS } : {}),
         ...(megaRefusal ? { PREVIOUS_PLAN_REFUSED: megaRefusal.reason } : {}),
-        STRUCTURAL_CONTRACT_POLICY: STRUCTURAL_CONTRACT_BLOCKING ? 'blocking' : 'advisory',
         MEGA_PROFILE, CANDIDATE_TIMEOUT_S: MEGA_CANDIDATE_TIMEOUT_S,
-        ...(MEGA_STRUCTURAL_ONLY ? {
-          STRUCTURAL_ONLY: '1',
-          STRUCTURAL_TARGET: 'complete the matched Expert Skill contract and MegaPlanIR target',
-        } : {}),
         DEFAULT_BASE_CANDIDATE: (selectMegaSearchParent(megaCandidateRegistry) || {}).id ||
           'frozen_baseline',
         ROADMAP: `${EVAL_DIR}/roadmap.md`, ROADMAP_LADDER: LADDER,
@@ -5397,14 +4999,8 @@ function megaPlanPrompt(currentRound, remaining, pool) {
         ...(analysis && analysis.mega_plan_ir
           ? { MEGA_PLAN_IR: analysis.mega_plan_ir } : {}),
         BASELINE_OPERATOR_MAP: analysis && analysis.baseline_operator_map || [],
-        ...(USE_EXPERT_SKILLS && EXPERT_SKILL_PLANNER_EXTENSION_FILE ? {
-          EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_GUIDE_FILE,
-          EXPERT_SKILL_ID,
-          EXPERT_SKILL_REVISION,
-          EXPERT_SKILL_BUNDLE_TOOL,
-          EXPERT_SKILL_BUNDLE_SHA256,
-          EXPERT_SKILL_PLANNER_EXTENSION_SHA256,
-          EXPERT_SKILL_CONTRACT_SHA256,
+        ...(USE_EXPERT_SKILLS && EXPERT_SKILL_DIR ? {
+          EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_GUIDE_FILE, EXPERT_SKILL_ID,
         } : {}),
         TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC, LAUNCH_TARGET,
         REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
@@ -5647,11 +5243,9 @@ function megaEngineerTurn(currentRound, d) {
         `Engineer was started`,
     } };
   }
-  const gpuCandidateDevelopment = !MEGA_STRUCTURAL_ONLY &&
-    EXPERT_SKILL_USAGE === 'candidate_validation';
   const engineerBudgetS = MEGA_PRODUCTION
     ? Math.max(240, Math.min(
-      Math.floor(turnBudgetS * (gpuCandidateDevelopment ? 0.85 : 0.60)),
+      Math.floor(turnBudgetS * 0.60),
       Math.floor(availableAfterPrepS - Math.max(360, 60 + MEGA_POST_AUTHOR_RESERVE_S))))
     : MEGA_CANDIDATE_TIMEOUT_S;
   const commandBudgetS = Math.max(180, engineerBudgetS - 60);
@@ -5679,27 +5273,9 @@ function megaEngineerTurn(currentRound, d) {
   } : null;
   const candidateClaimsSkillTarget =
     candidateClaimsPlanTarget(d, analysis && analysis.mega_plan_ir);
-  const authorPreflightRequired = authoringContractNeedsPreflight(
-    d, analysis && analysis.mega_plan_ir, existing, STRUCTURAL_CONTRACT_BLOCKING, {
-      skillId: EXPERT_SKILL_ID,
-      revision: EXPERT_SKILL_REVISION,
-      bundle: EXPERT_SKILL_BUNDLE_SHA256,
-      planner: EXPERT_SKILL_PLANNER_EXTENSION_SHA256,
-      contract: EXPERT_SKILL_CONTRACT_SHA256,
-    }
-  );
-  const stagedGpuAuthoring = authorPreflightRequired && gpuCandidateDevelopment;
-  if (authorPreflightRequired) {
-    log(`Mega round ${currentRound}: full-target candidate ${candidateId} has no current exact-HEAD ` +
-      `structural pass; ${stagedGpuAuthoring
-        ? 'staged GPU construction/JIT smoke is allowed, but promotion remains blocked'
-        : 'authoring is GPU-forbidden until independent contract verification'}.`);
-  }
   let eng = null;
   let laneWriterTimedOut = false;
   let laneTimeoutMarker = null;
-  const authorGpuProhibited = MEGA_STRUCTURAL_ONLY ||
-    (authorPreflightRequired && !stagedGpuAuthoring);
   const role = 'engineer';
   return {
     prompt:
@@ -5715,32 +5291,18 @@ function megaEngineerTurn(currentRound, d) {
           PERSISTENT_JIT_CACHE_DIR: persistentJitCache,
           SPECIALTY: d.specialty || MEGA_DEFAULT_SPECIALTY, DIRECTION: d,
           KERNEL_PATH: tree, OP_SPEC, TASK_DIR: KERNEL_PATH_ORIG, COMMANDMENT,
-          GPU_ID: authorGpuProhibited
-            ? (MEGA_STRUCTURAL_ONLY
-              ? 'STRUCTURAL_ONLY_NO_GPU' : 'STRUCTURAL_PREFLIGHT_REQUIRED_NO_GPU')
-            : GPU_SINGLE,
-          GPUS_PER_JOB: authorGpuProhibited
-            ? '0' : String(GPU_RESOURCE.gpusPerJob),
-          AUTHOR_GPU_MODE: authorGpuProhibited ? 'forbidden' : 'bounded_smoke',
+          GPU_ID: GPU_SINGLE,
+          GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
+          AUTHOR_GPU_MODE: 'bounded_smoke',
           ...(MEGA_STALL_LIMIT && megaStall >= MEGA_STALL_LIMIT ? { MEASURE_FIRST: String(megaStall) } : {}),
           ...(/^[0-9a-f]{7,40}$/.test(String(d.rewind_head || ''))
             ? { REWIND_TO: d.rewind_head, REWIND_REASON: String(d.rewind_reason || '') } : {}),
-          AUTHORING_CONTRACT_PREFLIGHT_REQUIRED:
-            authorPreflightRequired ? '1' : '0',
-          STAGED_GPU_AUTHORING: stagedGpuAuthoring ? '1' : '0',
-          AUTHORING_STRUCTURAL_EVIDENCE_HEAD:
-            effectivePrior && effectivePrior.structural_candidate_head || '',
           FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG,
           TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC, LAUNCH_TARGET,
-          ...(MEGA_STRUCTURAL_ONLY ? {
-            STRUCTURAL_ONLY: '1',
-            STRUCTURAL_TARGET: 'complete the Expert Skill target encoded by MegaPlanIR; no GPU commands',
-          } : {}),
           SKILL_DIR: WORKFLOW_DIR,
           KERNEL_KNOWLEDGE_DIR: '',
           ...(USE_EXPERT_SKILLS ? {
             EXPERT_SKILL_ID,
-            EXPERT_SKILL_REVISION,
             EXPERT_SKILL_RECIPE: EXPERT_SKILL_AUTHOR_GUIDE_FILE,
           } : {}),
           codebase_context: `${EVAL_DIR}/codebase_context.md`,
@@ -5801,7 +5363,7 @@ function megaEngineerTurn(currentRound, d) {
         return {
           d, clock, stop: true,
           reason: `fresh candidate Author disclosed reuse of a prior candidate/plan; rejecting ${
-            candidateId} before structural Verify`,
+            candidateId} before Verify`,
         };
       }
       megaChargeMs(engineerBudgetS * 1000);
@@ -5825,10 +5387,8 @@ function megaEngineerTurn(currentRound, d) {
         provenance: (eng && eng.provenance) || (existing && existing.provenance) || source,
         claim_complete: false,
         checkpoint_complete: !!(eng && eng.claim_complete === true),
-        structural_verified: false,
         runtime_verified: false,
         score_complete: false,
-        structural_report: String(eng && eng.structural_report || ''),
         contract_failures: normalizeContractFailures(eng && eng.contract_failures),
         attempt_id: (eng && eng.attempt_id) || attemptId,
         evidence_manifest: String(eng && eng.evidence_manifest || ''),
@@ -5857,121 +5417,6 @@ function megaEngineerTurn(currentRound, d) {
             Math.floor((dispatchDeadlineMs - megaNowMs()) / 1000 - 60)))
           : MEGA_CANDIDATE_TIMEOUT_S;
         const expectedHead = String(eng && (eng.head || eng.candidate_head) || '');
-        let structural = null;
-        let structuralPassThisTurn = false;
-        const shouldStructuralVerify = CHECK_EXPERT_SKILL_CONTRACT &&
-          eng && eng.claim_complete === true && expectedHead;
-        if (shouldStructuralVerify) {
-          structural = await agentT(
-            roleAgent('verify_engineer', 'verify_structure',
-              'GPU-FREE independent post-authoring structure verification. Seal the candidate before ' +
-              'reading an optional reference; never edit candidate source and never run a GPU command.', {
-                CANDIDATE_ID: candidateId, CANDIDATE_SOURCE: source,
-                CANDIDATE_TREE: tree, EXPECTED_HEAD: expectedHead,
-                CANDIDATE_IMPORT_MODULES,
-                FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG,
-                EXPERT_SKILL_ID,
-                EXPERT_SKILL_REVISION,
-                EXPERT_SKILL_BUNDLE_TOOL,
-                EXPERT_SKILL_BUNDLE_SHA256,
-                EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_EXTENSION_FILE,
-                EXPERT_SKILL_PLANNER_EXTENSION_SHA256,
-                EXPERT_SKILL_PLAYBOOK: EXPERT_SKILL_PLAYBOOK_FILE,
-                EXPERT_SKILL_CONTRACT: EXPERT_SKILL_CONTRACT_FILE,
-                EXPERT_SKILL_CONTRACT_SHA256,
-                EXPERT_SKILL_VALIDATION: EXPERT_SKILL_VALIDATION_FILE,
-                EXPERT_SKILL_REFERENCE_PATH,
-                EXPERT_SKILL_CONTRACT_TOOL,
-                STRUCTURAL_VERIFY_DIR: `${outDir}/structure`,
-                LANE_LOCK: laneLock,
-                REFERENCE_WAS_HIDDEN: EXPERT_SKILL_REFERENCE_PATH ? '1' : 'n/a',
-                MEGA_PLAN_IR: analysis && analysis.mega_plan_ir || {},
-                SKILL_DIR: WORKFLOW_DIR,
-              }),
-            { phase: 'Verify', label: `mega:structure:${candidateId}`,
-              schema: EXPERT_SKILL_CONTRACT_VERIFY_SCHEMA,
-              timeout_ms: 600000, max_retries: 1 });
-          const structuralIdentity = structuralEvidenceIdentityVerdict(structural, {
-            candidateId,
-            candidateHead: expectedHead,
-            skillId: EXPERT_SKILL_ID,
-            skillRevision: EXPERT_SKILL_REVISION,
-            contractSha256: EXPERT_SKILL_CONTRACT_SHA256,
-            plannerExtensionSha256: EXPERT_SKILL_PLANNER_EXTENSION_SHA256,
-            skillBundleSha256: EXPERT_SKILL_BUNDLE_SHA256,
-          });
-          const requiredIds = (structural && structural.failed_required_checks || []).map(String);
-          const planErrors = (structural && structural.plan_consistency_errors || []).map(String);
-          const inputErrors = (structural && structural.input_errors || []).map(String);
-          const forbiddenTreeReuse = !MEGA_RESUME_STATE && FORBIDDEN_CANDIDATE_TREE_DIGESTS.has(
-            String(structural && structural.candidate_tree_digest || '')
-          );
-          const authoritativeIds = new Set([
-            ...requiredIds, ...planErrors.map((error) => error.split(':', 1)[0]),
-          ]);
-          const structuralFailures = normalizeContractFailures(
-            structural && structural.contract_failures
-          ).filter((failure) => authoritativeIds.has(failure.id));
-          const structuralPass = !!(structural && structural.claim_complete === true &&
-            structural.structural_compatible === true &&
-            structural.independent_structure_pass === true &&
-            structural.capability_eligible === true &&
-            structural.plan_consistent === true &&
-            structural.provenance_attestation_valid === true &&
-            requiredIds.length === 0 && planErrors.length === 0 && inputErrors.length === 0 &&
-            !forbiddenTreeReuse &&
-            structural.reference_copy_detected !== true &&
-            structural.reference_copy_suspected !== true &&
-            structuralIdentity.pass);
-          structuralPassThisTurn = structuralPass;
-          if (!structuralIdentity.pass) {
-            structuralFailures.unshift({
-              id: 'structural_evidence_identity',
-              category: 'plan',
-              severity: 'required',
-              messages: structuralIdentity.reasons,
-            });
-          }
-          if (forbiddenTreeReuse) {
-            structuralFailures.unshift({
-              id: 'fresh_candidate_tree_reuse',
-              category: 'plan',
-              severity: 'required',
-              messages: ['candidate tree digest matches a forbidden prior process artifact'],
-            });
-          }
-          meta = normalizeMegaCandidate({
-            ...meta,
-            structural_verified: structuralPass,
-            structural_report: structural && structural.report_path || '',
-            structural_skill_id: structuralPass
-              ? String(structural && structural.skill_id || '') : '',
-            structural_candidate_head: structuralPass
-              ? String(structural && structural.candidate_head || '') : '',
-            structural_candidate_tree_digest: structuralPass
-              ? String(structural && structural.candidate_tree_digest || '') : '',
-            structural_skill_bundle_sha256: structuralPass
-              ? String(structural && structural.skill_bundle_sha256 || '') : '',
-            structural_planner_extension_sha256: structuralPass
-              ? String(structural && structural.planner_extension_sha256 || '') : '',
-            structural_contract_revision: structuralPass
-              ? String(structural && structural.contract_revision || EXPERT_SKILL_REVISION) : '',
-            structural_contract_sha256: structuralPass
-              ? String(structural && structural.contract_sha256 || '') : '',
-            contract_failures: structuralPass
-              ? [] : structuralFailures,
-            next_blocker: structuralPass
-              ? meta.next_blocker
-              : (forbiddenTreeReuse
-                ? 'fresh candidate tree exactly matches a forbidden prior process artifact'
-                : !structuralIdentity.pass
-                ? `structural evidence identity failed: ${structuralIdentity.reasons.join('; ')}`
-              : (structural && structural.next_blocker) ||
-                'independent static structure contract did not pass'),
-          });
-          megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, meta);
-        }
-        if (shouldStructuralVerify) megaChargeMs(600000);
         if (MEGA_PRODUCTION) {
           verifyBudgetS = Math.max(0, Math.min(
             verifyBudgetS,
@@ -5979,30 +5424,21 @@ function megaEngineerTurn(currentRound, d) {
             Math.floor((dispatchDeadlineMs - megaNowMs()) / 1000 - 60),
           ));
         }
-        const contractBlocksRuntime = STRUCTURAL_CONTRACT_BLOCKING;
         const priorLaneHead = existing
           ? String(existing.working_head || existing.head || '') : '';
         const sourceAdvancedThisTurn = existing
           ? expectedHead !== priorLaneHead : reportedChangedFiles.length > 0;
-        const structurallyReadyAuthoring = !!(
+        const readyAuthoring = !!(
           eng && String(eng.candidate_status || '') === 'authoring' &&
           eng.claim_complete === true && eng.build !== false &&
-          meta.checkpoint_complete &&
-          (!STRUCTURAL_CONTRACT_BLOCKING || (
-            structuralPassThisTurn &&
-            meta.structural_candidate_head === expectedHead &&
-            !!meta.structural_candidate_tree_digest
-          ))
+          meta.checkpoint_complete
         );
-        const postAuthoringVerify = structurallyReadyAuthoring &&
-          ((sourceAdvancedThisTurn && candidateClaimsSkillTarget) ||
-            (!authorPreflightRequired && !sourceAdvancedThisTurn));
+        const postAuthoringVerify = readyAuthoring &&
+          ((sourceAdvancedThisTurn && candidateClaimsSkillTarget) || !sourceAdvancedThisTurn);
         const gpuWaitBudgetS = Math.max(30, Math.min(300 * MEGA_DIRECTIONS,
           Math.floor(verifyBudgetS / (MEGA_DIRECTIONS > 1 ? 2 : 4))));
         const gpuRunBudgetS = Math.max(60, verifyBudgetS - gpuWaitBudgetS - 60);
         const shouldVerify = eng && eng.claim_complete === true && expectedHead &&
-          (!contractBlocksRuntime || meta.structural_verified) &&
-          !MEGA_STRUCTURAL_ONLY &&
           (!MEGA_PRODUCTION || verifyBudgetS >= 300) &&
           (postAuthoringVerify ||
             ['runnable', 'scored', 'finalist'].includes(String(eng.candidate_status || '')));
@@ -6011,9 +5447,6 @@ function megaEngineerTurn(currentRound, d) {
               CANDIDATE_TREE: tree, EXPECTED_HEAD: expectedHead,
           PERSISTENT_JIT_CACHE_DIR: persistentJitCache,
           CANDIDATE_IMPORT_MODULES,
-          EXPECTED_STRUCTURAL_TREE_DIGEST: meta.structural_candidate_tree_digest,
-          EXPERT_SKILL_CONTRACT_TOOL,
-          EXPERT_SKILL_CONTRACT: EXPERT_SKILL_CONTRACT_FILE,
           LANE_LOCK: laneLock,
           GPU_WAIT_TIMEOUT_S: gpuWaitBudgetS,
           GPU_RUN_TIMEOUT_S: gpuRunBudgetS,
@@ -6038,17 +5471,6 @@ function megaEngineerTurn(currentRound, d) {
           RESOURCE_TIMELINE: analysis && analysis.resource_timeline || {},
           REQUIRE_RESOURCE_VERIFY: '1',
           SEARCH_ACCEPTS_PARTIAL_FUSION: ALLOW_PARTIAL_FUSION ? '1' : '0',
-          ...(USE_EXPERT_SKILLS ? {
-            EXPERT_SKILL_ID,
-            EXPERT_SKILL_REVISION,
-            EXPERT_SKILL_FILE: `${EXPERT_SKILL_DIR}/skill.md`,
-            EXPERT_SKILL_PLAYBOOK: EXPERT_SKILL_PLAYBOOK_FILE,
-            EXPERT_SKILL_CONTRACT: EXPERT_SKILL_CONTRACT_FILE,
-            EXPERT_SKILL_VALIDATION: EXPERT_SKILL_VALIDATION_FILE,
-            EXPERT_SKILL_RUNTIME_FILE,
-            EXPERT_SKILL_ACCURACY_CASES,
-            EXPERT_SKILL_SOURCE_FILES,
-          } : {}),
           GRAPH_CONTRACT_TOOL, ...RFI, ...GMI, ...MRI,
           GRAPH_CONTRACT_REPLAYS: 30,
           ACTIVATION: (eng && eng.activation) ? JSON.stringify(eng.activation) : 'UNDECLARED',
@@ -6282,21 +5704,6 @@ const runFinalistBatch = async (batch, label) => {
         REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
         REQUIRE_GRAPH_CAPTURE: MEGA_REQUIRE_GRAPH_CAPTURE ? '1' : '0',
         DIRECT_GRAPH_ACCURACY: DIRECT_GRAPH_ACCURACY ? '1' : '0',
-        ...(USE_EXPERT_SKILLS ? {
-          EXPERT_SKILL_ID,
-          EXPERT_SKILL_REVISION,
-          EXPERT_SKILL_FILE: `${EXPERT_SKILL_DIR}/skill.md`,
-          EXPERT_SKILL_PLAYBOOK: EXPERT_SKILL_PLAYBOOK_FILE,
-          EXPERT_SKILL_CONTRACT: EXPERT_SKILL_CONTRACT_FILE,
-          EXPERT_SKILL_VALIDATION: EXPERT_SKILL_VALIDATION_FILE,
-          EXPERT_SKILL_RUNTIME_FILE,
-          EXPERT_SKILL_TARGET_SCORE: EXPERT_SKILL_RECORDED_SCORE,
-          EXPERT_SKILL_TARGET_BAND: [
-            EXPERT_SKILL_RECORDED_LOW, EXPERT_SKILL_RECORDED_HIGH,
-          ],
-          EXPERT_SKILL_ACCURACY_CASES,
-          EXPERT_SKILL_SOURCE_FILES,
-        } : {}),
         GRAPH_CONTRACT_TOOL, ...RFI, ...GMI, ...MRI,
         GRAPH_CONTRACT_REPLAYS: REQUIRED_REPLAYS,
         SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected`,
@@ -6400,27 +5807,15 @@ function megaAnalyzeInputs() {
     KERNEL_KNOWLEDGE_DIR: '',
     GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
     ...(A.require_task_graph ? { REQUIRE_TASK_GRAPH: '1' } : {}),
-    ...(USE_EXPERT_SKILLS && EXPERT_SKILL_PLANNER_EXTENSION_FILE ? {
-      EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_EXTENSION_FILE,
-      EXPERT_SKILL_ID,
-      EXPERT_SKILL_REVISION,
-      EXPERT_SKILL_BUNDLE_TOOL,
-      EXPERT_SKILL_BUNDLE_SHA256,
-      EXPERT_SKILL_PLANNER_EXTENSION_SHA256,
-      EXPERT_SKILL_CONTRACT_SHA256,
-      EXPERT_SKILL_VALIDATION_STATUS,
-      EXPERT_SKILL_USAGE,
+    ...(USE_EXPERT_SKILLS && EXPERT_SKILL_DIR ? {
+      EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_EXTENSION_FILE, EXPERT_SKILL_ID,
     } : {}),
   };
 }
 
-// Whether an analysis misses its structured contract (planner extension pinned when a skill is used).
+// Whether an analysis misses its structured contract.
 function megaAnalyzeContract(incremental, a) {
-  const pin = USE_EXPERT_SKILLS && EXPERT_SKILL_PLANNER_EXTENSION_FILE;
-  return analyzeResumeDegenerate(incremental, a, !!A.require_task_graph, true,
-    pin ? EXPERT_SKILL_REVISION : '', pin ? EXPERT_SKILL_ID : '',
-    pin ? EXPERT_SKILL_PLANNER_EXTENSION_SHA256 : '', pin ? EXPERT_SKILL_BUNDLE_SHA256 : '',
-    USE_EXPERT_SKILLS ? EXPERT_SKILL_VALIDATION_STATUS : '', USE_EXPERT_SKILLS ? EXPERT_SKILL_USAGE : '');
+  return analyzeResumeDegenerate(incremental, a, !!A.require_task_graph, true);
 }
 
 // mode=mega after the analyze call: contract check, one full re-run, task graph and ladder gates.
@@ -6527,23 +5922,6 @@ async function megaAfterAnalyze() {
     }
   }
 
-}
-
-// mode=mega structural-only runs: placeholder baseline, no GPU benchmark.
-function megaStructuralBench() {
-  return {
-    baseline_per_case: structuralGuardNames.map((name) => ({
-      name, latency_ms: 1, baseline_ms: 1, speedup: 0,
-      role: TARGET_GUARDS.includes(name) ? 'target' : 'regression_guard',
-      runs_ms: [], drift_pct: 0, params: 'structural-only placeholder',
-      metric: PROMOTION_METRIC,
-    })),
-    baseline_geomean_ms: 1,
-    num_test_cases: structuralGuardNames.length,
-    reliable: false,
-    positive_control: { claim_complete: false },
-    notes: 'STRUCTURAL_ONLY: no GPU benchmark.',
-  };
 }
 
 function megaBenchInputs() {
@@ -6851,60 +6229,8 @@ async function megaLoopInit() {
           megaRestoreRejected.push(n.id || '(empty)');
           continue;
         }
-        const staleIdentityReasons = [];
-        if (CHECK_EXPERT_SKILL_CONTRACT && n.structural_verified) {
-          if (n.structural_skill_id !== EXPERT_SKILL_ID) {
-            staleIdentityReasons.push('Skill id changed or was not recorded');
-          }
-          if (n.structural_contract_revision !== EXPERT_SKILL_REVISION) {
-            staleIdentityReasons.push('Skill revision changed');
-          }
-          if (EXPERT_SKILL_CONTRACT_SHA256 &&
-              n.structural_contract_sha256 !== EXPERT_SKILL_CONTRACT_SHA256) {
-            staleIdentityReasons.push('contract digest changed');
-          }
-          if (EXPERT_SKILL_PLANNER_EXTENSION_SHA256 &&
-              n.structural_planner_extension_sha256 !==
-                EXPERT_SKILL_PLANNER_EXTENSION_SHA256) {
-            staleIdentityReasons.push('Planner Extension digest changed');
-          }
-          if (EXPERT_SKILL_BUNDLE_SHA256 &&
-              n.structural_skill_bundle_sha256 !== EXPERT_SKILL_BUNDLE_SHA256) {
-            staleIdentityReasons.push('Skill bundle digest changed');
-          }
-          if (!n.structural_candidate_head || n.structural_candidate_head !== n.head) {
-            staleIdentityReasons.push('candidate HEAD changed or was not recorded');
-          }
-          if (!n.structural_candidate_tree_digest) {
-            staleIdentityReasons.push('candidate tree digest was not recorded');
-          }
-        }
-        const staleContract = staleIdentityReasons.length > 0;
-        if (staleContract) {
-          log(`MEGA candidate ${n.id}: invalidating structural evidence identity: ` +
-            `${staleIdentityReasons.join('; ')}.`);
-        }
         megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, {
           ...n,
-          ...(staleContract ? {
-            structural_verified: false,
-            structural_report: '',
-            structural_skill_id: '',
-            structural_candidate_head: '',
-            structural_candidate_tree_digest: '',
-            structural_skill_bundle_sha256: '',
-            structural_planner_extension_sha256: '',
-            structural_contract_revision: '',
-            structural_contract_sha256: '',
-            contract_failures: [{
-              id: 'structural_evidence_identity_changed',
-              category: 'plan',
-              severity: 'required',
-              messages: staleIdentityReasons,
-            }],
-            next_blocker: `re-run Expert Skill bundle ${EXPERT_SKILL_REVISION} contract on exact ` +
-              `HEAD ${n.head || n.working_head || '(missing)'} before device verification`,
-          } : {}),
           // State may carry evidence and a head, never authority to redirect the lane outside its root.
           tree: megaLaneTree(n.id),
         });
@@ -6939,8 +6265,7 @@ async function megaBeforePlan(currentRound) {
       (currentRound === 2 || (currentRound > 2 && currentRound % 3 === 1))) {
     await recoverMegaCalibration(`before-round-${currentRound}`);
   }
-  return { pool: MEGA_STRUCTURAL_ONLY
-    ? null : await samplePool(currentRound, MEGA_PRODUCTION ? 120000 : 0) };
+  return { pool: await samplePool(currentRound, MEGA_PRODUCTION ? 120000 : 0) };
 }
 
 // mode=mega after the lane's plan call: the direction contract. Returns {directions}, {skip} for a refused
@@ -6977,35 +6302,15 @@ function megaStopRule(currentRound, done, selected) {
       `selected=${selected ? selected.id : 'none'}, calibration=` +
       `${megaMeasurementCalibration.ready ? 'ready' : 'pending'}, budget=${dispatched}/${BUDGET}.`);
   }
-  const structuralDone = done.find((t) => t.record.structural_verified);
-  if (MEGA_STRUCTURAL_ONLY && structuralDone) {
-    stopReason = `structural-only acceptance reached by ${structuralDone.record.id}: source checkpoint and ` +
-      `MegaPlanIR consistency passed; hardware/accuracy/liveness/performance remain unverified.`;
-    return true;
-  }
   const searchAttempts = megaCandidateRegistry
     .filter((c) => c.source === 'search' || c.source === 'integrated')
     .reduce((sum, c) => sum + Number(c.attempts || 0), 0);
-  const expertTargetLaunches = Number(
-    analysis && analysis.mega_plan_ir && analysis.mega_plan_ir.target &&
-      analysis.mega_plan_ir.target.launch_count
-  );
-  const expertTargetConfigured = USE_EXPERT_SKILLS &&
-    Number.isFinite(EXPERT_SKILL_RECORDED_LOW) &&
-    Number.isFinite(expertTargetLaunches);
-  const expertTargetReached = !expertTargetConfigured || (
-    selected &&
-    Number(selected.absolute_score) >= Number(EXPERT_SKILL_RECORDED_LOW) &&
-    Number(selected.launches) === expertTargetLaunches
-  );
   if (MEGA_STOP_ON_DELIVERABLE && selected &&
       Number(selected.absolute_score) > 1.0 &&
-      expertTargetReached &&
       searchAttempts >= MEGA_MIN_SEARCH_ATTEMPTS) {
     stopReason = `production early-stop after ${round} round(s): candidate ${selected.id} ` +
       `has calibrated ${Number(selected.absolute_score).toFixed(4)}x speedup over frozen ` +
-      `baseline${expertTargetConfigured ? `, reached Expert Skill target ` +
-        `${Number(EXPERT_SKILL_RECORDED_LOW).toFixed(4)}x at ${expertTargetLaunches} launches` : ''}, ` +
+      `baseline, ` +
       `and ${searchAttempts} search attempt(s) have run; reserve the remaining ` +
       `${BUDGET - dispatched} direction(s) for finalist validation instead of exhaustive search.`;
     return true;
@@ -7105,7 +6410,6 @@ async function megaAfterLoop() {
         requiredPairsByGuard: REQUIRED_PAIRS_BY_GUARD,
         accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
         requireOverlap: REQUIRE_OVERLAP, requireAttribution: REQUIRE_ATTRIBUTION,
-        requireArrivalJitter: ARRIVAL_JITTER_CONTRACT,
         tieNoisePct: MEGA_TIE_NOISE_PCT,
       });
       finalists = batch;
@@ -7162,7 +6466,6 @@ async function megaAfterLoop() {
       requiredPairsByGuard: REQUIRED_PAIRS_BY_GUARD,
       accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
       requireOverlap: REQUIRE_OVERLAP, requireAttribution: REQUIRE_ATTRIBUTION,
-      requireArrivalJitter: ARRIVAL_JITTER_CONTRACT,
       tieNoisePct: MEGA_TIE_NOISE_PCT,
     });
   }
@@ -7671,7 +6974,7 @@ const KK_REFS = (analysis && Array.isArray(analysis.kk_refs)) ? analysis.kk_refs
 // PHASE: Benchmark setup (Benchmark Engineer)
 // ===========================================================================
 phase('Benchmark');
-let bench = MEGA && noGpuFrontMatter ? megaStructuralBench() : await agentT(
+let bench = await agentT(
   roleAgent('benchmark_engineer', 'setup', 'Build the COMMANDMENT and record a reliable baseline.', MEGA ? megaBenchInputs() : {
     WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL,
     ANALYSIS: analysis, PROFILING: PROFILE_ON ? 'on' : 'off',
@@ -7719,7 +7022,7 @@ if (MEGA) {
 phase('Profile');
 // mode=mega profiles per stage (MEGA_MEASUREMENT_GUIDE §1) when the guide is given and GPUs are used.
 let profileSummary = MEGA ? megaProfileStub() : null;
-const baselineProfile = !(MEGA ? GMI.MEGA_MEASUREMENT_GUIDE && !noGpuFrontMatter : PROFILE_ON) ? null : await agentT(
+const baselineProfile = !(MEGA ? GMI.MEGA_MEASUREMENT_GUIDE : PROFILE_ON) ? null : await agentT(
   MEGA ? roleAgent('profile_engineer', 'mega_baseline',
     'Measure the frozen baseline per stage: follow MEGA_MEASUREMENT_GUIDE §1, not the role file.', {
       WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,

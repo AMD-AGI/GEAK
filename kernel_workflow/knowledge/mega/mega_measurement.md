@@ -263,8 +263,8 @@ All operator knowledge lives in one task-owned **contract adapter**,
 - the adapter exists;
 - its sha256 equals the COMMANDMENT record.
 
-In that case it **replaces** the role's `GRAPH_CONTRACT_TOOL` command line. There is no
-`EXPERT_SKILL_RUNTIME_FILE` in this run; the adapter takes its place. Otherwise take the role's
+In that case it **replaces** the role's `GRAPH_CONTRACT_TOOL` command line and is the `--adapter`.
+Otherwise take the role's
 empty-tool branch (the COMMANDMENT graph-capable correctness command for every required case and
 replay count). Say which branch you used.
 

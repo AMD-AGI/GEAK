@@ -14,76 +14,6 @@ absolute per-case latencies. The script trusts only your numbers.
 Mega candidate lanes may instead provide `CANDIDATE_TREE`. That is an immutable whole-tree candidate:
 copy and verify it directly; never apply it to another candidate or mutate it.
 
-## PHASE=verify_structure
-
-This is a GPU-free post-authoring gate.
-
-## Inputs (verify_structure)
-
-`CANDIDATE_ID`,
-`CANDIDATE_SOURCE`, `CANDIDATE_TREE`, `EXPECTED_HEAD`,
-`FROZEN_KERNEL_PATH`, `EXPERT_SKILL_ID`, `EXPERT_SKILL_REVISION`,
-`EXPERT_SKILL_BUNDLE_TOOL`, `EXPERT_SKILL_BUNDLE_SHA256`,
-`EXPERT_SKILL_PLANNER_EXTENSION`,
-`EXPERT_SKILL_PLANNER_EXTENSION_SHA256`, `EXPERT_SKILL_PLAYBOOK`,
-`EXPERT_SKILL_CONTRACT`, `EXPERT_SKILL_CONTRACT_SHA256`,
-`EXPERT_SKILL_VALIDATION`, optional `EXPERT_SKILL_REFERENCE_PATH`,
-`EXPERT_SKILL_CONTRACT_TOOL`, `STRUCTURAL_VERIFY_DIR`,
-`REFERENCE_WAS_HIDDEN`, `MEGA_PLAN_IR`, `LANE_LOCK`, and `SKILL_DIR`.
-
-1. Do not run a GPU command, import the GPU runtime, or edit candidate source.
-2. Require a non-blocking probe of `LANE_LOCK` to succeed, then verify the lane
-   is clean and its HEAD equals `EXPECTED_HEAD`. A held author lock makes this
-   attempt incomplete; never inspect a live writer's tree. Run
-   `EXPERT_SKILL_BUNDLE_TOOL EXPERT_SKILL_ID --emit-bundle`; require its Skill
-   id/revision, bundle digest, Planner Extension digest and contract digest to
-   equal the supplied RunContract before using any structural result.
-3. Before reading any optional reference file, run
-   `EXPERT_SKILL_CONTRACT_TOOL --contract EXPERT_SKILL_CONTRACT
-   --candidate CANDIDATE_TREE --digest-only`, then atomically write
-   `STRUCTURAL_VERIFY_DIR/authoring_manifest.json` with
-   `sealed_before_reference_comparison:true`,
-   `reference_exposed_during_authoring:false` only when
-   `REFERENCE_WAS_HIDDEN=1`, and that digest.
-4. Atomically serialize the supplied `MEGA_PLAN_IR` object exactly to
-   `STRUCTURAL_VERIFY_DIR/mega_plan_ir.json`; do not reconstruct, summarize,
-   normalize, or drop nested fields such as `resources.parameters`. Read it
-   back and require deep equality with the supplied object before continuing.
-   Then run
-   `EXPERT_SKILL_CONTRACT_TOOL --contract EXPERT_SKILL_CONTRACT` with the frozen
-   baseline, candidate, manifest and `--plan-json`; add
-   `--reference EXPERT_SKILL_REFERENCE_PATH` only when provided. Write
-   `structural_result.json`.
-5. Exact/near reference copying when comparison is enabled, failed provenance
-   seal, missing plan structure or
-   any semantic/compiler-shape failure means `capability_eligible:false`.
-   Never copy reference bytes into the candidate.
-
-Return the structural schema: candidate id/head, `claim_complete`, report path,
-`structural_compatible`, `independent_structure_pass`,
-`capability_eligible`, copy flags, provenance status, feature counts and an
-actionable `next_blocker`, plus the tool's exact `contract_revision` and
-`contract_sha256`. Also return `skill_id`, `skill_bundle_sha256`,
-`planner_extension_sha256`, and the contract tool's
-`candidate_tree_digest`; these are evidence identity, not descriptive notes.
-Copy every failed required check into structured
-`contract_failures:[{id,category,severity,messages}]`; prose may summarize but
-must not replace this list. This array MUST be copied exactly from the contract
-tool's `contract_failures` field. Never synthesize failures from informational
-reference-comparison fields such as `required_changed_files_missing`,
-`required_new_symbols`, `missing_new_symbols`, `reference_changed_files`, or
-`exact_reference_files`; those fields are advisory unless the declarative
-contract itself emitted the same ID in `contract_failures`. Likewise, copy
-`structural_compatible`, `independent_structure_pass`, `capability_eligible`
-and `plan_consistent` exactly from `structural_result.json` rather than
-re-evaluating them in prose. Return `plan_consistent:true` only when the tool
-reports exact resource/schedule/ABI consistency. Always return `hardware_verified:false`,
-`accuracy_verified:false`, and `performance_verified:false`; this phase proves
-source structure only.
-Copy `failed_required_checks`, `plan_consistency_errors`, `input_errors`, and
-`provenance_attestation_valid` exactly; the orchestrator uses them to reject
-invented reference-parity failures.
-
 ## PHASE=verify
 
 ## Inputs
@@ -101,10 +31,8 @@ invented reference-parity failures.
 - `VERIFY_TIMEOUT_S` (Mega score tier) is the remaining share of the current candidate turn. Every
   GPU command and the whole verification attempt must finish inside it; otherwise emit a partial
   claim and preserve the candidate for a later turn.
-- `EXPECTED_STRUCTURAL_TREE_DIGEST`, `EXPERT_SKILL_CONTRACT_TOOL`,
-  `EXPERT_SKILL_CONTRACT`, and `LANE_LOCK` (Mega) bind runtime evidence to the
-  accepted source snapshot. `GPU_WAIT_TIMEOUT_S` and `GPU_RUN_TIMEOUT_S` bound
-  the inner lease so it cannot outlive the outer verifier deadline.
+- `LANE_LOCK` (Mega) binds runtime evidence to the accepted source snapshot. `GPU_WAIT_TIMEOUT_S`
+  and `GPU_RUN_TIMEOUT_S` bound the inner lease so it cannot outlive the outer verifier deadline.
 - `VERIFY_DIR` — your private scratch dir.
 - `GPU_ID`, `SKILL_DIR`, the COMMANDMENT path, and `BASELINE_PER_CASE` (the TRUE baseline latencies).
 - `SPECIALTY` (optional) — the direction's specialty. `distributed` activates the liveness gate
@@ -121,12 +49,7 @@ invented reference-parity failures.
   a launch count above `LAUNCH_TARGET` but below the frozen baseline count. It
   must still be a complete runnable operator and strictly reduce launches; this
   flag is omitted when a candidate explicitly claims the full-fusion target.
-- `REQUIRED_ACCURACY_CASES` is the run-owned accuracy/liveness coverage and remains authoritative
-  when Expert Skills are disabled. `EXPERT_SKILL_ID`, `EXPERT_SKILL_REVISION`, `EXPERT_SKILL_FILE`,
-  `EXPERT_SKILL_PLAYBOOK`, `EXPERT_SKILL_CONTRACT`, `EXPERT_SKILL_VALIDATION`,
-  `EXPERT_SKILL_ACCURACY_CASES`, and `EXPERT_SKILL_SOURCE_FILES` describe
-  optional matched knowledge. They never create a different candidate source
-  or relax the common verification lifecycle.
+- `REQUIRED_ACCURACY_CASES` is the run-owned accuracy/liveness coverage.
   `DIRECT_GRAPH_ACCURACY=1` forbids transitive correctness evidence.
 - `GRAPH_CONTRACT_TOOL` and `GRAPH_CONTRACT_REPLAYS` name the checked-in,
   machine-independent graph correctness/liveness runner.
@@ -151,7 +74,7 @@ When `VERIFY_TIER` is present:
   rank a candidate whose `null_arm_pct` is missing, however strong its speedup, so `status:"verified"`
   with `null_arm_pct:null` wastes the lease. Setup-phase null floors or an author's null arm do not
   substitute. If you cannot run it, report `claim_complete:false` and say why.
-- `finalist`: run all target/regression guards, arrival-jittered `REQUIRED_REPLAYS`,
+- `finalist`: run all target/regression guards, `REQUIRED_REPLAYS` graph replays,
   overlap/attribution and exact source identity. This is the only tier that can ship.
 
 A score-tier pass does not imply finalist acceptance. Both tiers use the same frozen baseline
@@ -209,11 +132,7 @@ denominator.
    When `CANDIDATE_TREE` is present, record its source/head identity before copying and set
    `candidate_tree` and `candidate_head=EXPECTED_HEAD` in the result. A missing head or mismatched
    archive is `status:"apply_failed"`.
-   Require a non-blocking `LANE_LOCK` probe before archiving. Then run
-   `EXPERT_SKILL_CONTRACT_TOOL --contract EXPERT_SKILL_CONTRACT --candidate
-   "$WS" --digest-only` and require equality with
-   `EXPECTED_STRUCTURAL_TREE_DIGEST`; otherwise return
-   `STRUCTURAL_TREE_IDENTITY_VOID` before taking a lease.
+   Require a non-blocking `LANE_LOCK` probe before archiving.
    Before taking a lease, import every module listed by
    `CANDIDATE_IMPORT_MODULES` and require its resolved `__file__` to be under
    `$WS`. Repeat that probe inside the lease immediately before the candidate
@@ -232,7 +151,7 @@ denominator.
    evidence. When `GRAPH_CONTRACT_TOOL` is non-empty, run it from the candidate environment in one
    lease of the operator's rank count (the `--nproc_per_node` of the COMMANDMENT correctness entry):
    `torchrun --standalone --nproc_per_node=<that rank count> GRAPH_CONTRACT_TOOL --candidate-tree "$WS"
-   --runtime-file EXPERT_SKILL_RUNTIME_FILE
+   --adapter <the graph-contract adapter recorded in COMMANDMENT>
    --accuracy-cases <REQUIRED_ACCURACY_CASES> --liveness-cases <REQUIRED_ACCURACY_CASES>
    --routes uniform,rank-mixed-skew --replays <GRAPH_CONTRACT_REPLAYS>
    --mtpr-cases <distinct tokens of every `_mtpr<M>` guard in TARGET_GUARDS and REGRESSION_GUARDS,
@@ -245,10 +164,9 @@ denominator.
    guard and the candidate declares the shared capacity a FALLBACK bucket; the resource JSON then
    carries `target_mtpr<M>`]
    --resource-evidence "$VERIFY_DIR/resources.json"
-   --json-output "$VERIFY_DIR/graph_contract.json"`. `EXPERT_SKILL_RUNTIME_FILE` is the validator
-   itself (never the `validation.yaml` data file); build `resources.json` in the format the Skill's
-   acceptance section documents before the run. A JSON with `claim_blockers` and exit status 1 is
-   incomplete evidence to report, not a harness crash.
+   --json-output "$VERIFY_DIR/graph_contract.json"` (see `MEGA_MEASUREMENT_GUIDE` for the adapter
+   and the `resources.json` format). A JSON with `claim_blockers` and exit status 1 is incomplete
+   evidence to report, not a harness crash.
    When `GRAPH_CONTRACT_TOOL` is empty, use the graph-capable correctness command from COMMANDMENT for
    every `REQUIRED_ACCURACY_CASES` entry and the required replay count. An empty optional tool never
    waives direct graph accuracy or liveness evidence.
@@ -304,7 +222,7 @@ denominator.
    direction costs more to verify than a normal one.
    For mega `VERIFY_TIER=score`, `REQUIRED_REPLAYS` is deliberately the short admission floor (30):
    it makes a candidate rankable without paying the terminal contract on every WIP. The Director
-   reruns the full arrival-jittered contract for finalists. Never silently substitute 30 when the
+   reruns the full replay contract for finalists. Never silently substitute 30 when the
    supplied tier is `finalist`.
 4d. **ACTIVATION — prove the patched code actually ran.** Input `ACTIVATION` is the engineer's own
    declaration, verbatim JSON, or the literal string `UNDECLARED`. Do this BEFORE trusting any number
@@ -399,10 +317,8 @@ denominator.
    tell, and a candidate whose footprint is unknown is held back rather than offered. Report it
    whatever the status is — a `regression` or a `harness_modified` patch still has a footprint, and
    `harness_modified` is in fact the case where the list matters most.
-   When `EXPERT_SKILL_SOURCE_FILES` is supplied, derive touched paths from the candidate repository root
-   commit through `EXPECTED_HEAD` and require the set to be a subset of that exact list. A test,
-   benchmark, script, log, dump, cache, or evidence file in the candidate diff is
-   `status:"harness_modified"` even when its kernel measurement is good.
+   A test, benchmark, script, log, dump, cache, or evidence file in the candidate diff (root commit
+   through `EXPECTED_HEAD`) is `status:"harness_modified"` even when its kernel measurement is good.
 
 6. Compute per-case speedup = `BASELINE_PER_CASE.latency / your_optimized_ms`; geomean =
    `exp(mean(log(speedups)))`; arithmetic mean. **If the COMMANDMENT's METRIC is the time-weighted

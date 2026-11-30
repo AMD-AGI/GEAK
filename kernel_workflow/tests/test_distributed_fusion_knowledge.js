@@ -93,8 +93,7 @@ ok(/If `drift` exceeds/.test(bench), 'interleaving is conditional on measured dr
 // 3c. Author mode (0→1). The rank count must actually reach the two roles that branch on it, and
 //     the author must be told the seed is the SCATTERED form — a from-scratch fused megakernel is
 //     the single most likely way to burn the whole budget on a hang.
-ok(/GPUS_PER_JOB: String\(GPU_RESOURCE\.gpusPerJob\)/.test(src) &&
-   /GPUS_PER_JOB: authorGpuProhibited\s*\?\s*'0' : String\(GPU_RESOURCE\.gpusPerJob\)/.test(src),
+ok((src.match(/GPUS_PER_JOB: String\(GPU_RESOURCE\.gpusPerJob\)/g) || []).length >= 2,
    'GPUS_PER_JOB reaches both author_engineer and tech_lead analyze');
 
 const author = megaRole('author_engineer');

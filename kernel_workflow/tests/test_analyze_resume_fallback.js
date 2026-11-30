@@ -120,35 +120,6 @@ console.log('\n# the wave-15 shape');
     'a Mega analysis without a lowerable typed plan is repaired before Benchmark');
   ok(analyzeResumeDegenerate(false, MEGA_COMPLETE, true, true).retry === false,
     'a complete graph/resource/typed-plan contract proceeds without another Analyze');
-  ok(analyzeResumeDegenerate(false, MEGA_COMPLETE, true, true, 'skill-v1').retry === false,
-    'a PlanIR bound to the active Planner Extension revision proceeds');
-  ok(analyzeResumeDegenerate(
-    false, MEGA_COMPLETE, true, true, 'skill-v1', 'skill', 'p'.repeat(64), 'b'.repeat(64),
-    'experimental', 'authoring',
-  ).retry === false,
-  'a PlanIR bound to complete experimental bundle metadata proceeds');
-  const forgedStatus = JSON.parse(JSON.stringify(MEGA_COMPLETE));
-  forgedStatus.mega_plan_ir.expert_skill_validation_status = 'validated';
-  const forged = analyzeResumeDegenerate(
-    false, forgedStatus, true, true,
-    'skill-v1', 'skill', 'p'.repeat(64), 'b'.repeat(64),
-    'experimental', 'authoring',
-  );
-  ok(forged.retry === true && /validation_status/.test(forged.reason),
-    'a caller cannot relabel an experimental bundle as validated');
-  const staleSkillPlan = JSON.parse(JSON.stringify(MEGA_COMPLETE));
-  staleSkillPlan.mega_plan_ir.expert_skill_revision = 'stale-skill';
-  const stale = analyzeResumeDegenerate(false, staleSkillPlan, true, true, 'skill-v1');
-  ok(stale.retry === true && /expert_skill_revision/.test(stale.reason),
-    'a PlanIR produced from a stale Planner Extension revision is rejected');
-  const staleBundlePlan = JSON.parse(JSON.stringify(MEGA_COMPLETE));
-  staleBundlePlan.mega_plan_ir.expert_skill_bundle_sha256 = 'x'.repeat(64);
-  const staleBundle = analyzeResumeDegenerate(
-    false, staleBundlePlan, true, true,
-    'skill-v1', 'skill', 'p'.repeat(64), 'b'.repeat(64),
-  );
-  ok(staleBundle.retry === true && /bundle_sha256/.test(staleBundle.reason),
-    'same-revision Planner knowledge drift is rejected by bundle digest');
   const dangling = JSON.parse(JSON.stringify(MEGA_COMPLETE));
   dangling.mega_plan_ir.events[0].counter = 'missing_counter';
   const invalid = analyzeResumeDegenerate(false, dangling, true, true);
@@ -185,7 +156,7 @@ console.log('\n# it must not fire anywhere else');
 console.log('\n# it is wired in, once, and before anything reads the ladder');
 {
   ok(/const d = megaAnalyzeContract\(INCREMENTAL, analysis\);/.test(src) &&
-     /return analyzeResumeDegenerate\(incremental, a, !!A\.require_task_graph, true,/.test(src),
+     /return analyzeResumeDegenerate\(incremental, a, !!A\.require_task_graph, true\);/.test(src),
      'the check is called with the resume flag and the analyze result');
   ok(/\nlet analysis = await agentT\(/.test(require('./mega_source').full()) && /\banalysis = full;/.test(src),
      '`analysis` is a let, so the recovered full analysis can replace the degenerate one');

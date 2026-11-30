@@ -93,12 +93,11 @@ ok(!api.validMegaCandidateId('../escape') && !api.validMegaCandidateId('a/b'),
 {
   const staged = api.normalizeMegaCandidate({
     id: 'staged', source: 'search', checkpoint_complete: true,
-    structural_verified: true, runtime_verified: false, score_complete: false,
-    structural_report: '/eval/structure.json',
+    runtime_verified: false, score_complete: false,
   });
-  ok(staged.checkpoint_complete && staged.structural_verified &&
-     !staged.runtime_verified && !staged.score_complete,
-  'checkpoint/structural/runtime/score states remain independent');
+  ok(staged.checkpoint_complete && !staged.runtime_verified && !staged.score_complete &&
+     !('structural_verified' in staged),
+  'checkpoint/runtime/score states remain independent and carry no structural certificate');
 }
 
 console.log('\n# WIP cannot overwrite verified evidence');
@@ -118,89 +117,6 @@ console.log('\n# WIP cannot overwrite verified evidence');
     'new authoring progress is retained separately');
   ok(api.megaRegistryForSearch(registry)[0].contract_failures[0].id === 'counter_layout',
     'an incomplete authoring result preserves exact structured failures for the next Planner');
-}
-{
-  let registry = [complete('guided', 1.0448)];
-  registry = api.upsertMegaCandidate(registry, {
-    id: 'guided', source: 'search', status: 'authoring', claim_complete: false,
-    checkpoint_complete: true, tree: '/state/guided', head: 'working-head',
-    attempt_id: 'guided:2', structural_verified: true,
-    structural_report: '/eval/working-structure.json',
-    structural_skill_id: 'skill',
-    structural_candidate_head: 'working-head',
-    structural_candidate_tree_digest: 'working-tree-digest',
-    structural_skill_bundle_sha256: 'working-bundle',
-    structural_planner_extension_sha256: 'working-planner',
-    structural_contract_revision: 'v6',
-    structural_contract_sha256: 'working-contract',
-    evidence_manifest: '/eval/working-evidence.json',
-    contract_failures: [],
-  });
-  const working = registry[0].working_snapshot;
-  const search = api.megaRegistryForSearch(registry)[0];
-  ok(working.structural_verified &&
-     working.structural_candidate_head === 'working-head' &&
-     working.structural_skill_bundle_sha256 === 'working-bundle',
-    'a verified WIP retains its complete structural certificate');
-  ok(search.structural_verified &&
-     search.structural_candidate_head === 'working-head' &&
-     search.structural_contract_sha256 === 'working-contract',
-    'Planner and author preflight consume the effective working certificate');
-}
-{
-  const structural = {
-    id: 'structural', source: 'search', status: 'authoring',
-    tree: '/state/structural', head: 'sealed-head', claim_complete: false,
-    checkpoint_complete: true, structural_verified: true,
-    structural_report: '/eval/structure.json',
-    structural_skill_id: 'skill',
-    structural_candidate_head: 'sealed-head',
-    structural_candidate_tree_digest: 'tree-digest',
-    structural_skill_bundle_sha256: 'bundle-digest',
-    structural_planner_extension_sha256: 'planner-digest',
-    structural_contract_revision: 'v1',
-    structural_contract_sha256: 'contract-digest',
-  };
-  let registry = [structural];
-  registry = api.upsertMegaCandidate(registry, {
-    id: 'structural', source: 'search', status: 'authoring',
-    tree: '/state/structural', head: 'sealed-head', claim_complete: false,
-    next_blocker: 'device runtime fault',
-  });
-  ok(registry[0].structural_verified &&
-     registry[0].structural_candidate_head === 'sealed-head' &&
-     registry[0].structural_contract_sha256 === 'contract-digest' &&
-     registry[0].contract_failures.length === 0,
-  'an incomplete runtime attempt preserves exact-HEAD structural evidence');
-  const stalePersisted = {
-    ...structural,
-    contract_failures: [{
-      id: 'stale_advisory', category: 'structure', severity: 'required',
-      messages: ['old verifier prose'],
-    }],
-  };
-  const conflicted = api.megaRegistryForSearch([stalePersisted])[0];
-  ok(!conflicted.structural_verified &&
-     conflicted.contract_failures[0].id === 'structural_state_conflict',
-    'legacy pass plus required failures fails closed until fresh structural verification');
-  registry = api.upsertMegaCandidate([structural], {
-    id: 'structural', source: 'search', status: 'authoring',
-    tree: '/state/structural', head: 'sealed-head', claim_complete: false,
-    contract_failures: [{
-      id: 'real_structural_failure', category: 'compiler', severity: 'required',
-      messages: ['current verifier rejected the exact head'],
-    }],
-  });
-  ok(!registry[0].structural_verified &&
-     registry[0].contract_failures[0].id === 'real_structural_failure',
-  'an exact-head structural failure revokes the old pass instead of creating contradictory state');
-  registry = [structural];
-  registry = api.upsertMegaCandidate(registry, {
-    id: 'structural', source: 'search', status: 'authoring',
-    tree: '/state/structural', head: 'changed-head', claim_complete: false,
-  });
-  ok(!registry[0].structural_verified,
-    'a changed source HEAD still revokes structural evidence');
 }
 
 console.log('\n# selection is knowledge-blind and absolute-to-frozen');

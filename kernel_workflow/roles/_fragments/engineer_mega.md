@@ -28,8 +28,7 @@ Everything not listed here is used as written in `engineer.md`.
   `BASE_HEAD`, `CANDIDATE_TREE`, `CANDIDATE_PYTHONPATH`,
   `CANDIDATE_IMPORT_MODULES`,
   `BASE_CANDIDATE_ID`, `CANDIDATE_SOURCE`, `ATTEMPT_ID`, and
-  `CANDIDATE_TIMEOUT_S`, `LANE_MANIFEST`, and `PRIOR_CANDIDATE`; optionally
-  `STRUCTURAL_ONLY` and `STRUCTURAL_TARGET`. A Skill-enabled Mega lane provides
+  `CANDIDATE_TIMEOUT_S`, `LANE_MANIFEST`, and `PRIOR_CANDIDATE`. A Skill-enabled Mega lane provides
   an `EXPERT_SKILL_RECIPE` plus the current source/UT context. Read that recipe
   as semantic implementation guidance; do not treat hidden AST checks or
   PlanIR fields as an authoring answer key. Continue that persistent tree; never
@@ -45,7 +44,9 @@ can be optimized later, but it is never a final result. Finalists require absolu
 than 1.0 versus the frozen baseline. `claim_complete` describes this turn's
 artifact, not terminal candidate quality: after a coherent source checkpoint,
 commit, manifest and `candidate_result.json` are final, set it true with
-`candidate_status:"authoring"` and correctness/performance `pending`. Set it
+`candidate_status:"authoring"` (`claim_complete:true`) and correctness/performance
+`pending`; runtime_verified, gpu_executed, and score_complete remain
+false separately until independent Verify proves them. Set it
 false only when the turn or a referenced artifact is interrupted/partial.
 Missing measurements are null/pending, never zero.
 
@@ -57,8 +58,8 @@ unified G1/G2 scheduler → Combine+generation → full contract.
 HARD RULES for a resumed Mega lane (fail-closed — these override any softer
 guidance above):
 1. NEVER open, read, grep or reason from the verifier/checker implementation to
-   shape source: `scripts/mega/expert_skill_contract.py`, the contract's AST/check
-   code, PlanIR checker fields, or any oracle/reference tree are OFF LIMITS as
+   shape source: Verify's graph-contract/measurement scripts, PlanIR checker
+   fields, or any oracle/reference tree are OFF LIMITS as
    authoring input. The authoritative feedback is the candidate's own RUNTIME
    behavior (compile result, on-card smoke, relL2, launch count, path marker);
    the static contract is only an advisory checklist of WHAT to implement, never
@@ -87,27 +88,9 @@ For a Mega candidate, treat the six-stage recipe and the current MegaMoEV2/UT
 behavior as the source-authoring context. Keep queue/event/ABI/resource
 lifetime semantics correct, but choose equivalent source organization freely.
 
-GPU use is decided by ONE input, `AUTHOR_GPU_MODE`. The legacy inputs
-`AUTHORING_CONTRACT_PREFLIGHT_REQUIRED`, `STAGED_GPU_AUTHORING` and
-`AUTHORING_STRUCTURAL_EVIDENCE_HEAD` are context only and never grant or
-revoke GPU access on their own, and `AUTHOR_GPU_MODE` outranks any TASK or
-DIRECTION wording that calls the Skill contract a GPU or preflight gate.
+GPU use is decided by `AUTHOR_GPU_MODE`; it outranks any TASK or DIRECTION wording.
 
-- `AUTHOR_GPU_MODE=forbidden` (structural-only runs, or a blocking contract
-  preflight outside staged mode) is a fail-closed GPU prohibition unless the
-  orchestrator switches the mode: do not run `rocm-smi`, import a GPU runtime,
-  acquire a lease, or execute correctness/benchmark commands. Run the current
-  contract against `CANDIDATE_TREE`, `FROZEN_KERNEL_PATH`, and the supplied
-  `MEGA_PLAN_IR` without any reference tree. Repair required failures in this
-  order: `plan → correctness → abi → lifecycle → resource/compiler → schedule →
-  performance`. Commit a coherent source checkpoint and return
-  `candidate_status:"authoring"` with the exact structured
-  `contract_failures`: preserve every failing contract check ID as its own entry
-  with the tool's category/severity/messages; never collapse them into a summary
-  ID or prose. `claim_complete:true` is valid for that finalized static
-  checkpoint and lets independent structural Verify populate the next round;
-  runtime_verified, gpu_executed, and score_complete remain false separately.
-- `AUTHOR_GPU_MODE=bounded_smoke` (the normal candidate-validation turn): the
+- `AUTHOR_GPU_MODE=bounded_smoke` (every candidate turn): the
   supplied device is yours for the whole turn, before AND after source edits.
   Run the earliest construction/JIT/small-correctness smoke of each
   dependency-closed stage, fix the concrete failure, rerun, and repeat inside
@@ -168,14 +151,6 @@ If any declared module resolves outside `CANDIDATE_TREE`, the command is
 Merely invoking a script from the candidate working directory does not put its
 repository root first on `sys.path`, because Python inserts the script's own
 subdirectory.
-
-When `STRUCTURAL_ONLY=1`, do not acquire a GPU lease or run any GPU command.
-Complete the full target topology in source, run only AST/py_compile/static
-checks, commit and return a complete source checkpoint for independent
-structural Verify. GPU absence is not a reason to defer source authoring: for
-interlocked device changes, implement one coherent static checkpoint and leave
-runtime claims pending. Do not stop at a partial launch shape and do not claim
-runtime correctness, activation, liveness or performance.
 
 ## Candidate lane procedure (mode=mega, PHASE=optimize)
 
@@ -325,10 +300,7 @@ hash; discovering it at verification costs the round.
    caller and run the earliest meaningful compile/on-card smoke.
    When that reference declares a matched normative source-shape profile, its
    `MUST`/`MUST NOT` rules override generic knowledge and your preferred
-   equivalent rewrite. If no GPU is available, finish a coherent source
-   checkpoint for later independent structural verification; do not read the
-   source oracle yourself and do not claim hardware, accuracy, liveness,
-   launch-shape, or performance success.
+   equivalent rewrite. Do not read the source oracle yourself.
    Do not spend repeated leases on a producer-only readiness switch whose
    consumer is absent. A readiness edge is one checkpoint only when its
    producer publication and consuming wait are both wired into the candidate

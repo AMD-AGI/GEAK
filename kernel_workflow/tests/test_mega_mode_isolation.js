@@ -53,7 +53,7 @@ const makeBlock = (enabled) => new Function(`
 console.log('\n# Expert Skills change knowledge, not Mega mode');
 const enabled = makeBlock(true);
   ok(enabled('tech_lead', 'analyze').includes('planner_extension.yaml') &&
-   enabled('tech_lead', 'analyze').includes('canonical Planner Extension'),
+   enabled('tech_lead', 'analyze').includes('Planner Extension'),
   'Mega Analyze receives the canonical Skill extension');
 ok(enabled('tech_lead', 'plan_round').includes('planner_guide.md') &&
    !enabled('tech_lead', 'plan_round').includes('skill.md once'),
@@ -61,7 +61,7 @@ ok(enabled('tech_lead', 'plan_round').includes('planner_guide.md') &&
 ok(enabled('tech_lead', 'update_memory') === '' && enabled('tech_lead', 'report') === '',
   'only the planner phases of tech_lead receive the skill (update_memory/report did not before either)');
 ok(enabled('engineer', 'optimize').includes('author_guide.md') &&
-   enabled('engineer', 'optimize').includes('independent Verify owns it'),
+   enabled('engineer', 'optimize').includes('Independent Verify owns admission'),
   'Author receives only the compact implementation guide');
 ok(/Candidate source remains search\/integrated/.test(enabled('engineer', 'optimize')),
   'skill injection cannot create a reproduction candidate source');
@@ -142,10 +142,8 @@ ok(/freshLane && freshMegaDirectionLeak\(raw\)/.test(src) &&
    /restored the ' \+\s*'clean Analyze direction from the frozen baseline/.test(src) &&
    /base_candidate_id: 'frozen_baseline'/.test(src),
   'fresh runs programmatically replace contaminated Planner output before Author');
-ok(/fresh candidate Author disclosed reuse/.test(src) &&
-   /fresh_candidate_tree_reuse/.test(src) &&
-   /FORBIDDEN_CANDIDATE_TREE_DIGESTS\.has/.test(src),
-  'fresh Author disclosure and exact prior tree digest both block structural Verify');
+ok(/fresh candidate Author disclosed reuse/.test(src),
+  'fresh Author disclosure blocks Verify');
 ok(/!existing && !megaCandidateById\(baseCandidateId\) &&\s*\n\s*freshMegaAuthorLeak\(eng\)/.test(src),
   'a new candidate built on this run\'s own candidate is not checked for prior reuse');
 ok(/const role = 'engineer';/.test(src) && !/roleAgent\(\s*'author_engineer'/.test(src),
@@ -296,26 +294,12 @@ ok(!/MEGA_TOPOLOGY_LEVERS/.test(src) &&
 ok(/Mega round \$\{currentRound\}: \$\{pg\.summary\}/.test(src) &&
    /roadmapLadderGate\(LADDER, \[d\], LADDER_MEASURED\)/.test(src),
   'Mega runs pipe and ladder gates before authoring');
-ok(/verify_structure/.test(src) &&
-   /structural_verified/.test(src) &&
+ok(/checkpoint_complete/.test(src) &&
    /runtime_verified/.test(src) &&
    /score_complete/.test(src),
-  'checkpoint, structural, runtime and scored completion are distinct');
-ok(/EXPERT_SKILL_REFERENCE_PATH,/.test(src) &&
-   !/Advance candidate lane \$\{candidateId\}[\s\S]{0,2500}EXPERT_SKILL_REFERENCE_PATH/.test(src),
-  'an optional reference is passed only to post-authoring Verify, never Author');
-ok(/EXPERT_SKILL_CONTRACT_TOOL/.test(src) &&
-   !/megamoe_ep_mega_fusion|mega_moe_stage1/.test(src),
-  'the core workflow exposes a generic Expert Skill contract interface');
-ok(/candidateClaimsSkillTarget/.test(src) &&
-   /contractBlocksRuntime/.test(src) &&
-   /REQUIRE_EXPERT_SKILL_CONTRACT/.test(src),
-  'a full Skill target is preflight-gated while partial fallbacks remain measurable');
-ok(/const MEGA_STRUCTURAL_ONLY = String\(A\.mega_structural_only/.test(src) &&
-   /STRUCTURAL_ONLY: '1'/.test(src) &&
-   /!MEGA_STRUCTURAL_ONLY/.test(src) &&
-   /structural-only acceptance reached/.test(src),
-  'structural-only mode forbids runtime Verify and stops on a complete source contract');
+  'checkpoint, runtime and scored completion are distinct');
+ok(!/megamoe_ep_mega_fusion|mega_moe_stage1/.test(src),
+  'the core workflow names no MegaMoE skill or kernel');
 const timeoutSafeFn = src.match(
   /function safeVerifyTimeoutRecovery\(result\) \{[\s\S]*?\n\}\n\n\/\/ mode=mega inputs of the lane's tech_lead plan_round call\.\nfunction megaPlanPrompt/,
 );
@@ -340,28 +324,13 @@ ok(/verify_timeout_retry/.test(src) &&
    /TIMEOUT_RECOVERY_ATTEMPT: '1'/.test(src) &&
    /max_retries: 1/.test(src),
   'timeout recovery uses one isolated same-HEAD smoke retry');
-ok(/const noGpuFrontMatter = MEGA_STRUCTURAL_ONLY;/.test(src) &&
-   /let bench = MEGA && noGpuFrontMatter \? megaStructuralBench\(\)/.test(require('./mega_source').full()) &&
-   /STRUCTURAL_ONLY: no GPU benchmark/.test(src) &&
-   /return \{ pool: MEGA_STRUCTURAL_ONLY\s*\? null :/.test(src) &&
-   /\? \(MEGA_STRUCTURAL_ONLY\s*\? 'STRUCTURAL_ONLY_NO_GPU'/.test(src),
-  'structural-only mode cannot sample, lease, or benchmark a GPU');
 ok(/requiredAccuracyCases: REQUIRED_ACCURACY_CASES/.test(src) &&
-   /A\.required_accuracy_cases != null/.test(src),
-  'run-owned accuracy cases remain mandatory without an Expert Skill');
-ok(/REQUIRED_ACCURACY_CASES\.length > 0, 'required_accuracy_cases'/.test(src),
-  'pinned candidate validation accepts only an explicit run-owned accuracy contract');
-ok(/label: `mega:structure:\$\{candidateId\}`[\s\S]{0,120}timeout_ms: 600000/.test(src) &&
-   /if \(shouldStructuralVerify\) megaChargeMs\(600000/.test(src),
-  'deep structural verification has a replay-consistent ten-minute budget');
+   /const REQUIRED_ACCURACY_CASES = Object\.freeze\(argList\(A\.required_accuracy_cases/.test(src),
+  'run-owned accuracy cases are the only accuracy contract');
 ok((engineer.includes('Every staged smoke') || engineer.includes('Every smoke is wall-clock bounded')) &&
    engineer.includes('candidate-only harness mode') &&
    engineer.includes('path marker'),
   'staged GPU authoring cannot count fallback-path smoke evidence');
-ok(/const STRUCTURAL_CONTRACT_BLOCKING/.test(src) &&
-   /const contractBlocksRuntime = STRUCTURAL_CONTRACT_BLOCKING/.test(src) &&
-   /!STRUCTURAL_CONTRACT_BLOCKING \|\| n\.structural_verified/.test(src),
-  'Mega AST contract is advisory unless explicitly promoted to a blocking policy');
 
 // A region UT (args.region_ut, any layout): an adapter agent writes the unified contract beside it before
 // any mega arg is parsed; its mega args fill only the unset ones, and every mode=mega role also reads the

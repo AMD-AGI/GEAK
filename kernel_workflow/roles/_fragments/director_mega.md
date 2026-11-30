@@ -72,10 +72,8 @@ continued wave build on the cumulative best instead of restarting. Handle it as 
   names a newer committed attempt/head, preserve the verified registry snapshot
   and update its `working_head` plus `working_snapshot` from the manifest. When a sibling
   `candidate_result.json` has the same candidate id, attempt id and exact clean tree HEAD, copy its
-  checkpoint fields and complete structural identity into `working_snapshot`: structural pass/report,
-  Skill id/revision, candidate tree digest, bundle/Planner/contract digests, exact contract failures,
-  evidence manifest, topology and blocker. A mismatch copies none of them. This working structural
-  certificate may authorize the next turn; dropping it creates an infinite structural-preflight loop.
+  checkpoint fields into `working_snapshot`: exact contract failures, evidence manifest, topology and
+  blocker. A mismatch copies none of them.
   Never infer runtime correctness, a score, or finalist status from a lane manifest/result.
 - **When `MODE!=mega`, if `STATE_DIR` is set AND `$STATE_DIR/best/` exists and is non-empty** (a prior wave's cumulative-best
   workspace — it contains the optimized `kernel_src/` AND the immutable oracle `unittest.py`/`meta.json`/
@@ -237,13 +235,9 @@ Inputs: `CANDIDATES`, `BASELINE_TREE`, `FROZEN_KERNEL_PATH`, `COMMANDMENT`, `GPU
 `REQUIRE_ARTIFACT_DISTINCT`, `MEGA_PROFILE`, `DIRECT_GRAPH_ACCURACY`,
 `BIMODAL_GUARDS`, `BASELINE_ACTIVATION`,
 `CANDIDATE_IMPORT_MODULES`,
-`REQUIRED_ACCURACY_CASES`,
-optional `EXPERT_SKILL_ID`, `EXPERT_SKILL_REVISION`, `EXPERT_SKILL_FILE`, `EXPERT_SKILL_PLAYBOOK`,
-`EXPERT_SKILL_CONTRACT`, `EXPERT_SKILL_VALIDATION`,
-`EXPERT_SKILL_ACCURACY_CASES`, `EXPERT_SKILL_SOURCE_FILES`, and `SELECTED_WORKSPACE`.
-`GRAPH_CONTRACT_TOOL` and `GRAPH_CONTRACT_REPLAYS` provide the executable direct-graph contract;
-with an Expert Skill it also injects arrival jitter. The generic graph contract has no jitter: report
-`arrival_jitter:false` there, never true. Each candidate row's `replay_results` has one row per guard
+`REQUIRED_ACCURACY_CASES`, and `SELECTED_WORKSPACE`.
+`GRAPH_CONTRACT_TOOL` and `GRAPH_CONTRACT_REPLAYS` provide the executable direct-graph contract.
+Each candidate row's `replay_results` has one row per guard
 in `TARGET_GUARDS` and `REGRESSION_GUARDS`, named exactly as given.
 
 This is the final portfolio arbitration, not another optimization round:
@@ -284,15 +278,14 @@ batch may contain all finalists for one exhaustive comparison.
      Never infer switches or marker values from source comments or a prior run. Require the declared
      candidate marker once per rank; a baseline without marker support is bound by its source identity
      and explicit baseline command.
-   - When `EXPERT_SKILL_SOURCE_FILES` is provided, diff the candidate root commit against the exact
-     candidate HEAD and require every changed path to be in that list. Tests, benchmarks, scripts, logs,
-     dumps, and evidence inside the source tree reject the finalist.
+   - Diff the candidate root commit against the exact candidate HEAD: tests, benchmarks, scripts,
+     logs, dumps, and evidence inside the source tree reject the finalist.
    - When `DIRECT_GRAPH_ACCURACY=1`, emit one numeric
      `accuracy_results` row for every `REQUIRED_ACCURACY_CASES` entry by comparing graph-captured
      candidate output directly with the task's numeric reference. Drain-vs-floor or any other
      transitive equivalence is not correctness evidence. When non-empty, run `GRAPH_CONTRACT_TOOL` in
      the detached candidate environment with `--accuracy-cases <REQUIRED_ACCURACY_CASES>`,
-     `--runtime-file EXPERT_SKILL_RUNTIME_FILE`,
+     `--adapter <the graph-contract adapter recorded in COMMANDMENT>`,
      `--liveness-cases <REQUIRED_ACCURACY_CASES>`, caller-supplied routes,
      `--mtpr-cases`/`--mtpr-fallback-max` exactly as the verify role derives them from the guards
      and `REGRESSION_FLOORS`,
@@ -332,7 +325,7 @@ root-to-HEAD `touched_files`,
 `overlap_measured`, `overlap_fraction`, `overlap_cu_fraction`,
 `attribution_complete`, `accuracy_metric`, `accuracy_value`, `liveness_replays`, and its full
 `per_case` guard table, raw `paired_readings`, null arm, artifact hashes, overlap controls,
-attribution fields and per-guard jittered `replay_results`; omissions fail the code-side selection
+attribution fields and per-guard `replay_results`; omissions fail the code-side selection
 verdict.
 
 ---

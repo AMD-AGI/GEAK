@@ -120,29 +120,29 @@ console.log('\n# finalists cannot ship on a drifted denominator');
 console.log('\n# Verify time is reserved before the Author is sized');
 {
   ok(/const MEGA_VERIFY_RESERVE_S = Math\.max\(300, Number\(A\.mega_verify_reserve_s \|\| 1200\)\)/.test(src) &&
-     /\(CHECK_EXPERT_SKILL_CONTRACT \? 600 : 0\) \+ MEGA_VERIFY_RESERVE_S/.test(src) &&
+     /const MEGA_POST_AUTHOR_RESERVE_S = MEGA_VERIFY_RESERVE_S;/.test(src) &&
      /availableAfterPrepS - Math\.max\(360, 60 \+ MEGA_POST_AUTHOR_RESERVE_S\)/.test(src),
-    'the Author budget subtracts the structural charge and the on-card Verify reserve');
+    'the Author budget subtracts the on-card Verify reserve');
   ok(/cannot fit a 900s Author/.test(src), 'a timeout too small for the reserve fails at launch');
   // The same arithmetic the orchestrator performs for mega_candidate_timeout_s=5400.
-  const turn = 5400, prep = 90, reserve = 600 + 1200;
-  const author = Math.min(Math.floor(turn * 0.85), Math.floor(turn - prep - Math.max(360, 60 + reserve)));
-  const verify = Math.min(turn - prep - author - 60, turn - prep - author - 600 - 60);
-  ok(author === 3450 && verify === 1200 && verify >= 300,
-    'a full Author turn still leaves 1200s of on-card Verify (was 60s, below the 300s gate)');
+  const turn = 5400, prep = 90, reserve = 1200;
+  const author = Math.min(Math.floor(turn * 0.60), Math.floor(turn - prep - Math.max(360, 60 + reserve)));
+  const verify = turn - prep - author - 60;
+  ok(author === 3240 && verify === 2010 && verify >= reserve,
+    'a full Author turn still leaves at least the reserve for on-card Verify');
 }
 
 console.log('\n# one AUTHOR_GPU_MODE decides Author GPU use');
 {
-  ok(/AUTHOR_GPU_MODE: authorGpuProhibited \? 'forbidden' : 'bounded_smoke'/.test(src) &&
+  ok(/AUTHOR_GPU_MODE: 'bounded_smoke'/.test(src) &&
      /AUTHOR_GPU_MODE=bounded_smoke/.test(megaRole('engineer')) &&
      /before AND after source edits/.test(megaRole('engineer')),
     'the Author prompt grants bounded smokes before and after edits');
   ok(!/GPU authorization is revoked/.test(src),
     'no production-fix revocation rule remains in the orchestrator prompt');
-  ok(/STRUCTURAL_CONTRACT_POLICY: STRUCTURAL_CONTRACT_BLOCKING \? 'blocking' : 'advisory'/.test(src) &&
-     /`STRUCTURAL_CONTRACT_POLICY` is authoritative/.test(lead),
-    'the controller contract policy, not TASK prose, decides whether the contract gates the card');
+  ok(!/STRUCTURAL_CONTRACT_POLICY/.test(src) &&
+     /No contract failure keeps a coherent checkpoint off\s+the card, even if the TASK text/.test(lead),
+    'no contract failure keeps a coherent checkpoint off the card, whatever the TASK prose says');
 }
 
 console.log('\n# stalls are counted by runtime evidence');
@@ -245,12 +245,9 @@ console.log('\n# analysis and Verify are identity-bound and decompose work vs wa
   ok(/PROFILE_SUMMARY\.candidate_evidence` as the ONLY input/.test(analysisRole) &&
      /do NOT pair two baseline routes/.test(analysisRole),
     'the analysis role no longer scans EVAL_DIR or pairs uniform vs skew baseline routes');
-  ok(/const EXPERT_SKILL_RUNTIME_FILE = PINNED_MEGA_SKILL\s*\? `\$\{EXPERT_SKILL_DIR\}\/runtime_validation\.py`/.test(src) &&
-     (src.match(/^\s*EXPERT_SKILL_RUNTIME_FILE,$/gm) || []).length === 2 &&
-     /--runtime-file EXPERT_SKILL_RUNTIME_FILE/.test(verifier) &&
-     !/--runtime-file EXPERT_SKILL_VALIDATION/.test(verifier) &&
+  ok(/--adapter <the graph-contract adapter recorded in COMMANDMENT>/.test(verifier) &&
      /--frozen-baseline-ms/.test(verifier) && /--resource-evidence/.test(verifier),
-    'Verify runs the validator file (not validation.yaml) with the frozen latency and resource evidence');
+    'Verify runs the recorded graph-contract adapter with the frozen latency and resource evidence');
   ok(/The paired `base` arm is the FROZEN baseline/.test(verifier) &&
      /component_breakdown/.test(verifier) && /hot_path_counters/.test(verifier),
     'Verify pairs against the frozen tree and reports component busy/wait and hot-path counters');

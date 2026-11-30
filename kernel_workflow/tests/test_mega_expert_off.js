@@ -16,10 +16,9 @@ const ok = (value, message) => {
 };
 
 console.log('\n# Expert-off Mega remains a complete generic lifecycle');
-ok(/const PINNED_MEGA_SKILL = USE_EXPERT_SKILLS &&/.test(src),
-  'disabled Expert Skills cannot select pinned Skill tools or files');
-ok(/const CHECK_EXPERT_SKILL_CONTRACT = USE_EXPERT_SKILLS &&/.test(src),
-  'disabled Expert Skills cannot schedule Skill structural verification');
+ok(/\.\.\.\(USE_EXPERT_SKILLS && EXPERT_SKILL_DIR \? \{/.test(src) &&
+   !/PINNED_MEGA_SKILL|CHECK_EXPERT_SKILL_CONTRACT/.test(src),
+  'disabled Expert Skills pass no Skill files, and no pinned Skill tools or structural checks exist');
 ok(/const REQUIRED_ACCURACY_CASES = Object\.freeze\(argList\([\s\S]{0,240}A\.required_accuracy_cases/.test(src),
   'accuracy coverage has a run-owned input independent of Expert Skills');
 ok(/requiredAccuracyCases: REQUIRED_ACCURACY_CASES/.test(src) &&

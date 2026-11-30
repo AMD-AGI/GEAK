@@ -204,10 +204,8 @@ console.log('\n# 2. the three artifacts that were produced and never consumed');
   ok(passedByPhase.get('verify_engineer:verify').has('MODIFIABLE_FILES'),
      'verify gets the file whitelist its step 5 rejects patches against');
   ok(megaRuntimeVerifyKeys.has('CANDIDATE_IMPORT_MODULES') &&
-     megaRuntimeVerifyKeys.has('EXPECTED_STRUCTURAL_TREE_DIGEST') &&
-     megaRuntimeVerifyKeys.has('EXPERT_SKILL_CONTRACT_TOOL') &&
      megaRuntimeVerifyKeys.has('LANE_LOCK'),
-     'Mega runtime verify receives import, tree-digest, contract, and lane-lock identity inputs');
+     'Mega runtime verify receives import and lane-lock identity inputs');
 }
 
 console.log('\n# 3. the gate and the planner must see the same table');

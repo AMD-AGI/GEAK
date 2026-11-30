@@ -27,26 +27,18 @@ ok(/A\.mega_candidate_timeout_s \|\|\s*\n\s*3600/.test(src) &&
   'candidate and finalist calls have separate bounded timeouts');
 ok(/A\.expert_skill_id/.test(src) &&
    /A\.candidate_import_modules/.test(src) &&
-   /A\.expert_skill_playbook/.test(src) &&
-   /A\.expert_skill_planner_extension/.test(src) &&
-   /A\.expert_skill_bundle_sha256/.test(src) &&
-   /A\.expert_skill_planner_extension_sha256/.test(src) &&
-   /A\.expert_skill_contract_sha256/.test(src) &&
-   /A\.expert_skill_contract/.test(src) &&
-   /A\.expert_skill_validation/.test(src),
-  'Expert Skill configuration is supplied by the caller, not a packaged task');
+   !/A\.expert_skill_(?:playbook|bundle_sha256|contract|validation|usage)/.test(src),
+  'a task Skill is named by the caller; no pinned-bundle configuration remains');
 
 console.log('\n# valid output triggers early convergence');
 ok(/MEGA_STOP_ON_DELIVERABLE && selected/.test(src) &&
-   /expertTargetReached/.test(src) &&
-   /EXPERT_SKILL_RECORDED_LOW/.test(src) &&
    /searchAttempts >= MEGA_MIN_SEARCH_ATTEMPTS/.test(src),
-  'Skill-on search stops early only after reaching its full-fusion target');
+  'production search stops early on a deliverable after the minimum search attempts');
 ok(/dispatch deadline reached/.test(src) && /MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S/.test(src),
   'the workflow preserves final-validation time instead of spending the full wall budget on search');
 ok(/availableAfterPrepS < 900/.test(src) &&
-   /if \(shouldStructuralVerify\) megaChargeMs\(600000/.test(src),
-  'production reserves Author, structural, and GPU handoff time and charges structural verification');
+   /const MEGA_POST_AUTHOR_RESERVE_S = MEGA_VERIFY_RESERVE_S;/.test(src),
+  'production reserves Author and on-card Verify time');
 ok(/GPU_WAIT_TIMEOUT_S: gpuWaitBudgetS/.test(src) &&
    /GPU_RUN_TIMEOUT_S: gpuRunBudgetS/.test(src),
   'inner GPU lease wait and run deadlines fit inside the verifier timeout');
@@ -76,8 +68,7 @@ ok(/if \(!eng \|\| eng\.claim_complete !== true\)/.test(src) &&
    /lane lock is free/.test(megaRole('engineer')),
   'author timeout recovery resumes only after single-writer quiescence');
 ok(/const role = 'engineer';/.test(src) &&
-   /MEGA EXPERT SKILL/.test(src) &&
-   /EXPERIMENTAL TRANSFER, EXPLICIT PIN/.test(src),
+   /MEGA TASK SKILL/.test(src),
   'skill-enabled and skill-disabled Mega candidates use the same Engineer lifecycle');
 ok(/max_retries: 1/.test(src),
   'bounded production calls cannot multiply their wall budget through API retries');
