@@ -33,3 +33,24 @@ remains available; it is not a mandatory pass through every module.
 The root `prompt.sh` and `measure.sh` adapt this method to workload's existing worker.
 The parent [Optimize contract](../README.md) still owns dispatch, KEEP and cold
 verification. Tests under `tests/` exercise these adapters without GPUs or agent calls.
+
+## Measurement traps and ledger
+
+Workers read these before choosing a direction. They are advice; the native score decides.
+- Under CUDA/HIP graph replay, host-side savings are worth nothing. Judge host work by the
+  replay timing, and check the task's declared decode regime against the deployed one before
+  accepting a launch-overhead win.
+- A win that the native task does not show usually means a different regime (warm vs flushed
+  cache, eager vs graph, autotune keyed without the shape). Two candidates scoring exactly
+  equal usually mean the edited code is not the code that runs (second copy of a module, stale
+  build). Check before calling either a result or a dead end.
+- A score inside the task's A/A noise band is a tie: record it, do not ship it alone, and
+  consider stacking it with another change. A numerics change (lower precision inputs) needs a
+  quality check beyond the task's replay tolerance before it is delivered.
+- Keep a ledger of every experiment, failures included: id, parent, score, status and the
+  reason. Read it before a new attempt so an exhausted direction is not re-proved; a task whose
+  remaining lever the frozen contract forbids (for example the tile or split-K the identity gate
+  freezes) is reported to Brain as needing requalification instead of consuming attempts.
+- For each edit, state which served shapes and weights reach it (a branch gated on a batch size,
+  dtype or layer type the workload never produces is dead code), and report each served branch's
+  speedup, not only the weighted aggregate: a branch can regress while the aggregate improves.

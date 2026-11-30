@@ -218,6 +218,15 @@ def finalize(env, log_cb=print):
             raise RuntimeError(problem + "; no valid stage environment to record it")
 
 
+DEFAULT_AGENT_BUDGET_SEC = 14400
+
+
+def agent_budget_sec(cfg, params):
+    """Outer wall clock for one agent stage; `--dry-run` compares it with the stage's work."""
+    return int(params.get("agent_budget_sec") or cfg.get("agent_budget_sec")
+               or DEFAULT_AGENT_BUDGET_SEC)
+
+
 def dispatch(cfg, lay, env, log_cb=print):
     """Run the stage's agent sessions until result.json validates or the budget is spent.
 
@@ -228,7 +237,7 @@ def dispatch(cfg, lay, env, log_cb=print):
 
     params = lay["params"]
     out, runner = env["OUT"], env["RUNNER"]
-    budget = int(params.get("agent_budget_sec") or cfg.get("agent_budget_sec") or 14400)
+    budget = agent_budget_sec(cfg, params)
     attempts = int(params.get("agent_attempts") or cfg.get("agent_attempts") or 3)
 
     if not os.path.exists(runner):
