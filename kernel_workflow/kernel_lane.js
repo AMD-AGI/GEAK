@@ -5847,7 +5847,7 @@ async function megaCalibrate() {
     const got = Number(pc.measured_pct);
     // The bounds are asymmetric: below lo the instrument cannot see the effect (abort); above hi it
     // over-reads (pass with overshoot); absurd or wrong sign measures something else (abort).
-    // <<REPLAY:pc_gate>>  scripts/mega/replay_runs.js lifts this region verbatim; keep it pure (reads only
+    // <<REPLAY:pc_gate>>  keep this region pure (reads only
     // lo, hi, got, pc, POSITIVE_CONTROL; no log, throw or outside state).
     const mLo = Math.min(Math.abs(lo), Math.abs(hi));       // smallest effect the loop must resolve
     const mHi = Math.max(Math.abs(lo), Math.abs(hi));

@@ -214,9 +214,8 @@ which files you reused and which measurements are fresh.
 This reuse scope is exact: the current `EVAL_DIR` only. Do not scan/copy a sibling
 directory under `EXP_ROOT`, a prior wave, or a path found in prior state.
 
-**`setup_ab_*.json` has a required shape, because it outlives the run.** These files are the corpus
-`SKILL_DIR/scripts/mega/replay_runs.js` re-decides finished runs from, on no GPU — which is how a change to
-the gate arithmetic is validated without spending another lease. Every record needs, at minimum:
+**`setup_ab_*.json` has a required shape, because it outlives the run.** They are the evidence a
+later change to the gate arithmetic is checked against, on no GPU, without spending another lease. Every record needs, at minimum:
 
 ```json
 {"records": [{"arm": "<name>", "guard": "<guard id>", "env": {"SWITCH": 0},

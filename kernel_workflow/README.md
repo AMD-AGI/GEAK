@@ -233,8 +233,7 @@ Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
 
 All other args (time budgets, final top-k, Expert Skill pinning, gates) are read in the
 "mode=mega args" part of `kernel_lane.js` with their defaults. Launching `kernel_lane.js` directly (with
-`mode: "mega"`) runs the same worker and shows its phases individually. `scripts/mega/replay_runs.js` re-decides finished runs
-with the current gate arithmetic, on no GPU, before a gate change is committed.
+`mode: "mega"`) runs the same worker and shows its phases individually.
 
 ### Deep Research Agent / Research phase (NEW, opt-in)
 `dra_enabled="true"` inserts a **`Research` phase AFTER Profile and BEFORE the optimize loop** (so the
@@ -390,8 +389,8 @@ kernel_lane.js         WORKER: the deterministic optimize/author pipeline (calle
                        backend (multi-rank whole-kernel candidate search, hooks on the same phases)
 roles/_fragments/*_mega.md  what mode=mega changes in each role (sections replace the role's same-named ones)
 scripts/mega/          mode=mega helpers: mega_graph_ab, mega_regime, generic_graph_contract,
-                       ab_retry, rebase_commandment, state_chunks,
-                       region_ut_args, replay_runs.js, plan_gates.js (advisory analysis gates)
+                       state_chunks, region_ut_args, plan_gates.js (advisory analysis gates),
+                       reduce_stage_meter, run_rank_kernel_trace, trace_categories (stage timing)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)
 roles/               director, tech_lead, engineer, deep_engineer (deep_explore),
                      author_engineer, benchmark_engineer, profile_engineer,
@@ -417,7 +416,6 @@ scripts/             gpu_lock.sh (single-GPU, pool and multi-GPU group leases), 
                      e2e_workflow/knowledge/learned; `--check` for CI), test_learned_index.js (its guard),
                      test_mode_dispatch.js (regression guard: mode dispatch + bake-off lane
                      routing; stubs the runtime, no GPU/agent — `node scripts/test_mode_dispatch.js`)
-                     mega/replay_runs.js (re-decide finished mega runs with today's gates, no GPU)
 ```
 The bake-off references e2e's `op_benchmarker` role + `harness_lib.py` **in place** at
 `../e2e_workflow/` (single source, no copy).
