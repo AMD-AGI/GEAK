@@ -44,12 +44,16 @@ preserve the inputs and evidence of in-flight calls.
    [experience](experience/README.md) when it could change the next call. Rank local and
    broader routes by expected serving gain or decision value, accounting for work in
    flight and the full cost of comparison.
-   As soon as serving evidence is representative, match active requests and token rows per worker
-   to dispatch widths in the phases and requests driving each objective. For narrow steps,
-   price a whole-layer monokernel alongside leaf hotspots. If promising, plan a layer UT
-   or a scoped [Optimize](../stages/optimize/README.md) trial from the real layer entry
-   through its outputs, including cache state and cross-rank dependencies. Independent
-   leaf searches can proceed. A partial fusion answers only its part of that question.
+   Start kernel optimization with sustained parallel searches on profiled hot kernels.
+   During profiling, note narrow steps that could benefit from a whole-layer monokernel.
+   Once representative kernel results show what remains on the critical path, compare
+   another kernel round with a layer trial on the best verified serving path.
+   Tapering local gains or costly intermediate writes and
+   launches across kernels can favor the layer. Weigh its cost against the time it could
+   save for each serving objective at the observed batch widths and token rows per worker.
+   For a selected layer, plan a layer UT or scoped [Optimize](../stages/optimize/README.md)
+   trial from its real entry through its outputs, including cache state and cross-rank
+   dependencies. Productive kernel searches can continue on separate resources.
    Keep the ordinary path at unsupported widths. If server admission could increase
    fast-path coverage, weigh the additional hits against queueing and lost batch efficiency
    at fixed offered traffic. Compare target and draft coverage separately when relevant.
