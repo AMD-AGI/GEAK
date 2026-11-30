@@ -26,6 +26,8 @@ it answers the next question. Follow the [call contract](../stages/CONTRACT.md)
 for any module route requested by the caller. On continuation, reconcile the
 previous handoff with the caller's acceptance record and remaining budget.
 
+For an unresolved optimization choice, Research can look up an applicable KernelWiki card. When a verified experiment changes a reusable conclusion, Learn can update that card using its ID and receipt. Keep task-local continuation in the handoff.
+
 Place the selected edits in the source tree the caller will measure. In the
 handoff, give the source identity, native receipt and reference used for any
 gain. A candidate awaiting the worker's full test is pending. Identify its
