@@ -392,7 +392,6 @@ roles/_fragments/*_mega.md  what mode=mega changes in each role (sections replac
 scripts/mega/          mode=mega helpers: mega_graph_ab, mega_regime, generic_graph_contract,
                        ab_retry, rebase_commandment, state_chunks,
                        region_ut_args, replay_runs.js, plan_gates.js (advisory analysis gates)
-tests/                 mode=mega regression tests (`node tests/<t>.js`, `python -m pytest tests/`)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)
 roles/               director, tech_lead, engineer, deep_engineer (deep_explore),
                      author_engineer, benchmark_engineer, profile_engineer,
