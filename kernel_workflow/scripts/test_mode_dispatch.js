@@ -165,8 +165,9 @@ const lanesOf = (trace) => trace.lanes.map((l) => `${l.lang}:${l.mode}`).sort().
     ok(trace.agentLabels.length === 0, 'no agent spawned on pass-through', `n=${trace.agentLabels.length}`);
     const lane = fs.readFileSync(path.join(WF_DIR, 'kernel_lane.js'), 'utf8');
     ok(/\nconst MEGA = MODE === 'mega';/.test(lane) && /if \(MEGA\) \{\n  const r = await megaAfterSetup\(\);/.test(lane) &&
-       /while \(!skipLoop && dispatched < BUDGET && \(MEGA \|\| noImprove < MAX_NO_IMPROVE\) && round < MAX_ROUNDS\)/.test(lane),
-       'kernel_lane.js runs mode=mega through its own phases (mega hooks under MEGA)');
+       /const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(lane) &&
+       /while \(!skipLoop && dispatched < BUDGET && \(STRATEGY \|\| noImprove < MAX_NO_IMPROVE\) && round < MAX_ROUNDS\)/.test(lane),
+       'kernel_lane.js runs mode=mega through its own phases (mega hooks under MEGA, its search strategy in the loop)');
     ok(!fs.existsSync(path.join(WF_DIR, 'kernel_mega.js')), 'there is no separate mega worker script');
   }
 
