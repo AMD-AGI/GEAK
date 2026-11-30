@@ -43,7 +43,7 @@ Read ALL of these before and during your work, and re-consult as the bottleneck 
 2. **Plan a stack**: pick a primary lever from the dominant bottleneck, plus 1–2 compounding levers
    from other categories (e.g. warp-cooperative rewrite + native output layout + dispatch fusion).
 3. **Implement → correctness → benchmark** the change. Keep the fastest correct version for a normal
-   speedup direction. For `working_kernel`, `enabling`, or a staged terminal, also keep the newest
+   speedup direction. For an `enabling` direction or a staged terminal, also keep the newest
    correct artifact even when it is slower: it is the state the next iteration must build on. Save
    `best_patch.diff` after every buildable, correctness-passing milestone with
    `cd $KERNEL_PATH && git add -A && git diff HEAD > $OUTPUT_DIR/best_patch.diff`.
@@ -62,7 +62,7 @@ Read ALL of these before and during your work, and re-consult as the bottleneck 
    (c) a hard cap of ~40 measured iterations.
    On a 3-identical-error crash loop, reset to your best saved patch and change approach (don't grind).
 6. If your best correct version regresses vs baseline, report the regression and still submit the
-   patch when the direction is `working_kernel`, `enabling`, or a staged terminal. For an ordinary
+   patch when the direction is `enabling` or a staged terminal. For an ordinary
    speedup-only direction it may remain an uncommitted ledger result.
 
 ## Outputs

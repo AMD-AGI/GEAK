@@ -2206,15 +2206,6 @@ const POSITIVE_CONTROL = (A.positive_control && typeof A.positive_control === 'o
   ? A.positive_control : null;
 const PC_ABORT = POSITIVE_CONTROL ? (A.positive_control.abort_on_fail !== false) : false;
 const GPU_MIN_FREE_GIB = Number(A.gpu_min_free_gib || 0);
-// working_kernel preserves one runnable candidate across rounds; speedup keeps the normal score gate.
-const OBJECTIVE = (() => {
-  const v = String(A.objective || 'speedup').trim();
-  if (MEGA && v !== 'speedup' && v !== 'working_kernel') {
-    throw new Error(`args.objective must be 'speedup' or 'working_kernel', got '${v}'`);
-  }
-  return v;
-})();
-const WORKING_KERNEL = OBJECTIVE === 'working_kernel';
 
 const MEGA_DEFAULT_SPECIALTY = String(A.mega_default_specialty ||
   (GPU_RESOURCE.gpusPerJob > 1 ? 'distributed' : 'compute'));
@@ -2382,8 +2373,7 @@ const MEGA_SETUP_SCHEMA = obj({
   workflow_clean: BOOL,
   prior_state: obj({
     cumulative: NUM, insights: STRS,
-    // Declared, because memoryMerge keys rows by `id` and dedupes on it, and the ladder is read back
-  // out of `roadmap_rung`.
+    // A ledger row is keyed by id and names its roadmap_rung.
   ledger: { type: 'array', items: obj({
     id: STR, title: STR, specialty: STR,
     // confirmed | partial | unresolved | dead_end — see tech_lead.md "Verdict by SPEC, not by result".
@@ -2394,23 +2384,9 @@ const MEGA_SETUP_SCHEMA = obj({
     first_round: NUM, last_round: NUM,
   }, ['id', 'verdict']) },
     bottleneck_now: STR, best_per_case: perCase,
-    // Shelf entries are keyed by id, aged by base_round and offered by files; an entry without files is
-    // marked footprint=unknown and never offered.
-    shelf: { type: 'array', items: obj({
-      id: STR, title: STR, specialty: STR,
-      geomean: NUM, patch: STR,
-      files: STRS,
-      // Fusion chain id (its terminal rung), carried across waves; empty for a standalone optimisation.
-      chain_id: STR,
-      footprint: { type: 'string', enum: ['known', 'unknown'] },
-      base_round: NUM, shelved_round: NUM,
-      absorbed: BOOL,
-    }, ['id', 'geomean']) },
     candidate_registry: ANYOBJS,
     measurement_calibration: ANYOBJ,
     state_sequence: NUM,
-    // round -> files CANONICAL took on that round. Keys are round numbers as strings.
-    absorbed_files: { type: 'object' },
   }, []),
 }, ['eval_dir', 'workspace', 'kernel_name']);
 
@@ -2981,8 +2957,7 @@ const MEGA_MEMORY_SCHEMA = obj({
   state_written: BOOL, state_round: NUM,
   state_path: STR, state_generation: STR,
   state_sequence: NUM,
-  // memoryMerge keys and dedupes rows by id and reads the ladder from roadmap_rung; a row without
-  // verdict is treated as untried.
+  // A ledger row is keyed by id and names its roadmap_rung; a row without verdict is untried.
   ledger: { type: 'array', items: obj({
     id: STR, title: STR, specialty: STR,
     // confirmed | partial | unresolved | dead_end — see tech_lead.md "Verdict by SPEC, not by result".
@@ -2992,20 +2967,6 @@ const MEGA_MEMORY_SCHEMA = obj({
     lesson: STR,
     first_round: NUM, last_round: NUM,
   }, ['id', 'verdict']) },
-  // Durable hardware/toolchain facts (lowerings true for every kernel on this box), as opposed to
-  // insights about this operator.
-  knowledge_delta: { type: 'array', items: obj({
-    fact: STR,
-    // Which card it belongs in, so the merge is a placement decision and not a search.
-    card: STR,
-    // The artifact that establishes it: an ISA dump path, a counter, a sha256, a measured number.
-    evidence: STR,
-    // What a reader would have believed without this fact; a lowering earns a card only when the
-    // source-level reading says otherwise.
-    contradicts: STR,
-    // true = holds for any kernel on this target; false = this operator's shape.
-    generalizes: BOOL,
-  }, ['fact', 'evidence', 'generalizes']) },
 }, ['insights']);
 
 const MEGA_SELECTION_SCHEMA = obj({
@@ -3090,7 +3051,6 @@ const MEGA_VALIDATE_SCHEMA = obj({
   director_verified_speedup_weighted: NUM, // PRIMARY when workload_aligned
   tech_lead_reported_speedup_geomean: NUM,
   validation_status: STR, correctness: STR,
-  autonomy_acceptance_confirmed: BOOL,
   workflow_unchanged: BOOL,
   workflow_revision_end: STR,
   materialization_matches: BOOL,
@@ -4534,18 +4494,8 @@ function stepRoleOf(d) {
 // <</REPLAY:enabling_step>>
 
 const REQUIRE_TASK_GRAPH = !!A.require_task_graph;
-let TWO_LAUNCH_REACHED = false;
-let AUTONOMY_ACCEPTANCE_REACHED = false;
 const ACCEPTANCE_CAVEATS = [];
-const OVERLAP_CAVEATS = [];
-const LAUNCH_CAVEATS = [];
-const GUARD_CAVEATS = [];
-const OBJECTIVE_CAVEATS = [];
-const ATTRIBUTION_CAVEATS = [];
-const CHAIN_CAVEATS = [];
 const LADDER_MEASURED = new Set();
-// Hardware/toolchain facts this wave established, for a human to merge into knowledge/.
-const KNOWLEDGE_DELTA = [];
 let TASK_GRAPH_CAVEAT = '';
 let PIPE_TABLE_CAVEAT = '';
 const dispatchedRungs = new Set();
@@ -4562,71 +4512,14 @@ function recordRungOutcome(id, outcome) {
 
 let PC_OVERSHOOT = '';
 let PC_UNDERSHOOT = '';
-// Whether a control actually ran in this wave (a missing switch means two identical arms).
-let PC_RAN = false;
 let PC_PASSED = false;
 let noEvidence = 0;
-// Rounds in which the switched path never reached a card, under every objective including
-// working_kernel.
+// Rounds in which the switched path never reached a card.
 let noHardware = 0;
 // max_no_hardware (default MAX_NO_IMPROVE): raise it for whole-fusion authoring, whose early rounds
 // may crash before launch; a run truly stuck off-hardware still stops.
 const MAX_NO_HARDWARE = Math.max(1, parseInt(A.max_no_hardware != null ? A.max_no_hardware : MAX_NO_IMPROVE, 10));
 let stopReason = null;
-let insightBook = [];
-// Candidate shelf: verified non-winners kept as offers; absorbedByRound[r] is the file set CANONICAL
-// took in round r, which ages shelved patches out.
-let shelf = [];
-let absorbedByRound = {};
-const SHELF_OFFER_K = Number(A.shelf_offer_k) > 0 ? Number(A.shelf_offer_k) : 2;
-
-// <<REPLAY:memory_merge>>
-// Cross-round memory is append-and-age, never replaced: an insight the summariser stops repeating
-// survives, every insight keeps its origin round, and evictions from a full board are reported.
-function normInsight(s) {
-  return String(s == null ? '' : s)
-    .replace(/^\[r\d+[^\]]*\]\s*/, '')     // strip a provenance tag if the agent echoed one back
-    .replace(/\s+/g, ' ').trim().toLowerCase();
-}
-function mergeInsights(book, incoming, round, roundVoid, max) {
-  const MAX = Number.isFinite(max) ? max : 40;
-  const out = book.map((e) => Object.assign({}, e));
-  const index = new Map(out.map((e, i) => [normInsight(e.text), i]));
-  for (const raw of (Array.isArray(incoming) ? incoming : [])) {
-    const text = String(raw == null ? '' : raw).replace(/^\[r\d+[^\]]*\]\s*/, '').trim();
-    if (!text) continue;
-    const k = normInsight(text);
-    if (index.has(k)) {
-      // Restating an insight refreshes it, but cannot upgrade one from a round with no evidence.
-      const e = out[index.get(k)];
-      e.last_round = round; e.restated = (e.restated || 0) + 1;
-      if (!roundVoid) e.void_round = e.void_round && false;
-      continue;
-    }
-    out.push({ text, first_round: round, last_round: round, restated: 0, void_round: !!roundVoid });
-    index.set(k, out.length - 1);
-  }
-  if (out.length <= MAX) return { book: out, evicted: [] };
-  // Age out by last-seen round, then by how often the finding kept coming back.
-  const ranked = out.map((e, i) => ({ e, i })).sort((a, b) =>
-    (b.e.last_round - a.e.last_round) || ((b.e.restated || 0) - (a.e.restated || 0)) || (b.i - a.i));
-  const keep = new Set(ranked.slice(0, MAX).map((x) => x.i));
-  return { book: out.filter((_, i) => keep.has(i)), evicted: out.filter((_, i) => !keep.has(i)) };
-}
-function renderInsights(book) {
-  return book.map((e) => `[r${e.first_round}` +
-    (e.last_round !== e.first_round ? `-r${e.last_round}` : '') +
-    (e.void_round ? ' FROM-VOID-ROUND' : '') + `] ${e.text}`);
-}
-// <</REPLAY:memory_merge>>
-
-// <<REPLAY:candidate_shelf>>
-// The shelf keeps verified non-winners as offers.
-const shelfFile = (s) => String(s == null ? '' : s).replace(/^\.\//, '').replace(/^\/+/, '').trim();
-const shelfFiles = (c) => [...new Set((Array.isArray(c.touched_files) ? c.touched_files : [])
-  .map(shelfFile).filter(Boolean))];
-
-// <</REPLAY:candidate_shelf>>
 
 // <<REPLAY:bimodal_split>>
   // a gap smaller than this is a spread, not two states.
@@ -4756,7 +4649,6 @@ function megaStateWrite(currentRound, finalizing) {
         STATE_SEQUENCE: sequence,
         PRIOR_HISTORY: history, OPEN_RUNGS: [], ROADMAP_LADDER: [],
         LADDER_DISPATCHED: [], LADDER_COMPLETED: [],
-        SHELF: shelf, ABSORBED_FILES: absorbedByRound,
       },
     opts: { phase: 'Optimize', label: `mega candidate state r${currentRound}`, schema: MEGA_MEMORY_SCHEMA,
       // Large late-round registries need a real-time hung guard wider than the modeled turn clock.
@@ -4798,7 +4690,6 @@ async function megaCheckStateWrite(currentRound, w, persisted) {
             STATE_GENERATION: generation, STATE_SEQUENCE: sequence,
             PRIOR_HISTORY: history, OPEN_RUNGS: [], ROADMAP_LADDER: [],
             LADDER_DISPATCHED: [], LADDER_COMPLETED: [],
-            SHELF: shelf, ABSORBED_FILES: absorbedByRound,
           }),
         { phase: 'Optimize', label: `mega candidate state r${currentRound} retry`, schema: MEGA_MEMORY_SCHEMA,
           ...(MEGA_PRODUCTION ? { timeout_ms: 600000, max_retries: 1 } : {}) });
@@ -5782,7 +5673,6 @@ let FINAL_WORKSPACE = null;
 let LADDER = null;
 let PRIOR_ART = null;
 let PRIOR_ART_RECORDED = null;
-let SHELF_STATS = null;
 let WORKFLOW_REVISION_START = null;
 let benchR = null;
 let ranked = null;
@@ -5933,13 +5823,6 @@ async function megaAfterAnalyze() {
     if (lg0.summary) log(lg0.summary);
     if (lg0.caveat) log(lg0.caveat);
   }
-  // Under working_kernel an empty ladder disables rung, chain-debt and forcing tracking.
-  if (WORKING_KERNEL && !LADDER.length) {
-    const msg = 'LADDER EMPTY under objective=working_kernel: Analyze returned no candidate_directions, ' +
-      'so there is no staged path to a fused terminal rung.';
-    log(msg);
-    CHAIN_CAVEATS.push(`setup: ${msg}`);
-  }
 
   // Prior art: a missing prior_art key (unknown) differs from [] (searched, none found).
   PRIOR_ART_RECORDED = !!(analysis && Array.isArray(analysis.prior_art));
@@ -6083,7 +5966,6 @@ async function megaCalibrate() {
     const overshoot = ran && mGot > mHi && !absurd;
     const ok = ran && !tooSmall && !absurd && (!overshoot || nullQuiet);
     // <</REPLAY:pc_gate>>
-    PC_RAN = ran;
     PC_PASSED = ok && (megaCalibrationClaimPass({ ...pc, passed: ok }, POSITIVE_CONTROL));
     if (switchAbsent) {
       log(`POSITIVE CONTROL SWITCH ABSENT: "${POSITIVE_CONTROL.name || 'unnamed'}" names a knob that ` +
@@ -6242,61 +6124,47 @@ async function megaAfterProfile(mp) {
 }
 
 async function megaLoopInit() {
-  // The evidence K gets resized from.
-  SHELF_STATS = { k: SHELF_OFFER_K, shelved: 0, withheld_unknown_footprint: 0,
-    rounds_offered: 0, offers: 0, hits: 0, hit_ids: [] };
-
-  // Resume: restore cumulative speedup and insight/ledger history from the prior wave.
-  if (setup.resumed && setup.prior_state) {
-    const ps = setup.prior_state;
-    if (Number.isFinite(ps.cumulative) && ps.cumulative > cumulative) cumulative = ps.cumulative;
-    if (Array.isArray(ps.insights)) {
-      insightBook = mergeInsights(insightBook, ps.insights, 0, false).book;
-      history.insights = renderInsights(insightBook);
+  if (!(setup.resumed && setup.prior_state)) return;
+  const ps = setup.prior_state;
+  // Carried insights are deduplicated, capped at the 40 most recent and tagged as prior-wave findings.
+  if (Array.isArray(ps.insights)) {
+    const seen = new Set();
+    const kept = [];
+    for (const raw of ps.insights) {
+      const text = String(raw == null ? '' : raw).replace(/^\[r\d+[^\]]*\]\s*/, '').trim();
+      const key = text.replace(/\s+/g, ' ').toLowerCase();
+      if (!text || seen.has(key)) continue;
+      seen.add(key);
+      kept.push(text);
     }
-    if (Array.isArray(ps.ledger)) history.ledger = ps.ledger;
-    if (ps.bottleneck_now) history.bottleneck_now = ps.bottleneck_now;
-    if (Array.isArray(ps.best_per_case) && ps.best_per_case.length) bestPerCase = ps.best_per_case;
-    if (Array.isArray(ps.shelf)) {
-      shelf = ps.shelf.filter((e) => e && e.id && !e.absorbed)
-        .map((e) => ({ ...e, base_round: 0, files: shelfFiles(e),
-          footprint: shelfFiles(e).length ? 'known' : 'unknown' }));
-    }
-    if (ps.absorbed_files && typeof ps.absorbed_files === 'object') {
-      const prior = [];
-      for (const k of Object.keys(ps.absorbed_files)) for (const f of (ps.absorbed_files[k] || [])) prior.push(f);
-      if (prior.length) absorbedByRound[0.5] = [...new Set(prior.map(shelfFile))];
-    }
-    const megaRestoreRejected = [];
-    if (Array.isArray(ps.candidate_registry)) {
-      for (const c of ps.candidate_registry) {
-        const n = normalizeMegaCandidate(c);
-        if (!n.id_valid || !n.source_valid || !n.source_id_valid) {
-          log(`MEGA candidate state rejected: id=${n.id || '(empty)'} source=${String(c && c.source || '')}.`);
-          megaRestoreRejected.push(n.id || '(empty)');
-          continue;
-        }
-        megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, {
-          ...n,
-          // State may carry evidence and a head, never authority to redirect the lane outside its root.
-          tree: megaLaneTree(n.id),
-        });
-      }
-    }
-    // A resume whose rows were compacted past validity (`source` dropped) silently ran fresh.
-    if (megaRestoreRejected.length) {
-      throw new Error(`MEGA RESUME REFUSED: setup returned invalid candidate_registry rows ` +
-        `(${megaRestoreRejected.join(', ')}); rows must keep id/source/base_id/tree/head/status.`);
-    }
-    if (Number.isFinite(Number(ps.state_sequence))) {
-      megaStateSequenceBase = Math.max(0, Number(ps.state_sequence));
-    }
-    // Calibration is intentionally NOT restored as authority.
-    log(`RESUMED from STATE_DIR: cumulative=${cumulative.toFixed(3)}x, ${history.insights.length} insights, ${history.ledger.length} ledger entries carried forward.`);
-    if (shelf.length) log(`  shelf: ${shelf.length} verified non-winner(s) carried forward, ` +
-      `${shelf.filter((e) => e.footprint === 'known').length} with a known file footprint.`);
-    log(`  mega candidates: ${megaCandidateRegistry.length}, calibration=${megaMeasurementCalibration.ready ? 'ready' : 'pending'}.`);
+    history.insights = kept.slice(-40).map((text) => `[r0] ${text}`);
   }
+  const megaRestoreRejected = [];
+  if (Array.isArray(ps.candidate_registry)) {
+    for (const c of ps.candidate_registry) {
+      const n = normalizeMegaCandidate(c);
+      if (!n.id_valid || !n.source_valid || !n.source_id_valid) {
+        log(`MEGA candidate state rejected: id=${n.id || '(empty)'} source=${String(c && c.source || '')}.`);
+        megaRestoreRejected.push(n.id || '(empty)');
+        continue;
+      }
+      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, {
+        ...n,
+        // State may carry evidence and a head, never authority to redirect the lane outside its root.
+        tree: megaLaneTree(n.id),
+      });
+    }
+  }
+  // A resume whose rows were compacted past validity (`source` dropped) silently ran fresh.
+  if (megaRestoreRejected.length) {
+    throw new Error(`MEGA RESUME REFUSED: setup returned invalid candidate_registry rows ` +
+      `(${megaRestoreRejected.join(', ')}); rows must keep id/source/base_id/tree/head/status.`);
+  }
+  if (Number.isFinite(Number(ps.state_sequence))) {
+    megaStateSequenceBase = Math.max(0, Number(ps.state_sequence));
+  }
+  // Calibration is intentionally NOT restored as authority.
+  log(`  mega candidates: ${megaCandidateRegistry.length}, calibration=${megaMeasurementCalibration.ready ? 'ready' : 'pending'}.`);
 }
 
 // mode=mega before the lane's plan call: the modeled-clock deadline, calibration recovery and the GPU pool.
@@ -6385,10 +6253,10 @@ async function megaAfterLoop() {
     const left = BUDGET - dispatched;
     if (dispatched >= BUDGET) {
       stopReason = `the direction budget was exhausted (${dispatched}/${BUDGET} charged over ${round} round(s)).`;
-    } else if (!WORKING_KERNEL && noEvidence >= MAX_NO_IMPROVE) {
+    } else if (noEvidence >= MAX_NO_IMPROVE) {
       stopReason = `${noEvidence} consecutive round(s) produced no admissible measurement, which is the ` +
         `max_no_improve cap (${MAX_NO_IMPROVE}). ${left} of ${BUDGET} budget unit(s) were left unspent.`;
-    } else if (!WORKING_KERNEL && noImprove >= MAX_NO_IMPROVE) {
+    } else if (noImprove >= MAX_NO_IMPROVE) {
       stopReason = `${noImprove} round(s) in a row measured a candidate and none beat the current best by ` +
         `more than ${(MIN_IMPROVE * 100).toFixed(0)}%, which is the max_no_improve cap (${MAX_NO_IMPROVE}). ` +
         `${left} of ${BUDGET} budget unit(s) were left unspent.`;
@@ -6604,7 +6472,7 @@ function megaReportInputs() {
     PROMOTION_METRIC, TARGET_GUARDS, REGRESSION_GUARDS,
     LAUNCH_TARGET, REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
     REQUIRED_REPLAYS, REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-    ACCURACY_METRIC, ACCURACY_THRESHOLD, AUTONOMY_ACCEPTANCE_REACHED,
+    ACCURACY_METRIC, ACCURACY_THRESHOLD,
     ...(ACCEPTANCE_CAVEATS.length ? { ACCEPTANCE_CAVEATS } : {}),
     STOP_REASON: stopReason,
     BASELINE_GEOMEAN_MS, CUMULATIVE_SPEEDUP: cumulative,
@@ -6612,24 +6480,6 @@ function megaReportInputs() {
     PRIOR_ART_SWEEP: PRIOR_ART_RECORDED ? JSON.stringify(PRIOR_ART) : 'UNRECORDED',
     ...(PC_OVERSHOOT ? { POSITIVE_CONTROL_OVERSHOOT: PC_OVERSHOOT } : {}),
     ...(PC_UNDERSHOOT ? { POSITIVE_CONTROL_UNDERSHOOT: PC_UNDERSHOOT } : {}),
-    ...(SHELF_STATS.rounds_offered || SHELF_STATS.shelved ? { SHELF_ACTIVITY: SHELF_STATS } : {}),
-    ...(OVERLAP_CAVEATS.length ? { OVERLAP_CAVEATS } : {}),
-    ...(LAUNCH_CAVEATS.length ? { LAUNCH_CAVEATS, TWO_LAUNCH_REACHED } : {}),
-    ...(GUARD_CAVEATS.length ? { GUARD_CAVEATS } : {}),
-    ...(ATTRIBUTION_CAVEATS.length ? { ATTRIBUTION_CAVEATS } : {}),
-    ...(CHAIN_CAVEATS.length ? { CHAIN_CAVEATS } : {}),
-    ...(WORKING_KERNEL ? { OBJECTIVE, OBJECTIVE_NOTE:
-      'This wave was run for a WORKING FUSED ARTIFACT, not for speed. One direction per round, the ' +
-      'commit gate was "does it run", and the no-improve stop was disabled because a debug round is ' +
-      'non-improving by construction. Do NOT read a speedup out of this wave' +
-      (PC_RAN ? '.' : ' — it ran no positive control, so every timing reading in it is void.') } : {}),
-    ...(OBJECTIVE_CAVEATS.length ? { OBJECTIVE_CAVEATS } : {}),
-    ...(KNOWLEDGE_DELTA.length ? { KNOWLEDGE_DELTA, KNOWLEDGE_DELTA_NOTE:
-      'Facts this wave established about the HARDWARE/TOOLCHAIN, not about this kernel. Give them ' +
-      'their own section titled "Knowledge deltas — merge into knowledge/". List the generalizing ' +
-      'ones first with their target card and their evidence verbatim; list the operator-specific ' +
-      'ones under a separate heading and say plainly that they are not card material. This workflow ' +
-      'does not edit knowledge/ itself.' } : {}),
     ...(TASK_GRAPH_CAVEAT ? { TASK_GRAPH_CAVEAT } : {}),
     ...(PIPE_TABLE_CAVEAT ? { PIPE_TABLE_CAVEAT } : {}),
     ...(LADDER.length ? { ROADMAP_LADDER_FINAL: JSON.stringify(
@@ -6671,7 +6521,7 @@ function megaValidateInputs() {
     PROMOTION_METRIC, TARGET_GUARDS, REGRESSION_GUARDS,
     LAUNCH_TARGET, REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
     REQUIRED_REPLAYS, REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-    ACCURACY_METRIC, ACCURACY_THRESHOLD, AUTONOMY_ACCEPTANCE_REACHED,
+    ACCURACY_METRIC, ACCURACY_THRESHOLD,
     WORKFLOW_REVISION_START,
     ...(finalWinner ? {
       VALIDATION_TIER: MEGA_PRODUCTION ? 'identity_only' : 'full',
@@ -6781,10 +6631,6 @@ async function megaFinish() {
     final_arithmetic: validation ? validation.director_verified_speedup_arithmetic : null,
     tech_lead_reported_geomean: report ? report.final_speedup_geomean : cumulative,
     validation_status: finalValidationStatus,
-    autonomy_acceptance_reached: AUTONOMY_ACCEPTANCE_REACHED,
-    autonomy_acceptance_confirmed: !!(validation && validation.autonomy_acceptance_confirmed === true &&
-      validation.workflow_unchanged === true && directorStatus !== 'flagged' &&
-      !scopedGuardFailure),
     acceptance_caveats: ACCEPTANCE_CAVEATS,
     rounds: report ? report.rounds : round,
     budget_used: dispatched,
@@ -7196,7 +7042,7 @@ const citations = [];
 // DEEP-MODE resume: restore cumulative speedup + insight/ledger history from the prior wave so this
 // continuation builds ON the cumulative best (canonical was already seeded from STATE_DIR/best by the
 // director) and does not re-explore dead directions.
-if (!MEGA && setup.resumed && setup.prior_state) {
+if (setup.resumed && setup.prior_state) {
   const ps = setup.prior_state;
   if (Number.isFinite(ps.cumulative) && ps.cumulative > cumulative) cumulative = ps.cumulative;
   if (Array.isArray(ps.insights)) history.insights = ps.insights;

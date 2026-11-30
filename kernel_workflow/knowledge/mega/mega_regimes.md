@@ -7,7 +7,7 @@ can choose a direction instead of re-discovering it. It never replaces measureme
 below is a planning estimate or a measurement on one machine, and the run must re-measure what it
 relies on (`MEGA_MEASUREMENT_GUIDE` §1/§2 where present; `MEGA_AB_TOOL` for fast paired A/B).
 
-An Expert Skill, when pinned, is one validated solution for one regime. Inside its applicability
+A task skill, when given, is one validated solution for one regime. Inside its applicability
 range it is a **seed recipe**: reproduce it first, then search beyond it. Outside its range it is
 only a reference for mechanisms; the regime table below decides what transfers.
 
@@ -132,7 +132,7 @@ python $MEGA_AB_TOOL --tokens 64 --mtpr 64 \
 1. Measure the frozen baseline at the size (≥3 passes) and its per-stage split.
 2. Place the size in a regime with the §1 model, then check the model against the measurement:
    the weight-read floor (active experts × 35 MB / 6.9 TB/s) and the baseline's stage split.
-3. If a pinned Skill covers the size, reproduce it first and confirm the speedup with
+3. If a task skill covers the size, reproduce it first and confirm the speedup with
    `MEGA_AB_TOOL`; that is the seed. If not, start from the nearest regime's design family and
    expect to re-tune tiles, grid, and queue order.
 4. Search one lever at a time, each with a paired A/B and an accuracy screen; keep the ledger of

@@ -56,49 +56,6 @@ them as JSON so the script can thread them into the next `plan_round`:
   interpretable was never run. Say which arm was missing in the `lesson`, so the rung can be
   re-opened rather than re-derived.
 
-**Return only THIS round's insights. The board is merged, not replaced.** The script keeps every
-prior entry, tags each with the round it first appeared in, and hands the whole board to the next
-round — so an earlier finding you do not restate is *not* deleted, and re-listing the whole history
-to protect it only costs context and buries what is new. (It used to be replaced wholesale, which is
-how round 3 came to re-propose a direction round 1 had already disproved.)
-
-Two consequences worth acting on:
-- **Restating an existing insight is a signal, not padding** — it refreshes that entry and makes it
-  survive ageing when the board fills. Restate deliberately, when a round confirms something old.
-- **An insight from a round where every direction was INACTIVE is tagged `FROM-VOID-ROUND`** and
-  stays tagged. Do not distil confident claims about the kernel out of a round that measured code
-  which never executed; the honest insight from such a round is about the harness.
-
-### `knowledge_delta` — the facts that must outlive this wave
-
-`insights` are about the kernel under study, and they are supposed to die with the wave. Some of what
-a round finds is not about the kernel at all: it is about the **card and the toolchain**, it is true
-of every kernel that will ever be built on this box, and letting it die means the next wave spends a
-lease rediscovering it. That has already happened — an engineer with no GPU dumped emitted ISA and
-established four such facts (a workgroup barrier that does not drain `vmcnt`, a profiler VGPR count
-that is half the real one, an agent-scope release that lowers to a cross-die writeback, a residency
-cap already binding before any change), wrote them into a `worker_result`, and nothing carried them
-anywhere.
-
-Return those separately, in `knowledge_delta`. Four conditions, all required:
-
-1. **It is about the hardware, the compiler, or the profiler** — not about this operator's shape,
-   its tiling, or its guards. Set `generalizes: false` if you are not sure; a false negative costs a
-   line in the report, a false positive puts a wrong fact into a card every future wave reads.
-2. **There is an artifact.** `evidence` names it: an ISA dump path, a `sha256`, an instruction count,
-   a measured number. "The engineer reported" is an insight, not a delta.
-3. **`contradicts` says what a reader would otherwise have believed.** A lowering earns a card only
-   when the source-level reading of it says something else — and it is precisely when the wrong
-   reading is the *benign* one that the fact is worth a wave. If nothing was contradicted, this is
-   documentation, not a finding.
-4. **`card` names the file it belongs in** (e.g. `gfx950_lowering.md`, `amd_instinct.md`,
-   `pipe_occupancy.md`). Naming it makes the merge a placement decision instead of a search.
-
-The script does **not** write `knowledge/`. It logs each delta and puts it in the report for a human
-to merge, because an unvalidated claim auto-appended to a card becomes doctrine and every later wave
-inherits it. Emit nothing rather than padding: a round that established no durable hardware fact
-should return an empty list, and most rounds will.
-
 **DEEP-MODE persistence + sharing (do these ONLY if the named input is present; a normal run passes
 none of them, so skip this whole block then):**
 - `STATE_DIR` (+ `CANONICAL`, `CUMULATIVE_SPEEDUP`, `BEST_PER_CASE`): persist this wave's progress so a
@@ -119,7 +76,7 @@ none of them, so skip this whole block then):**
   ```
   Then write `$STATE_DIR/STATE.json` = `{cumulative: <CUMULATIVE_SPEEDUP>, insights, ledger,
   bottleneck_now, best_per_case: <BEST_PER_CASE>, last_round: <ROUND>,
-  shelf: <SHELF>, absorbed_files: <ABSORBED_FILES>, open_rungs: <OPEN_RUNGS>,
+  open_rungs: <OPEN_RUNGS>,
   candidate_registry: <CANDIDATE_REGISTRY>, measurement_calibration: <MEASUREMENT_CALIBRATION>,
   state_sequence: <STATE_SEQUENCE>, state_generation: <STATE_GENERATION>}`
   (the full carried-forward state).
@@ -158,13 +115,6 @@ none of them, so skip this whole block then):**
   Do this EVERY round (even non-improving) so a kill mid-wave never loses the ledger; only refresh
   `best/` when the cumulative best actually advanced this wave.
 
-  **`SHELF` and `ABSORBED_FILES` are copied VERBATIM — they are data, not something to distil.**
-  The shelf holds verified candidates that lost their round and were kept so a later round can
-  combine with them instead of re-deriving them, and `absorbed_files` is what lets the next wave
-  tell which of them still apply. Summarising a shelf entry destroys it: without `patch` the offer
-  cannot be made, and without `files` it cannot be checked for conflict and is withheld forever.
-  Both fields arrive as JSON; write that JSON out unchanged. If neither input is present, omit both
-  keys rather than inventing empties.
 - `SHARED_KB` (+ `TARGET_LANGUAGE`): APPEND this wave's distilled, EVIDENCE-BACKED findings for your
   backend into the shared blackboard file so the OTHER backends learn from you next wave — each entry:
   technique → measured effect (Xx on which shape class) → your backend → and dead-ends with evidence.
@@ -178,13 +128,6 @@ Return JSON:
     {"direction": "r1_d0", "specialty": "...", "expected": 2.0, "actual": 3.4,
      "roadmap_rung": "D2|off_ladder",
      "verdict": "confirmed|partial|unresolved|dead_end", "lesson": "..."}
-  ],
-  "knowledge_delta": [
-    {"fact": "fx.barrier() lowers to s_waitcnt lgkmcnt(0); s_barrier and does NOT drain vmcnt",
-     "card": "gfx950_lowering.md",
-     "evidence": "emitted ISA, COMPILE_ONLY=1, round_1/engineer_1 publish site",
-     "contradicts": "a barrier orders the other waves' epilogue buffer_stores before the flag bump",
-     "generalizes": true}
   ],
   "bottleneck_now": "memory|compute|latency|lds|overhead|...",
   "suggest_next": "one-line steer for next round (or 'consider stopping')",
@@ -206,7 +149,7 @@ table, `BASELINE_PER_CASE` (the frozen per-case baseline latencies), `BASELINE_G
 also receive `PROMOTION_METRIC`, `TARGET_GUARDS`, `REGRESSION_GUARDS`,
 `LAUNCH_TARGET`, `REQUIRE_OVERLAP`, `REQUIRE_ATTRIBUTION`, `REQUIRE_ARTIFACT_DISTINCT`, `REQUIRED_REPLAYS`,
 `REQUIRED_PAIRS`, `REQUIRED_PAIRS_BY_GUARD`, `ACCURACY_METRIC`, `ACCURACY_THRESHOLD`,
-`AUTONOMY_ACCEPTANCE_REACHED`, and any `ACCEPTANCE_CAVEATS`.
+and any `ACCEPTANCE_CAVEATS`.
 Mega runs also receive `MEGA_CANDIDATE_REGISTRY` and `MEGA_SELECTION`. In that mode `WORKSPACE` is
 the Director-materialized selected candidate, not a mutable global floor.
 
@@ -226,11 +169,9 @@ the Director-materialized selected candidate, not a mutable global floor.
    - **Mega candidate portfolio** — when present, list every candidate id, source, base lineage,
      lifecycle status, absolute score, and why it was or was not a finalist. Quote
      `MEGA_SELECTION.selected_candidate_id`; do not infer a winner from the last round. State that
-     no external implementation tree was an authoring input and that any
-     `EXPERT_SKILL_TARGET_SCORE/BAND` was report-only.
+     no external implementation tree was an authoring input.
      A candidate at `<=1.0x` may be documented as runnable WIP but must never appear as final output.
-   - **Acceptance** — state `AUTONOMY_ACCEPTANCE_REACHED` verbatim and list every
-     `ACCEPTANCE_CAVEATS` entry. Report target guards separately from regression-only guards; never
+   - **Acceptance** — list every `ACCEPTANCE_CAVEATS` entry. Report target guards separately from regression-only guards; never
      let a regression guard create positive credit.
    - **Round-by-round**: for EACH round list EVERY engineer individually (id, specialty, strategy,
      verified speedup, success/fail + one-line reason), the integrate result, the round winner, and
@@ -260,16 +201,6 @@ the Director-materialized selected candidate, not a mutable global floor.
      afterwards took longer than the round would have. Write it down while you still know.
    - **Key optimizations applied** (what + impact).
    - **What didn't work** (dead-ends from the ledger).
-   - **Cross-round reuse** — only when `SHELF_ACTIVITY` is present. Report its numbers as they are:
-     how many verified non-winners were kept, how many were offered back to a later round's merge,
-     how many were actually taken (`hit_ids`), and how many were withheld because their verify
-     reported no `touched_files` and their footprint was therefore unknown. **`offers > 0, hits = 0`
-     is a real result and must be written down as one** — it says the shelf cost nothing and bought
-     nothing this wave, which is the evidence for shrinking `k` or dropping the mechanism. Do not
-     omit the section because the news is null; a shelf that never helps and a shelf that was never
-     consulted produce the same silence, and they call for opposite decisions. Likewise flag a large
-     `withheld_unknown_footprint`: that is verify_engineer dropping a required field, not a property
-     of the search space.
    - **Measurement confidence** — required, and required even (especially) when the final speedup is
      1.000x. State: the positive control's result if one ran (`measured_pct` vs its expected band),
      the noise floor this run actually observed, every result carried as PROVISIONAL and why, and any
@@ -310,7 +241,8 @@ lifecycle.
 
 Inputs: `WORKSPACE`, `EVAL_DIR`, `TASK`, `SKILL_DIR`,
 `KERNEL_KNOWLEDGE_DIR`, `GPUS_PER_JOB`, and optionally
-`REQUIRE_TASK_GRAPH`,
+`REQUIRE_TASK_GRAPH` (then also return `resource_timeline`, priced per
+`knowledge/mega/pipe_occupancy.md`),
 `TARGET_GUARDS`, `REGRESSION_GUARDS`, `PROMOTION_METRIC`,
 `LAUNCH_TARGET`, `REQUIRE_OVERLAP`, `REQUIRED_REPLAYS`,
 `REQUIRED_PAIRS`, `REQUIRED_PAIRS_BY_GUARD`, and, when a task Skill
@@ -420,7 +352,8 @@ Return the ordinary analysis schema with this lowerable IR shape:
       "parameters": {}
     }
   }],
-  "prior_art": [],
+  "prior_art": [{"direction": "id", "in_baseline": false,
+    "evidence": "the file:line or command output that shows it"}],
   "task_graph": {},
   "resource_timeline": {},
   "mega_plan_ir": {

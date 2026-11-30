@@ -82,10 +82,8 @@ continued wave build on the cumulative best instead of restarting. Handle it as 
   `KERNEL_PATH_ORIG`. Re-apply `chmod -w` to the oracle files. `git init` + commit this seeded state as
   HEAD (so this wave's patches diff from the cumulative best). Then read `$STATE_DIR/STATE.json` if present
   and return `resumed: true` plus `prior_state` (its `cumulative`, `insights`, `ledger`, `bottleneck_now`,
-  `best_per_case`, and — if present — `shelf`, `absorbed_files`, `candidate_registry`, and
-  `measurement_calibration`, `state_sequence`, copied through VERBATIM: they are the
-  previous wave's verified-but-unmerged candidates and the file sets that decide which of them still
-  apply, and a shelf entry that loses its `patch` or `files` is an offer that can no longer be made). Verify the oracle is intact: `reference_io.pt` sha256 must still match `meta.json`'s
+  `best_per_case`, and — if present — `candidate_registry`, `measurement_calibration` and
+  `state_sequence`, copied through VERBATIM). Verify the oracle is intact: `reference_io.pt` sha256 must still match `meta.json`'s
   `reference_io_sha256` (if present) — if it was tampered, fall back to seeding from `KERNEL_PATH_ORIG` and
   set `resumed: false`.
 - **When `MODE!=mega`, if `STATE_DIR` is set but `$STATE_DIR/best/` is absent** (the FIRST wave): proceed with the normal
@@ -220,7 +218,7 @@ Return JSON:
 (`baseline_frozen`/`baseline_callable` are REQUIRED — the orchestrator aborts the run if `baseline_frozen`
 is false AND `baseline_callable` is empty, to avoid timing the candidate against `kernel_src/`.)
 (Resume only: include `"resumed": true` and
-`"prior_state": {cumulative, insights, ledger, bottleneck_now, best_per_case, shelf, absorbed_files,
+`"prior_state": {cumulative, insights, ledger, bottleneck_now, best_per_case,
 candidate_registry, measurement_calibration, state_sequence}` when either a non-Mega run was seeded
 from `$STATE_DIR/best/` **or a Mega run loaded `STATE_DIR/STATE.json`**. Omit both on a normal/first run.
 All state fields are pass-through JSON — do not reformat or summarise them.)
@@ -302,8 +300,6 @@ batch may contain all finalists for one exhaustive comparison.
    target-guard speedup is `<=1.0` versus the frozen baseline. Slow candidates remain WIP; they are
    never final output.
 4. Select the highest absolute speedup versus the frozen baseline.
-   `EXPERT_SKILL_TARGET_SCORE`/`EXPERT_SKILL_TARGET_BAND` are report-only targets. Never run or fetch
-   an external reference tree to resolve them.
 5. Materialize the selected tree into the fresh `SELECTED_WORKSPACE`. Start it as a copy of
    `BASELINE_TREE`, initialize/commit that baseline, mirror the selected source into it while
    excluding `.git`, build outputs and caches, commit the selected source, and write a cumulative
@@ -365,7 +361,7 @@ Inputs: `KERNEL_PATH_ORIG`, `EVAL_DIR`, `WORKSPACE` (=EVAL_DIR/workspace), `SKIL
 baseline latencies recorded at benchmark setup). Mega runs additionally provide
 `PROMOTION_METRIC`, `TARGET_GUARDS`, `REGRESSION_GUARDS`,
 `LAUNCH_TARGET`, `REQUIRE_OVERLAP`, `REQUIRE_ATTRIBUTION`, `REQUIRE_ARTIFACT_DISTINCT`, `REQUIRED_REPLAYS`,
-`REQUIRED_PAIRS`, `REQUIRED_PAIRS_BY_GUARD`, `AUTONOMY_ACCEPTANCE_REACHED`, and
+`REQUIRED_PAIRS`, `REQUIRED_PAIRS_BY_GUARD`, and
 `ACCURACY_METRIC`, `ACCURACY_THRESHOLD`, `WORKFLOW_REVISION_START`.
 Mega final validation additionally receives `SELECTED_SOURCE_TREE`, `SELECTED_SOURCE_HEAD`, and
 `SELECTED_MATERIALIZED_HEAD`, plus `VALIDATION_TIER` and `MEGA_SELECTION_EVIDENCE`.
@@ -456,8 +452,7 @@ run all steps below as before.
    Return `workflow_revision_end` and set `workflow_unchanged:true` only when the hash equals
    `WORKFLOW_REVISION_START` and the tree is clean. A role/knowledge edit during the wave invalidates
    autonomy even when the resulting kernel is good.
-7. If `APPLY_TO_ORIGINAL=true` AND status is `accepted`, and when strict autonomy is enabled
-   `autonomy_acceptance_confirmed=true` plus `workflow_unchanged=true`:
+7. If `APPLY_TO_ORIGINAL=true` AND status is `accepted`:
    ```bash
    cd "$KERNEL_PATH_ORIG"
    export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
@@ -493,7 +488,6 @@ Return JSON:
   "director_verified_speedup_weighted": 0.0,
   "tech_lead_reported_speedup_geomean": 0.0,
   "validation_status": "accepted|flagged",
-  "autonomy_acceptance_confirmed": false,
   "workflow_unchanged": true,
   "workflow_revision_end": "<GEAK git HEAD at validation>",
   "materialization_matches": true,

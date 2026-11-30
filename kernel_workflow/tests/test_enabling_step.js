@@ -40,11 +40,5 @@ console.log('\n# the default does not change');
      'an unrecognised role falls back to the STRICTER bar, not the looser one');
 }
 
-console.log('\n# wired into the round');
-{
-  ok(/CHAIN_CAVEATS\.length \? \{ CHAIN_CAVEATS \}/.test(src),
-     'and the report, so a wave that stopped half-fused does not read as a failed search');
-}
-
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
 process.exit(failures ? 1 : 0);

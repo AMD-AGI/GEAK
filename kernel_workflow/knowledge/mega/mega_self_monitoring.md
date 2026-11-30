@@ -56,7 +56,7 @@ When choosing what to try next, follow this order based on the profiling data:
 1. **ALWAYS save a patch when the source builds and correctness passes**, even below 1.0x. A staged
    prerequisite or first working terminal is expected to regress before its consumer/tuning lands.
 2. **Update the patch after every newer correct milestone**. For speedup-only work keep the fastest;
-   for `working_kernel`/`enabling` keep the artifact the next step must consume.
+   for `enabling` work keep the artifact the next step must consume.
 3. **Never submit a buildable, correct source change without a patch file.**
 4. Before saving: verify correctness passes. A fast-but-wrong kernel is worth 0x.
 

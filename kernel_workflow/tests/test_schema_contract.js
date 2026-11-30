@@ -81,13 +81,7 @@ const ARTIFACT_ROOTS = {
   roadmap_ladder_gate: ['r', 'd'],              // ladder rungs and dispatched directions
   pc_gate: ['pc'],                              // the control result. NOT POSITIVE_CONTROL, which is
                                                 // the run's INPUT args (magnitude, implausible_pct).
-  // memory_merge is absent: it manipulates the insight BOOK, whose fields this region writes itself.
-  // The shelf's rows are built by the script, but the two things it decides on are not: `c` is a
-  // verified candidate (VERIFY_SCHEMA.touched_files) and `e` carries those fields forward across
-  // waves through SETUP_SCHEMA.prior_state.shelf. Deciding whether a patch still applies off a
-  // field nobody was required to return is exactly the failure this file exists to catch.
-  candidate_shelf: ['c', 'e'],
-  // evidence_stop is deliberately absent for the same reason as memory_merge's outputs: the three
+  // evidence_stop is deliberately absent: the three
   // fields it decides on (`inactive`, `unbacked`, `same_artifact`) are marks the round attaches to
   // a result AFTER verification, not things any agent was asked to return. The one agent-returned
   // field it touches, `verified_geomean`, it reaches through rungOutcomeOf, which is checked where
@@ -119,7 +113,7 @@ console.log('\n# 2. the artifacts that were opaque, and the default each one hid
     ['resource_timeline', 'a dropped utilization_pct reads as "PIPE TABLE MISSING"'],
     ['candidate_directions', 'a missing gated_on reads as "every rung is unconditional"'],
     ['ledger', 'a row without an id reads as normal ledger growth'],
-    // The sixth, found while wiring the candidate shelf: the script reads patch_file/geomean/
+    // The sixth: the script reads patch_file/geomean/
     // weighted/arithmetic/per_case out of INTEGRATE_SCHEMA.best and none of them were declared.
     // A missing patch_file makes the commit step apply nothing; a missing geomean scores the
     // integration at 0 and the merge quietly loses to an individual patch.
