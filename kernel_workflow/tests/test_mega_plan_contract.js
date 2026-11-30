@@ -182,25 +182,30 @@ ok(/const wip = raws\.length > 1 \? megaWipContinuationDirection\(currentRound\)
   'with several directions the WIP lane takes the slot naming it, else the last, so the first choice runs');
 
 {
-  // One Optimize loop: mega runs the lane round's plan -> engineer -> verify steps, not a loop of its own.
+  // One Optimize loop: mega is a search strategy whose hooks replace the round steps it owns.
   const lane = require('./mega_source').full();
+  const strategy = (lane.match(/\nconst MEGA_STRATEGY = \{([\s\S]*?)\n\};\n/) || [])[1] || '';
   ok(!/function megaRound\(/.test(lane) &&
-     /const megaPre = MEGA \? await megaBeforePlan\(round\) : null;/.test(lane) &&
-     /let plan = await agentT\(\s*MEGA \? megaPlanPrompt\(round, remaining, megaPre\.pool\)/.test(lane) &&
-     /plan = megaPlanStep\(round, remaining, plan\);/.test(lane) &&
-     // engineer and verify: the lane's own agentT calls, with the mega prompt/options and an `after` step.
-     /const mt = MEGA \? megaEngineerTurn\(round, d\) : null;/.test(lane) &&
-     /return agentT\(MEGA \? mt\.prompt :/.test(lane) && /\.then\(\(eng\) => MEGA \? mt\.after\(eng\) :/.test(lane) &&
-     /mv = prev\.verifyStep \? await prev\.verifyStep\(\) : \{ result: prev \};/.test(lane) &&
-     /return agentT\(MEGA \? mv\.prompt :/.test(lane) && /if \(MEGA\) return mv\.after\(ver\);/.test(lane) &&
-     /const megaTurns = MEGA \? megaCloseRound\(results\) : null;/.test(lane) &&
-     /const verified = MEGA \? \[\] : clean\.filter\(/.test(lane) &&
-     /const winner = MEGA \? \(megaSelected && megaWinnerOf\(megaSelected\)\) : candidates\[0\] \|\| null;/.test(lane) &&
-     /if \(MEGA && winner && \(improved \|\| !finalWinner\)\) \{[\s\S]{0,200}\} else if \(!MEGA && improved\) \{/.test(lane) &&
-     /const megaState = MEGA && STATE_DIR \? megaStateWrite\(round\) : null;/.test(lane) &&
-     /roleAgent\('tech_lead', 'update_memory', megaState \? megaState\.task/.test(lane) &&
-     /if \(MEGA && megaState\) mem = await megaCheckStateWrite\(round, megaState, mem\);/.test(lane) &&
-     /if \(MEGA && megaStopRule\(round, megaTurns\.done, megaSelected\)\) break;/.test(lane),
+     /const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(lane) &&
+     /const pre = STRATEGY \? await STRATEGY\.beforeRound\(round\) : null;/.test(lane) &&
+     /let plan = STRATEGY \? await STRATEGY\.plan\(round, remaining, pre\) : await agentT\(/.test(lane) &&
+     /if \(STRATEGY\) return STRATEGY\.author\(round, d\);/.test(lane) &&
+     /if \(STRATEGY\) return STRATEGY\.verify\(round, prev\);/.test(lane) &&
+     /const turns = STRATEGY \? STRATEGY\.closeRound\(results\) : null;/.test(lane) &&
+     /const verified = STRATEGY \? \[\] : clean\.filter\(/.test(lane) &&
+     /const winner = STRATEGY \? selected && STRATEGY\.winnerOf\(selected\) : candidates\[0\] \|\| null;/.test(lane) &&
+     /if \(STRATEGY\) \{\s*STRATEGY\.recordWinner\(winner, improved\);\s*\} else if \(improved\) \{/.test(lane) &&
+     /const strategyStop = STRATEGY \? await STRATEGY\.memory\(round, turns, selected, improved\) : '';/.test(lane) &&
+     /if \(STRATEGY\.stop\(round, turns, selected\)\) break;/.test(lane) &&
+     // The mega hooks: plan -> direction contract, engineer turn -> Verify, registry selection, STATE.
+     /megaPlanStep\(currentRound, remaining,\s*await agentT\(megaPlanPrompt\(currentRound, remaining, pre\.pool\)/.test(strategy) &&
+     /const mt = megaEngineerTurn\(currentRound, d\);/.test(strategy) &&
+     /const mv = prev\.verifyStep \? await prev\.verifyStep\(\) : \{ result: prev \};/.test(strategy) &&
+     /select: megaSelectCandidate,/.test(strategy) &&
+     /if \(!winner \|\| !\(improved \|\| !finalWinner\)\) return;/.test(strategy) &&
+     /const w = STATE_DIR \? megaStateWrite\(currentRound\) : null;/.test(strategy) &&
+     /await megaCheckStateWrite\(currentRound, w,/.test(strategy) &&
+     /megaStopRule\(currentRound, turns\.done, selected\)/.test(strategy),
     'mode=mega runs every step of the lane round: plan, engineer, verify, select, record, memory, stop');
 }
 console.log(failures ? `\nFAILED: ${failures}` :

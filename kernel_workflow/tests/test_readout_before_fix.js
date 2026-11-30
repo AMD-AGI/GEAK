@@ -58,9 +58,10 @@ ok(/async function samplePool\(round, timeoutMs\)/.test(wf),
    'kernel_lane.js samples the pool rather than trusting the lead to remember');
 // It must run BEFORE the plan, or it is a postmortem of a round already budgeted.
 const lane = require('./mega_source').full();
-const iMegaSample = lane.indexOf('const megaPre = MEGA ? await megaBeforePlan(round) : null;');
-const iMegaPlanCall = lane.indexOf('MEGA ? megaPlanPrompt(round, remaining, megaPre.pool)', iMegaSample);
-ok(iMegaSample > 0 && iMegaPlanCall > iMegaSample,
+const iMegaSample = lane.indexOf('const pre = STRATEGY ? await STRATEGY.beforeRound(round) : null;');
+const iMegaPlanCall = lane.indexOf('let plan = STRATEGY ? await STRATEGY.plan(round, remaining, pre)', iMegaSample);
+ok(iMegaSample > 0 && iMegaPlanCall > iMegaSample && /beforeRound: megaBeforePlan,/.test(lane) &&
+   /return \{ pool: await samplePool\(currentRound,/.test(lane),
    'the candidate path samples before planning, while directions remain changeable');
 ok(/\.\.\.\(pool \? \{ GPU_POOL: pool, GPU_MIN_FREE_GIB \} : \{\}\)/.test(wf),
    'the verdict is threaded into the lead\'s inputs, not just logged');

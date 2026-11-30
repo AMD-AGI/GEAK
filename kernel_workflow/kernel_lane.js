@@ -5667,6 +5667,53 @@ function megaRoundEntry(currentRound, turns, selected, improved) {
   };
 }
 
+// mode=mega's search strategy for the shared round loop. Each direction advances one whole-kernel
+// candidate tree; the registry keeps every candidate across rounds, and the winner is selected by
+// measurement, never merged into or applied to CANONICAL.
+const MEGA_STRATEGY = {
+  beforeRound: megaBeforePlan,
+  plan: async (currentRound, remaining, pre) => megaPlanStep(currentRound, remaining,
+    await agentT(megaPlanPrompt(currentRound, remaining, pre.pool), megaPlanOpts(currentRound))),
+  // The engineer authors one candidate in its own tree; mt.after checks and records it.
+  author: async (currentRound, d) => {
+    const mt = megaEngineerTurn(currentRound, d);
+    if (mt.result) return mt.result;
+    return agentT(mt.prompt, mt.opts, null).then((eng) => mt.after(eng));
+  },
+  // The candidate's independent Verify; mv.after scores and records it.
+  verify: async (currentRound, prev) => {
+    const mv = prev.verifyStep ? await prev.verifyStep() : { result: prev };
+    if (mv.result) return mv.result;
+    if (!mv.prompt) return mv.after(null);
+    const vlabel = mv.opts.label;
+    return agentT(mv.prompt, mv.opts, null)
+      .then((ver) => stopAfterTimeout(ver, vlabel, `${prev.d.out_dir}/verify`, 'Verify'))
+      .then((ver) => mv.after(ver));
+  },
+  closeRound: megaCloseRound,
+  select: megaSelectCandidate,
+  winnerOf: megaWinnerOf,
+  recordWinner: (winner, improved) => {
+    if (!winner || !(improved || !finalWinner)) return;
+    cumulative = Math.max(cumulative, winner.geomean);
+    bestPerCase = winner.per_case.length ? winner.per_case : bestPerCase;
+    finalWinner = winner;
+  },
+  roundCounters: (turns, improved) => megaRoundCounters(turns.done, improved),
+  // The round's history entry and the candidate registry are persisted to STATE.
+  memory: async (currentRound, turns, selected, improved) => {
+    history.rounds.push(megaRoundEntry(currentRound, turns.done, selected, improved));
+    const w = STATE_DIR ? megaStateWrite(currentRound) : null;
+    const mem = !w ? true : await megaCheckStateWrite(currentRound, w,
+      await agentT(roleAgent('tech_lead', 'update_memory', w.task, w.inputs), w.opts));
+    if (turns.stopped) return turns.stopped.reason;
+    return mem ? '' : `candidate state for round ${currentRound} could not be persisted; stopped ` +
+      'before dispatching another lane';
+  },
+  stop: (currentRound, turns, selected) => megaStopRule(currentRound, turns.done, selected),
+  afterLoop: megaAfterLoop,
+};
+
 let megaSelection = null;
 let megaSelectionContractPassed = false;
 const runFinalistBatch = async (batch, label) => {
@@ -7395,8 +7442,12 @@ if (EVO && !(await EVO.initialize())) {
 }
 
 let plannerStopReason = '';
-// mode=mega ends on the budget, its modeled clock or a mega stop rule, not on no-improve rounds.
-while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) && round < MAX_ROUNDS) {
+// The round loop is shared by every mode. STRATEGY is the mode's search strategy: null runs the greedy
+// patch search below (plan -> engineers -> verify -> integrate -> commit the round winner into CANONICAL);
+// mode=mega supplies MEGA_STRATEGY, whose hooks replace the steps it owns. A strategy ends on the budget or
+// its own stop rule, not on no-improve rounds.
+const STRATEGY = MEGA ? MEGA_STRATEGY : null;
+while (!skipLoop && dispatched < BUDGET && (STRATEGY || noImprove < MAX_NO_IMPROVE) && round < MAX_ROUNDS) {
   // --- (0) HARD STOP: no new round may START past the deadline ----------
   // Checked BEFORE round++ so an expired check does not inflate the round count. The in-flight round
   // is never interrupted — a killed round leaves a half-verified patch and no report.
@@ -7417,9 +7468,8 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
   round++;
   const remaining = BUDGET - dispatched;
   phase('Optimize');
-  // mode=mega: the modeled-clock deadline, calibration recovery and the GPU pool come first.
-  const megaPre = MEGA ? await megaBeforePlan(round) : null;
-  if (megaPre && megaPre.stop) break;
+  const pre = STRATEGY ? await STRATEGY.beforeRound(round) : null;
+  if (pre && pre.stop) break;
 
   // --- (a) Plan the round (TechLead) ------------------------------------
   const planInputs = (forbidStop) => ({
@@ -7431,9 +7481,18 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
     GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
     ...COUNTER_INPUTS,
     ...KB_INPUTS,
-    // DRA brief (REFERENCE), from main.
+    // DRA brief (REFERENCE), from main. plan_round reads it and seeds directions[] from the ranked
+    // DRA directions — see tech_lead.md plan_round. Spread conditionally, so when dra_enabled was off
+    // (or the research degraded) the key is absent and the prompt is byte-identical to a build
+    // without the feature. Threaded through `planInputs` rather than the call site so the forced
+    // re-plan below gets it too: a replan that silently loses the research brief would plan against
+    // a different input set than the round it is replacing.
     ...(researchBriefPath ? { DEEP_SEARCH_BRIEF: researchBriefPath } : {}),
-    // Stated UNCONDITIONALLY, in both directions.
+    // Stated UNCONDITIONALLY, in both directions. `use_learned_kb=false` used to omit the budget and
+    // nothing else, while roles/tech_lead.md still listed knowledge/learned/INDEX.md among the files
+    // to read — so the off switch removed the budget that CONSTRAINS the KB and left the instruction
+    // that USES it, i.e. the arm it exists to produce (a clean KB-off control) was never clean. The
+    // role now gates on this value, so it has to be present whichever way it points.
     LEARNED_KB: USE_LEARNED_READ ? 'on' : 'off',
     ...(USE_LEARNED_READ ? { LEARNED_KB_BUDGET:
       `At most ${KB_DIR_CAP} of this round's directions may draw on learned cards, and you must cite ` +
@@ -7462,22 +7521,23 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
   // Eikos shadow: freeze the state the planning attempt sees, before that attempt.
   let eikosSnap = EIKOS_SHADOW_ON ? eikosSnapshot(round, left, 'pre_plan_clock') : null;
   const forcedBeforeRound = forcedReplans;
-  let plan = await agentT(
-    MEGA ? megaPlanPrompt(round, remaining, megaPre.pool)
-      : roleAgent('tech_lead', 'plan_round', 'Decide this round\'s orthogonal directions (or stop).',
-        planInputs(false)) + evoPlannerRole,
-    MEGA ? megaPlanOpts(round)
-      : { phase: 'Optimize', label: `tech_lead:plan r${round}`, schema: PLAN_SCHEMA });
-  // mode=mega: bind the directions to candidate lanes and refuse those that break the topology contract.
-  if (MEGA) {
-    plan = megaPlanStep(round, remaining, plan);
-    if (plan.stop) break;
-    if (plan.skip) continue;
-  }
+  // A strategy's plan returns {directions}, {skip} (re-plan next round) or {stop}.
+  let plan = STRATEGY ? await STRATEGY.plan(round, remaining, pre) : await agentT(
+    roleAgent('tech_lead', 'plan_round', 'Decide this round\'s orthogonal directions (or stop).',
+      planInputs(false)) + evoPlannerRole,
+    { phase: 'Optimize', label: `tech_lead:plan r${round}`, schema: PLAN_SCHEMA });
+  if (STRATEGY && plan.stop) break;
+  if (STRATEGY && plan.skip) continue;
   const eikosFirstChoice = EIKOS_SHADOW_ON ? eikosRawChoice(plan) : null;
 
-  // NO EARLY STOP: keep refusing while the window is materially unspent.
-  while (!MEGA && DEADLINE_EPOCH && left > NO_STOP_S && forcedReplans < MAX_FORCED_REPLANS &&
+  // NO EARLY STOP: keep refusing while the window is materially unspent. This used to refuse ONCE,
+  // on the reasoning that a role repeating "stop" has run out of ideas. Measured at a 2h budget that
+  // cost ~3 min (write_req_to_token_pool_triton stopped at 1.95h/2.00h) and looked harmless; the cost
+  // is proportional to the budget, so at 8h the same one-shot escape hands back hours. The caller's
+  // rule is "must keep optimizing until the budget is spent", so the refusal has to be as long-lived
+  // as the window. Bounded by MAX_FORCED_REPLANS so a role that cannot produce a direction at all
+  // degrades to stopping instead of spinning the window away on planning.
+  while (DEADLINE_EPOCH && left > NO_STOP_S && forcedReplans < MAX_FORCED_REPLANS &&
          (!plan || plan.stop || !plan.directions || plan.directions.length === 0)) {
     forcedReplans++;
     log(`Round ${round}: stop=true with ${(left / 60).toFixed(0)} min left — refusing (#${forcedReplans}), re-planning.`);
@@ -7492,7 +7552,7 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
 
   // Eikos shadow: the model's own final choice, read before the harness filter below can change it.
   const eikosFinalRaw = EIKOS_SHADOW_ON ? eikosRawChoice(plan) : null;
-  if (!MEGA && plan && Array.isArray(plan.directions) && ROOFLINE_STATUS.startsWith('unknown')) {
+  if (!STRATEGY && plan && Array.isArray(plan.directions) && ROOFLINE_STATUS.startsWith('unknown')) {
     const before = plan.directions.length;
     plan.directions = plan.directions.filter((d) =>
       !/roofline|peak\s*(?:flops|bandwidth)|%\s*of\s*peak/i.test(
@@ -7518,8 +7578,8 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
     break;
   }
 
-  // A mega direction is already bound to its candidate lane.
-  let directions = MEGA ? plan.directions : plan.directions.slice(0, remaining).map((d, i) => ({
+  // A strategy's directions are already bound to their lanes.
+  let directions = STRATEGY ? plan.directions : plan.directions.slice(0, remaining).map((d, i) => ({
     ...d,
     idx: i,
     id: d.id || `r${round}_d${i}`,
@@ -7529,7 +7589,7 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
   // deep_explore is a DEDICATED-ROUND, heavyweight mandate: if the plan includes one, run ONLY it this
   // round (its broad ground-up rewrite touches many files and can't be merged with specialist patches),
   // and charge DEEP_COST against the budget. Otherwise each specialist direction costs 1.
-  const deepDir = !MEGA && directions.find(d => d.specialty === 'deep_explore');
+  const deepDir = !STRATEGY && directions.find(d => d.specialty === 'deep_explore');
   if (deepDir) directions = [deepDir];
   const roundCost = directions.reduce((s, d) => s + (d.specialty === 'deep_explore' ? DEEP_COST : 1), 0);
   dispatched += roundCost;
@@ -7540,10 +7600,8 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
   const results = await pipeline(
     directions,
     async (d) => {
-      // mode=mega: the engineer authors one candidate in its own tree; mt.after checks and records it.
-      const mt = MEGA ? megaEngineerTurn(round, d) : null;
-      if (mt && mt.result) return mt.result;
-      if (EVO && !MEGA) {
+      if (STRATEGY) return STRATEGY.author(round, d);
+      if (EVO) {
         try {
           d.evo_prepared = await EVO.prepare(d);
         } catch (error) {
@@ -7564,15 +7622,15 @@ while (!skipLoop && dispatched < BUDGET && (MEGA || noImprove < MAX_NO_IMPROVE) 
           `loop and push to the TARGET; keep the best correct version.`
         : `Then Read ${WORKFLOW_DIR}/roles/engineer.md and ${WORKFLOW_DIR}/knowledge/self_monitoring.md and the ` +
           `knowledge files for your specialty, and follow them.`;
-      const route = ROUTING_ON && !MEGA ? {} : null;   // receives this dispatch's host-issued id (agentT)
-      if (ROUTING_ON && !MEGA) {                       // the Eikos decider's card reads the direction, never the prompt
+      const route = ROUTING_ON ? {} : null;   // receives this dispatch's host-issued id (agentT)
+      if (ROUTING_ON) {                       // the Eikos decider's card reads the direction, never the prompt
         const xs = Number(d.expected_speedup);
         __routeTasks[`${isDeep ? 'deep' : 'eng'} ${d.id}:${d.specialty}`] = {
           id: String(d.id), title: String(d.title || ''), specialty: d.specialty,
           expected_speedup: Number.isFinite(xs) && xs > 0 ? xs : null,
           focus_files: (d.focus_files || []).map(String), prompt: String(d.prompt || '') };
       }
-      return agentT(MEGA ? mt.prompt :
+      return agentT(
       `You are Engineer ${d.id} (specialty=${d.specialty}) for round ${round}.
 ${EVO ? 'Your selected-parent workspace is already prepared. Do not recreate it.\n' : `First create YOUR private workspace, then optimize.
 \`\`\`bash
@@ -7618,47 +7676,49 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
       (UT_MR ? multiGpuBlock(isDeep ? 'deep_engineer' : 'engineer') : '') +
       (EVO ? `\n\nAlso Read ${WORKFLOW_DIR}/../evo/roles/engineer.md for the selected-parent and donor contract.` : '') +
       fastModeEngineerBlock(d.out_dir),
-      MEGA ? mt.opts : { phase: 'Optimize', label: `${isDeep ? 'deep' : 'eng'} ${d.id}:${d.specialty}`, schema: ENG_SCHEMA },
-      route
-    ).then((eng) => MEGA ? mt.after(eng) : ({ d, eng, route }));
+      { phase: 'Optimize', label: `${isDeep ? 'deep' : 'eng'} ${d.id}:${d.specialty}`, schema: ENG_SCHEMA }, route
+    ).then((eng) => ({ d, eng, route }));
     },
 
     async (prev) => {
-      // mode=mega: the candidate's verify (structure check first); mv.after scores and records it.
-      let mv = null, d, eng, route, patch, vlabel, vroute = null;
-      if (MEGA) {
-        mv = prev.verifyStep ? await prev.verifyStep() : { result: prev };
-        if (mv.result) return mv.result;
-        if (!mv.prompt) return mv.after(null);
-        ({ d } = prev);
-        vlabel = mv.opts.label;
-      } else {
-        ({ d, eng, route } = prev);
-        // Engineers run gpu_lock.sh from KERNEL_PATH; verify works in out_dir/verify, so it is not blocked.
-        await stopAfterTimeout(eng, `${d.specialty === 'deep_explore' ? 'deep' : 'eng'} ${d.id}:${d.specialty}`,
-          `${d.out_dir}/workspace`, 'Optimize');
-        if (EVO && prev.evo_prepare_failed) return { d, eng, ver: null };
-        patch = `${d.out_dir}/best_patch.diff`;
-        // Harvest is MEASUREMENT-anchored, not return-value-anchored.
-        const trustworthyBelowBaseline = eng && eng.status !== 'failed' && !(primSpeedup(eng) > CANDIDATE_FLOOR) &&
-          eng.status !== 'invalid_measurement' && eng.measurement_valid === true;
-        if (trustworthyBelowBaseline) {
-          return { d, eng, ver: null, route };
-        }
-        if (EVO) {
-          const custody = await EVO.checkPatch(d, patch);
-          if (!custody) return { d, eng, ver: null };
-          patch = custody.patch_object_path;
-        }
-        const recovered = !eng || eng.status === 'failed';
-        if (recovered) log(`Round ${round} dir ${d.id}: engineer return ${eng ? 'failed' : 'missing'} — ` +
-          `sending best_patch.diff to verify anyway (oracle decides).`);
-        // eikos v2 E1 (R2): carry a host dispatch id for the verifier too, so its OWN terminal outcome can
-        // reach P1's shadow (coverage beyond the engineer cycle + committer).
-        vlabel = `verify ${d.id}${recovered ? ' (recovered)' : ''}`;
-        vroute = ROUTING_ON ? {} : null;
+      if (STRATEGY) return STRATEGY.verify(round, prev);
+      const { d, eng, route } = prev;
+      // Engineers run gpu_lock.sh from KERNEL_PATH; verify works in out_dir/verify, so it is not blocked.
+      await stopAfterTimeout(eng, `${d.specialty === 'deep_explore' ? 'deep' : 'eng'} ${d.id}:${d.specialty}`,
+        `${d.out_dir}/workspace`, 'Optimize');
+      if (EVO && prev.evo_prepare_failed) return { d, eng, ver: null };
+      let patch = `${d.out_dir}/best_patch.diff`;
+      // Harvest is MEASUREMENT-anchored, not return-value-anchored. An engineer only writes
+      // best_patch.diff when it beat the floor (the Optimize prompt: "Save best_patch.diff ... when
+      // geomean>CANDIDATE_FLOOR"), so a lost/failed StructuredOutput does NOT imply there is no winning patch: an
+      // engineer that died, timed out, or mis-returned can still have left an applies-clean above-floor diff
+      // on disk (observed in a bake-off: a 1.56x Triton patch was silently dropped because its
+      // worker_result.json/StructuredOutput never came back). The only return we can TRUST to suppress
+      // a patch is a clean below-floor one — the engineer ran, measured, honestly reported <=the floor, and
+      // therefore wrote no patch. In every other case (null/failed return, OR a claimed above-floor one) a patch
+      // MIGHT be on disk, so we hand the path to verify and let the oracle be the source of truth. We
+      // cannot stat the file from the workflow sandbox, so the "is there actually a patch" decision is
+      // delegated to verify, which returns apply_failed on an absent/empty patch — dropped by the
+      // `verified` filter below, i.e. the same outcome as skipping, but with no false loss.
+      // An invalid/missing source verdict must reach Verify, even after an empty-patch return.
+      const trustworthyBelowBaseline = eng && eng.status !== 'failed' && !(primSpeedup(eng) > CANDIDATE_FLOOR) &&
+        eng.status !== 'invalid_measurement' && eng.measurement_valid === true;
+      if (trustworthyBelowBaseline) {
+        return { d, eng, ver: null, route };
       }
-      return agentT(MEGA ? mv.prompt :
+      if (EVO) {
+        const custody = await EVO.checkPatch(d, patch);
+        if (!custody) return { d, eng, ver: null };
+        patch = custody.patch_object_path;
+      }
+      const recovered = !eng || eng.status === 'failed';
+      if (recovered) log(`Round ${round} dir ${d.id}: engineer return ${eng ? 'failed' : 'missing'} — ` +
+        `sending best_patch.diff to verify anyway (oracle decides).`);
+      // eikos v2 E1 (R2): carry a host dispatch id for the verifier too, so its OWN terminal outcome can
+      // reach P1's shadow (coverage beyond the engineer cycle + committer).
+      const vlabel = `verify ${d.id}${recovered ? ' (recovered)' : ''}`;
+      const vroute = ROUTING_ON ? {} : null;
+      return agentT(
         roleAgent('verify_engineer', 'verify', 'Independently re-measure this candidate patch.', {
           CANONICAL, PATCH: patch, VERIFY_DIR: `${d.out_dir}/verify`,
           ENGINEER_WORKSPACE: `${d.out_dir}/workspace`,
@@ -7666,14 +7726,24 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
           ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
           ...(REQUIRE_GRAPH_CAPTURE ? { REQUIRE_GRAPH_CAPTURE: '1' } : {}),
         }),
-        MEGA ? mv.opts : { phase: 'Verify', label: vlabel, schema: VERIFY_SCHEMA }, vroute
+        { phase: 'Verify', label: vlabel, schema: VERIFY_SCHEMA }, vroute
       ).then((ver) => stopAfterTimeout(ver, vlabel, `${d.out_dir}/verify`, 'Verify')).then((ver) => {
-        if (MEGA) return mv.after(ver);
-        // eikos v2 E1 (R2): feed the verifier's own terminal outcome to P1 (shadow by default).
+        // eikos v2 E1 (R2): feed the verifier's own terminal outcome to P1 (shadow by default). A verifier
+        // that produced a USABLE measurement did its job — SUCCESS — even if it found a bad kernel; an
+        // `invalid_measurement` is INFRA (not the verifier's fault) and moves nothing; a null return is
+        // already reported as `no_result` by agentT (so it is skipped here). This never touches the legacy
+        // sonnet/eikos ladder, so routing stays byte-identical; it only feeds P1's shadow. (A worker-fault
+        // climb for the verifier is NOT inferred — the host has no clean self-malfunction signal here.)
         if (ROUTING_ON && ver != null) {
           // eikos v2 E1 (R2 residual / Astra re-review #3 finding 4): "not invalid_measurement" was too
-          // broad — VERIFY_SCHEMA permits ANY status string, so a non-null status:'failed' (or any
-          // unknown status) was booked as SUCCESS.
+          // broad — VERIFY_SCHEMA permits ANY status string, so a non-null status:'failed' (or any unknown
+          // status) was booked as SUCCESS. Require a RECOGNIZED, adequately-evidenced terminal verdict for
+          // success: `verified` (a usable good-kernel measurement) OR `correctness_failed` (the verifier
+          // established the kernel is wrong — still a usable measurement; the verifier did its job). An
+          // `invalid_measurement` is INFRA (moves nothing). ANY other/unknown/incomplete status (incl.
+          // 'failed', 'apply_failed', or an arbitrary schema string) is NOT an established measurement: it
+          // is recorded as `no_result` (moves nothing) — NOT success, and NOT a verifier work-product fault
+          // (the host has no clean verifier self-malfunction signal here). Shadow-only; routing byte-identical.
           const vUsable = says(ver.status, 'verified') || says(ver.status, 'correctness_failed');
           const vInvalid = says(ver.status, 'invalid_measurement');
           __p1WorkerOutcome(__routeScope(vlabel), vUsable,
@@ -7687,15 +7757,15 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   );
 
   const clean = results.filter(Boolean);
-  // mode=mega: the round's modeled clock; a lane that stopped (timeout) ends the run after the bookkeeping.
-  const megaTurns = MEGA ? megaCloseRound(results) : null;
-  if (megaTurns && megaTurns.stopped && !megaTurns.done.length) {
-    stopReason = megaTurns.stopped.reason;
+  // A strategy closes its own turns; one that stopped with nothing done ends the run here.
+  const turns = STRATEGY ? STRATEGY.closeRound(results) : null;
+  if (turns && turns.stopped && !turns.done.length) {
+    stopReason = turns.stopped.reason;
     break;
   }
   if (EVO) await EVO.recordBatch(clean);
-  // mode=mega selects from its candidate registry below; whole-kernel candidates are never merged.
-  const verified = MEGA ? [] : clean.filter(r => r.ver && says(r.ver.status, 'verified') &&
+  // A strategy selects from its own candidates below; nothing is merged.
+  const verified = STRATEGY ? [] : clean.filter(r => r.ver && says(r.ver.status, 'verified') &&
     says(r.ver.correctness, 'pass') && primSpeedup(r.ver) > CANDIDATE_FLOOR);
   // Routing: a direction that did not produce a verified, correct, above-floor patch is a failed cycle
   // for its lane. Honest below-floor counts too — the task was the speedup, not a clean return.
@@ -7706,7 +7776,8 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
       : !r.ver ? `engineer reported ${primSpeedup(r.eng)}x <= floor ${CANDIDATE_FLOOR}`
       : `verify status=${r.ver.status} correctness=${r.ver.correctness} speedup=${primSpeedup(r.ver)}x floor=${CANDIDATE_FLOOR}`;
     // What kind of failure, for the Eikos decider: only a wrong or unusable work product says anything
-    // about the lane.
+    // about the lane. A skipped or silent engineer is no result; an invalid measurement is not the
+    // patch's fault; a correct patch that did not beat the floor is a non-improvement.
     const kind = __routeSkipped[`${kindTag} ${r.d.id}:${r.d.specialty}`] ? 'no_result'
       : !r.ver ? 'non_improvement'
       : says(r.ver.status, 'invalid_measurement') ? 'invalid_measurement'
@@ -7717,7 +7788,8 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
     // eikos v2 E1 (bug 5): the `!r.ver -> non_improvement` branch conflates a DELIBERATELY skipped
     // verification after a valid below-floor measurement (`trustBelow`, a true non_improvement) with a
     // verifier that was asked and returned NOTHING (ver==null from the recovered verify path — a
-    // no_result that must move nothing).
+    // no_result that must move nothing). `kind` (hence the LIVE sonnet/eikos state) is UNCHANGED; only
+    // P1's shadow receives the corrected `p1Kind`, so the default path stays byte-identical.
     const trustBelow = r.eng && r.eng.status !== 'failed' && !(primSpeedup(r.eng) > CANDIDATE_FLOOR) &&
       r.eng.status !== 'invalid_measurement' && r.eng.measurement_valid === true;
     const p1Kind = (kind === 'non_improvement' && !r.ver && !trustBelow) ? 'no_result' : kind;
@@ -7725,9 +7797,10 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
                    `${kindTag} ${r.d.id}:${r.d.specialty}`, r.route ? r.route.dispatch_id : null, p1Kind);
   }
 
-  // --- (d) Build candidate list; integrate if >=2 verified -------------- `geomean` here is the
-  // PRIMARY metric used for sorting/gating/cumulative: the time-weighted ratio-of-sums when a workload
-  // spec is active, else the unweighted geomean (unchanged behavior).
+  // --- (d) Build candidate list; integrate if >=2 verified --------------
+  // `geomean` here is the PRIMARY metric used for sorting/gating/cumulative: the time-weighted
+  // ratio-of-sums when a workload spec is active, else the unweighted geomean (unchanged behavior).
+  // The raw unweighted geomean is retained separately for the report.
   let candidates = verified.map(r => ({
     source: `engineer ${r.d.id}`, id: r.d.id, title: r.d.title, specialty: r.d.specialty,
     geomean: primSpeedup(r.ver), geomean_unweighted: r.ver.verified_geomean,
@@ -7769,26 +7842,36 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   }
 
   candidates.sort((a, b) => b.geomean - a.geomean);
-  const megaSelected = MEGA ? megaSelectCandidate() : null;
-  const winner = MEGA ? (megaSelected && megaWinnerOf(megaSelected)) : candidates[0] || null;
+  const selected = STRATEGY ? STRATEGY.select() : null;
+  const winner = STRATEGY ? selected && STRATEGY.winnerOf(selected) : candidates[0] || null;
   const improved = !!(winner && winner.geomean > cumulative * (1 + MIN_IMPROVE));
-  // Separate question from `improved`: is the SEARCH advancing, not did it beat the incumbent.
+  // Separate question from `improved`: is the SEARCH advancing, not did it beat the incumbent. The
+  // `bestSeen > 0` guard keeps round 1 deciding on `improved` alone; from then on bestSeen >= cumulative
+  // at the default floor, so at the default PROGRESS_DELTA this implies `improved` and changes nothing.
+  // A round with NO candidate is never progress, so a dead round still counts against MAX_NO_IMPROVE.
   const madeProgress = !!(winner && bestSeen > 0 && winner.geomean > bestSeen * (1 + PROGRESS_DELTA));
-  // eikos v2 E1 (R3): did the winner ACTUALLY get installed into the canonical workspace this round?
+  // eikos v2 E1 (R3): did the winner ACTUALLY get installed into the canonical workspace this round? This
+  // is the only thing that may reset the stagnation stop below besides genuine new search progress. A
+  // rediscovered-but-uninstalled candidate (improved, yet the commit failed) must NOT reset it.
   let installed = false;
 
   // --- (e) Commit the winner into the canonical workspace ---------------
-  // mode=mega: the candidate tree is the artifact, so the winner is recorded and nothing is applied.
-  if (MEGA && winner && (improved || !finalWinner)) {
-    cumulative = Math.max(cumulative, winner.geomean);
-    bestPerCase = winner.per_case.length ? winner.per_case : bestPerCase;
-    finalWinner = winner;
-  } else if (!MEGA && improved) {
+  // A strategy records its winner instead (a mega candidate tree is the artifact; nothing is applied).
+  if (STRATEGY) {
+    STRATEGY.recordWinner(winner, improved);
+  } else if (improved) {
     // eikos v2 E1 (R4 round-4 / Astra re-review #4): ABORT-AND-QUARANTINE replaces the round-3
-    // restore-and-continue recovery, so there is NO pre-attempt snapshot/capture op here.
+    // restore-and-continue recovery, so there is NO pre-attempt snapshot/capture op here. A restore could
+    // not be proven safe against a possibly-still-live committer (Astra defect #1), and a filename snapshot
+    // could not preserve pre-existing untracked contents (defect #2); the host now simply aborts the run and
+    // quarantines the workspace on a failed/ambiguous commit (below) rather than reconstructing it. Removing
+    // the capture keeps the commit request byte-identical to legacy (R4) and leaves routing=false untouched
+    // (it never enters the quarantine branch — its gate `!ROUTING_ON || committed` always advances).
     const commitRoute = {};   // eikos v2 E1 (bug 1): carries the host dispatch id so the commit's outcome binds to P1
-    // eikos v2 E1 (R7 — commit-salvage): hoist the committer request to a const so the ONE-SHOT RETRY
-    // below re-dispatches the BYTE-IDENTICAL committer prompt (there is no second copy to drift).
+    // eikos v2 E1 (R7 — commit-salvage): hoist the committer request to a const so the ONE-SHOT RETRY below
+    // re-dispatches the BYTE-IDENTICAL committer prompt (there is no second copy to drift). The prompt text
+    // is UNCHANGED from legacy, so routing-off request parity + the static/parity byte-identity checks that
+    // extract this exact literal are preserved.
     const commitPrompt =
       `You are the TechLead committing round ${round}'s winning patch into the canonical workspace.
 \`\`\`bash
@@ -7812,28 +7895,61 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
     const commitRes = await agentT(
       commitPrompt,
       { phase: 'Merge', label: `commit r${round}`, schema: COMMIT_SCHEMA }, commitRoute);
-    // observability only (eikos v2): one terminal outcome per completed commit dispatch, before
-    // `cumulative` advances.
+    // observability only (eikos v2): one terminal outcome per completed commit dispatch, before `cumulative` advances.
+    // eikos v2 E1 (R7 — commit-salvage): `let`, not `const`: a successful RETRY or HOST-SIDE salvage below may
+    // flip this to true for the CONTROL-FLOW decision (advance vs abort). The original committer outcome fed to
+    // P1 + the `commit_outcome` audit still use this FIRST value (the committer's own self-report), unchanged.
     let committed = !!(commitRes && commitRes.committed);
     __routeAudit.push({ event: 'commit_outcome', round, improved: true,
                         committed,
                         geomean: winner.geomean, source: winner.source });
-    // eikos v2 E1 (bug 1 / R8 Astra re-review #9 BUG 3): feed the committer's attributable terminal
-    // outcome to P1 (shadow by default; the gated live-P1 handler under route_decider=p1) through the
-    // ONE verdict table.
+    // eikos v2 E1 (bug 1 / R8 Astra re-review #9 BUG 3): feed the committer's attributable terminal outcome
+    // to P1 (shadow by default; the gated live-P1 handler under route_decider=p1) through the ONE verdict
+    // table. committed===true -> success; committed===false EXPLICIT -> work_product failure; a null OR a
+    // non-null receipt WITHOUT an explicit committed verdict -> infrastructure/no_result (NOT a work_product
+    // failure — the prior `committed=false` booking mis-classified a verdict-less receipt). Every dispatched
+    // attempt (initial / retry) routes through this, so ALL reach __p1WorkerOutcome. This
+    // NEVER touches the legacy sonnet/eikos ladder.
     __commitAttemptOutcome(commitRes, commitRoute, `commit r${round}`);
 
-    // eikos v2 E1 (R7 round-7 / commit-salvage — user-APPROVED Option A; Astra re-review #7-commit): do
-    // NOT let a TRANSIENT/AMBIGUOUS null commit vaporize a fully-verified run.
+    // eikos v2 E1 (R7 round-7 / commit-salvage — user-APPROVED Option A; Astra re-review #7-commit): do NOT
+    // let a TRANSIENT/AMBIGUOUS null commit vaporize a fully-verified run. SHADOW_FAILURE2 was a round-1
+    // commit dispatch that returned null/no-transcript (a $0, 0-token SYNTHETIC placeholder — NOT a real
+    // work-product failure); the host read committed=false and the ROUTING abort-and-quarantine returned
+    // terminal BEFORE director:validate, nuking a correctness-PASS 4.28x winner that was ALREADY integrated
+    // and sitting in round_${round}/integrate/. Option A keeps the Astra-cleared INTENT (never advance from
+    // an UNPROVEN workspace) but first tries to SALVAGE the already-verified winner safely, and only aborts
+    // on a GENUINE failure.
     //
-    // CLASSIFY.
+    // CLASSIFY. A GENUINE committer failure is a NON-NULL receipt that explicitly reports {committed:false}
+    // (the committer ran and reported a real failure) — that is NOT salvaged and still aborts-and-quarantines
+    // verbatim below (its quarantine is preserved; we never paper over a real commit failure). Everything
+    // else that is not {committed:true} is AMBIGUOUS/transient: commitRes==null (no transcript / hung /
+    // synthetic 0-token) OR a receipt with no explicit committed verdict. ONLY the ambiguous case is salvaged.
+    // routing=false NEVER enters here: the guard SHORT-CIRCUITS on ROUTING_ON, so routing-off runs NONE of
+    // this salvage code (no extra dispatch, no audit) and stays BYTE-IDENTICAL to legacy.
+    // eikos v2 E1 (R8 / Astra re-review #9 BUG 1 — the dispatch mechanism is branch (b)): agentTCore guards a
+    // dispatch with a bare `Promise.race` + `setTimeout(resolve null)`; it holds NO AbortController and NO
+    // child handle, and the native Workflow `agent()` primitive exposes no cancellation, so a TIMED-OUT commit
+    // CANNOT be cancelled and its writer's termination CANNOT be confirmed. Therefore auto-salvage (retry /
+    // host-commit — each launches a NEW writer whose prompt runs `git checkout -- .`) is permitted ONLY from
+    // an authoritatively-safe state: the dispatch was confirmed NOT-STARTED (the router never issued it) or
+    // confirmed TERMINATED (its receipt RESOLVED -> the one-shot subprocess exited => exclusive ownership). An
+    // AMBIGUOUS (receipt-less / timed-out) dispatch may still have a LIVE writer: we do NOT launch a second
+    // writer; we QUARANTINE and RETAIN the already-verified winner as RECOVERABLE (fixes the original
+    // $31-loss motivation without the concurrent-mutation hazard).
     const __commitExclusiveOwnership = (receipt, atRoute) =>
-      // 'not_started' | 'terminated' | 'ambiguous'.
+      // 'not_started' | 'terminated' | 'ambiguous'. A non-null receipt means agent() RESOLVED, so the
+      // one-shot writer subprocess exited; a null with no issued dispatch id means the router never launched a
+      // writer; a null WITH a dispatch id is a timed-out/abandoned dispatch whose writer may still be LIVE.
       (!(atRoute && atRoute.dispatch_id)) ? 'not_started' : (receipt != null ? 'terminated' : 'ambiguous');
     const __retainQuarantine = (stage, atRoute, atReceipt, opts) => {
-      // QUARANTINE + RETAIN: persist a recovery reference to the verified integrated winner (its patch
-      // lives on disk under round_${round}/integrate|engineer_*) so the verified work is RECOVERABLE,
-      // not discarded.
+      // QUARANTINE + RETAIN: persist a recovery reference to the verified integrated winner (its patch lives
+      // on disk under round_${round}/integrate|engineer_*) so the verified work is RECOVERABLE, not discarded.
+      // eikos v2 E1 (R9 / Astra re-review #10, Finding 2 — shortest route): with the host-side salvage REMOVED
+      // this is the ONLY non-advance commit outcome besides an explicit terminal {committed:false}. An
+      // unconfirmed commit is NEVER installed host-side from agent-reported evidence; `opts` lets the caller
+      // record an accurate reason/note (ambiguous timeout vs. terminated-without-a-verdict).
       const o = opts || {};
       const reason = o.reason || 'commit_ambiguous_unconfirmed_termination';
       const why = o.why || 'timed out — CANNOT confirm the writer stopped';
@@ -7891,8 +8007,9 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
       if (__commitExclusiveOwnership(commitRes, commitRoute) === 'ambiguous') {
         return __retainQuarantine(`commit r${round}`, commitRoute, commitRes);
       }
-      // (1) RETRY the commit dispatch ONCE — the initial dispatch is confirmed TERMINATED or
-      // NOT-STARTED, so a second writer has EXCLUSIVE ownership.
+      // (1) RETRY the commit dispatch ONCE — the initial dispatch is confirmed TERMINATED or NOT-STARTED, so
+      // a second writer has EXCLUSIVE ownership. BYTE-IDENTICAL committer request (the hoisted commitPrompt):
+      // routing-off request parity is untouched.
       const retryRoute = {};
       const commitRetry = await agentT(
         commitPrompt,
@@ -7911,7 +8028,10 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         log(`Round ${round}: commit was AMBIGUOUS/null; the ONE-SHOT RETRY confirmed committed=true — ` +
             `continuing to director:validate (no abort).`);
       } else if (retryExplicitFail) {
-        // BUG 3: an EXPLICIT {committed:false} retry is a GENUINE failure.
+        // BUG 3: an EXPLICIT {committed:false} retry is a GENUINE failure. R9 (Finding 2 — shortest route):
+        // there is NO host-side salvage to enter, so this is TERMINAL. Carry THIS attempt (the LAST verdict, e.g.
+        // d2) as the terminal-failure provenance (Finding 3 residual), then fall through to the retained gate
+        // -> abort-and-quarantine (committed stays false).
         termRoute = retryRoute; termRes = commitRetry; termScope = `commit r${round} retry`;
         log(`Round ${round}: the commit RETRY returned an EXPLICIT {committed:false} — a genuine failure; ` +
             `TERMINAL (host-side salvage removed in R9). ABORT-AND-QUARANTINE below.`);
@@ -7919,16 +8039,27 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         // BUG 1: the retry TIMED OUT (receipt-less) — its writer may be live; do NOT launch another writer.
         return __retainQuarantine(`commit r${round} retry`, retryRoute, commitRetry);
       } else {
-        // eikos v2 E1 (R9 / Astra re-review #10, Finding 2 — SHORTEST ROUTE): the automatic HOST-SIDE
-        // salvage commit has been REMOVED.
+        // eikos v2 E1 (R9 / Astra re-review #10, Finding 2 — SHORTEST ROUTE): the automatic HOST-SIDE salvage
+        // commit has been REMOVED. The retry is confirmed TERMINATED/NOT-STARTED (exclusive ownership) but
+        // returned WITHOUT a committed verdict — the commit is STILL-UNCONFIRMED. A host-side apply/commit
+        // could only ever be honoured on AGENT-REPORTED evidence (Astra: a patch merely applying does NOT
+        // prove identity with the verified candidate; the committed-tree equivalence was vs the CURRENT HEAD,
+        // not a pinned verified baseline; and acceptance consumed returned flags/strings — accepted with an
+        // empty reported post-HEAD). So there is NO host-install path: we do NOT launch another writer and do
+        // NOT apply/commit anything host-side; we QUARANTINE + RETAIN the already-verified winner as RECOVERABLE.
         return __retainQuarantine(`commit r${round} retry`, retryRoute, commitRetry,
           { reason: 'commit_unconfirmed_no_verdict',
             why: 'the retry resolved WITHOUT a committed verdict (still-unconfirmed); host-side salvage removed in R9',
             note: 'verified winner RETAINED for recovery — commit UNCONFIRMED (retry returned no committed verdict; host-side salvage removed): no second writer, no host-install' });
       }
     }
-    // eikos v2 E1 (R3/R4 — SHARED HARNESS, BOTH ARMS): a FAILED commit did NOT install the winner, so
-    // the tracked incumbent must not advance on it.
+    // eikos v2 E1 (R3/R4 — SHARED HARNESS, BOTH ARMS): a FAILED commit did NOT install the winner, so the
+    // tracked incumbent must not advance on it. This is a user-APPROVED behavior change to commit/progress
+    // semantics applied to BOTH routed arms (sonnet AND eikos), so E1 compares routing on a common, correct
+    // commit/stopping harness instead of confounding it with different commit handling. R4: the gate is
+    // ROUTING_ON (was ROUTE_P1_ON, which only covered route_decider=p1) — the correctness fix applies
+    // whenever ROUTING is on, while the LEGACY unconditional advance is preserved only when routing is
+    // globally OFF (routing=false). With routing off, `installed` therefore tracks `improved` exactly.
     if (!ROUTING_ON || committed) {
       cumulative = winner.geomean;
       bestPerCase = winner.per_case && winner.per_case.length ? winner.per_case : bestPerCase;
@@ -7950,8 +8081,21 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         }
       }
     } else {
-      // eikos v2 E1 (R4 round-4 / Astra re-review #4): ABORT-AND-QUARANTINE (replaces round-3
-      // recovery).
+      // eikos v2 E1 (R4 round-4 / Astra re-review #4): ABORT-AND-QUARANTINE (replaces round-3 recovery). The
+      // round was `improved` and a commit was attempted under ROUTING_ON, but it FAILED or is AMBIGUOUS —
+      // a {committed:false} receipt, a null/unverified return, a committer timeout we CANNOT confirm stopped
+      // (Astra defect #1), a failed correctness recheck, or index.lock contention all funnel here via
+      // `!committed`. Astra re-review #4 rejected restore-and-continue: a host-dispatched restore cannot be
+      // proven race-free against a possibly-still-live committer (defect #1), and a filename snapshot cannot
+      // preserve pre-existing untracked CONTENTS (defect #2). So we do NOT touch the workspace — no reset,
+      // no clean, no snapshot — and we do NOT continue the optimize loop. The canonical workspace is left
+      // EXACTLY as the failed attempt left it, QUARANTINED for post-mortem (clearly flagged), and the run
+      // STOPS, returning a terminal FAILED result. We RETURN before the progress accounting below, so
+      // `cumulative`/`finalWinner`/`installed`/`noImprove` are NOT advanced: a failed commit produces NO
+      // false progress (the retained R3 progress-accounting fix). A terminal `commit_failed` audit carries
+      // the committer's typed receipt/transcript + the attempt identity (Astra's retained-evidence point).
+      // ROUTED RUNS ONLY — routing=false advanced above (its gate `!ROUTING_ON` is true), so it is
+      // byte-identical in BOTH accounting AND request/prompt and never quarantines.
       const ambiguous = termRes == null;   // the TERMINAL attempt's verdict (R9 Finding 3 residual: not commitRes)
       __routeAudit.push({ event: 'commit_failed', round, improved: true, committed: false,
                           ambiguous, quarantined: true, reason: 'commit_failed',
@@ -7959,8 +8103,9 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
                           // attempt (the LAST verdict that terminated the run, e.g. d2) — NOT the initial dispatch.
                           dispatch_id: (termRoute && termRoute.dispatch_id) || null,
                           receipt: termRes || null, workspace: CANONICAL,
-                          // NIT (Astra re-review #5): `receipt` is the committer's TYPED return, not
-                          // its full tool transcript.
+                          // NIT (Astra re-review #5): `receipt` is the committer's TYPED return, not its full
+                          // tool transcript. Retain a LINK to the underlying execution evidence — reachable by
+                          // dispatch id in the persisted agent timeline/ledger even when `receipt` is null.
                           receipt_ref: { dispatch_id: (termRoute && termRoute.dispatch_id) || null,
                                          scope: termScope,
                                          timeline: `${EVAL_DIR}/reports/trace/agent_timeline.json`,
@@ -7977,16 +8122,24 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
           `is intact.`);
       return {
         mode: MODE,
-        // eikos v2 E1 (R5 / Astra re-review #5 — failed-run ACCOUNTING): carry the TERMINAL agent
-        // timeline so the parent dispatcher persists it and runs the token/time/cost ledger + report
-        // for an ABORTED run too.
+        // eikos v2 E1 (R5 / Astra re-review #5 — failed-run ACCOUNTING): carry the TERMINAL agent timeline so
+        // the parent dispatcher persists it and runs the token/time/cost ledger + report for an ABORTED run
+        // too. kernel_workflow.js REQUIRES `r.eval_dir && r.llm_timeline` (optimize/author passthrough ~:94)
+        // before it writes agent_timeline.json + invokes geak_report.py, and the bakeoff path (~:598) only
+        // NESTS a lane's timeline when `r.llm_timeline` is present — without this field an aborted run's SPEND
+        // was never ledgered (automatic reporting was skipped). Built byte-identically to the normal return
+        // (…LLM_TL + instance=EVAL_DIR); LLM_TL already holds every attempt dispatched up to the abort, which
+        // is what the ledger later attributes (including a late-finishing worker's spend, by dispatch id).
+        // ADDITIVE accounting ONLY — no recovery, no resume, no workspace mutation; routing=false NEVER reaches
+        // this branch (its gate `!ROUTING_ON` advanced above), so routing-off accounting is unchanged.
         llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
         eval_dir: EVAL_DIR,
         kernel_name: KERNEL_NAME,
         // Failure/validation metadata so the scorer + report classify this as a TERMINAL FAILED run (not
         // 'unknown') while its spend is still counted; N stays not-completed / not-accepted downstream.
         validation_status: 'failed',
-        // TERMINAL FAILURE (eikos v2 E1, R4): a routed commit could not be confirmed installed.
+        // TERMINAL FAILURE (eikos v2 E1, R4): a routed commit could not be confirmed installed. The canonical
+        // workspace is QUARANTINED as-is (NOT restored) for post-mortem; no false progress was recorded.
         status: 'failed',
         stopped_by: 'commit_failed',
         commit_failure: {
@@ -8025,12 +8178,16 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
 
   if (winner && winner.geomean > bestSeen) bestSeen = winner.geomean;
   // eikos v2 E1 (R3): reset the stagnation stop ONLY on genuine new search progress (a candidate better
-  // than any seen before) or a REAL install (the winner actually committed into the canonical
-  // workspace).
-  if (MEGA) megaRoundCounters(megaTurns.done, improved);
+  // than any seen before) or a REAL install (the winner actually committed into the canonical workspace).
+  // A rediscovered-but-uninstalled candidate (`improved` yet the commit failed) no longer resets it, so a
+  // run that keeps re-finding the same uninstallable 2x candidate still stagnates and stops. When routing
+  // is OFF, `installed === improved` (every improved round advances), so this reduces to the legacy
+  // `madeProgress || improved` and the default non-routed behavior is preserved exactly.
+  if (STRATEGY) STRATEGY.roundCounters(turns, improved);
   else if (madeProgress || installed) { noImprove = 0; } else { noImprove++; }
   if (EIKOS_SHADOW_ON) {
-    // Measured facts only.
+    // Measured facts only. The commit agent's own return is not captured by the lane, so a commit is
+    // recorded as "not_captured", never inferred from the tracked incumbent value.
     const o = { verified_candidates: verified.length, winner_speedup: winner ? winner.geomean : null,
                 improved: improved, made_progress: madeProgress, installed: installed, commit_reported: 'not_captured',
                 tracked_incumbent_after: cumulative };
@@ -8039,13 +8196,14 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
   }
 
   // --- update cross-round memory (insight blackboard + hypothesis ledger)
-  // mode=mega: the round's history entry and the candidate registry are persisted to STATE.
-  if (MEGA) history.rounds.push(megaRoundEntry(round, megaTurns.done, megaSelected, improved));
-  const megaState = MEGA && STATE_DIR ? megaStateWrite(round) : null;
-  let mem = MEGA && !STATE_DIR ? true
-    : (!MEGA && FAST_MODE && (dispatched >= BUDGET || round >= MAX_ROUNDS)) ? null : await agentT(
-    roleAgent('tech_lead', 'update_memory', megaState ? megaState.task
-      : 'Distill durable insights + update the hypothesis ledger.', megaState ? megaState.inputs : {
+  // A strategy persists its own round and candidate state; a non-empty return is the reason to stop.
+  const strategyStop = STRATEGY ? await STRATEGY.memory(round, turns, selected, improved) : '';
+  if (strategyStop) {
+    stopReason = strategyStop;
+    break;
+  }
+  const mem = STRATEGY ? null : (FAST_MODE && (dispatched >= BUDGET || round >= MAX_ROUNDS)) ? null : await agentT(
+    roleAgent('tech_lead', 'update_memory', 'Distill durable insights + update the hypothesis ledger.', {
       EVAL_DIR, ROUND: round, SKILL_DIR: WORKFLOW_DIR,
       ROUND_RESULTS: clean.map(r => ({ id: r.d.id, title: r.d.title, specialty: r.d.specialty,
         expected: r.d.expected_speedup, claimed: r.eng ? r.eng.speedup_geomean : 0,
@@ -8057,24 +8215,18 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
       ...(STATE_DIR ? { STATE_DIR, CANONICAL, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase } : {}),
       ...(SHARED_KB ? { SHARED_KB, TARGET_LANGUAGE } : {}),
     }),
-    megaState ? megaState.opts : { phase: 'Optimize', label: `tech_lead:memory r${round}`, schema: MEMORY_SCHEMA });
-  if (MEGA && megaState) mem = await megaCheckStateWrite(round, megaState, mem);
-  if (MEGA && megaTurns.stopped) {
-    stopReason = megaTurns.stopped.reason;
-    break;
-  }
-  if (MEGA && !mem) {
-    stopReason = `candidate state for round ${round} could not be persisted; stopped before ` +
-      `dispatching another lane`;
-    break;
-  }
-  if (!MEGA && mem) {
+    { phase: 'Optimize', label: `tech_lead:memory r${round}`, schema: MEMORY_SCHEMA });
+  if (mem) {
     if (mem.insights) history.insights = mem.insights;
     if (mem.ledger) history.ledger = history.ledger.concat(mem.ledger);
     if (mem.bottleneck_now) history.bottleneck_now = mem.bottleneck_now;
     if (mem.suggest_next) history.suggest_next = mem.suggest_next;
   }
-  // Enforce the round's KB budget.
+  // Enforce the round's KB budget. Honest about what this can and cannot do: stripping a citation
+  // does NOT un-influence a direction that was already planned with a card in mind — only the prompt
+  // above can do that. What the strip buys is OBSERVABILITY: `kbCapBound` counts the rounds where the
+  // planner overran its budget, so "the KB quietly took over planning" becomes a number in the run's
+  // return value instead of something you infer from a speedup that got worse.
   if (USE_LEARNED_READ) {
     let seeded = 0; const stripped = [];
     for (const d of directions) {
@@ -8094,21 +8246,29 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
     }
   }
 
-  // Join the planner's declared citations against what the verifier independently measured.
+  // Join the planner's declared citations against what the verifier independently measured. Derived
+  // here rather than self-reported: the planner said which card seeded which direction, the verifier
+  // re-measured that direction without knowing, and their join is a fact neither one could fake.
+  // `became_winner` and not `verified > 1.0` is the standing test — verified_geomean is measured
+  // against the FROZEN baseline, so once a kernel sits at 2.5x cumulative every non-regressing
+  // direction clears 1.0 and a card would accrue credit for advancing nothing.
   for (const r of clean) {
     for (const cardRef of (r.d.learned_refs || [])) {
       citations.push({
         card: cardRef, round, direction: r.d.id, specialty: r.d.specialty,
-        // null, NOT 0, when the verifier produced nothing.
+        // null, NOT 0, when the verifier produced nothing. `kb.py` scores <=1.0 as a real loss, so
+        // encoding "no evidence" as 0 charged a card for a verifier that crashed or timed out.
         cited_then_verified: r.ver && Number.isFinite(r.ver.verified_geomean)
           ? r.ver.verified_geomean : null,
         // `winner` is only the best candidate OF THIS ROUND; `improved` is whether it beat the
-        // incumbent by MIN_IMPROVE.
+        // incumbent by MIN_IMPROVE. Crediting on `winner` alone let a 1.5x round winner confirm a
+        // card while the committed best already sat at 2x — a confirmation for advancing nothing,
+        // which is precisely what the three-state scoring was written to avoid. Require both.
         became_winner: !!(winner && winner.id === r.d.id && improved),
       });
     }
   }
-  if (!MEGA) history.rounds.push({
+  if (!STRATEGY) history.rounds.push({
     round,
     directions: directions.map(d => ({ id: d.id, title: d.title, specialty: d.specialty,
       learned_refs: d.learned_refs || [] })),
@@ -8119,12 +8279,16 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
     improved, cumulative,
   });
   log(`Round ${round} done. winner=${winner ? winner.source + ' ' + winner.geomean.toFixed(2) + 'x' : 'none'}, cumulative=${cumulative.toFixed(2)}x, noImprove=${noImprove}`);
-
-  if (MEGA && megaStopRule(round, megaTurns.done, megaSelected)) break;
-  // mode=mega keeps every round's artifacts: they are its candidates' Verify evidence.
-  if (MEGA) continue;
+  // A strategy keeps every round's artifacts (its candidates' Verify evidence) and ends on its stop rule.
+  if (STRATEGY) {
+    if (STRATEGY.stop(round, turns, selected)) break;
+    continue;
+  }
 
   // Issue #429: reclaim superseded heavy copies after each round, then CONTINUE optimizing.
+  // Disk pressure must never abort the loop — reclaim (and under pressure, --force-heavy) only.
+  // Agents (not this JS runtime) execute the bash; the prompt below is also mirrored into the
+  // next round's tech_lead context via STORAGE_NOTE so it is not dropped on a dry orchestrator.
   const reclaimCmd =
     `bash ${WORKFLOW_DIR}/scripts/reclaim_eval_artifacts.sh --eval-dir ${EVAL_DIR} --keep-round ${round}` +
     `; bytes=$(du -sb ${EVAL_DIR} 2>/dev/null | awk '{print $1}');` +
@@ -8149,8 +8313,8 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         required: ['ok'] } });
 }
 
-if (MEGA) {
-  const r = await megaAfterLoop();
+if (STRATEGY) {
+  const r = await STRATEGY.afterLoop();
   if (r) return r.exit;
 }
 
