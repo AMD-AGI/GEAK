@@ -27,6 +27,8 @@ const megaRole = require('./mega_roles');
 
 const WF = path.resolve(__dirname, '..');
 const src = require('./mega_source')();
+// The advisory gates live in scripts/mega/plan_gates.js; the lane only threads their inputs.
+const gates = require('fs').readFileSync(require('path').join(__dirname, '..', 'scripts', 'mega', 'plan_gates.js'), 'utf8');
 
 let failures = 0;
 const ok = (cond, msg) => {
@@ -35,16 +37,16 @@ const ok = (cond, msg) => {
 };
 
 // --- lift ------------------------------------------------------------------------------------
-const m = src.match(
+const m = gates.match(
   /\/\/ <<REPLAY:roadmap_ladder_gate>>[\s\S]*?\n([\s\S]*?)\n\s*\/\/ <<\/REPLAY:roadmap_ladder_gate>>/);
 if (!m) {
-  console.error('FAILED: the <<REPLAY:roadmap_ladder_gate>> markers are missing from kernel_lane.js.');
+  console.error('FAILED: the <<REPLAY:roadmap_ladder_gate>> markers are missing from scripts/mega/plan_gates.js.');
   console.error('Without them this test cannot reach the shipped gate and would silently test nothing.');
   process.exit(1);
 }
 // eslint-disable-next-line no-new-func
 const roadmapLadderGate = new Function(`${m[1]}\nreturn roadmapLadderGate;`)();
-ok(typeof roadmapLadderGate === 'function', 'gate lifted from kernel_lane.js and is callable');
+ok(typeof roadmapLadderGate === 'function', 'gate lifted from scripts/mega/plan_gates.js and is callable');
 ok((() => { try { roadmapLadderGate(null, null, null); return true; } catch { return false; } })(),
    'the lifted region is pure (no closure over run state)');
 
@@ -129,9 +131,9 @@ console.log('\n# 7. the gate is wired in, and the ladder actually reaches plan_r
 {
   ok(/ROADMAP_LADDER: LADDER,\s*\n\s*LADDER_DISPATCHED: \[\.\.\.dispatchedRungs\]/.test(src),
      'the candidate planner is handed the ladder as DATA, with what has already been taken off it');
-  ok(/const lg = roadmapLadderGate\(LADDER, \[d\], LADDER_MEASURED\);/.test(src),
-     'the gate runs against each turn\'s candidate direction and completed-to-spec prerequisites');
-  ok(/ROADMAP_LADDER_FINAL/.test(src),
+  ok(/const plannedRungs = LADDER\.length && rung && rung !== 'off_ladder' \? \[rung\] : \[\];/.test(src),
+     'each turn\'s direction on the ladder updates the rung tally the planner reads');
+  ok(/PLAN_GATES: `node \$\{WORKFLOW_DIR\}\/scripts\/mega\/plan_gates\.js `/.test(src),
      'the end-of-wave ladder state travels to the report, where the unreached rung belongs');
 
   const plan = src.slice(src.indexOf('const MEGA_PLAN_BASE_SCHEMA'), src.indexOf('const MEGA_PLAN_BASE_SCHEMA') + 3000);

@@ -24,6 +24,8 @@ const megaRole = require('./mega_roles');
 
 const WF = path.resolve(__dirname, '..');
 const src = require('./mega_source')();
+// The advisory gates live in scripts/mega/plan_gates.js; the lane only threads their inputs.
+const gates = require('fs').readFileSync(require('path').join(__dirname, '..', 'scripts', 'mega', 'plan_gates.js'), 'utf8');
 
 let failures = 0;
 const ok = (cond, msg) => {
@@ -32,16 +34,16 @@ const ok = (cond, msg) => {
 };
 
 // --- lift ------------------------------------------------------------------------------------
-const m = src.match(
+const m = gates.match(
   /\/\/ <<REPLAY:pipe_occupancy_gate>>[\s\S]*?\n([\s\S]*?)\n\s*\/\/ <<\/REPLAY:pipe_occupancy_gate>>/);
 if (!m) {
-  console.error('FAILED: the <<REPLAY:pipe_occupancy_gate>> markers are missing from kernel_lane.js.');
+  console.error('FAILED: the <<REPLAY:pipe_occupancy_gate>> markers are missing from scripts/mega/plan_gates.js.');
   console.error('Without them this test cannot reach the shipped gate and would silently test nothing.');
   process.exit(1);
 }
 // eslint-disable-next-line no-new-func
 const pipeOccupancyGate = new Function(`${m[1]}\nreturn pipeOccupancyGate;`)();
-ok(typeof pipeOccupancyGate === 'function', 'gate lifted from kernel_lane.js and is callable');
+ok(typeof pipeOccupancyGate === 'function', 'gate lifted from scripts/mega/plan_gates.js and is callable');
 ok((() => { try { pipeOccupancyGate(null, null); return true; } catch { return false; } })(),
    'the lifted region is pure (no closure over run state)');
 

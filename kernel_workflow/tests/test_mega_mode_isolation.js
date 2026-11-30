@@ -291,9 +291,8 @@ ok(/TASK_GRAPH: analysis\.task_graph/.test(src) &&
 ok(!/MEGA_TOPOLOGY_LEVERS/.test(src) &&
    /target_topology: targetTopology/.test(src),
   'target_topology is no longer deleted by an experimental kill switch');
-ok(/Mega round \$\{currentRound\}: \$\{pg\.summary\}/.test(src) &&
-   /roadmapLadderGate\(LADDER, \[d\], LADDER_MEASURED\)/.test(src),
-  'Mega runs pipe and ladder gates before authoring');
+ok(/scripts\/mega\/plan_gates\.js" "\$EVAL_DIR\/analysis\.json"/.test(megaRole('tech_lead')),
+  'Analyze runs the pipe, graph and ladder gates on its own analysis before authoring');
 ok(/checkpoint_complete/.test(src) &&
    /runtime_verified/.test(src) &&
    /score_complete/.test(src),

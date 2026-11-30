@@ -213,7 +213,8 @@ console.log('\n# 3. the gate and the planner must see the same table');
   // The specific inversion that made this a bug rather than an omission: pipeOccupancyGate rejects
   // directions using resource_timeline. If the gate reads an artifact the planner does not get, the
   // planner is being scored on hidden information.
-  const gateReads = /pipeOccupancyGate\(analysis\.resource_timeline, \[d\]\)/.test(src);
+  const gateReads = /pipeOccupancyGate\(analysis\.resource_timeline, directions\)/.test(
+    require('fs').readFileSync(require('path').join(__dirname, '..', 'scripts', 'mega', 'plan_gates.js'), 'utf8'));
   ok(gateReads, 'the per-round pipe gate still prices directions against resource_timeline');
   ok(passedByPhase.get('tech_lead:plan_round').has('RESOURCE_TIMELINE'),
      'and the planner it scores is handed that same table');

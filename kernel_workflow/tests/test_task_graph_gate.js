@@ -22,6 +22,8 @@ const megaRole = require('./mega_roles');
 
 const WF = path.resolve(__dirname, '..');
 const src = require('./mega_source')();
+// The advisory gates live in scripts/mega/plan_gates.js; the lane only threads their inputs.
+const gates = require('fs').readFileSync(require('path').join(__dirname, '..', 'scripts', 'mega', 'plan_gates.js'), 'utf8');
 
 let failures = 0;
 const ok = (cond, msg) => {
@@ -30,17 +32,17 @@ const ok = (cond, msg) => {
 };
 
 // --- lift ------------------------------------------------------------------------------------
-const m = src.match(
+const m = gates.match(
   /\/\/ <<REPLAY:task_graph_gate>>[\s\S]*?\n([\s\S]*?)\n\s*\/\/ <<\/REPLAY:task_graph_gate>>/);
 if (!m) {
-  console.error('FAILED: the <<REPLAY:task_graph_gate>> markers are missing from kernel_lane.js.');
+  console.error('FAILED: the <<REPLAY:task_graph_gate>> markers are missing from scripts/mega/plan_gates.js.');
   console.error('They are not decoration: without them this test cannot reach the shipped gate and');
   console.error('would silently start testing nothing. Restore the markers around taskGraphGate().');
   process.exit(1);
 }
 // eslint-disable-next-line no-new-func
 const taskGraphGate = new Function(`${m[1]}\nreturn taskGraphGate;`)();
-ok(typeof taskGraphGate === 'function', 'gate lifted from kernel_lane.js and is callable');
+ok(typeof taskGraphGate === 'function', 'gate lifted from scripts/mega/plan_gates.js and is callable');
 
 // A lifted region that closes over run state would throw here rather than in production, which is
 // the cheap way to find out. Purity is a property this test enforces, not one it assumes.
@@ -204,7 +206,7 @@ console.log('\n# what the consumer loads that the producer never sends');
      'an edge with no fan-in is not asked: the question is about a consumer that gathers, and ' +
      'asking it everywhere turns a real finding into a form field');
 }
-ok(/advisory|Advisory/.test(src.slice(src.indexOf('WHAT THE CONSUMER NEEDS'), src.indexOf('WHAT THE CONSUMER NEEDS') + 1800)),
+ok(/advisory|Advisory/.test(gates.slice(gates.indexOf('WHAT THE CONSUMER NEEDS'), gates.indexOf('WHAT THE CONSUMER NEEDS') + 1800)),
    'and it is advisory by construction — a missing operand list makes prefetch unrankable, it does ' +
    'not make the graph wrong');
 
@@ -216,7 +218,7 @@ ok(/A\.require_task_graph/.test(src), 'the gate is driven by args.require_task_g
 ok(/REQUIRE_TASK_GRAPH: '1'/.test(src), 'the requirement is passed through to the tech_lead agent');
 ok(/task_graph:\s*\{\s*type:\s*\['object',\s*'null'\]/.test(src),
    'ANALYZE_SCHEMA accepts task_graph (without this the model cannot return one)');
-ok(/TASK_GRAPH_CAVEAT \? \{ TASK_GRAPH_CAVEAT \}/.test(src),
+ok(/PLAN_GATES: `node \$\{WORKFLOW_DIR\}\/scripts\/mega\/plan_gates\.js `/.test(src),
    'the caveat is threaded into the report, not just logged');
 const lead = megaRole('tech_lead');
 ok(/REQUIRE_TASK_GRAPH/.test(lead), 'tech_lead.md tells the role when the graph is required');

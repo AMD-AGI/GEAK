@@ -47,8 +47,9 @@ const ok = (cond, msg) => {
 };
 
 const strip = (s) => s.replace(/\/\/[^\n]*/g, '');
+const gates = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'mega', 'plan_gates.js'), 'utf8');
 const region = (name) => {
-  const m = src.match(new RegExp(`// <<REPLAY:${name}>>([\\s\\S]*?)// <</REPLAY:${name}>>`));
+  const m = (src + gates).match(new RegExp(`// <<REPLAY:${name}>>([\\s\\S]*?)// <</REPLAY:${name}>>`));
   return m ? strip(m[1]) : null;
 };
 

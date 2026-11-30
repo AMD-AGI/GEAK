@@ -201,6 +201,9 @@ the Director-materialized selected candidate, not a mutable global floor.
      afterwards took longer than the round would have. Write it down while you still know.
    - **Key optimizations applied** (what + impact).
    - **What didn't work** (dead-ends from the ledger).
+   - **Analysis gates** — when `PLAN_GATES` is present, run that command and quote each non-empty
+     `caveat` (task graph, pipe table, ladder) with its verdict; they are advisory, so say what they
+     left unpriced rather than treating them as failures.
    - **Measurement confidence** — required, and required even (especially) when the final speedup is
      1.000x. State: the positive control's result if one ran (`measured_pct` vs its expected band),
      the noise floor this run actually observed, every result carried as PROVISIONAL and why, and any
@@ -303,7 +306,10 @@ unlocalized. Current lane identity and completed Verify evidence belong to
    the YAML extension or full implementation contract.
 8. Write `analysis.json`, `codebase_context.md`, and `roadmap.md` under
    `EVAL_DIR`. `analysis.json` must contain the complete structured response,
-   not a summary-only projection.
+   not a summary-only projection. Then run
+   `node "$SKILL_DIR/scripts/mega/plan_gates.js" "$EVAL_DIR/analysis.json"` and fix every caveat it
+   prints that your evidence can fix (an inconsistent graph, a stated class the pipe table
+   contradicts, a ladder rung gated on nothing that exists); an honest unknown stays an unknown.
 
 Return the ordinary analysis schema with this lowerable IR shape:
 
