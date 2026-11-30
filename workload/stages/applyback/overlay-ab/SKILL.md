@@ -120,6 +120,11 @@ identity does not by itself require a new model startup. Preserve the protocol's
 arm/cache boundaries and equivalent stock/candidate conditioning. Code-correctness evidence
 and process-specific loading evidence have different reuse conditions.
 
+Run each leg for the duration the declared protocol names. Do not shorten legs to fit a host's
+lifetime: a shorter window has its own noise and bias that the longer legs' spread does not
+measure. When hosts change mid-run, keep per-leg checkpoints, redo a lost leg at full length
+(a fresh host also pays a weight-cache warm-up), and report the number of complete rounds.
+
 For a composed full comparison, supply Evaluate's declared summary and validity artifacts
 and preserve its configured repeats, fresh stock control and native quality requirements.
 A scoped screen returns its narrower evidence and limitations; it does not admit a replacement.

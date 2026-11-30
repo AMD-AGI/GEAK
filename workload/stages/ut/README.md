@@ -27,6 +27,20 @@ per validation command (`ut_wave.py gpu -- ...`); every task qualifies with
 `unittest.py --validation-mode correctness --reuse`. Receipts record
 `performance_measured: false`; the optimizer runs the same driver in performance mode.
 
+The request is authored by the caller, not by this stage: `run.py all` has no step that writes
+it, so without `params.request` (or an installed `ut_request.json`) the stage returns `blocked`
+after spending its agent attempts (`run.py --dry-run` notes this). The GPU pool is bounded by the
+`gpus` of the serving deployment (`ut_wave.py --serving` refuses a wider request), so the lanes of
+all tasks share those devices.
+
+After installation, compare each task's `meta.json` `phase_regimes` with the request's
+`scaffold.phase_regimes`. A graph-captured phase that the installed harness cannot replay (empty
+`replay_sigs`, `replay` gate incomplete) is a blocker to report, not an eager install: timing in a
+regime other than the deployed one turns launch-overhead savings into apparent kernel speedups.
+A task that cannot be timed under the real launch regime (for example a collective whose rank
+timing is undefined) should likewise be reported at UT rather than discovered by Roofline or
+Optimize hours later.
+
 A boundary, harness or case change produces a new request and a new qualified delivery.
 Preserve the old version and report which dependent tasks need replacement; unrelated
 tasks stay valid. A requested boundary that the live seam check refutes is reported
