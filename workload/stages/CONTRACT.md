@@ -10,9 +10,9 @@ add another only for a distinct need. A module is not a position in an execution
 Each invocation's `PLAN.md` names the question, module and implementation path, input
 identities, scope, output directory, constraints, resource/time budget and decisive
 evidence. State which request or observation prompted the call, which decision it should
-inform and which prerequisites it actually consumes. Name the source of required validation
-and the next action each possible result would support. The task and explicit plan govern
-scope, including over implementation defaults.
+inform and which prerequisites it actually consumes. Name the source of required validation.
+Say which observation would change the next call or its priority. The task and explicit
+plan govern scope, including over implementation defaults.
 
 Invoke the skill or tool with those inputs and a separate candidate/output directory.
 A source snapshot is not the complete input contract: preserve declared data and fixture
@@ -22,8 +22,9 @@ For ongoing work, return its location, progress/blockers and affected input iden
 so the controller can respond before completion.
 
 Return native receipts/logs and `REPORT.md` with status, findings, changed artifacts and
-uncertainty, including failures. Answer the plan's question: what was tested or ruled out,
-what bottleneck/opportunity remains, and which decision or next question/module it supports.
+uncertainty, including failures. For performance work, compare the path exercised, its
+coverage and its measured effect with the plan's assumptions. State what the evidence
+resolves, what remains open and which decision it supports.
 Report actual progress and preparation/search/validation costs where observed; unknown
 costs remain unknown. Distinguish a measured negative result from missing evidence or
 execution failure; identify reusable evidence, affected work and what would unblock the

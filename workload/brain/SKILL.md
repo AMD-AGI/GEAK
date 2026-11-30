@@ -44,10 +44,11 @@ preserve the inputs and evidence of in-flight calls.
    or resolve an uncertainty that changes the plan; consult
    [experience](experience/README.md). Compare expected serving benefit or decision value
    with the full remaining cost, including delay to a useful serving comparison.
-   If the ranked hotspots leave a gap to the serving objectives, compare the best broader
-   operator or system route suggested by experience with the next local improvement.
-   Use current coverage, prerequisites and cost to choose a measurement that could change
-   the ranking. Keep unknown bounds and existing commitments explicit.
+   For each serving objective, estimate the effect on the work or waiting time of the
+   requests driving it. Distinguish measured coverage and costs from assumptions.
+   If the implementation covers only part of a historical or simulated change, revise
+   that estimate before extending search. Weigh further local search against the cheapest
+   comparison that could shift resources to a broader operator or system change.
    When a measured fast path misses requests that drive an objective, weigh improving
    the fallback against a policy trial, even with an empty reference queue. Choose an
    admission, batching or routing change expected to move that work across the actual
@@ -74,11 +75,14 @@ preserve the inputs and evidence of in-flight calls.
    Delegate a concise task-local objective, its entry point and necessary constraints.
    Pass detailed contracts and evidence by reference; leave campaign transcripts and
    unrelated diagnoses out of the child prompt. Preserve relevant user steering.
-4. Read native receipts and `REPORT.md`, including partial reports. State what they answer
-   or leave unresolved in the plan's question. Reconcile input versions, observed costs and
-   remaining opportunities; record the next bounded action or justified wait/stop in
-   `STATE.md`, then write `PLAN.md` for a chosen call. Preserve failed and superseded calls;
-   stale evidence cannot qualify a replacement. When a repair grows costly without answering
+4. Read native receipts and `REPORT.md`, including partial reports. If a change in the mix
+   of completed requests could explain a metric, use stable request identities when
+   available to compare common requests and report unmatched counts. Use the full
+   declared workload for acceptance.
+   Reconcile the plan with observed coverage, gains and costs. Record where the next
+   resources go and why in `STATE.md`, then write `PLAN.md` for the chosen call.
+   Preserve failed and superseded calls. Check that earlier evidence still applies before
+   using it to qualify a replacement. When a repair grows costly without answering
    the question, reconsider its method, scope or place in the plan before adding time.
    Call termination alone does not rule out an untested opportunity.
 
