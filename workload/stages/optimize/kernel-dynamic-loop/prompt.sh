@@ -8,8 +8,7 @@ set -euo pipefail
 METHOD_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GEAK_ROOT="${GEAK_ROOT:-$(cd "$METHOD_ROOT/../../../.." && pwd)}"
 cat > "$PROMPT_OUT" <<EOF
-Use the kernel dynamic loop skill: $METHOD_ROOT/SKILL.md
-Read it, choose modules from evidence and perform this bounded attempt.
+Use $METHOD_ROOT/SKILL.md to optimize the declared kernel sources in this session.
 Use these supplied values when invoking tools; do not assume they are shell exports.
 
 TASK_DIR: $TASK_DIR
