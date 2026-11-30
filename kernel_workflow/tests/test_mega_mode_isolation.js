@@ -299,6 +299,19 @@ ok(/checkpoint_complete/.test(src) &&
   'checkpoint, runtime and scored completion are distinct');
 ok(!/megamoe_ep_mega_fusion|mega_moe_stage1/.test(src),
   'the core workflow names no MegaMoE skill or kernel');
+{
+  // MegaMoE conventions (guard suffixes, contract flags, stage names) live in the task notes a MoE task
+  // gets, not in the generic role fragments.
+  const frag = (r) => fs.readFileSync(path.join(__dirname, '..', 'roles', '_fragments', `${r}_mega.md`), 'utf8');
+  const roles = ['engineer', 'verify_engineer', 'director', 'benchmark_engineer', 'profile_engineer']
+    .map(frag).join('\n');
+  const notes = fs.readFileSync(path.join(__dirname, '..', 'knowledge', 'mega', 'tasks', 'megamoe_ep.md'), 'utf8');
+  ok(!/MegaMoE|mtpr|Stage2|G1\/G2|GEAK_S2_SPIN|MORI post-result/.test(roles) &&
+     /--mtpr-cases/.test(notes) && /Stage2 emitter/.test(notes) && /GEAK_S2_SPIN/.test(notes) &&
+     /ANALYSIS_SKILL === 'moe_bottleneck' \|\| \/\^megamoe\/\.test\(EXPERT_SKILL_ID\)/.test(src) &&
+     /## TASK NOTES/.test(require('./mega_source').full()),
+    'MoE operator conventions reach a MoE task as TASK_NOTES, not through the generic roles');
+}
 const timeoutSafeFn = src.match(
   /function safeVerifyTimeoutRecovery\(result\) \{[\s\S]*?\n\}\n\n\/\/ mode=mega inputs of the lane's tech_lead plan_round call\.\nfunction megaPlanPrompt/,
 );

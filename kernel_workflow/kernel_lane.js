@@ -2558,7 +2558,11 @@ Do all filesystem/shell work yourself (Bash/Read/Write). ${intro}
 ${cfg(inputs)}
 
 Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).`;
-  if (MEGA) return base + megaExpertSkillsBlock(role, phase) + analysisSkillBlock(role, phase);
+  if (MEGA) {
+    return base + megaExpertSkillsBlock(role, phase) + analysisSkillBlock(role, phase) +
+      (TASK_NOTES.length ? `\n\n## TASK NOTES\nRead ${TASK_NOTES.join(', ')}: this task's operator and ` +
+        'harness conventions. The section for your role applies alongside your role file.' : '');
+  }
   return base + expertSkillsBlock(role) + multiGpuBlock(role);
 }
 
@@ -2600,8 +2604,7 @@ const POSITIVE_CONTROL = (A.positive_control && typeof A.positive_control === 'o
 const PC_ABORT = POSITIVE_CONTROL ? (A.positive_control.abort_on_fail !== false) : false;
 const GPU_MIN_FREE_GIB = Number(A.gpu_min_free_gib || 0);
 
-const MEGA_DEFAULT_SPECIALTY = String(A.mega_default_specialty ||
-  (GPU_RESOURCE.gpusPerJob > 1 ? 'distributed' : 'compute'));
+const MEGA_DEFAULT_SPECIALTY = GPU_RESOURCE.gpusPerJob > 1 ? 'distributed' : 'compute';
 const MEGA_PROFILE = String(A.mega_profile || 'production').trim();
 if (MEGA && !['production', 'audit'].includes(MEGA_PROFILE)) {
   throw new Error(`args.mega_profile must be 'production' or 'audit', got '${MEGA_PROFILE}'`);
@@ -2629,10 +2632,9 @@ const optionalNumber = (value) => {
   const number = Number(value);
   return value == null || value === '' || !Number.isFinite(number) ? null : number;
 };
-const MEGA_FINAL_TOP_K = Math.max(1, Number(A.mega_final_top_k ||
-  (MEGA_PRODUCTION ? 1 : 2)));
-const MEGA_FINAL_FALLBACK_K = Math.max(MEGA_FINAL_TOP_K,
-  Number(A.mega_final_fallback_k || (MEGA_PRODUCTION ? 2 : MEGA_FINAL_TOP_K)));
+// Two finalists: production validates the best and pays for the second only if it fails; audit
+// re-measures both together.
+const MEGA_FINALISTS = 2;
 const MEGA_TIE_NOISE_PCT = Math.max(0, Number(
   A.mega_tie_noise_pct != null ? A.mega_tie_noise_pct : 1.45));
 // Graph-captured targets require an isolated capture/replay smoke.
@@ -2728,6 +2730,12 @@ const GMI = !USE_EXPERT_SKILLS ? {
 // generic run never gets it by default); args.mega_regimes='true'|'false' overrides.
 const MEGA_REGIMES_ON = A.mega_regimes != null
   ? String(A.mega_regimes) === 'true' : /^megamoe/.test(EXPERT_SKILL_ID);
+// Task notes: the conventions of this task's operator and harness (guard ids, extra contract flags, a
+// control recipe) that the generic mega roles leave to the task. args.task_notes names the files; a
+// MoE task (the moe_bottleneck analysis or a megamoe skill) defaults to the MoE EP notes.
+const TASK_NOTES = argList(A.task_notes != null ? A.task_notes
+  : (ANALYSIS_SKILL === 'moe_bottleneck' || /^megamoe/.test(EXPERT_SKILL_ID)
+    ? [`${WORKFLOW_DIR}/knowledge/mega/tasks/megamoe_ep.md`] : []));
 const MRI = MEGA_REGIMES_ON ? {
   MEGA_REGIMES_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_regimes.md`,
   MEGA_AB_TOOL: `${WORKFLOW_DIR}/scripts/mega/mega_graph_ab.py`,
@@ -6290,8 +6298,7 @@ async function megaAfterLoop() {
   const orderedEligible = provisional.selected
     ? [provisional.selected, ...provisional.eligible.filter((c) => c.id !== provisional.selected.id)]
     : provisional.eligible;
-  ranked = orderedEligible.slice(0,
-    MEGA_PRODUCTION ? MEGA_FINAL_FALLBACK_K : MEGA_FINAL_TOP_K);
+  ranked = orderedEligible.slice(0, MEGA_FINALISTS);
   const finalistOrder = ranked;
   // The contract every finalist's re-measurement is judged against.
   const finalistContract = {

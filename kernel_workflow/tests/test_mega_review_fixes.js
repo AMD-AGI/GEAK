@@ -243,8 +243,12 @@ console.log('\n# analysis and Verify are identity-bound and decompose work vs wa
 {
   ok(/if \(ANALYSIS_SKILL_ON && ver\) profileSummary = \{ \.\.\.profileSummary,[\s\S]{0,200}candidate_evidence: \{[\s\S]{0,80}candidate_id: candidateId, head: record\.head/.test(src),
     'per-round analysis runs only on new Verify evidence and receives this candidate\'s identity');
-  ok(/PROFILE_SUMMARY\.candidate_evidence` as the ONLY input/.test(analysisRole) &&
-     /do NOT pair two baseline routes/.test(analysisRole),
+  // The route-report pre-step is the moe_bottleneck analysis skill's; the role only binds its input.
+  const moeSkill = require('fs').readFileSync(require('path').join(__dirname, '..', 'knowledge',
+    'analysis_skills', 'moe_bottleneck', 'SKILL.md'), 'utf8');
+  ok(/`PROFILE_SUMMARY\.candidate_evidence` is present it is the ONLY input/.test(analysisRole) &&
+     /PROFILE_SUMMARY\.candidate_evidence` as the ONLY input/.test(moeSkill) &&
+     /do NOT pair two baseline routes/.test(moeSkill),
     'the analysis role no longer scans EVAL_DIR or pairs uniform vs skew baseline routes');
   ok(/--adapter <the graph-contract adapter recorded in COMMANDMENT>/.test(verifier) &&
      /--frozen-baseline-ms/.test(verifier) && /--resource-evidence/.test(verifier),

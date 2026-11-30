@@ -285,12 +285,10 @@ batch may contain all finalists for one exhaustive comparison.
      the detached candidate environment with `--accuracy-cases <REQUIRED_ACCURACY_CASES>`,
      `--adapter <the graph-contract adapter recorded in COMMANDMENT>`,
      `--liveness-cases <REQUIRED_ACCURACY_CASES>`, caller-supplied routes,
-     `--mtpr-cases`/`--mtpr-fallback-max` exactly as the verify role derives them from the guards
-     and `REGRESSION_FLOORS`,
+     the task-specific flags (`TASK_NOTES`) exactly as the verify role derives them,
      `--replays <GRAPH_CONTRACT_REPLAYS>`, `--target-guard` (the first TARGET_GUARDS entry),
      `--frozen-baseline-ms` (that guard's frozen latency), `--min-speedup <MIN_TARGET_SPEEDUP>` only
-     when MIN_TARGET_SPEEDUP is given, `--shared-fallback` under the same rule as the verify role,
-     and
+     when MIN_TARGET_SPEEDUP is given, and
      `--resource-evidence` (emitted-kernel metadata in the Skill's documented format). Accept only
      its atomic complete JSON. When the optional
      tool is empty, use COMMANDMENT's graph-capable correctness/liveness command for the same cases

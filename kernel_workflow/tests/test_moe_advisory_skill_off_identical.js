@@ -90,7 +90,7 @@ if (blockSource) {
 const sites = (src.match(/\.\.\.ANALYSIS_SKILL_INPUTS/g) || []).length;
 ok(sites === 1, `inputs spread only into dedicated analysis call (${sites})`);
 ok(
-  /if \(MEGA\) return base \+ megaExpertSkillsBlock\(role, phase\) \+ analysisSkillBlock\(role, phase\);/.test(src),
+  /return base \+ megaExpertSkillsBlock\(role, phase\) \+ analysisSkillBlock\(role, phase\) \+/.test(src),
   'roleAgent appends analysis text dynamically',
 );
 ok(

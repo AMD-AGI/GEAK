@@ -149,10 +149,8 @@ The COMMANDMENT MUST contain, with concrete commands (not placeholders):
     Write both lists and `PROMOTION_METRIC` verbatim into COMMANDMENT. Under strict autonomy collect
     `REQUIRED_PAIRS_BY_GUARD[guard]` raw interleaved pairs when present, otherwise at least
     `REQUIRED_PAIRS`.
-  - A guard id `<tokens>_<route>_mtpr<M>` is measured with the operator built for `max_tok_per_rank=M`
-    (bench `--tokens <tokens> --route <route> --mtpr <M>`); without the suffix the harness default
-    applies. Baseline and candidate use the same M, and a result line that does not report `mtpr=M`
-    is void. `REGRESSION_FLOORS` (when present) maps a regression guard to its veto floor; that guard
+  - How a guard id maps to harness flags (e.g. a capacity suffix) is the task's convention
+    (`TASK_NOTES`); baseline and candidate always run a guard with the same flags. `REGRESSION_FLOORS` (when present) maps a regression guard to its veto floor; that guard
     may run the original unfused path, so list it under the candidate arm's `fallback_guards` (its
     path markers are recorded, not required). Write the floors verbatim into COMMANDMENT; every other
     regression guard's floor is 1.0.
@@ -338,16 +336,14 @@ Whatever you build, it is subject to every rule above: same interleave, ≥5 pai
 it, and — if it is env- or config-gated on a caching JIT — the artifact-distinctness proof from
 `SKILL_DIR/knowledge/mega/jit_arm_isolation.md`. A synthetic control that silently compiled to one binary
 "proves" the harness is blind and aborts the run for the wrong reason. Two failure modes there are
-NOT optional to guard, and both sank an earlier MegaMoE control: **(1)** run **every dose and
+NOT optional to guard, and both sank an earlier control: **(1)** run **every dose and
 every A/B arm as its own fresh process** — an import-time env read and the kernel's in-memory compile
 memo both freeze your switch at the first dose's value inside one interpreter, turning a monotone
 ladder into a flat 0.00% (a warm process reused the first dose's binary for the whole sweep); and
 **(2)** before you spend a single GPU pair, do the **two-process cache-key dump** from that knowledge
 file — assert `switch-on != switch-off` and `switch-off == switch-off` across processes. It needs no
 lease and it is the difference between catching a one-binary A/B for one hash and burning the entire
-step to learn it. That file also carries the confirmed, reproduce-it recipe for THIS operator (a
-factory-local `GEAK_S2_SPIN` → nested-kernel `rocdl.s_sleep` spin, N≈640 for ~+5.5%, and copy the
-tree WITH `csrc` so the build does not die on `aiter_enum.h`).
+step to learn it. `TASK_NOTES`, when given, names a confirmed control recipe for its operator.
 
 Say in `note` which construction you used and how you sized it. A synthetic control is not a weaker
 control; it is the one that generalises, and it keeps the answer out of the run tree.

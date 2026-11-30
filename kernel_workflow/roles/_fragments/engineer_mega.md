@@ -35,8 +35,8 @@ Everything not listed here is used as written in `engineer.md`.
   recreate it or edit another lane. A matched Expert Skill changes knowledge,
   not the ordinary `search`/`integrated` lifecycle.
 
-Read the current recipe, MegaMoEV2 source and UT before editing. Use the current
-runtime failure as feedback. Static contract output is diagnostic context, not
+Read the current recipe, operator source and UT (and `TASK_NOTES`, when given) before editing. Use
+the current runtime failure as feedback. Static contract output is diagnostic context, not
 the implementation specification.
 
 In a Mega lane, a correct but slow implementation is retained as `candidate_status:"runnable"` so it
@@ -52,8 +52,8 @@ Missing measurements are null/pending, never zero.
 
 If required source checks remain, an unchanged-HEAD evidence re-seal is not
 progress and must not consume the turn. Implement the next dependency-closed
-batch. Use this order: Host/ABI → G1 cache/publication → shared Stage2+P2P →
-unified G1/G2 scheduler → Combine+generation → full contract.
+batch, in dependency order: host/ABI first, then each device stage the plan needs, then the full
+contract (`TASK_NOTES` gives the order for its operator).
 
 HARD RULES for a resumed Mega lane (fail-closed — these override any softer
 guidance above):
@@ -79,12 +79,10 @@ guidance above):
 
 For source-shape contracts, names and dead helpers do not count. Trace each
 selected Host value through the active cached compile call and the actual device
-call sites. In particular, wave geometry and transport format must reach every
-dependent load/store/decode calculation, the unified scheduler must be passed
-to and invoked by the shared Stage2 emitter, and Stage1-completion, G2-claim and
-Stage2-close counters must remain in their declared address domains.
+call sites: every value a device stage depends on must reach it, and every counter must stay in its
+declared address domain.
 
-For a Mega candidate, treat the six-stage recipe and the current MegaMoEV2/UT
+For a Mega candidate, treat the recipe and the current operator source/UT
 behavior as the source-authoring context. Keep queue/event/ABI/resource
 lifetime semantics correct, but choose equivalent source organization freely.
 

@@ -154,15 +154,10 @@ denominator.
    --adapter <the graph-contract adapter recorded in COMMANDMENT>
    --accuracy-cases <REQUIRED_ACCURACY_CASES> --liveness-cases <REQUIRED_ACCURACY_CASES>
    --routes uniform,rank-mixed-skew --replays <GRAPH_CONTRACT_REPLAYS>
-   --mtpr-cases <distinct tokens of every `_mtpr<M>` guard in TARGET_GUARDS and REGRESSION_GUARDS,
-   comma-separated; omit when none>
-   --mtpr-fallback-max <largest M among `_mtpr<M>` guards in REGRESSION_FLOORS, else 0>
+   [the task-specific flags `TASK_NOTES` lists for this harness]
    --rtol <ACCURACY_THRESHOLD> --target-guard <the first TARGET_GUARDS entry>
    --frozen-baseline-ms <BASELINE_PER_CASE latency of that same entry>
    [--min-speedup <MIN_TARGET_SPEEDUP>, only when MIN_TARGET_SPEEDUP is given]
-   [--shared-fallback, only when the validator's --help lists it, that target is an `_mtpr<M>`
-   guard and the candidate declares the shared capacity a FALLBACK bucket; the resource JSON then
-   carries `target_mtpr<M>`]
    --resource-evidence "$VERIFY_DIR/resources.json"
    --json-output "$VERIFY_DIR/graph_contract.json"` (see `MEGA_MEASUREMENT_GUIDE` for the adapter
    and the `resources.json` format). A JSON with `claim_blockers` and exit status 1 is incomplete
@@ -170,9 +165,9 @@ denominator.
    When `GRAPH_CONTRACT_TOOL` is empty, use the graph-capable correctness command from COMMANDMENT for
    every `REQUIRED_ACCURACY_CASES` entry and the required replay count. An empty optional tool never
    waives direct graph accuracy or liveness evidence.
-   Use the MORI/JIT environment from COMMANDMENT and an outer wall timeout. Consume only an atomic
-   JSON with `claim_complete:true`. The known MORI post-result teardown may make torchrun nonzero
-   after that file is complete; no other nonzero/fatal is admissible. If the harness cannot execute
+   Use the communication/JIT environment from COMMANDMENT and an outer wall timeout. Consume only an
+   atomic JSON with `claim_complete:true`. A post-result teardown exit that `TASK_NOTES` documents may
+   make torchrun nonzero after that file is complete; no other nonzero/fatal is admissible. If the harness cannot execute
    the candidate under graph capture, report correctness pending/failed; do not substitute an
    indirect equivalence.
 4. Run the already lease-wrapped FULL_BENCHMARK entry verbatim. Parse per-case

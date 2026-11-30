@@ -212,7 +212,9 @@ Every job needs the operator's full rank count, so pass `gpus_per_job` (or `job_
 `gpu_ids`; see "Multi-GPU jobs". Without a skill this runs the generic lifecycle. A task skill
 (`expert_skill_id`, e.g. `megamoe_small_mtpr_fusion`) adds knowledge only: the planner and author read
 its guides, and independent Verify still owns every gate. Optional `analysis_skill=moe_bottleneck`
-adds a route-attribution pass after Profile.
+adds a route-attribution pass after Profile. `task_notes` (files) hands every role the conventions of
+the task's operator and harness that the generic roles leave open (guard ids, extra contract flags, a
+control recipe); a MoE task defaults to `knowledge/mega/tasks/megamoe_ep.md`.
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {

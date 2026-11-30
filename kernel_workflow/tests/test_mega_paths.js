@@ -20,7 +20,10 @@ for (const p of new Set(lanePaths)) ok(exists(p), `kernel_lane.js: ${p}`);
 
 const docs = [
   ...fs.readdirSync(path.join(WF, 'roles', '_fragments')).map((f) => path.join('roles', '_fragments', f)),
-  ...fs.readdirSync(path.join(WF, 'knowledge', 'mega')).map((f) => path.join('knowledge', 'mega', f)),
+  ...fs.readdirSync(path.join(WF, 'knowledge', 'mega')).flatMap((f) =>
+    fs.statSync(path.join(WF, 'knowledge', 'mega', f)).isDirectory()
+      ? fs.readdirSync(path.join(WF, 'knowledge', 'mega', f)).map((g) => path.join('knowledge', 'mega', f, g))
+      : [path.join('knowledge', 'mega', f)]),
 ];
 for (const doc of docs) {
   const text = fs.readFileSync(path.join(WF, doc), 'utf8');

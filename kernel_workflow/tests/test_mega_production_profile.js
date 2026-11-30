@@ -49,8 +49,8 @@ ok(/for \(let i = 0; i < finalistOrder\.length; i\+\+\)/.test(src) &&
   'final candidates are validated sequentially in score order');
 ok(/roleAgent\('director', 'recover_mega'/.test(src),
   'a completed finalist manifest is recovered without repaying GPU validation');
-ok(/MEGA_PRODUCTION \? 1 : 2/.test(src) &&
-   /MEGA_PRODUCTION \? 2 : MEGA_FINAL_TOP_K/.test(src),
+ok(/const MEGA_FINALISTS = 2;/.test(src) &&
+   /ranked = orderedEligible\.slice\(0, MEGA_FINALISTS\);/.test(src),
   'one primary finalist is normal; a second is only a failure fallback');
 ok(/A\.mega_tie_noise_pct != null \? A\.mega_tie_noise_pct : 1\.45/.test(src),
   'the caller may explicitly set a zero tie band');
