@@ -268,6 +268,40 @@ def check_skill(lay, problems):
         problems.append("%s: mode=script but there is no run.sh %s" % (lay["stage"], lay["run_sh"]))
 
 
+def check_budget(cfg, lay, problems, notes):
+    """An agent stage must outlive the work it supervises.
+
+    The outer agent session ends at `agent_budget_sec` (default 4 h) whatever the stage's
+    own `time_budget_sec` says; the driver then reports the stage blocked and exits while
+    workers keep running. An explicit contradiction is a problem; an unset value under a
+    longer budget is a note, because the long default scenarios rely on it.
+    """
+    import agent_stage
+    if lay["mode"] != "agent":
+        return
+    work = int(lay["params"].get("time_budget_sec") or 0)
+    if not work:
+        return
+    budget = agent_stage.agent_budget_sec(cfg, lay["params"])
+    if budget >= work:
+        return
+    explicit = lay["params"].get("agent_budget_sec") or cfg.get("agent_budget_sec")
+    text = ("%s: agent_budget_sec %d is shorter than time_budget_sec %d, so the driver stops "
+            "supervising before the work ends" % (lay["stage"], budget, work))
+    if explicit:
+        problems.append(text)
+    else:
+        notes.append(text + " (unset: the %d s default applies)" % budget)
+
+
+def check_ut_request(cfg, lay, notes):
+    """`all` cannot author the UT request; say so before the first stage runs."""
+    if lay["stage"] == "ut" and lay["mode"] == "agent" and not lay["params"].get("request"):
+        notes.append("ut: params.request is unset; unless $OUT/ut_request.json or "
+                     "$IN/ut_request.json is installed by the caller, `run.py all` stops "
+                     "at UT as blocked (stages/ut/README.md, request authoring)")
+
+
 def validate_result(lay):
     """Returns (result_dict, [errors])."""
     rp = os.path.join(lay["out"], "result.json")
@@ -329,10 +363,13 @@ def cmd_plan(cfg, args):
     if tgt.get("image"):
         print("               image %s" % tgt["image"])
     state = load_state(cfg)
+    notes = []
     print()
     for stage in cfg["order"]:
         lay = stage_layout(cfg, stage)
         check_skill(lay, problems)
+        check_budget(cfg, lay, problems, notes)
+        check_ut_request(cfg, lay, notes)
         st = state["stages"].get(stage, {}).get("status", "-")
         print("%-10s %-38s mode=%-6s state=%s" % (stage, lay["skill"], lay["mode"], st))
         print("    skill  %s" % os.path.relpath(lay["skill_root"], GEAK_ROOT))
@@ -344,6 +381,11 @@ def cmd_plan(cfg, args):
         problems.append("no such runner: %s" % runner)
 
     print()
+    if notes:
+        print("notes (not errors):")
+        for n in notes:
+            print("  - %s" % n)
+        print()
     if problems:
         print("resolution problems:")
         for p in problems:

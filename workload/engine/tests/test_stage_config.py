@@ -57,6 +57,39 @@ class NamingTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("run_root is named 'run1'", problems[0])
 
+class BudgetAndRequestChecksTest(unittest.TestCase):
+    """--dry-run must expose an agent session shorter than its work and a missing UT request."""
+
+    def lay(self, stage, params, mode="agent"):
+        return {"stage": stage, "mode": mode, "params": params}
+
+    def test_explicit_agent_budget_shorter_than_the_work_is_a_problem(self):
+        problems, notes = [], []
+        stage.check_budget({}, self.lay("optimize", {"time_budget_sec": 86400,
+                                                      "agent_budget_sec": 14400}), problems, notes)
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(notes, [])
+
+    def test_unset_agent_budget_under_a_longer_budget_is_only_a_note(self):
+        problems, notes = [], []
+        stage.check_budget({}, self.lay("optimize", {"time_budget_sec": 86400}), problems, notes)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(notes), 1)
+
+    def test_covering_budget_and_script_stages_are_silent(self):
+        problems, notes = [], []
+        stage.check_budget({}, self.lay("optimize", {"time_budget_sec": 3600}), problems, notes)
+        stage.check_budget({}, self.lay("optimize", {"time_budget_sec": 99999}, "script"),
+                           problems, notes)
+        self.assertEqual((problems, notes), ([], []))
+
+    def test_unset_ut_request_is_noted_and_a_set_one_is_not(self):
+        notes = []
+        stage.check_ut_request({}, self.lay("ut", {"request": None}), notes)
+        stage.check_ut_request({}, self.lay("ut", {"request": "/x/ut_request.json"}), notes)
+        stage.check_ut_request({}, self.lay("profile", {"request": None}), notes)
+        self.assertEqual(len(notes), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
