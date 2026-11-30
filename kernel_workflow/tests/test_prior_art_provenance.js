@@ -42,9 +42,7 @@ ok(/PRIOR_ART_RECORDED = !!\(analysis && Array\.isArray\(analysis\.prior_art\)\)
    'the orchestrator tracks whether the key was PRESENT, separately from its contents');
 ok(/PRIOR ART UNRECORDED/.test(wf),
    'a missing prior_art key produces its own log line');
-ok(/UNSOURCED/.test(wf),
-   'that line says what the omission costs: every later provenance statement is unsourced');
-ok(/NOT the same as finding none/.test(wf),
+ok(/not the same as none found/.test(wf),
    'the log distinguishes "did not look" from "looked and found nothing"');
 ok(/PRIOR ART: none — the sweep ran and reported an empty result/.test(wf),
    'a genuinely empty sweep is also logged, so silence never means either one');

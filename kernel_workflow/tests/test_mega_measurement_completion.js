@@ -15,9 +15,9 @@ const ok = (value, message) => {
 console.log('\n# force-emitted control claims are pending, never zero-valued failures');
 ok(/const pcComplete = pc\.claim_complete === true/.test(src),
   'Mega requires an atomic completed positive-control claim');
-ok(/Positive control PENDING: claim_complete is not true/.test(src),
+ok(/Positive control PENDING \(claim incomplete/.test(src),
   'the incomplete state is surfaced explicitly');
-ok(/candidate authoring may continue, but mega performance ranking/i.test(src),
+ok(/authoring continues; ranking waits for a completed calibration/.test(src),
   'an incomplete control blocks ranking rather than candidate authoring');
 
 console.log('\n# the null-only bypass is gone');

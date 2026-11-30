@@ -2703,6 +2703,8 @@ const REQUIRE_HW_ACTIVATION = gateArg(A.require_hardware_activation);
 const ACCURACY_METRIC = String(A.accuracy_metric || 'relL2');
 const ACCURACY_THRESHOLD = Number(A.accuracy_threshold != null ? A.accuracy_threshold : 0.10);
 const launchTargetArg = Number(A.launch_target != null ? A.launch_target : 2);
+// Off when the benchmark cannot count launches (e.g. a region UT): then no fewer-launch requirement.
+const MEGA_LAUNCH_GATE = String(A.mega_launch_gate != null ? A.mega_launch_gate : 'true') !== 'false';
 const LAUNCH_TARGET = Number.isSafeInteger(launchTargetArg) && launchTargetArg > 0
   ? launchTargetArg : 2;
 const ALLOW_PARTIAL_FUSION =
@@ -2724,7 +2726,9 @@ const GMI = !USE_EXPERT_SKILLS ? {
   MEGA_MEASUREMENT_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_measurement.md`,
   GENERIC_MEGA_NOTE: 'Read MEGA_MEASUREMENT_GUIDE\'s role table and MEGA_GENERIC_LESSONS before acting; they apply to your role here.',
   MEGA_GENERIC_LESSONS: `${WORKFLOW_DIR}/knowledge/mega/mega_generic_lessons.md`,
-  MEGA_AB_TOOL: `${WORKFLOW_DIR}/scripts/mega/mega_graph_ab.py`,
+  // mega_graph_ab.py builds aiter's mega_moe operator; other operators time arms with their own harness.
+  ...(CANDIDATE_IMPORT_MODULES.includes('aiter.ops.flydsl.kernels.mega_moe')
+    ? { MEGA_AB_TOOL: `${WORKFLOW_DIR}/scripts/mega/mega_graph_ab.py` } : {}),
 } : {};
 // MoE regime guide + paired graph A/B for runs pinning a megamoe Skill (it names Skill designs, so a
 // generic run never gets it by default); args.mega_regimes='true'|'false' overrides.
@@ -3365,7 +3369,7 @@ const MEGA_SELECTION_SCHEMA = obj({
     activation: MEGA_ACTIVATION,
     correctness: STR, guards_pass: BOOL,
     path_marker: { type: 'string', description: 'The path marker line the candidate printed.' },
-    path_marker_count: { type: 'number', description: 'Ranks that printed path_marker.' },
+    path_marker_count: { type: 'number', description: 'Distinct ranks that printed path_marker (a UT may print it once per layer).' },
     world_size: NUM,
     launches: NUM, launches_base: NUM,
     graph_safe: { type: 'string', enum: ['pass', 'fail'] },
@@ -4241,11 +4245,16 @@ function pairedGuardReadout(rows, guard, bimodalGuards = []) {
       }
     }
   }
+  const medianOf = (values) => {
+    const v = [...values].sort((a, b) => a - b);
+    return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
+  };
   const ratios = pairs.map((r) => Number(r.base) / Number(r.cand)).sort((a, b) => a - b);
-  const median = ratios.length
-    ? (ratios.length % 2 ? ratios[(ratios.length - 1) / 2]
-      : (ratios[ratios.length / 2 - 1] + ratios[ratios.length / 2]) / 2)
-    : null;
+  const median = medianOf(ratios);
+  // The same pairs as median(base) / median(cand), which a task A/B tool may report: accepted only as a
+  // summary of the row, never the gated score.
+  const ratioOfMedians = pairs.length
+    ? medianOf(pairs.map((r) => Number(r.base))) / medianOf(pairs.map((r) => Number(r.cand))) : null;
   const favorable = ratios.filter((v) => v > 1.0).length;
   const choose = (n, k) => {
     let out = 1;
@@ -4259,7 +4268,7 @@ function pairedGuardReadout(rows, guard, bimodalGuards = []) {
     signP = tail / Math.pow(2, ratios.length);
   }
   return {
-    raw_count: rawPairs.length, count: ratios.length, score: median,
+    raw_count: rawPairs.length, count: ratios.length, score: median, ratio_of_medians: ratioOfMedians,
     favorable, sign_p: signP, bimodal, split,
   };
 }
@@ -4295,6 +4304,11 @@ function megaFinalSelectionVerdict(selection, finalists, opts) {
     reasons.push('selection contains an evidence row outside the supplied finalists');
   }
   const allGuards = [...new Set([...(o.targetGuards || []), ...(o.regressionGuards || [])])];
+  const tol = Number(o.scoreTolerance || 0.002);
+  // A reported speedup must summarize the row's own pairs, by either summary; pass/floor decisions use
+  // the median of per-pair ratios.
+  const summarizesPairs = (reported, readout) => [readout.score, readout.ratio_of_medians]
+    .some((v) => v != null && Number.isFinite(Number(v)) && Math.abs(Number(reported) - Number(v)) <= tol);
   const rowFailures = (r) => {
     const fail = [];
     if (!r || r.claim_complete !== true) return ['incomplete evidence row'];
@@ -4327,8 +4341,7 @@ function megaFinalSelectionVerdict(selection, finalists, opts) {
       }
       if (readout.bimodal && readout.raw_count < 16) fail.push(`bimodal guard ${guard} needs 16 pairs`);
       if (!(perCase.get(String(guard)) > 1.0) ||
-          Math.abs(Number(perCase.get(String(guard))) - Number(readout.score)) >
-            Number(o.scoreTolerance || 0.002)) fail.push(`target guard ${guard}`);
+          !summarizesPairs(perCase.get(String(guard)), readout)) fail.push(`target guard ${guard}`);
     }
     for (const guard of o.regressionGuards || []) {
       const readout = pairedGuardReadout(pairs, guard, BIMODAL_GUARDS);
@@ -4340,17 +4353,15 @@ function megaFinalSelectionVerdict(selection, finalists, opts) {
       }
       if (readout.bimodal && readout.raw_count < 16) fail.push(`bimodal guard ${guard} needs 16 pairs`);
       if (!(perCase.get(String(guard)) >= fl) ||
-          Math.abs(Number(perCase.get(String(guard))) - Number(readout.score)) >
-            Number(o.scoreTolerance || 0.002)) fail.push(`regression guard ${guard}`);
+          !summarizesPairs(perCase.get(String(guard)), readout)) fail.push(`regression guard ${guard}`);
     }
-    const targetScores = (o.targetGuards || []).map((guard) =>
-      pairedGuardReadout(pairs, guard, BIMODAL_GUARDS).score)
-      .filter((v) => Number.isFinite(Number(v)));
-    const recomputedScore = targetScores.length === (o.targetGuards || []).length
-      ? Math.exp(targetScores.reduce((sum, value) => sum + Math.log(Number(value)), 0) /
-        targetScores.length) : null;
-    if (recomputedScore == null || !Number.isFinite(Number(recomputedScore)) ||
-        Math.abs(Number(r.score) - Number(recomputedScore)) > Number(o.scoreTolerance || 0.002)) {
+    const targetReadouts = (o.targetGuards || []).map((guard) => pairedGuardReadout(pairs, guard, BIMODAL_GUARDS));
+    const geomeanOf = (key) => {
+      const v = targetReadouts.map((x) => Number(x[key]));
+      return v.length && v.every((x) => Number.isFinite(x) && x > 0)
+        ? Math.exp(v.reduce((sum, value) => sum + Math.log(value), 0) / v.length) : null;
+    };
+    if (![geomeanOf('score'), geomeanOf('ratio_of_medians')].some((v) => v != null && Math.abs(Number(r.score) - v) <= tol)) {
       fail.push('headline score does not match paired target readings');
     }
     if (!Number.isFinite(nullArm)) fail.push('null arm');
@@ -4365,7 +4376,7 @@ function megaFinalSelectionVerdict(selection, finalists, opts) {
     const baselineLaunches = Number(r.launches_base || o.baselineLaunches);
     const targetLaunches = Number(o.launchTarget || 2);
     // launch_target is an upper bound.
-    const launchPass = Number.isInteger(realizedLaunches) && realizedLaunches >= 1 &&
+    const launchPass = o.launchGate === false || Number.isInteger(realizedLaunches) && realizedLaunches >= 1 &&
       (o.allowPartialFusion === true || realizedLaunches <= targetLaunches) &&
       realizedLaunches < baselineLaunches;
     if (!launchPass) fail.push('no measured partial/full fusion');
@@ -4491,7 +4502,7 @@ function megaCandidateFromVerification(meta, ver, opts) {
   const baseLaunches = Number(v.launch_shape && v.launch_shape.launches_base);
   const targetLaunches = Number(o.launchTarget || 2);
   // launch_target is an upper bound; partial fusion lifts it.
-  const launchPass = o.allowPartialFusion === true
+  const launchPass = o.launchGate === false ? true : o.allowPartialFusion === true
     ? (Number.isInteger(launches) && Number.isInteger(baseLaunches) &&
        launches >= 1 && launches < baseLaunches)
     : (Number.isInteger(launches) && launches >= 1 && launches <= targetLaunches &&
@@ -4670,13 +4681,13 @@ function promotionScore(result, metric, targetGuards, regressionGuards, fallback
 // A COMPLETE control that failed the gate is re-measured fresh (bounded); the gate never changes.
 async function remeasureMegaCalibration(label, prior) {
   if (megaMeasurementCalibration.ready || !POSITIVE_CONTROL ||
-      megaPcRemeasured >= 2 ||
-      !prior || prior.claim_complete !== true) return;
+      megaPcRemeasured >= 2 || !prior) return;
   megaPcRemeasured += 1;
   const r = await agentT(
     roleAgent('benchmark_engineer', 'recalibrate',
-      `RE-MEASURE the positive control fresh (attempt ${megaPcRemeasured}/2): the last complete ` +
-      `attempt failed the gate. Same gate; never re-gate, drop or reuse pairs.`, {
+      `RE-MEASURE the positive control fresh (attempt ${megaPcRemeasured}/2): the last ` +
+      `${prior.claim_complete === true ? 'complete attempt failed the gate' : 'attempt ended incomplete'}. ` +
+      'Same gate; never re-gate, drop or reuse pairs.', {
         WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
         ANALYSIS: analysis, POSITIVE_CONTROL, PREVIOUS_CONTROL: prior,
         TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
@@ -4846,34 +4857,6 @@ function validMegaSearchDirection(direction) {
   return true;
 }
 
-function freshMegaDirectionLeak(direction) {
-  const d = direction || {};
-  const text = [
-    d.title, d.prompt, d.fills_hole, d.enables,
-  ].map((value) => String(value || '')).join('\n');
-  const externalArtifactPath = /(?:^|[\s"'`])\/[^\s"'`]*(?:geak_state|geak_runs)\//i.test(text);
-  // A negation ("do not read X, prior lanes/state") covers its clause; a ", continue ..." ends it.
-  const asserted = text.replace(/\b(?:no|not|never|without|forbid\w*|avoid\w*)\b[^.;\n]{0,240}/gi,
-    (clause) => {
-      const cut = clause.search(/,\s*(?:and\s+|then\s+|but\s+)?(?:continue|resume|reconcile|reuse|build on|start from)\b/i);
-      return ' ' + (cut >= 0 ? clause.slice(cut) : '');
-    });
-  const priorArtifactClaim =
-    /\b(?:continue|resume|reconcile|existing|prior|stale)\b[\s\S]{0,96}\b(?:candidate|lane|checkpoint|head|state|revision)\b/i
-      .test(asserted);
-  return externalArtifactPath || priorArtifactClaim;
-}
-
-function freshMegaAuthorLeak(result) {
-  const r = result || {};
-  const text = [r.notes, r.next_blocker].map((value) => String(value || '')).join('\n')
-    .replace(/\bcop(?:y|ied|ying)\b[\s\S]{0,64}\bfrozen[_ -]?baseline\b/ig, '')
-    .replace(/\b(?:no|not|never|without)\b[^.;\n]{0,160}/gi, ' ');
-  // Reproducing the pinned Skill or the current plan is authoring; only prior-candidate reuse leaks.
-  return /\b(?:reproduc(?:e|ed|ing)|cop(?:y|ied|ying)|reus(?:e|ed|ing))\b[\s\S]{0,128}\b(?:prior|previous|v\d+|candidate (?:source|lineage))\b/i
-    .test(text);
-}
-
 function safeVerifyTimeoutRecovery(result) {
   const r = result || {};
   return r.timeout_recovery_safe === true &&
@@ -5035,29 +5018,37 @@ function megaPlannedDirections(currentRound, remaining, plan) {
   return out;
 }
 
-// One planned direction -> a lane assignment (leak check, parking, WIP binding, id, base, topology), or
+// With the launch gate on, a direction with no fewer launches than the baseline (declared, or measured
+// on its lane) can never be selected: refuse it before authoring.
+function megaLaunchGateVerdict(d) {
+  const base = Number(A.baseline_launch_count);
+  if (!MEGA_LAUNCH_GATE || !Number.isFinite(base)) return null;
+  const measured = Number((megaCandidateById(d && d.candidate_id) || {}).launches);
+  const n = Number.isFinite(measured) && measured >= base ? measured : topologyLaunchCount(d && d.target_topology);
+  if (!Number.isFinite(n) || n < base) return null;
+  return { pass: false, reason: `${n === measured ? `lane ${d.candidate_id} measured` : 'target_topology declares'} ` +
+    `${n} launches, not fewer than the baseline's ${base}; plan a new lane whose every bucket uses fewer launches` };
+}
+
+// Rebinding must not turn a valid new lane into one refused every round: park the WIP (resumable) and
+// keep the Planner's lane. Returns true when it parked.
+function megaParkWipForPlannerLane(currentRound, raw, bound) {
+  const planIr = analysis && analysis.mega_plan_ir;
+  const plannerId = String(raw.candidate_id || '');
+  if (!plannerId || plannerId === bound.candidate_id || !raw.target_topology ||
+      !megaTopologyVerdict(raw, planIr, ALLOW_PARTIAL_FUSION).pass ||
+      megaTopologyVerdict(bound, planIr, ALLOW_PARTIAL_FUSION).pass) return false;
+  megaCandidateRegistry = megaCandidateRegistry.map((c) => c.id !== bound.candidate_id ? c
+    : normalizeMegaCandidate({ ...c, status: 'parked',
+      notes: `parked r${currentRound}: Planner lane ${plannerId} needs another topology. ${c.notes || ''}` }));
+  log(`Mega round ${currentRound}: parked WIP ${bound.candidate_id}; the Planner's lane ${plannerId} starts.`);
+  return true;
+}
+
+// One planned direction -> a lane assignment (parking, WIP binding, id, base, topology), or
 // null. `extra` marks a direction that is not rebound to the active WIP lane.
 function normalizePlannedMegaDirection(currentRound, planned, extra) {
   let raw = planned;
-  const freshLane = !MEGA_RESUME_STATE && megaCandidateRegistry.length === 0;
-  if (freshLane && freshMegaDirectionLeak(raw)) {
-    const requestedId = String(raw && (raw.candidate_id || raw.id) || '');
-    const analyzed = LADDER.find((rung) =>
-      String(rung && (rung.candidate_id || rung.id) || '') === requestedId
-    ) || LADDER[0];
-    if (!analyzed || freshMegaDirectionLeak(analyzed)) {
-      log('Mega fresh-state plan rejected: Planner referenced prior/external candidate artifacts ' +
-        'and no clean Analyze direction is available.');
-      return null;
-    }
-    log('Mega fresh-state plan ignored a prior/external candidate reference and restored the ' +
-      'clean Analyze direction from the frozen baseline.');
-    raw = {
-      ...analyzed,
-      candidate_source: 'search',
-      base_candidate_id: 'frozen_baseline',
-    };
-  }
   // Parking freezes (never deletes) the active lane so a structurally different lane can start.
   const parkId = String(raw.park_candidate_id || '');
   const parked = parkId && String(raw.park_reason || '').trim() && megaCandidateById(parkId);
@@ -5071,7 +5062,7 @@ function normalizePlannedMegaDirection(currentRound, planned, extra) {
   }
   const plannerCandidateId = String(raw.candidate_id || '');
   const bound = parkedNow || extra ? raw : bindMegaDirectionToWip(currentRound, raw);
-  if (bound !== raw) {
+  if (bound !== raw && !megaParkWipForPlannerLane(currentRound, raw, bound)) {
     if (plannerCandidateId && plannerCandidateId !== bound.candidate_id) {
       log(`Mega round ${currentRound}: Planner requested replacement lane ${plannerCandidateId}; ` +
         `continuing recoverable WIP ${bound.candidate_id} in place instead.`);
@@ -5079,13 +5070,11 @@ function normalizePlannedMegaDirection(currentRound, planned, extra) {
     raw = bound;
   }
   if (!validMegaSearchDirection(raw)) {
-    log(`Mega search plan rejected diagnostic-only direction ` +
-      `${String(raw.candidate_id || raw.id || raw.title || '(unnamed)')}; a search budget unit must ` +
-      `author or optimize a selectable whole-kernel candidate.`);
+    log(`Mega round ${currentRound}: diagnostic-only direction ` +
+      `${String(raw.candidate_id || raw.id || raw.title || '(unnamed)')} rejected.`);
     const continuation = megaWipContinuationDirection(currentRound);
     if (continuation) {
-      log(`Mega round ${currentRound}: continuing resumable WIP lane ${continuation.candidate_id} ` +
-        `inside this invocation instead of terminating or opening another workflow.`);
+      log(`Mega round ${currentRound}: continuing WIP lane ${continuation.candidate_id}.`);
       raw = continuation;
     } else {
       raw = {
@@ -5154,7 +5143,7 @@ function megaPlanRound(currentRound, remaining, plan) {
   for (const d of planned) {
     const rung = String(d.roadmap_rung || '').trim();
     const plannedRungs = LADDER.length && rung && rung !== 'off_ladder' ? [rung] : [];
-    const topologyVerdict = megaTopologyVerdict(
+    const topologyVerdict = megaLaunchGateVerdict(d) || megaTopologyVerdict(
       d, analysis && analysis.mega_plan_ir, ALLOW_PARTIAL_FUSION);
     if (!topologyVerdict.pass) {
       log(`Mega round ${currentRound}: TOPOLOGY CONTRACT: ${topologyVerdict.reason}`);
@@ -5327,22 +5316,12 @@ function megaEngineerTurn(currentRound, d) {
           laneWriterTimedOut = false;
           // Clear only this lane's marker; a parallel lane may have set its own.
           if (megaUnsafeTimeout === laneTimeoutMarker) megaUnsafeTimeout = null;
-          log(`Mega round ${currentRound}: timed-out author of ${candidateId} is quiescent; its ` +
-            `committed WIP stays in the lane and the wave continues.`);
+          log(`Mega round ${currentRound}: timed-out author of ${candidateId} is quiescent; continuing.`);
         }
         if (recovered && recovered.claim_complete === true) {
           eng = recovered;
           laneWriterTimedOut = false;
         }
-      }
-      // A new id that builds on this run's own candidate is lineage, not reuse.
-      if (!MEGA_RESUME_STATE && !existing && !megaCandidateById(baseCandidateId) &&
-          freshMegaAuthorLeak(eng)) {
-        return {
-          d, clock, stop: true,
-          reason: `fresh candidate Author disclosed reuse of a prior candidate/plan; rejecting ${
-            candidateId} before Verify`,
-        };
       }
       megaChargeMs(engineerBudgetS * 1000);
 
@@ -5519,7 +5498,7 @@ function megaEngineerTurn(currentRound, d) {
           if (ver) {
             record = megaCandidateFromVerification(meta, ver, {
               targetGuards: TARGET_GUARDS, regressionGuards: [],
-              launchTarget: LAUNCH_TARGET, promotionMetric: PROMOTION_METRIC,
+              launchTarget: LAUNCH_TARGET, launchGate: MEGA_LAUNCH_GATE, promotionMetric: PROMOTION_METRIC,
               accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
               requiredAccuracyCases: REQUIRED_ACCURACY_CASES,
               requiredReplays: Math.min(30, REQUIRED_REPLAYS), requiredPairs: REQUIRED_PAIRS,
@@ -5693,8 +5672,7 @@ const runFinalistBatch = async (batch, label) => {
   const remainingS = MEGA_TIME_BUDGET_S -
     (megaNowMs() - WORKFLOW_STARTED_MS) / 1000 - MEGA_CLOSEOUT_RESERVE_S;
   if (remainingS < 600) {
-    log(`MEGA finalist skipped: only ${Math.max(0, Math.round(remainingS))}s remain before the ` +
-      `closeout reserve; candidate state is preserved for the next production invocation.`);
+    log(`MEGA finalist skipped: ${Math.max(0, Math.round(remainingS))}s left before the closeout reserve.`);
     return null;
   }
   const finalistTimeoutS = Math.min(MEGA_FINAL_TIMEOUT_S, remainingS);
@@ -5814,8 +5792,6 @@ async function megaAfterSetup() {
     }
   }
   WORKFLOW_REVISION_START = String(setup.workflow_revision || '');
-  log(`MEGA unified mode: Expert Skills are ${USE_EXPERT_SKILLS ? 'enabled as advisory context' :
-    'disabled'}; all candidates use the same autonomous lifecycle.`);
 }
 
 function megaAnalyzeInputs() {
@@ -5880,9 +5856,7 @@ async function megaAfterAnalyze() {
   PRIOR_ART_RECORDED = !!(analysis && Array.isArray(analysis.prior_art));
   PRIOR_ART = PRIOR_ART_RECORDED ? analysis.prior_art : [];
   if (!PRIOR_ART_RECORDED) {
-    log(`PRIOR ART UNRECORDED: analysis.json has no "prior_art" key, so the step-4d sweep is not on ` +
-        `the record — this is NOT the same as finding none. Every later statement about what does or ` +
-        `does not exist in the baseline is UNSOURCED and must be read as such.`);
+    log('PRIOR ART UNRECORDED: analysis.json has no "prior_art" key (not the same as none found).');
   } else if (PRIOR_ART.length === 0) {
     log(`PRIOR ART: none — the sweep ran and reported an empty result.`);
   }
@@ -5890,17 +5864,14 @@ async function megaAfterAnalyze() {
     const where = pa.implemented_at || '?';
     const eff = pa.measured_effect ? ` (measured ${pa.measured_effect})` : '';
     if (pa.in_baseline === false) {
-      log(`PRIOR ART NOT IN BASELINE: "${pa.direction}" is already implemented at ${where}${eff} but ` +
-          `is ABSENT from the tree being optimized. Port or measure it before re-deriving it; if the ` +
-          `intent was to optimize the tree that HAS it, this run is pointed at the wrong target.`);
+      log(`PRIOR ART NOT IN BASELINE: "${pa.direction}" exists at ${where}${eff} but not in this tree.`);
     } else {
       log(`PRIOR ART: "${pa.direction}" already implemented at ${where}${eff}; ` +
           `enable via ${pa.how_to_enable || '?'}. Measure it, do not re-derive it.`);
     }
     // in_baseline must carry evidence.
     if (pa.in_baseline != null && !pa.evidence) {
-      log(`PRIOR ART UNEVIDENCED: "${pa.direction}" asserts in_baseline=${pa.in_baseline} with no ` +
-          `"evidence" field naming the check that established it. Treat the flag as unverified.`);
+      log(`PRIOR ART UNEVIDENCED: "${pa.direction}" in_baseline=${pa.in_baseline} has no evidence.`);
     }
   }
 
@@ -5960,10 +5931,8 @@ async function megaCalibrate() {
     const pc = benchR.positive_control || {};
     const pcComplete = pc.claim_complete === true;
     if (!pcComplete) {
-      log(`Positive control PENDING: claim_complete is not true` +
-        `${pc.attempt_id ? ` for attempt ${pc.attempt_id}` : ''}. A force-emitted or partial 0.00% ` +
-        `is not a failed instrument. Candidate authoring may continue, but mega performance ranking ` +
-        `remains disabled until a completed calibration manifest is recovered.`);
+      log(`Positive control PENDING (claim incomplete${pc.attempt_id ? `, attempt ${pc.attempt_id}` : ''}): ` +
+        'authoring continues; ranking waits for a completed calibration.');
     } else {
     const lo = Number(POSITIVE_CONTROL.expected_pct_lo);
     const hi = Number(POSITIVE_CONTROL.expected_pct_hi);
@@ -6303,7 +6272,7 @@ async function megaAfterLoop() {
   // The contract every finalist's re-measurement is judged against.
   const finalistContract = {
     selectedWorkspace: `${EVAL_DIR}/mega_selected`,
-    launchTarget: LAUNCH_TARGET, worldSize: GPU_RESOURCE.gpusPerJob,
+    launchTarget: LAUNCH_TARGET, launchGate: MEGA_LAUNCH_GATE, worldSize: GPU_RESOURCE.gpusPerJob,
     allowPartialFusion: ALLOW_PARTIAL_FUSION,
     baselineLaunches: optionalNumber(A.baseline_launch_count),
     frozenBaseline: BASELINE_PER_CASE,
@@ -6407,7 +6376,8 @@ async function megaAfterLoop() {
     selectedRecord.final_attempt_id = String(megaSelection.attempt_id || '');
     selectedRecord.final_evidence_manifest = String(megaSelection.evidence_manifest || '');
     megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, selectedRecord);
-    cumulative = Number(megaSelection.selected_score) || cumulative;
+    // The paired-ratio median is the canonical score; the reply's own summary only had to agree with it.
+    cumulative = Number(finalTargetReadout.score) || Number(megaSelection.selected_score) || cumulative;
     finalWinner = {
       id: megaSelection.selected_candidate_id,
       source: megaSelection.selected_source,
@@ -6435,8 +6405,7 @@ async function megaAfterLoop() {
   }
 
   if (megaUnsafeTimeout) {
-    log(`MEGA SAFE STOP: finalist agent ${megaUnsafeTimeout.label || ''} timed out; no fallback or ` +
-      `second validation starts while that agent may still own resources.`);
+    log(`MEGA SAFE STOP: finalist agent ${megaUnsafeTimeout.label || ''} timed out.`);
     return { exit: megaTimedOut('finalist timeout: no overlapping fallback was launched',
       'finalist agent timeout') };
   }

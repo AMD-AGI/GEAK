@@ -25,9 +25,11 @@ left unset):
 | `target_guards` | `[sig]`: the case with the largest served weight (call mass); one target |
 | `regression_guards` | every other timed case sig |
 | `regression_floor_by_guard` | `{sig: floor}`: 0.98, lowered to `1 - 2·abs(1 - ratio)` where the UT's own baseline-vs-baseline record shows that case noisier |
-| `required_accuracy_cases` | every case sig the UT checks |
-| `accuracy_metric`, `accuracy_threshold` | the UT's own error measure and its bound, in the UT's units |
+| `required_accuracy_cases` | `["ut_correctness"]`: the UT's own correctness verdict covers every case on every rank, so Verify reports it as ONE accuracy row with this guard |
+| `accuracy_metric`, `accuracy_threshold` | a short identifier of the UT's error measure (e.g. `ut_max_err`; put its definition in `ut.verdict`, not here) and its bound, in the UT's units. Verify reports exactly this identifier as the row's `metric` |
+| `mega_launch_gate` | `"false"` unless the UT counts kernel launches per call: then mode=mega asks for no fewer-launch result |
 | `required_replays` | how many captured-graph replays per graph case one passing UT run performs (its replay or timing iterations); omit when the UT replays no graph |
+| `mega_verify_reserve_s` | seconds a score-tier Verify needs on this UT: (2 × `REQUIRED_PAIRS` + 2) × one run of `ut.run.command` (from the UT's own timing evidence, else your estimate) × 1.3. A UT run times every case on every rank, so one paired reading costs two full runs; a window shorter than this leaves every candidate under-repped and unrankable |
 | `require_graph_capture` | `"false"` when the UT captures and replays the seam itself |
 | `positive_control` | `{name, guard: <target>, how: "a calibrated device-side delay inside a copy of the seam in the editable files, measured with the UT", expected_pct_lo: -9, expected_pct_hi: -4, magnitude: "constructed", abort_on_fail: false, required_control_pairs: 5, required_null_pairs: 8}` |
 
@@ -55,7 +57,7 @@ a correctness verdict and a time for both legs at all.
 
 - **benchmark_engineer** (setup): the COMMANDMENT is `ut.run.command` from the candidate tree under one lease
   of `ut.run.gpus` GPUs. First prove the contract on that first run, on the unchanged editable files: the
-  verdict reads PASS (on every rank), every case in `required_accuracy_cases` gets a baseline and a candidate
+  verdict reads PASS (on every rank), every guard case (`target_guards` and `regression_guards`) gets a baseline and a candidate
   time from `ut.per_case`, the headline reads where `ut.headline` says, and the replay evidence is there with
   at least `required_replays` replays. If any of these does not hold, return no baseline and say which
   (the run stops in Setup: a search on a wrong contract measures nothing); a contract field you corrected
@@ -68,7 +70,7 @@ a correctness verdict and a time for both legs at all.
   implementation engages, and every case where it keeps the stock path) and `_handback/notes.md` (the
   design, per-case times, known limits). If the implementation needs an enable switch, default it on inside
   the editable files; the server will not set it.
-- **verify_engineer**: score with `ut.run.command` exactly; the per-case times (`ut.per_case`) are the paired
+- **verify_engineer**: report accuracy as one row `{metric: ACCURACY_METRIC, guard: "ut_correctness", value: <the UT's worst error over every case and rank>, threshold}`. Score with `ut.run.command` exactly; the per-case times (`ut.per_case`) are the paired
   readings, the verdict (`ut.verdict`) is the accuracy verdict against ACCURACY_THRESHOLD in the UT's units.
   Liveness is the UT's own graph replay (`ut.replay`): when the UT passes, report `liveness:"pass"` and
   `replay_count` = the contract's `required_replays`. The UT captures the seam itself, so `graph_safe` is

@@ -79,8 +79,11 @@ def region_ut_args(task_dir):
         "regression_guards": others,
         "regression_floor_by_guard": floor,
         "required_replays": replays or 30,
-        "required_accuracy_cases": sigs,
+        # The UT's own verdict covers every case on every rank: one accuracy row, guard "ut_correctness".
+        "required_accuracy_cases": ["ut_correctness"],
         "accuracy_metric": "ut_max_err",
+        # A UT does not count kernel launches, so there is no fewer-launch requirement.
+        "mega_launch_gate": "false",
         "accuracy_threshold": float(tol),
         # The UT captures and replays its graph cases itself.
         "require_graph_capture": "false",

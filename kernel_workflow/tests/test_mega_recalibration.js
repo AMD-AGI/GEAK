@@ -26,8 +26,9 @@ const fnBody = (name) => {
 
 const remeasure = fnBody('remeasureMegaCalibration');
 ok(/megaPcRemeasured >= 2/.test(remeasure), 're-measurement is bounded to 2 attempts per wave');
-ok(/prior\.claim_complete !== true/.test(remeasure),
-  'only a COMPLETE failed control is re-measured (partial claims stay recover-only)');
+ok(/megaPcRemeasured >= 2 \|\| !prior\) return;/.test(remeasure) &&
+   /prior\.claim_complete === true \? 'complete attempt failed the gate' : 'attempt ended incomplete'/.test(remeasure),
+  'a failed or an incomplete control is re-measured fresh (the cards may have been taken mid-measurement)');
 ok(/megaCalibrationClaimPass\(pc, POSITIVE_CONTROL\)/.test(remeasure),
   'the re-measured control is judged by the unchanged calibration gate');
 ok(/'benchmark_engineer', 'recalibrate'/.test(remeasure), 'uses the recalibrate role phase');

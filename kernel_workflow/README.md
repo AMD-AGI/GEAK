@@ -191,8 +191,11 @@ correctness/benchmark harness in `kernel_path` saves the benchmark engineer from
 fused, persistent kernel — e.g. an EP MoE layer whose dispatch, GEMM1, GEMM2 and combine are
 separate launches today.
 
-**Scope:** validated on EP MoE layers (MegaMoE) only. Other multi-rank operators (attention, a GEMM
-fused with its all-reduce, ...) are not validated yet; use it for EP MoE until they are.
+**Scope:** validated on EP MoE layers (MegaMoE) and on attention blocks: a TP attention-output block and
+a context-parallel attention region given as a region UT. TP MoE layers and other operators (a GEMM fused
+with its all-reduce, ...) are not validated yet. A UT that cannot count kernel launches runs with
+`mega_launch_gate=false`; with the gate on and `baseline_launch_count` set, a direction that would not
+use fewer launches than the baseline is refused before authoring.
 
 mega runs on the `kernel_lane.js` lifecycle, like `author`: the dispatcher (or any caller of the lane)
 passes `mode: "mega"`, the lane's phases run as usual, and under `MEGA` each phase calls a hook of the

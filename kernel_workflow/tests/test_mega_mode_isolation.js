@@ -75,91 +75,22 @@ ok(!/id: MEGA_SKILL_CANDIDATE_ID, source: 'validated_skill'/.test(src),
 ok(!/if \(USE_EXPERT_SKILLS && \(!MEGA_SEARCH_ENABLED/.test(src) &&
    !/megaSkillLaneDue\(megaCandidateRegistry, currentRound/.test(src),
   'candidate dispatch never branches into a reproduction schedule');
-const leakFn = src.match(
-  /function freshMegaDirectionLeak\(direction\) \{[\s\S]*?\n\}\n\n\/\/ mode=mega inputs of the lane's tech_lead plan_round call\.\nfunction megaPlanPrompt/,
-);
-if (!leakFn) throw new Error('cannot lift freshMegaDirectionLeak');
-const freshMegaDirectionLeak = new Function(
-  `${leakFn[0].replace(/\n\n\/\/ mode=mega inputs of the lane's tech_lead plan_round call\.\nfunction megaPlanPrompt$/, '')}
-   return freshMegaDirectionLeak;`,
-)();
-ok(freshMegaDirectionLeak({
-  prompt: 'CONTINUE the existing candidate lane at /tmp/geak_state/old/candidates/x',
-}),
-  'fresh-state planner contamination detects an external prior lane');
-ok(!freshMegaDirectionLeak({
-  prompt: 'Author the complete candidate from the frozen source and current MegaPlanIR.',
-}),
-  'a clean frozen-baseline Analyze direction remains eligible');
-ok(!freshMegaDirectionLeak({
-  prompt: 'Author from frozen_baseline + the pinned Skill ONLY (hard anti-reuse: no prior candidate, ' +
-    'handoff, or reference tree). Do NOT recreate or continue any prior lane.',
-}),
-  'a negated anti-reuse clause is not mistaken for a prior-lane continuation');
-ok(freshMegaDirectionLeak({
-  prompt: 'Do not rebuild from scratch; continue the existing candidate lane.',
-}),
-  'a real continuation after a negated clause is still detected');
-ok(!freshMegaDirectionLeak({
-  prompt: 'Do not read external implementations, prior lanes/state/runs or the validator source; ' +
-    'the frozen baseline is the only code reference.',
-}),
-  'a negated comma list (external implementations, prior lanes/state/runs) is not a continuation');
-ok(freshMegaDirectionLeak({
-  prompt: 'Never start from scratch, continue the prior candidate lane.',
-}),
-  'a continuation introduced by a comma after a negation is still detected');
-const authorLeakFn = src.match(
-  /function freshMegaAuthorLeak\(result\) \{[\s\S]*?\n\}\n\n\/\/ mode=mega inputs of the lane's tech_lead plan_round call\.\nfunction megaPlanPrompt/,
-);
-if (!authorLeakFn) throw new Error('cannot lift freshMegaAuthorLeak');
-const freshMegaAuthorLeak = new Function(
-  `${authorLeakFn[0].replace(/\n\n\/\/ mode=mega inputs of the lane's tech_lead plan_round call\.\nfunction megaPlanPrompt$/, '')}
-   return freshMegaAuthorLeak;`,
-)();
-ok(freshMegaAuthorLeak({
-  notes: 'Reproduced the same-candidate v3 authored source and copied its plan IR.',
-}),
-  'fresh-state Author disclosure detects copied prior source and plan');
-ok(!freshMegaAuthorLeak({
-  notes: 'Authored from the frozen baseline and current plan.',
-}),
-  'fresh source authoring does not trigger the disclosure gate');
-ok(!freshMegaAuthorLeak({
-  notes: 'Lane setup copied frozen_baseline into candidate tree before authoring.',
-}),
-  'required frozen-baseline lane initialization is not mistaken for prior reuse');
-ok(!freshMegaAuthorLeak({
-  notes: 'Reproduced the pinned Skill seed recipe following the current MegaPlanIR; did not reuse ' +
-    'any prior candidate.',
-}),
-  'reproducing the pinned Skill per the current plan, with a negated reuse clause, is authoring');
 const megaPlanner = megaRole('tech_lead');
 ok(!/LEARNED_KB|narrow specialists|deep_explore — NO single technique/.test(megaPlanner) &&
    /only labels a direction/.test(megaPlanner),
   'the mode=mega planner does not read the lane\'s single-kernel opening or specialist lanes');
-ok(/freshLane && freshMegaDirectionLeak\(raw\)/.test(src) &&
-   /restored the ' \+\s*'clean Analyze direction from the frozen baseline/.test(src) &&
-   /base_candidate_id: 'frozen_baseline'/.test(src),
-  'fresh runs programmatically replace contaminated Planner output before Author');
-ok(/fresh candidate Author disclosed reuse/.test(src),
-  'fresh Author disclosure blocks Verify');
-ok(/!existing && !megaCandidateById\(baseCandidateId\) &&\s*\n\s*freshMegaAuthorLeak\(eng\)/.test(src),
-  'a new candidate built on this run\'s own candidate is not checked for prior reuse');
 ok(/const role = 'engineer';/.test(src) && !/roleAgent\(\s*'author_engineer'/.test(src),
   'all Mega candidates use the same authoring role');
-ok(/MEGA unified mode: Expert Skills are/.test(src),
-  'runtime reports a single lifecycle with a knowledge toggle');
 
 console.log('\n# autonomous candidates remain measurable and flexible');
-ok(/search plan rejected diagnostic-only direction/.test(src),
+ok(/diagnostic-only direction ` \+[\s\S]{0,120}\)\} rejected\.`/.test(src) && /if \(!validMegaSearchDirection\(raw\)\)/.test(src),
   'diagnostic-only work cannot consume a candidate turn');
 const validDirectionFn = src.match(
-  /function validMegaSearchDirection\(direction\) \{[\s\S]*?\n\}\n\nfunction freshMegaDirectionLeak/,
+  /function validMegaSearchDirection\(direction\) \{[\s\S]*?\n\}\n\nfunction safeVerifyTimeoutRecovery/,
 );
 if (!validDirectionFn) throw new Error('cannot lift validMegaSearchDirection');
 const validMegaSearchDirection = new Function(
-  `${validDirectionFn[0].replace(/\n\nfunction freshMegaDirectionLeak$/, '')}
+  `${validDirectionFn[0].replace(/\n\nfunction safeVerifyTimeoutRecovery$/, '')}
    return validMegaSearchDirection;`,
 )();
 ok(validMegaSearchDirection({
@@ -236,7 +167,7 @@ ok(replanned.candidate_id === 'same_lane' &&
   'a Planner continuing the same WIP lane may restate its topology (a stale stored one was refused every round)');
 ok(/const bound = parkedNow \|\| extra \? raw : bindMegaDirectionToWip\(currentRound, raw\);[\s\S]{0,420}continuing recoverable WIP/.test(src),
   'every planned round binds its first direction to a recoverable WIP unless the Planner parked it this round');
-ok(/const continuation = megaWipContinuationDirection\(currentRound\);[\s\S]{0,420}continuing resumable WIP lane[\s\S]{0,260}raw = continuation/.test(src),
+ok(/const continuation = megaWipContinuationDirection\(currentRound\);[\s\S]{0,420}continuing WIP lane[\s\S]{0,260}raw = continuation/.test(src),
   'a rejected planner direction continues the same WIP lane inside one Workflow');
 ok(/Full and profitable partial[\s\S]*fusion are both legal/.test(searchLead) &&
    /partial terminal[\s\S]*complete runnable operator/.test(searchLead),

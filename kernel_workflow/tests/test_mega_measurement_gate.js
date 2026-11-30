@@ -18,10 +18,11 @@ const ok = (cond, msg) => {
 
 const def = src.match(/const GMI = ([\s\S]*?);\n/);
 ok(!!def, 'GMI is defined');
+const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 const gmi = (MODE, USE_EXPERT_SKILLS, A = {}) =>
   // eslint-disable-next-line no-new-func
-  new Function('MODE', 'USE_EXPERT_SKILLS', 'WORKFLOW_DIR', 'A', `return ${def[1]};`)(
-    MODE, USE_EXPERT_SKILLS, '/wf', A);
+  new Function('MODE', 'USE_EXPERT_SKILLS', 'WORKFLOW_DIR', 'A', 'CANDIDATE_IMPORT_MODULES', `return ${def[1]};`)(
+    MODE, USE_EXPERT_SKILLS, '/wf', A, argList(A.candidate_import_modules));
 ok(Object.keys(gmi('mega', true)).length === 0, 'skill-on mega gets no measurement inputs');
 {
   // Outside the mega backend section, every mega hook is called under MEGA only.
@@ -40,7 +41,11 @@ ok(gmi('mega', false).MEGA_MEASUREMENT_GUIDE === '/wf/knowledge/mega/mega_measur
   'generic mega gets the guide');
 ok(gmi('mega', false).MEGA_GENERIC_LESSONS === '/wf/knowledge/mega/mega_generic_lessons.md',
   'generic mega gets the lessons');
-ok(gmi('mega', false).MEGA_AB_TOOL === '/wf/scripts/mega/mega_graph_ab.py' &&
+// The MegaMoE A/B tool builds aiter's mega_moe operator, so only a MegaMoE run gets it.
+const MOE = { candidate_import_modules: ['aiter', 'aiter.ops.flydsl.kernels.mega_moe'] };
+ok(!('MEGA_AB_TOOL' in gmi('mega', false)) && !('MEGA_AB_TOOL' in gmi('mega', false, { candidate_import_modules: ['triton'] })),
+  'a non-MegaMoE generic run (attention, ...) is not handed the MegaMoE A/B tool');
+ok(gmi('mega', false, MOE).MEGA_AB_TOOL === '/wf/scripts/mega/mega_graph_ab.py' &&
    !('MEGA_REGIMES_GUIDE' in gmi('mega', false)),
   'generic mega gets the paired graph A/B tool, not the regime guide');
 ok(!('MEGA_KNOWLEDGE' in gmi('mega', false, { mega_knowledge: 'read /k.md' })),

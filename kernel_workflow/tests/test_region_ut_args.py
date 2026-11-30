@@ -39,7 +39,7 @@ def test_the_ut_fixes_benchmark_guards_accuracy_and_module(tmp_path):
     a = MODULE.region_ut_args(_task(tmp_path))
     assert a["benchmark_harness"] == str(tmp_path / "unittest.py")
     assert a["candidate_import_modules"] == ["moe_ar"]
-    assert a["required_accuracy_cases"] == ["pre_r77", "verify_r240", "draft_r40"]
+    assert a["required_accuracy_cases"] == ["ut_correctness"] and a["mega_launch_gate"] == "false"
     assert (a["target_guards"], a["regression_guards"]) == (["verify_r240"], ["pre_r77", "draft_r40"])
     assert a["regression_floor_by_guard"] == {"pre_r77": 0.98, "draft_r40": 0.98}
     assert (a["accuracy_metric"], a["accuracy_threshold"]) == ("ut_max_err", 0.1)

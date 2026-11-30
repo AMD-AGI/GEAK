@@ -97,8 +97,8 @@ console.log('\n# prior art');
 ok(/prior_art: \{ type: 'array'/.test(wf), 'ANALYZE_SCHEMA carries prior_art');
 ok(/PRIOR ART NOT IN BASELINE/.test(wf),
    'absent-from-baseline prior art gets its own distinct, louder log line');
-ok(/pointed at the wrong target/.test(wf),
-   'the log names the real failure mode: optimizing the wrong tree');
+ok(/exists at \$\{where\}\$\{eff\} but not in this tree/.test(wf),
+   'the log names the real failure mode: the prior art is not in the tree being optimized');
 ok(/Measure it, do not re-derive it/.test(wf),
    'present-but-off prior art is routed to measurement, not engineering');
 // NB: this file wraps at ~100 cols; match across a hard wrap. A plain-space regex here has broken
