@@ -1,14 +1,15 @@
-# Kernel optimization through modular experiments
+# Kernel dynamic loop
 
-Start with [SKILL.md](SKILL.md), then follow [Brain](brain/SKILL.md). As in workload,
-the persistent controller chooses a question, a module and then an implementation;
-each report can change the next plan while independent work continues.
-Read [PRINCIPLES.md](PRINCIPLES.md) before changing this tree.
+The [entry skill](SKILL.md) gives the current agent a kernel task. [Brain](brain/SKILL.md)
+edits candidates directly and uses native measurements to choose the next change.
+The workload worker passes the attempt context through `prompt.sh` and runs its
+shared native measurement through `measure.sh`. The [Optimize contract](../README.md)
+owns acceptance, accounting and cold verification.
 
 ## Modules
 
-This is a discovery table, not an execution order. Each module's `README.md` owns its
-input/output and acceptance contract. Implementation skills describe how to perform it.
+Use these capabilities when requested by the plan or when they answer a specific
+question. Each module's `README.md` owns its input, output and acceptance contract.
 
 | Module | Responsibility | Initial implementation |
 | --- | --- | --- |
@@ -22,14 +23,5 @@ input/output and acceptance contract. Implementation skills describe how to perf
 | [Learn](stages/learn/README.md) | Retain a useful, evidence-linked lesson | [Local note](stages/learn/local-note/SKILL.md) |
 | [Deliver](stages/deliver/README.md) | Hand source and evidence back to the parent | [Source handoff](stages/deliver/source-handoff/SKILL.md) |
 
-Add another method at `stages/<module>/<implementation>/SKILL.md`, following the module
-contract and [shared call contract](stages/CONTRACT.md). Select its path in the plan;
-the controller needs no code change or registry. Changing a method does not change
-what counts as passing.
-
-`SKILL.md` is the entry, `brain/` owns planning and `stages/` owns capabilities and
-their implementations. The [starting route](brain/SKILL.md#starting-route-and-continuation)
-remains available; it is not a mandatory pass through every module.
-The root `prompt.sh` and `measure.sh` adapt this method to workload's existing worker.
-The parent [Optimize contract](../README.md) still owns dispatch, KEEP and cold
-verification. Tests under `tests/` exercise these adapters without GPUs or agent calls.
+Select an implementation by path under the [module call contract](stages/CONTRACT.md).
+See the [design principles](PRINCIPLES.md) when changing this method.
