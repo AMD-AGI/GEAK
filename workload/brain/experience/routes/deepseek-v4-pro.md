@@ -10,6 +10,12 @@ reconstructed sequence of independent GPU experiments. Each release can bundle c
 | MoRI separated roles | Vary prefill capacity, DP/EP, TP, indexers, overlap/chunks, memory pools, speculation and role resources. | Preserve reversals and role-specific costs; larger host pools and newer draft releases can regress. |
 | Version and metric audit | Check recovered image bytes, source/recipe/worker topology and client calibration. | Package labels and published total-resource fields do not prove equivalent implementations or GPU budgets. |
 
+For a whole-layer implementation example, follow the AMD plug-in's dispatch spec into
+the gfx950 runner and layer kernel. The spec checks model and layout compatibility.
+The kernel carries the attention and FFN peer reductions inside the layer. A port needs
+the destination's actual cache, residual and synchronization semantics.
+[Dispatch spec](https://github.com/sgl-project/sgl-amd-mono/blob/90c23551a323d5badd5b86c1e92151e319072d87/sgl_amd_mono/deepseek_v4/spec.py) · [Runner](https://github.com/sgl-project/sgl-amd-mono/blob/90c23551a323d5badd5b86c1e92151e319072d87/sgl_amd_mono/deepseek_v4/gfx950/runner.py) · [Layer kernel](https://github.com/sgl-project/sgl-amd-mono/blob/90c23551a323d5badd5b86c1e92151e319072d87/sgl_amd_mono/deepseek_v4/gfx950/kernels/layer.py)
+
 The original detailed reports preserve intermediate versions, PRs, point tables, failures
 and reversals. Archive links require the retained collection to be supplied as the local
 view or through the task archive root; [raw catalogue](../raw/README.md).

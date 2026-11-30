@@ -44,16 +44,15 @@ preserve the inputs and evidence of in-flight calls.
    [experience](experience/README.md) when it could change the next call. Rank local and
    broader routes by expected serving gain or decision value, accounting for work in
    flight and the full cost of comparison.
-   Match active requests per worker and token rows per step to the implementation's dispatch
-   range for the requests driving each objective. Narrow steps with costly launches or
-   intermediate writes can favor a persistent whole-layer kernel (monokernel). Check
-   layout, memory headroom and which phases it can serve, including target and draft
-   separately when relevant. At unsupported widths, prioritize the ordinary path's
-   hotspots. Mixed traffic can justify both routes.
-   If changing server admission or batching is in scope, consider whether it would move
-   enough work into the fast path to pay for waiting and lost parallelism, even when
-   the reference queue is empty. Keep offered traffic fixed and choose the trial from
-   the observed widths and the dispatch boundary.
+   As soon as serving evidence is representative, match active requests and token rows per worker
+   to dispatch widths in the phases and requests driving each objective. For narrow steps,
+   price a whole-layer monokernel alongside leaf hotspots. If promising, plan a layer UT
+   or a scoped [Optimize](../stages/optimize/README.md) trial from the real layer entry
+   through its outputs, including cache state and cross-rank dependencies. Independent
+   leaf searches can proceed. A partial fusion answers only its part of that question.
+   Keep the ordinary path at unsupported widths. If server admission could increase
+   fast-path coverage, weigh the additional hits against queueing and lost batch efficiency
+   at fixed offered traffic. Compare target and draft coverage separately when relevant.
    Missing evidence can justify a bounded probe, not a claim that the opportunity is absent.
    Keep user/native requirements and their owners distinct from optional investigations;
    a generated plan does not make diagnostic completeness an acceptance requirement.
@@ -65,8 +64,8 @@ preserve the inputs and evidence of in-flight calls.
    Before a costly rewrite, search by mechanism in the installed stack and permitted
    public repositories. Apply the brief's exclusions before reading code or sharing
    examples, including copies of held-out solutions or results. Weigh direct reuse,
-   a port and new code by caller semantics, backend and delivery cost. Link the revision
-   and entry point for licensed reuse or as a worked example when only the design transfers.
+   a port and new code by caller semantics, backend, license and delivery cost. Give the
+   implementer the pinned entry points, what transfers, and what must change.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation
