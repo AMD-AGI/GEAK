@@ -1,0 +1,45 @@
+# mode=mega
+
+A bare Claude Code session is already strong. mode=mega amplifies it with the four things one session cannot
+give itself, and nothing else:
+
+1. **Trusted measurement and acceptance.** A session reports its own numbers, can tune to the tested shape,
+   and can trade speed for fusion. The lane measures independently (verify_engineer: paired A/B, null pairs,
+   launches per case, graph replay) and decides in code (`megaGate`); a positive control must clear 3x the
+   null spread before anything is accepted (`megaCalibrated`); the best heads are measured again before
+   delivery.
+2. **Memory outside the context.** A lane registry (tree, head, parent, attempts, author and verified score,
+   note, next step) is the only state passed between turns, and is written to `STATE_DIR` for resume.
+3. **Environment.** Frozen baseline, multi-GPU leases, the UT (the lane's own Setup/Benchmark, UT_MR).
+4. **A little search width.** Up to `mega_directions` lanes per round on their own git trees; continue, open,
+   or rewind to an earlier commit. A lane cannot be closed before `mega_lane_min_attempts`.
+
+Agents share one board file (`EVAL_DIR/board.md`): every author reads it and appends findings, dead ends,
+bounds and numbers.
+
+## Structure
+
+```
+lane phases (Setup, Benchmark + calibration)  ->  round loop: plan -> parallel author turns -> verify -> gate -> registry
+                                               ->  finalist re-measure -> install -> lane Report / Validate
+```
+
+It is a search strategy on the lane's one round loop (`MEGA_STRATEGY`); the roles are the lane's own
+(tech_lead, deep_engineer, verify_engineer, benchmark_engineer) with a short `_fragments/<role>_mega.md` each.
+An author works like one long session (`mega_turn_s`): write, build, measure, iterate; the framework only
+steps in at checkpoints. Knowledge under `knowledge/mega/` is reference, not a reading list.
+
+## Why this shape (MI300X, kf cases, 2026-11)
+
+- On EP8 MoE a bare session reached 1.48x (8 -> 1 launch) in 9 h by staying on one hard rewrite. The previous
+  mode=mega gave authors 31-58 min turns, parked that rewrite after 4 attempts because its current GEMM was
+  slow, and finished at 1.17x after 13.9 h, 4.1 h of it serial verification of slower-than-baseline WIP.
+- In lane runs most of the gain came in the first rounds; later rounds rarely paid.
+- Together AI's agent-compiler ablations point the same way: a mandatory knowledge hub (-25-31%),
+  expert-written strategies (-26%) and bookkeeping (43% of calls) hurt; high-fidelity measurement, fast
+  experiments, direct source edits and continuous agent communication help.
+
+## Proving it
+
+Same cases and budget as the bare sessions: at least the bare score in at most ~1.2x its time. Then switch
+each mechanism off in turn and drop the ones that do not pay.

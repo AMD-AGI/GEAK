@@ -1,0 +1,20 @@
+# Measuring a multi-rank candidate (mode=mega skill)
+
+Use this when you need a number another agent can rely on. Adapt it to the task's UT; the UT's own
+correctness check and timing method are the judge, never a timer of your own.
+
+1. Correctness first, on the exact head you measure, with the UT's full correctness command. A failing
+   head has no speed.
+2. Compare two trees with the same command, the same GPUs and the same environment, in alternating
+   order: base, cand, cand, base, base, cand, ... (at least 4 pairs; more when the spread is wide).
+   Every run under the GPU lease. Never compare numbers from different sessions or machines.
+3. Per case, take the median of the per-pair ratios base/cand, not the ratio of medians of separately
+   collected runs.
+4. A multi-rank time is the slowest rank (the UT usually reports it; check which number it prints).
+5. Noise: the spread of the base readings (largest |reading - median| / median). A gain smaller than that
+   spread, or one that does not win every pair, is not a gain.
+6. Report per case `{name, baseline_ms, optimized_ms, speedup, pairs, pairs_favourable}`, the noise,
+   and the commands you ran.
+7. Watch for numbers that are too good: a skipped kernel, a cached output, a shape the UT does not test,
+   or a candidate that runs the base path. Check the launch count and that the candidate code actually
+   ran (a path marker, a profiler line) when a gain is large.

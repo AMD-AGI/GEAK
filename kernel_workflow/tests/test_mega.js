@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+// mode=mega (docs/mega/LEAN.md): the gates decided in code, the calibration check, the lane plan (investment
+// floor, slots, rewind), verify only above the best, the finalist install, and the role fragments.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const WF = path.join(__dirname, '..');
+const src = fs.readFileSync(path.join(WF, 'kernel_lane.js'), 'utf8');
+let failed = 0;
+const ok = (c, m) => { console.log(`  ${c ? 'ok' : 'FAIL'}: ${m}`); if (!c) failed += 1; };
+
+const start = src.indexOf('// mode=mega reads a role file');
+const end = src.indexOf('\n};\n', src.indexOf('const MEGA_STRATEGY = {')) + 3;
+const block = src.slice(start, end);
+
+// A sandbox around the mega block: agents are scripted by label prefix.
+function sandbox(opts = {}) {
+  const calls = [];
+  const replies = opts.replies || {};
+  const agentT = async (prompt, o) => {
+    calls.push({ label: o.label, prompt });
+    const key = Object.keys(replies).find((k) => o.label.startsWith(k));
+    const r = key ? replies[key] : null;
+    return typeof r === 'function' ? r(prompt, o) : r;
+  };
+  const env = new Function('A', 'agentT', 'opts', `
+    const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace';
+    const COMMANDMENT = '/e/COMMANDMENT.md', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = 0;
+    const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_RESOURCE = { gpusPerJob: 2 };
+    let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
+    const history = { rounds: [] };
+    const says = (v, w) => String(v == null ? '' : v).trim().toLowerCase().startsWith(w);
+    const obj = (p, r) => ({ type: 'object', properties: p, required: r || [] });
+    const cfg = (o) => JSON.stringify(o), expertSkillsBlock = () => '', multiGpuBlock = () => '';
+    const log = (m) => opts.logs.push(m);
+    const secondsLeft = async () => Infinity;
+    ${block}
+    return { MEGA_STRATEGY, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes,
+      setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
+  `);
+  const logs = [];
+  return { ...env(opts.args || { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 } }, agentT,
+    { logs }), calls, logs };
+}
+const pairs = (c, base, cand, n = 4) => Array.from({ length: n }, () => ({ case: c, base_ms: base, cand_ms: cand }));
+const good = () => ({ correctness: 'pass', graph_replay: 'pass',
+  pairs: [...pairs('t64', 208, 180), ...pairs('t32', 170, 140)],
+  null_pairs: [{ case: 't64', a_ms: 208, b_ms: 207 }], launches: [{ case: 't64', base: 8, cand: 3 }] });
+
+(async () => {
+  console.log('# acceptance gate');
+  const s = sandbox();
+  const g = s.megaGate(good(), 4);
+  ok(g.pass && Math.abs(g.score - 208 / 180) < 1e-9, 'a correct, faster, fewer-launch head passes with the target score');
+  ok(!s.megaGate({ ...good(), correctness: 'fail' }, 4).pass, 'failed correctness fails');
+  ok(!s.megaGate({ ...good(), graph_replay: 'fail' }, 4).pass, 'a failed graph replay fails');
+  ok(!s.megaGate(good(), 8).pass, 'fewer target pairs than required fails');
+  const noisy = good(); noisy.null_pairs = [{ case: 't64', a_ms: 208, b_ms: 160 }];
+  ok(!s.megaGate(noisy, 4).pass, 'a gain inside the null spread fails');
+  const oneLoss = good(); oneLoss.pairs[1] = { case: 't64', base_ms: 208, cand_ms: 210 };
+  ok(!s.megaGate(oneLoss, 4).pass, 'one losing target pair fails');
+  const regress = good(); regress.pairs = [...pairs('t64', 208, 180), ...pairs('t32', 170, 180)];
+  ok(/floor/.test(s.megaGate(regress, 4).why), 'a regression case below its floor fails');
+  const more = good(); more.launches = [{ case: 't64', base: 8, cand: 9 }];
+  ok(/launches/.test(s.megaGate(more, 4).why), 'more launches than the baseline fails');
+  s.setBase({ t64: 2 });
+  ok(/launches/.test(s.megaGate(good(), 4).why), 'the benchmark baseline launch count is the reference');
+
+  console.log('# calibration');
+  const pc = { control_pairs_pct: [-6, -7, -5.5, -6.2, -7.1], null_pairs_pct: [0.2, -0.5, 0.8, -0.3, 0.1, 0.4, -0.2, 0.6] };
+  ok(s.megaCalibrated(pc), 'a control inside its band, clear of the null spread, passes');
+  ok(!s.megaCalibrated({ ...pc, control_pairs_pct: [-6, -7, -5.5, -6.2, -2] }), 'a control pair outside the band fails');
+  ok(!s.megaCalibrated({ ...pc, null_pairs_pct: [2, -1, 0, 0, 0, 0, 0, 0] }), 'a control under 3x the worst null pair fails');
+  ok(s.megaCalibrated({ control_pairs_pct: [-5.88, -7.75, -6.02, -6.96, -7.10], null_pairs_pct: [-0.17, -0.68, 0.89, -0.22, -0.33, -1.26, -0.53, -0.70] }),
+    'the calibration measured on the MoE case (2026-11-30) passes');
+  ok(!s.megaCalibrated({ control_pairs_pct: [-6], null_pairs_pct: [0] }), 'too few pairs fail');
+  ok(!s.megaCalibrated(undefined), 'no control fails');
+
+  console.log('# plan: slots, new lanes, investment floor, rewind');
+  const p = sandbox({ args: { target_guards: 't64', mega_lane_min_attempts: 3 }, replies: {
+    'mega:plan r1': { lanes: [{ lane_id: 'fuse', goal: 'one kernel' }, { lane_id: 'core', goal: 'gemm' },
+      { lane_id: 'third', goal: 'x' }, { lane_id: 'Bad Id', goal: 'x' }] },
+    'mega:plan r2': { lanes: [{ lane_id: 'core', goal: 'go', rewind_to: 'abc1234' }], close: ['fuse'] },
+  } });
+  const r1 = await p.MEGA_STRATEGY.plan(1, 12, { left: Infinity });
+  ok(r1.directions.length === 2 && r1.directions.map((d) => d.lane.id).join() === 'fuse,core',
+    'round 1 opens at most MEGA_K (2) lanes and ignores invalid ids');
+  p.lanes().forEach((l) => { l.attempts = 1; });
+  const r2 = await p.MEGA_STRATEGY.plan(2, 11, { left: Infinity });
+  ok(p.lanes().find((l) => l.id === 'fuse').closed !== true, 'closing a lane under its floor is refused');
+  ok(r2.directions.map((d) => d.lane.id).join() === 'core,fuse', 'an under-floor lane the plan skipped keeps its slot');
+  ok(p.lanes().find((l) => l.id === 'core').rewind_to === 'abc1234', 'rewind_to reaches the lane');
+
+  console.log('# verify only above the best; the gate decides');
+  const v = sandbox({ replies: { 'mega:verify': good() } });
+  const lane = { id: 'a', tree: '/e/lanes/a', head: 'h1', author_score: 1.003, attempts: 1 };
+  await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
+  ok(!v.calls.length, 'an author score within 0.5% of the best is not verified');
+  lane.author_score = 1.2;
+  await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
+  ok(v.calls.length === 1 && lane.score > 1.15 && lane.verified_head === 'h1', 'a head above the best is verified and recorded');
+  ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(v.calls[0].prompt),
+    'verify reuses the lane verify_engineer role with its mega fragment');
+
+  console.log('# finalist and install');
+  const f = sandbox({ replies: { 'mega:final a': { ...good(), pairs: [...pairs('t64', 208, 180, 8)] },
+    'mega:final b': null, 'mega:install': { ok: true, out: 'deadbeef' } } });
+  f.lanes().push({ id: 'b', tree: '/e/lanes/b', verified_head: 'hb', score: 1.3 },
+    { id: 'a', tree: '/e/lanes/a', verified_head: 'ha', score: 1.2 });
+  await f.MEGA_STRATEGY.afterLoop();
+  ok(f.state().finalWinner && f.state().finalWinner.id === 'a', 'a finalist that fails its re-measure falls to the next');
+  ok(f.calls.some((c) => c.label === 'mega:install a' && /merge -q --ff-only FETCH_HEAD/.test(c.prompt) && /ha/.test(c.prompt)),
+    'the holding head is fast-forwarded into the workspace');
+  const none = sandbox({ replies: { 'mega:final': null } });
+  none.lanes().push({ id: 'b', tree: '/t', verified_head: 'h', score: 1.3 });
+  await none.MEGA_STRATEGY.afterLoop();
+  ok(none.state().cumulative === 1 && none.state().finalWinner === null, 'no holding lane leaves the baseline');
+
+  console.log('# one loop, lane roles, small fragments');
+  ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
+  ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');
+  const frags = ['tech_lead', 'deep_engineer', 'verify_engineer', 'benchmark_engineer']
+    .map((r) => path.join(WF, 'roles', '_fragments', `${r}_mega.md`));
+  ok(frags.every((f) => fs.existsSync(f)), 'every mega role has its fragment');
+  const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
+    .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
+  ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
+  ok(block.split('\n').length < 260, `the mega block stays small (${block.split('\n').length} lines)`);
+
+  console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
+  process.exit(failed ? 1 : 0);
+})();
