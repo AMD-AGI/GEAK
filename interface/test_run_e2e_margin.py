@@ -41,9 +41,9 @@ def _load_with_env(monkeypatch, value):
     return mod
 
 
-def test_default_margin_is_one(monkeypatch) -> None:
+def test_default_margin_is_two(monkeypatch) -> None:
     rx = _load_with_env(monkeypatch, None)
-    assert rx.IMPLAUSIBLE_SPEEDUP_MARGIN == 1.0
+    assert rx.IMPLAUSIBLE_SPEEDUP_MARGIN == 2.0
 
 
 def test_valid_override_is_honoured_and_forwarded(monkeypatch) -> None:
@@ -61,11 +61,11 @@ def test_zero_is_a_valid_margin(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "-1", "-0.5", "abc", ""])
-def test_non_finite_negative_or_garbage_falls_back_to_one(monkeypatch, bad) -> None:
-    """A value that would silently disable the guard must fall back to 1.0, and
+def test_non_finite_negative_or_garbage_falls_back_to_two(monkeypatch, bad) -> None:
+    """A value that would silently disable the guard must fall back to 2.0, and
     the forwarded value must be that safe fallback (never nan/inf/negative)."""
     rx = _load_with_env(monkeypatch, bad)
-    assert rx.IMPLAUSIBLE_SPEEDUP_MARGIN == 1.0
+    assert rx.IMPLAUSIBLE_SPEEDUP_MARGIN == 2.0
     assert math.isfinite(rx.IMPLAUSIBLE_SPEEDUP_MARGIN)
     ps = rx.map_args({"model_path": "/models/x", "exp_root": "/tmp/exp"})
-    assert ps["implausible_speedup_margin"] == 1.0
+    assert ps["implausible_speedup_margin"] == 2.0

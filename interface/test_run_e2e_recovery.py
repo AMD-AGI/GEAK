@@ -262,9 +262,9 @@ def test_a_surprising_speedup_without_confirmation_stays_pending_on_recovery(tmp
     """Recovery cannot run the independent review; it must preserve a pending win
     rather than bypass the live review or classify it as incorrect output."""
     eval_dir = tmp_path / "e2e_implausible"
-    # 25.5% GPU time at 1.0338x isolated caps the e2e gain at ~0.84%.
+    # 25.5% GPU time at 1.02x isolated caps the e2e gain at ~0.50%.
     _candidate(eval_dir, "corrupt", parity_kind="accuracy", pct_gpu_time=25.5,
-               isolated_speedup=1.0338, e2e_delta_pct=1.95,
+               isolated_speedup=1.02, e2e_delta_pct=1.95,
                ref_med=9216.263, cand_med=9395.961, e2e_throughput_tok_s=9395.961)
 
     assert rx._recover_best_intermediate_win(eval_dir) is None

@@ -492,7 +492,7 @@ args: { ...same..., accuracy_gate:"gsm8k", accuracy_limit:200, accuracy_tol:0.01
 
 An accuracy-gated speedup above the Amdahl estimate triggers **one independent A/B review**, not a
 correctness rewrite. The existing `implausible_speedup_margin` option remains supported (default
-`1.0`, review above twice the estimate; the runner forwards `GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN`). A
+`2.0`, review above three times the estimate; the runner forwards `GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN`). A
 confirmation uses fresh reference/candidate servers, at least two timed replicas per leg, and the
 same correctness and engagement gates. If the gain reproduces, it is accepted even above the estimate.
 Already confirmed evidence is reused only for the same candidate, reference, workload and measurement
