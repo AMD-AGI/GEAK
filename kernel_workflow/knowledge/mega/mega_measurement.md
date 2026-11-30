@@ -341,3 +341,33 @@ python3 $MEGA_AB_TOOL --tokens <T> --mtpr <M> \
   sign; below about 1 µs use at least 5.
 - It is for choosing what to keep. The score still comes from the workflow's paired A/B and the
   graph contract (§4.2).
+
+## §6 Positive control verdicts (read when the run reports one)
+
+The lane checks the benchmark's positive control (a change with a known effect, `lo..hi`%) before it
+ranks any candidate. A failed control makes every number the harness reports uninterpretable,
+including 1.000x: fix the harness, not the kernel. The verdicts and what each one means:
+
+- **Did not run** (no reading, or `switch_present:false`): both arms ran the same code, so the reading
+  is a base-vs-base null. Fix `positive_control.how` to name a switch that exists, or have the
+  benchmark engineer construct a synthetic control and declare `magnitude:'constructed'`.
+- **Beyond the plausibility ceiling** (`implausible_pct`, default 2x the band): at that size the
+  harness is measuring something else — wrong arm, wrong guard, wrong binary.
+- **Overshoot with a noisy null arm**: above the band and the null arm is larger than half the
+  smallest effect, so the excess cannot be told apart from interleave drift. (An overshoot with a
+  quiet null arm passes, with a standing caveat that every speedup may read high by the same margin.)
+- **Wrong sign**: the loop is not tracking the change it was handed — a wiring error (arms swapped,
+  wrong guard, wrong binary) before it is a sensitivity one.
+- **Under-read of a recorded effect** (`magnitude:'recorded'`): someone measured that effect, so the
+  instrument is at fault. If the band was only a target for a synthetic knob, the control is
+  `constructed` and must be declared so; never relabel a recorded effect to pass this gate.
+- **Under half the target** (constructed): the injection probably never took effect — the arms share
+  a JIT cache entry (`jit_arm_isolation.md`), the env var is unread, or the gated code is not on the
+  hot path. Check that the two arms have distinct disk keys before blaming the loop.
+- **Pairs disagree in sign**: the median comes out of a disagreement, not an effect.
+- **Unresolved**: the effect is under 3x the worst null pair and its pairs do not separate from the
+  null's (separation needs >=5 pairs on both arms). Quiet the interleave or raise the injected cost;
+  for a fat-tailed null, collect more null pairs and check separation, which ignores the tail.
+
+A constructed control that reads between half and all of its target, resolves against the null and
+agrees in sign passes as an **undershoot**: every effect may read low by the shortfall.

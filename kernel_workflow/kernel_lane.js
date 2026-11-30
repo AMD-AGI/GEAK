@@ -2358,6 +2358,25 @@ const POOL_SCHEMA = obj({
 
 // mode=mega reply schemas. Where a lane schema exists, the mega one spreads it and adds or redefines only
 // what a mega role reports beyond it.
+// How a candidate's code path is switched on, and the marker that proves it ran.
+const MEGA_ACTIVATION = obj({
+  mode: STR, switch_name: STR, switch_value: STR,
+  path_marker: STR, marker_how: STR,
+  switches: { type: 'array', items: obj({ switch_name: STR, switch_value: STR }, []) },
+}, []);
+// Raw per-pair readings tagged by guard (bimodal split, target-guard check).
+const MEGA_PAIRS = { type: 'array', items: obj({ guard: STR, base: NUM, cand: NUM }, ['guard', 'base', 'cand']) };
+// A ledger row is keyed by id and names its roadmap_rung; a row without verdict is untried.
+const MEGA_LEDGER = { type: 'array', items: obj({
+  id: STR, title: STR, specialty: STR,
+  // confirmed | partial | unresolved | dead_end — see tech_lead.md "Verdict by SPEC, not by result".
+  verdict: { type: 'string', enum: ['confirmed', 'partial', 'unresolved', 'dead_end'] },
+  roadmap_rung: STR_N,
+  expected: NUM, actual: NUM,
+  lesson: STR,
+  first_round: NUM, last_round: NUM,
+}, ['id', 'verdict']) };
+
 const MEGA_SETUP_SCHEMA = obj({
   eval_dir: STR, workspace: STR, baseline_dir: STR,
   kernel_name: STR, source_files: STRS, notes: STR,
@@ -2373,16 +2392,7 @@ const MEGA_SETUP_SCHEMA = obj({
   workflow_clean: BOOL,
   prior_state: obj({
     cumulative: NUM, insights: STRS,
-    // A ledger row is keyed by id and names its roadmap_rung.
-  ledger: { type: 'array', items: obj({
-    id: STR, title: STR, specialty: STR,
-    // confirmed | partial | unresolved | dead_end — see tech_lead.md "Verdict by SPEC, not by result".
-    verdict: { type: 'string', enum: ['confirmed', 'partial', 'unresolved', 'dead_end'] },
-    roadmap_rung: STR_N,
-    expected: NUM, actual: NUM,
-    lesson: STR,
-    first_round: NUM, last_round: NUM,
-  }, ['id', 'verdict']) },
+    ledger: MEGA_LEDGER,
     bottleneck_now: STR, best_per_case: perCase,
     candidate_registry: ANYOBJS,
     measurement_calibration: ANYOBJ,
@@ -2438,14 +2448,7 @@ const MEGA_CANDIDATE_SCHEMA = obj({
   provenance: STR,
   next_blocker: STR,
   notes: STR,
-  activation: obj({
-    mode: STR, switch_name: STR, switch_value: STR,
-    path_marker: STR, marker_how: STR,
-    switches: {
-      type: 'array',
-      items: obj({ switch_name: STR, switch_value: STR }, []),
-    },
-  }, []),
+  activation: MEGA_ACTIVATION,
 }, ['candidate_id', 'candidate_source', 'candidate_status', 'claim_complete',
   'contract_failures']);
 
@@ -2570,15 +2573,6 @@ const MEGA_ANALYZE_BASE_SCHEMA = obj({
     additionalProperties: true,
     properties: {
       plan_version: STR,
-      expert_skill_id: STR_N,
-      expert_skill_revision: STR_N,
-      expert_skill_bundle_sha256: STR_N,
-      expert_skill_planner_extension_sha256: STR_N,
-      expert_skill_validation_status: STR_N,
-      expert_skill_auto_apply: { type: ['boolean', 'null'] },
-      expert_skill_explicit_pin_modes: {
-        type: 'array', items: STR,
-      },
       target: obj({
         launch_count: NUM,
         required_regions: STRS,
@@ -2869,14 +2863,7 @@ const MEGA_VERIFY_SCHEMA = obj({
   evidence_manifest: STR, candidate_id: STR,
   candidate_source: STR, candidate_tree: STR,
   candidate_head: STR,
-  activation: obj({
-    mode: STR, switch_name: STR, switch_value: STR,
-    path_marker: STR, marker_how: STR,
-    switches: {
-      type: 'array',
-      items: obj({ switch_name: STR, switch_value: STR }, []),
-    },
-  }, []),
+  activation: MEGA_ACTIVATION,
   verified_geomean: NUM_N, verified_arithmetic: NUM_N,
   verified_weighted: NUM_N,
   liveness: STR, // pass|fail|n/a — deadlock/stale-read stress (distributed specialty)
@@ -2907,9 +2894,7 @@ const MEGA_VERIFY_SCHEMA = obj({
   // floor).
   reps: NUM, null_arm_pct: NUM,
   // Raw per-pair readings tagged by guard/route (bimodal split, target-guard check).
-  paired_readings: { type: 'array', items: obj({
-    guard: STR, base: NUM, cand: NUM,
-  }, ['guard', 'base', 'cand']) },
+  paired_readings: MEGA_PAIRS,
   // Did the patched path execute in the measured run?
   activation_confirmed: STR,  // yes|no|unknown
   activation_evidence: STR,   // the command + the marker output that proves it
@@ -2957,16 +2942,7 @@ const MEGA_MEMORY_SCHEMA = obj({
   state_written: BOOL, state_round: NUM,
   state_path: STR, state_generation: STR,
   state_sequence: NUM,
-  // A ledger row is keyed by id and names its roadmap_rung; a row without verdict is untried.
-  ledger: { type: 'array', items: obj({
-    id: STR, title: STR, specialty: STR,
-    // confirmed | partial | unresolved | dead_end — see tech_lead.md "Verdict by SPEC, not by result".
-    verdict: { type: 'string', enum: ['confirmed', 'partial', 'unresolved', 'dead_end'] },
-    roadmap_rung: STR_N,
-    expected: NUM, actual: NUM,
-    lesson: STR,
-    first_round: NUM, last_round: NUM,
-  }, ['id', 'verdict']) },
+  ledger: MEGA_LEDGER,
 }, ['insights']);
 
 const MEGA_SELECTION_SCHEMA = obj({
@@ -2985,14 +2961,7 @@ const MEGA_SELECTION_SCHEMA = obj({
     tree: STR, head: STR, score: NUM,
     status: STR,
     touched_files: STRS,
-    activation: obj({
-      mode: STR, switch_name: STR, switch_value: STR,
-      path_marker: STR, marker_how: STR,
-      switches: {
-        type: 'array',
-        items: obj({ switch_name: STR, switch_value: STR }, []),
-      },
-    }, []),
+    activation: MEGA_ACTIVATION,
     correctness: STR, guards_pass: BOOL,
     path_marker: { type: 'string', description: 'The path marker line the candidate printed.' },
     path_marker_count: { type: 'number', description: 'Ranks that printed path_marker.' },
@@ -3025,9 +2994,7 @@ const MEGA_SELECTION_SCHEMA = obj({
       status: { type: 'string', enum: ['pass', 'fail'] },
       graph_safe: { type: 'string', enum: ['pass', 'fail'] },
     }, ['guard', 'count', 'status', 'graph_safe']) },
-    paired_readings: { type: 'array', items: obj({
-      guard: STR, base: NUM, cand: NUM,
-    }, ['guard', 'base', 'cand']) },
+    paired_readings: MEGA_PAIRS,
     null_arm_pct: NUM,
     per_case: perCase,
     reason: STR,
@@ -4415,15 +4382,7 @@ async function megaCheckStateWrite(currentRound, w, persisted) {
         roleAgent('tech_lead', 'update_memory',
           'RETRY persist: the prior attempt did not land STATE.json on disk. Persist the mega ' +
           'candidate registry exactly and WRITE STATE.json now; do not benchmark, plan, or modify ' +
-          'candidate source.', {
-            STATE_DIR, CANONICAL, ROUND: currentRound,
-            CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase,
-            CANDIDATE_REGISTRY: megaCandidateRegistry,
-            MEASUREMENT_CALIBRATION: megaMeasurementCalibration,
-            STATE_GENERATION: generation, STATE_SEQUENCE: sequence,
-            PRIOR_HISTORY: history, OPEN_RUNGS: [], ROADMAP_LADDER: [],
-            LADDER_DISPATCHED: [], LADDER_COMPLETED: [],
-          }),
+          'candidate source.', w.inputs),
         { phase: 'Optimize', label: `mega candidate state r${currentRound} retry`, schema: MEGA_MEMORY_SCHEMA,
           ...(MEGA_PRODUCTION ? { timeout_ms: 600000, max_retries: 1 } : {}) });
       if (!echoOk(retry)) verify = await readState(' recheck');
@@ -5030,18 +4989,11 @@ function megaEngineerTurn(currentRound, d) {
         let ver = null;
         let verifierTimedOut = false;
         const turnRemainingS = turnBudgetS - (megaNowMs() - turnStartedMs) / 1000;
-        let verifyBudgetS = MEGA_PRODUCTION
+        const verifyBudgetS = MEGA_PRODUCTION
           ? Math.max(0, Math.min(Math.floor(turnRemainingS - 60),
             Math.floor((dispatchDeadlineMs - megaNowMs()) / 1000 - 60)))
           : MEGA_CANDIDATE_TIMEOUT_S;
         const expectedHead = String(eng && (eng.head || eng.candidate_head) || '');
-        if (MEGA_PRODUCTION) {
-          verifyBudgetS = Math.max(0, Math.min(
-            verifyBudgetS,
-            Math.floor((turnDeadlineMs - megaNowMs()) / 1000 - 60),
-            Math.floor((dispatchDeadlineMs - megaNowMs()) / 1000 - 60),
-          ));
-        }
         const priorLaneHead = existing
           ? String(existing.working_head || existing.head || '') : '';
         const sourceAdvancedThisTurn = existing
@@ -5485,11 +5437,7 @@ function megaAnalyzeContract(incremental, a) {
 // mode=mega after the analyze call: contract check, one full re-run, task graph and ladder gates.
 async function megaAfterAnalyze() {
   if (analysis && analysis.__agent_timed_out) {
-    return { exit: {
-      mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
-      final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout',
-      reason: 'Analyze exceeded the production timeout; no second Analyze or GPU phase was started',
-    } };
+    return { exit: megaStopped('agent_timeout', 'Analyze exceeded the production timeout; no second Analyze or GPU phase was started') };
   }
 
   {
@@ -5505,11 +5453,8 @@ async function megaAfterAnalyze() {
             // 900s: same rationale as the primary analyze call site above.
             ? { timeout_ms: 900000, timeout_marker: true, max_retries: 1 } : {}) });
       if (full && full.__agent_timed_out) {
-        return { exit: {
-          mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
-          final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout',
-          reason: 'full Analyze fallback exceeded the production timeout; no GPU phase was started',
-        } };
+        return { exit: megaStopped('agent_timeout',
+          'full Analyze fallback exceeded the production timeout; no GPU phase was started') };
       }
       const got = (full && Array.isArray(full.candidate_directions) ? full.candidate_directions : [])
         .filter((c) => c && (c.id || c.title));
@@ -5520,13 +5465,7 @@ async function megaAfterAnalyze() {
       } else {
         log(`ANALYZE RE-RUN still missed its structured contract: ${fullContract.reason}`);
         if (full) analysis = full;
-        return { exit: {
-          mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
-          final_speedup: 0, final_geomean: 0,
-          validation_status: 'analyze_contract_incomplete',
-          reason: fullContract.reason,
-        } };
-      
+        return { exit: megaStopped('analyze_contract_incomplete', fullContract.reason) };
       }
     }
   }
@@ -5605,12 +5544,8 @@ async function megaAfterBenchmark(benchFirst) {
     if (!benchR || !Array.isArray(benchR.baseline_per_case) || !benchR.baseline_per_case.length) {
       if (benchTimedOut) {
         // Nothing recoverable: return an explicit timeout status rather than throwing.
-        return { exit: {
-          mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
-          final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout',
-          reason: 'benchmark/calibration agent exceeded the production timeout; recovery from EVAL_DIR ' +
-                  'found no baseline on disk',
-        } };
+        return { exit: megaStopped('agent_timeout', 'benchmark/calibration agent exceeded the production ' +
+          'timeout; recovery from EVAL_DIR found no baseline on disk') };
       }
       throw new Error('Benchmark setup failed: no baseline recorded, and none recoverable from EVAL_DIR');
     }
@@ -5680,12 +5615,9 @@ async function megaCalibrate() {
     // <</REPLAY:pc_gate>>
     PC_PASSED = ok && (megaCalibrationClaimPass({ ...pc, passed: ok }, POSITIVE_CONTROL));
     if (switchAbsent) {
-      log(`POSITIVE CONTROL SWITCH ABSENT: "${POSITIVE_CONTROL.name || 'unnamed'}" names a knob that ` +
-          `is not in the tree it was run against, so both arms executed identical code and the ` +
-          `${Number.isFinite(got) ? got.toFixed(2) + '%' : 'reported'} reading is a base-vs-base null. ` +
-          `This is a LAUNCH-ARGS defect, not an instrument failure — fix \`positive_control.how\` to ` +
-          `name a switch that exists, or have the benchmark engineer construct a synthetic control ` +
-          `(benchmark_engineer.md 5b) and declare magnitude:'constructed'.`);
+      log(`POSITIVE CONTROL SWITCH ABSENT: "${POSITIVE_CONTROL.name || 'unnamed'}" names a knob that is not ` +
+        'in the tree, so both arms ran identical code: a launch-args defect, not an instrument failure ' +
+        '(knowledge/mega/mega_measurement.md §6).');
     }
     log(`Positive control "${POSITIVE_CONTROL.name || 'unnamed'}": ` +
         `measured ${Number.isFinite(got) ? got.toFixed(2) + '%' : 'NOT RUN'}, ` +
@@ -5695,77 +5627,39 @@ async function megaCalibrate() {
     if (ok && undershoot) {
       // An undershoot may proceed, but every reported number carries the caveat.
       PC_UNDERSHOOT = `the positive control read ${got.toFixed(2)}% for a CONSTRUCTED effect targeted at ` +
-        `${lo}..${hi}%, with a ${Number.isFinite(nullArm) ? nullArm.toFixed(2) : '?'}% null arm ` +
-        `(worst null pair ${Number.isFinite(nullWorst) ? nullWorst.toFixed(2) : '?'}pp) and ` +
-        `${ctrlPairs.length}/${ctrlPairs.length} pairs agreeing in sign. The effect is ` +
-        `${Number.isFinite(nullWorst) && nullWorst > 0 ? (mGot / nullWorst).toFixed(1) + 'x' : '>>'} the worst ` +
-        `null pair, so the loop resolves it; the shortfall against the target is a sizing miss in the ` +
-        `injected knob, which was never measured before this run. Treat every effect below as possibly ` +
-        `reading LOW by roughly ${(mLo - mGot).toFixed(2)}pp at this size — a marginal win may be real, ` +
-        `and a marginal loss may be worse than it looks.`;
+        `${lo}..${hi}% (null arm ${Number.isFinite(nullArm) ? nullArm.toFixed(2) : '?'}%, worst null pair ` +
+        `${Number.isFinite(nullWorst) ? nullWorst.toFixed(2) : '?'}pp, ${ctrlPairs.length}/${ctrlPairs.length} pairs ` +
+        `agreeing in sign). The loop resolves the effect, but every effect below may read LOW by about ` +
+        `${(mLo - mGot).toFixed(2)}pp at this size (knowledge/mega/mega_measurement.md §6).`;
       log(`POSITIVE CONTROL UNDERSHOOT: ${PC_UNDERSHOOT}`);
     }
     if (ok && overshoot) {
       // Not a failure, but it must not vanish either: it is a standing caveat on every number the run
       // goes on to report, and the report has to say so.
-      PC_OVERSHOOT = `the positive control read ${got.toFixed(2)}% for a change recorded at ` +
-        `${lo}..${hi}%, with a ${nullArm.toFixed(2)}% null arm. The harness resolves the known effect ` +
-        `with the right sign and clean separation, so it is sensitive enough to trust; but it reads ` +
-        `HIGH by roughly ${(mGot - mHi).toFixed(2)}pp at this effect size, so treat every speedup below ` +
-        `as possibly carrying the same upward scale bias.`;
+      PC_OVERSHOOT = `the positive control read ${got.toFixed(2)}% for a change recorded at ${lo}..${hi}%, ` +
+        `with a ${nullArm.toFixed(2)}% null arm: sensitive enough to trust, but every speedup below may read ` +
+        `HIGH by about ${(mGot - mHi).toFixed(2)}pp at this size (knowledge/mega/mega_measurement.md §6).`;
       log(`POSITIVE CONTROL OVERSHOOT: ${PC_OVERSHOOT}`);
     }
     if (!ok) {
+      // What each verdict means and how to fix it: knowledge/mega/mega_measurement.md §6.
+      const cause = !ran ? 'the control did not run (no reading, or its switch is absent)'
+        : absurd ? `beyond the ${ABSURD.toFixed(2)}% plausibility ceiling, so it measures something else`
+        : overshoot ? `over the ceiling with a ${Number.isFinite(nullArm) ? Math.abs(nullArm).toFixed(2) + '%' : 'UNREPORTED'} ` +
+          `null arm, indistinguishable from interleave drift`
+        : Math.sign(got) !== wantSign ? 'the WRONG SIGN, a wiring error before a sensitivity one'
+        : !constructed ? 'an under-read of a recorded effect, so the instrument is at fault'
+        : mGot < mLo * UNDERSHOOT_FRAC ? `under half the target (${(mLo * UNDERSHOOT_FRAC).toFixed(2)}%): the injection ` +
+          'probably never took effect (check the arms\' JIT disk keys)'
+        : !signUnanimous ? `${ctrlPairs.length} pair(s) that disagree in sign`
+        : `unresolved: ${Number.isFinite(nullWorst) && nullWorst > 0 ? (mGot / nullWorst).toFixed(1) + 'x' : '?'} the ` +
+          `worst null pair (${Number.isFinite(nullWorst) ? nullWorst.toFixed(2) : '?'}pp), under ${RESOLVE_K}x, and the ` +
+          `pairs do not separate (control min ${absCtrl.length ? Math.min(...absCtrl).toFixed(2) : '?'}pp vs null max ` +
+          `${absNull.length ? Math.max(...absNull).toFixed(2) : '?'}pp${absCtrl.length >= 5 && absNull.length >= 5 ? '' : '; separation needs >=5 pairs on both arms'})`;
       const why = `Positive control FAILED: a change with a known effect of ${lo}..${hi}% measured ` +
-        `${Number.isFinite(got) ? got.toFixed(2) + '%' : 'nothing (control did not run)'}. ` +
-        (absurd
-          ? `That is beyond the ${ABSURD.toFixed(2)}% plausibility ceiling — at that size the harness ` +
-            `is not measuring this change, it is measuring something else (wrong arm, wrong guard, ` +
-            `wrong binary). `
-          : overshoot
-            ? `It overshot the expected ceiling AND the null arm is ` +
-              `${Number.isFinite(nullArm) ? Math.abs(nullArm).toFixed(2) + '%, too large relative to the ' + mLo + '% effect' : 'UNREPORTED'}, ` +
-              `so the excess cannot be told apart from interleave drift. `
-            : (Math.sign(got) !== wantSign && Number.isFinite(got)
-                ? `It came back with the WRONG SIGN, so the loop is not tracking the change it was ` +
-                  `handed — a wiring error (arms swapped, wrong guard, wrong binary) before it is a ` +
-                  `sensitivity one. `
-                : ``) +
-              `The measurement loop cannot resolve an effect of the size this run is looking for, so ` +
-              `every number it reports — including 1.000x — is uninterpretable. Fix the harness, not ` +
-              `the kernel. `) +
-        // Say which undershoot condition failed, in the reader's numbers; the two causes need opposite fixes.
-        (tooSmall && Math.sign(got) === wantSign && mGot < mLo
-          ? `This is an UNDER-read, so before touching the harness, establish which of the two it is. ` +
-            (!constructed
-              ? `This control is declared \`magnitude: 'recorded'\`, meaning ${lo}..${hi}% is an effect ` +
-                `someone has actually measured — so reading ${mGot.toFixed(2)}% IS the instrument's fault. ` +
-                `If instead that band was a target you aimed a synthetic knob at and never measured, the ` +
-                `control is \`magnitude: 'constructed'\` and should be declared as such; do NOT relabel a ` +
-                `recorded effect to get past this gate, that falsifies the experiment. `
-              : mGot < mLo * UNDERSHOOT_FRAC
-                ? `It read under half the target (${(mLo * UNDERSHOOT_FRAC).toFixed(2)}%), which is the ` +
-                  `signature of an injection that never took effect — arms sharing a JIT cache entry ` +
-                  `(knowledge/mega/jit_arm_isolation.md), the env var unread, the gated code not on the hot ` +
-                  `path. Verify the two arms have distinct disk_keys before blaming the loop. `
-                : !signUnanimous
-                  ? `Its ${ctrlPairs.length} pair(s) do not all agree in sign, so the median is coming out ` +
-                    `of a disagreement rather than an effect — that IS a resolution failure. `
-                  : !resolved
-                    ? `It is only ${Number.isFinite(nullWorst) && nullWorst > 0 ? (mGot / nullWorst).toFixed(1) + 'x' : '?'} ` +
-                      `the worst null pair (${Number.isFinite(nullWorst) ? nullWorst.toFixed(2) : '?'}pp), under the ` +
-                      `${RESOLVE_K}x an effect must clear to be told apart from the interleave, and its ` +
-                      `pairs do not separate from the null's either ` +
-                      `(smallest control pair ${absCtrl.length ? Math.min(...absCtrl).toFixed(2) : '?'}pp ` +
-                      `vs largest null pair ${absNull.length ? Math.max(...absNull).toFixed(2) : '?'}pp` +
-                      `${absCtrl.length >= 5 && absNull.length >= 5 ? '' : '; separation needs >=5 pairs on BOTH arms'}), ` +
-                      `so neither route to resolution is open. Quiet the interleave or raise the injected ` +
-                      `cost. If the null is fat-tailed rather than noisy -- a few readings well above an ` +
-                      `otherwise tight cluster -- collect more null pairs and check whether the two arms ` +
-                      `separate; that route does not care about the tail. `
-                    : ``)
-          : ``) +
-        `Note from benchmark engineer: ${pc.note || '(none)'}`;
+        `${Number.isFinite(got) ? got.toFixed(2) + '%' : 'nothing'}: ${cause}. Every number this harness reports, ` +
+        `including 1.000x, is uninterpretable until it passes; fix the harness, not the kernel ` +
+        `(knowledge/mega/mega_measurement.md §6). Note from benchmark engineer: ${pc.note || '(none)'}`;
       if (PC_ABORT) throw new Error(why);
       log(`WARNING: ${why}`);
     }
@@ -5819,11 +5713,7 @@ async function megaAfterProfile(mp) {
     analysis = { ...analysis, resource_timeline: { ...(analysis && analysis.resource_timeline), ...mp.resource_timeline } };
   }
   if (profileSummary && profileSummary.__agent_timed_out) {
-    return { exit: {
-      mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
-      final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout',
-      reason: 'baseline profile exceeded the production timeout; no candidate GPU work was started',
-    } };
+    return { exit: megaStopped('agent_timeout', 'baseline profile exceeded the production timeout; no candidate GPU work was started') };
   }
   const baselineAnalysisResult = await runProfileAnalysis(
     profileSummary, 0, 'analyze_profile:baseline');
@@ -5958,6 +5848,21 @@ function megaStopRule(currentRound, done, selected) {
   return false;
 }
 
+// A run that ends before any candidate work: the status and why.
+function megaStopped(status, reason) {
+  return { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: 0, final_geomean: 0, validation_status: status, reason };
+}
+
+// A run stopped by an agent that may still be running: the registry is kept, nothing else starts.
+function megaTimedOut(note, stop, rep) {
+  return { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout', mega_selected_candidate: '',
+    mega_selected_source: '', mega_candidate_registry: megaCandidateRegistry, mega_note: note,
+    rounds: round, budget_used: dispatched, budget_total: BUDGET, stop_reason: stop,
+    report_path: rep ? rep.report_path : '', final_patch: rep ? rep.final_patch : '' };
+}
+
 async function megaAfterLoop() {
 
   // Record which stop fired, in loop order: the budget counts directions, not GPU leases, so the
@@ -5983,25 +5888,8 @@ async function megaAfterLoop() {
   if (megaUnsafeTimeout) {
     log(`MEGA SAFE STOP: ${megaUnsafeTimeout.label || 'agent'} may still be running after the ` +
       `orchestration timeout.`);
-    return { exit: {
-      mode: MODE,
-      mega_deliverable: false,
-      mega_selected_candidate: '',
-      mega_selected_source: '',
-      mega_candidate_registry: megaCandidateRegistry,
-      mega_note: 'agent timeout: candidate lane WIP is preserved, but no overlapping work was launched',
-      eval_dir: EVAL_DIR,
-      kernel_name: KERNEL_NAME,
-      final_speedup: 0,
-      final_geomean: 0,
-      validation_status: 'agent_timeout',
-      rounds: round,
-      budget_used: dispatched,
-      budget_total: BUDGET,
-      stop_reason: stopReason,
-      report_path: '',
-      final_patch: '',
-    } };
+    return { exit: megaTimedOut(
+      'agent timeout: candidate lane WIP is preserved, but no overlapping work was launched', stopReason) };
   }
   FINAL_WORKSPACE = CANONICAL;
   if (!megaMeasurementCalibration.ready) await recoverMegaCalibration('before-final-selection');
@@ -6012,6 +5900,20 @@ async function megaAfterLoop() {
   ranked = orderedEligible.slice(0,
     MEGA_PRODUCTION ? MEGA_FINAL_FALLBACK_K : MEGA_FINAL_TOP_K);
   const finalistOrder = ranked;
+  // The contract every finalist's re-measurement is judged against.
+  const finalistContract = {
+    selectedWorkspace: `${EVAL_DIR}/mega_selected`,
+    launchTarget: LAUNCH_TARGET, worldSize: GPU_RESOURCE.gpusPerJob,
+    allowPartialFusion: ALLOW_PARTIAL_FUSION,
+    baselineLaunches: optionalNumber(A.baseline_launch_count),
+    frozenBaseline: BASELINE_PER_CASE,
+    targetGuards: TARGET_GUARDS, regressionGuards: REGRESSION_GUARDS,
+    requiredReplays: REQUIRED_REPLAYS, requiredPairs: REQUIRED_PAIRS,
+    requiredPairsByGuard: REQUIRED_PAIRS_BY_GUARD,
+    accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
+    requireOverlap: REQUIRE_OVERLAP, requireAttribution: REQUIRE_ATTRIBUTION,
+    tieNoisePct: MEGA_TIE_NOISE_PCT,
+  };
   let selectionVerdict = megaFinalSelectionVerdict(null, [], {
     selectedWorkspace: `${EVAL_DIR}/mega_selected`,
   });
@@ -6027,19 +5929,7 @@ async function megaAfterLoop() {
         finalists = batch;
         break;
       }
-      const verdict = megaFinalSelectionVerdict(attempt, batch, {
-        selectedWorkspace: `${EVAL_DIR}/mega_selected`,
-        launchTarget: LAUNCH_TARGET, worldSize: GPU_RESOURCE.gpusPerJob,
-        allowPartialFusion: ALLOW_PARTIAL_FUSION,
-        baselineLaunches: optionalNumber(A.baseline_launch_count),
-        frozenBaseline: BASELINE_PER_CASE,
-        targetGuards: TARGET_GUARDS, regressionGuards: REGRESSION_GUARDS,
-        requiredReplays: REQUIRED_REPLAYS, requiredPairs: REQUIRED_PAIRS,
-        requiredPairsByGuard: REQUIRED_PAIRS_BY_GUARD,
-        accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
-        requireOverlap: REQUIRE_OVERLAP, requireAttribution: REQUIRE_ATTRIBUTION,
-        tieNoisePct: MEGA_TIE_NOISE_PCT,
-      });
+      const verdict = megaFinalSelectionVerdict(attempt, batch, finalistContract);
       finalists = batch;
       selectionVerdict = verdict;
       if (verdict.pass) {
@@ -6083,19 +5973,7 @@ async function megaAfterLoop() {
       megaUnsafeTimeout = megaSelection;
       megaSelection = null;
     }
-    selectionVerdict = megaFinalSelectionVerdict(megaSelection, finalists, {
-      selectedWorkspace: `${EVAL_DIR}/mega_selected`,
-      launchTarget: LAUNCH_TARGET, worldSize: GPU_RESOURCE.gpusPerJob,
-      allowPartialFusion: ALLOW_PARTIAL_FUSION,
-      baselineLaunches: optionalNumber(A.baseline_launch_count),
-      frozenBaseline: BASELINE_PER_CASE,
-      targetGuards: TARGET_GUARDS, regressionGuards: REGRESSION_GUARDS,
-      requiredReplays: REQUIRED_REPLAYS, requiredPairs: REQUIRED_PAIRS,
-      requiredPairsByGuard: REQUIRED_PAIRS_BY_GUARD,
-      accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
-      requireOverlap: REQUIRE_OVERLAP, requireAttribution: REQUIRE_ATTRIBUTION,
-      tieNoisePct: MEGA_TIE_NOISE_PCT,
-    });
+    selectionVerdict = megaFinalSelectionVerdict(megaSelection, finalists, finalistContract);
   }
   if (selectionVerdict.pass) {
     megaSelectionContractPassed = true;
@@ -6159,14 +6037,8 @@ async function megaAfterLoop() {
   if (megaUnsafeTimeout) {
     log(`MEGA SAFE STOP: finalist agent ${megaUnsafeTimeout.label || ''} timed out; no fallback or ` +
       `second validation starts while that agent may still own resources.`);
-    return { exit: {
-      mode: MODE, mega_deliverable: false, mega_selected_candidate: '',
-      mega_selected_source: '', mega_candidate_registry: megaCandidateRegistry,
-      mega_note: 'finalist timeout: no overlapping fallback was launched',
-      eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME, final_speedup: 0, final_geomean: 0,
-      validation_status: 'agent_timeout', rounds: round, budget_used: dispatched,
-      budget_total: BUDGET, stop_reason: 'finalist agent timeout', report_path: '', final_patch: '',
-    } };
+    return { exit: megaTimedOut('finalist timeout: no overlapping fallback was launched',
+      'finalist agent timeout') };
   }
 }
 
@@ -6207,14 +6079,8 @@ async function megaAfterReport() {
     String(report.report_path || '') && String(report.final_patch || ''));
   if (report && report.__agent_timed_out) megaUnsafeTimeout = report;
   if (megaUnsafeTimeout) {
-    return { exit: {
-      mode: MODE, mega_deliverable: false, mega_selected_candidate: '',
-      mega_selected_source: '', mega_candidate_registry: megaCandidateRegistry,
-      mega_note: 'report timeout: no identity validation or state writer was started afterward',
-      eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME, final_speedup: 0, final_geomean: 0,
-      validation_status: 'agent_timeout', rounds: round, budget_used: dispatched,
-      budget_total: BUDGET, stop_reason: 'report agent timeout', report_path: '', final_patch: '',
-    } };
+    return { exit: megaTimedOut('report timeout: no identity validation or state writer was started afterward',
+      'report agent timeout') };
   }
 }
 
@@ -6249,15 +6115,8 @@ function megaValidateInputs() {
 
 async function megaFinish() {
   if (validation && validation.__agent_timed_out) {
-    return {
-      mode: MODE, mega_deliverable: false, mega_selected_candidate: '',
-      mega_selected_source: '', mega_candidate_registry: megaCandidateRegistry,
-      mega_note: 'identity validation timeout: no state writer was started afterward',
-      eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME, final_speedup: 0, final_geomean: 0,
-      validation_status: 'agent_timeout', rounds: round, budget_used: dispatched,
-      budget_total: BUDGET, stop_reason: 'identity validation agent timeout',
-      report_path: reportReady ? report.report_path : '', final_patch: reportReady ? report.final_patch : '',
-    };
+    return megaTimedOut('identity validation timeout: no state writer was started afterward',
+      'identity validation agent timeout', reportReady ? report : null);
   }
   const aggregatePrimary = HAS_WORKLOAD && Number.isFinite(finalWeighted) ? finalWeighted : finalGeomean;
   const finalPrimary = (TARGET_GUARDS.length || PROMOTION_METRIC === 'changed_kernel')

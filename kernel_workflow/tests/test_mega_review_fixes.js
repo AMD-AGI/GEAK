@@ -113,7 +113,8 @@ console.log('\n# lane states and contract tiers survive normalization');
 console.log('\n# finalists cannot ship on a drifted denominator');
 {
   ok(/megaFrozenPerCase\(r\.per_case, o\.frozenBaseline, 0\.05\)\.mismatch\.length/.test(src) &&
-     (src.match(/frozenBaseline: BASELINE_PER_CASE/g) || []).length >= 3,
+     (src.match(/frozenBaseline: BASELINE_PER_CASE/g) || []).length >= 2 &&
+     (src.match(/megaFinalSelectionVerdict\((?:attempt, batch|megaSelection, finalists), finalistContract\)/g) || []).length === 2,
     'finalist verdicts and round scoring both receive the frozen baseline table');
 }
 

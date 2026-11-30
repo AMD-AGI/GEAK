@@ -234,7 +234,7 @@ ok(/let PC_OVERSHOOT = ''/.test(wf), 'the overshoot caveat is captured in a vari
 ok(/POSITIVE CONTROL OVERSHOOT/.test(wf), 'it is logged distinctly from a clean pass');
 ok(/POSITIVE_CONTROL_OVERSHOOT: PC_OVERSHOOT/.test(wf),
    'it is threaded into the report phase');
-ok(/reads \\nHIGH by roughly|reads `? ?HIGH by roughly|HIGH by roughly/.test(wf),
+ok(/HIGH by about \$\{\(mGot - mHi\)\.toFixed\(2\)\}pp/.test(wf),
    'the caveat quantifies the bias rather than just noting it');
 
 

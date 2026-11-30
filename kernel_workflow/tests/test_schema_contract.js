@@ -25,7 +25,7 @@
 //   candidate_directions — the ladder. Omit `gated_on` and every rung looks unconditional: the gate
 //                       finds no unmet prerequisite and reports OK on precisely the run whose
 //                       ordering was lost.
-//   ledger            — memoryMerge keys rows by `id`. A row without one merges as a new row every
+//   ledger            — rows are keyed by `id`. A row without one reads as a new row every
 //                       round, which is indistinguishable from normal ledger growth.
 //
 // The check below is mechanical: lift each `<<REPLAY:*>>` gate, collect the property names it reads,
@@ -132,6 +132,8 @@ console.log('\n# 3. required means required only where absence is indistinguisha
     // [req]) }`. Matching only the first reported "required: none" for both array-valued schemas.
     let at = src.indexOf(`${name}: obj({`);
     if (at < 0) at = src.indexOf(`${name}: { type: 'array', items: obj({`);
+    // A shared row schema: `foo: MEGA_FOO` names `const MEGA_FOO = { type: 'array', items: obj({...`.
+    if (at < 0) at = src.indexOf(`const MEGA_${name.toUpperCase()} = { type: 'array', items: obj({`);
     const seg = at < 0 ? '' : src.slice(at, at + 2000);
     const m = seg.match(/\}, \[([^\]]*)\]\)/);
     const got = m ? m[1].replace(/['\s]/g, '').split(',').filter(Boolean) : [];

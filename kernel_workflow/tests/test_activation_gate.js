@@ -34,7 +34,8 @@ const verify = megaRole('verify_engineer');
 
 // --- 1. the engineer declares how its code turns on -------------------------
 console.log('\n# declared');
-ok(/activation: obj\(\{/.test(wf), 'ENG_SCHEMA carries an activation object');
+ok(/const MEGA_ACTIVATION = obj\(\{/.test(wf) && /activation: MEGA_ACTIVATION,/.test(wf),
+   'ENG_SCHEMA carries an activation object');
 ok(/mode: \{ type: 'string' \}, switch_name/.test(wf),
    'the declaration has a mode plus the switch identity');
 ok(/path_marker/.test(wf) && /path_marker/.test(eng),
