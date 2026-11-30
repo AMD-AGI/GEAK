@@ -2570,8 +2570,9 @@ const TARGET_GUARDS = argList(A.target_guards);
 const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
   ? A.regression_floor_by_guard : {};
 const MEGA_K = Math.max(1, parseInt(A.mega_directions || 2, 10) || 1);               // lanes per round
-const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null       // investment floor
-  ? A.mega_lane_min_attempts : Math.ceil(BUDGET / 2), 10) || 0);
+// Investment floor. Fixed, not a share of the budget: authors return early and often (29-67 min turns
+// against a 2 h allowance on MoE), so a deadline_epoch run should pass a large budget and let time end it.
+const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
 const MEGA_TURN_S = Math.max(600, Number(A.mega_turn_s || 5400));
 const MEGA_RESERVE_S = Math.max(600, Number(A.mega_final_reserve_s || 2700));
 const MEGA_PAIRS = Math.max(4, parseInt(A.mega_pairs || 4, 10) || 4);

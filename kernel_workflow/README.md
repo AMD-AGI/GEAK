@@ -194,7 +194,7 @@ phases. Design and evidence: `docs/mega/LEAN.md`.
 
 - **Lanes.** Each round up to `mega_directions` (default 2) deep_engineer turns run in parallel, each on its own
   git tree that persists across rounds (continue, open from the baseline or another lane, rewind to a commit).
-  The tech_lead plans; a lane cannot be closed before `mega_lane_min_attempts` (default half the budget).
+  The tech_lead plans; a lane cannot be closed before `mega_lane_min_attempts` (default 6).
 - **Board.** Every agent reads and appends to `EVAL_DIR/board.md`.
 - **Gates in code.** A head its author measured above the best is measured by verify_engineer (paired A/B,
   null pairs, launches per case, graph replay); `megaGate` decides. Benchmark first proves a positive control
@@ -207,7 +207,7 @@ phases. Design and evidence: `docs/mega/LEAN.md`.
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
   mode: "mega", kernel_path: "<op task dir>", workflow_dir: "<WF_DIR>",
-  gpu_ids: "0,1,2,3,4,5,6,7", gpus_per_job: 8, budget: 12, deadline_epoch: <unix s>,
+  gpu_ids: "0,1,2,3,4,5,6,7", gpus_per_job: 8, deadline_epoch: <unix s>, budget: 99,   // time ends it
   target_guards: ["t64"], regression_floor_by_guard: { t32: 0.98 },
   state_dir: "<dir>",                       // optional: lane registry + resume
 }})
