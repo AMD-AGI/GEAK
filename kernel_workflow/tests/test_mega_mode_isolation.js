@@ -15,10 +15,10 @@ const ok = (value, message) => {
 };
 
 const fn = src.match(
-  /function megaExpertSkillsBlock\(role, phase\) \{[\s\S]*?\n\}\n\nfunction analysisSkillBlock/,
+  /function megaExpertSkillsBlock\(role, phase\) \{[\s\S]*?\n\}\n\n\/\/ Pool sample per round/,
 );
 if (!fn) throw new Error('cannot lift megaExpertSkillsBlock');
-const functionText = fn[0].replace(/\n\nfunction analysisSkillBlock$/, '');
+const functionText = fn[0].replace(/\n\n\/\/ Pool sample per round$/, '');
 const makeBlock = (enabled) => new Function(`
   const USE_EXPERT_SKILLS = ${enabled};
   const MEGA_EXPERT_SKILL_ROLES = new Set(['tech_lead','author_engineer','engineer','deep_engineer']);
@@ -239,7 +239,7 @@ ok(!/megamoe_ep_mega_fusion|mega_moe_stage1/.test(src),
   const notes = fs.readFileSync(path.join(__dirname, '..', 'knowledge', 'mega', 'tasks', 'megamoe_ep.md'), 'utf8');
   ok(!/MegaMoE|mtpr|Stage2|G1\/G2|GEAK_S2_SPIN|MORI post-result/.test(roles) &&
      /--mtpr-cases/.test(notes) && /Stage2 emitter/.test(notes) && /GEAK_S2_SPIN/.test(notes) &&
-     /ANALYSIS_SKILL === 'moe_bottleneck' \|\| \/\^megamoe\/\.test\(EXPERT_SKILL_ID\)/.test(src) &&
+     /CANDIDATE_IMPORT_MODULES\.includes\('aiter\.ops\.flydsl\.kernels\.mega_moe'\) \|\| \/\^megamoe\/\.test\(EXPERT_SKILL_ID\)/.test(src) &&
      /## TASK NOTES/.test(require('./mega_source').full()),
     'MoE operator conventions reach a MoE task as TASK_NOTES, not through the generic roles');
 }

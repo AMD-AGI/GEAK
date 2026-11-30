@@ -214,8 +214,7 @@ keeps a portfolio of independent whole-kernel **candidates**:
 Every job needs the operator's full rank count, so pass `gpus_per_job` (or `job_gpu_ids`) with
 `gpu_ids`; see "Multi-GPU jobs". Without a skill this runs the generic lifecycle. A task skill
 (`expert_skill_id`, e.g. `megamoe_small_mtpr_fusion`) adds knowledge only: the planner and author read
-its guides, and independent Verify still owns every gate. Optional `analysis_skill=moe_bottleneck`
-adds a route-attribution pass after Profile. `task_notes` (files) hands every role the conventions of
+its guides, and independent Verify still owns every gate.  `task_notes` (files) hands every role the conventions of
 the task's operator and harness that the generic roles leave open (guard ids, extra contract flags, a
 control recipe); a MoE task defaults to `knowledge/mega/tasks/megamoe_ep.md`.
 
@@ -405,7 +404,7 @@ knowledge/           optimization_strategies, hip/triton/wrapper, profiling_guid
                      self_monitoring, geomean_levers; for mode=mega also mega/ (distributed_fusion,
                      fusion_preconditions, tile_task_graph, overlap_instrument, pipe_occupancy,
                      resource_partition, gfx950_lowering, crash_bisection, jit_arm_isolation,
-                     mega_*), collectors/, analysis_skills/
+                     mega_*)
 knowledge/learned/   distilled experience cards (ADVISORY priors; each card self-describing via its
                      discovery header, INDEX.md GENERATED from them; written by the
                      TechLead update_experience step at the end of EVERY run). This sink is
@@ -419,7 +418,6 @@ scripts/             gpu_lock.sh (single-GPU, pool and multi-GPU group leases), 
                      e2e_workflow/knowledge/learned; `--check` for CI), test_learned_index.js (its guard),
                      test_mode_dispatch.js (regression guard: mode dispatch + bake-off lane
                      routing; stubs the runtime, no GPU/agent — `node scripts/test_mode_dispatch.js`)
-                     multi_rank_analysis/ (per-rank trace/counter aggregation for mode=mega),
                      mega/replay_runs.js (re-decide finished mega runs with today's gates, no GPU)
 ```
 The bake-off references e2e's `op_benchmarker` role + `harness_lib.py` **in place** at

@@ -17,7 +17,6 @@ Read the section for your role:
 | `profile_engineer`, PHASE=`mega_baseline` | §1 |
 | mega engineer (`optimize`) | §2 |
 | `verify_engineer` (`verify`) | §2 + §2.3 |
-| `profile_engineer` `PHASE=analyze_profile` (label `mega:analyze`) | §3 |
 | `benchmark_engineer`, PHASE=`setup` | §4.1 |
 | `verify_engineer` (`verify`), `director` (`select_mega`) | §4.2 |
 | mega engineer (`optimize`), optional self-check | §4.3 |
@@ -67,11 +66,11 @@ Wrap every GPU command in `bash $SKILL_DIR/scripts/gpu_lock.sh $GPU_ID …`. Do 
 2. **Per-kernel split.** Stage timers usually lump stage2 and combine together. To split them, run
    the same command with the harness's trace option (here `--profile-dir <EVAL_DIR>/mega_profile/<guard>`
    writes one torch-profiler chrome trace per rank, covering 3 graph replays). Alternatively use the
-   per-rank rocprofv3 wrapper `SKILL_DIR/scripts/multi_rank_analysis/run_rank_kernel_trace.sh`.
+   per-rank rocprofv3 wrapper `SKILL_DIR/scripts/mega/run_rank_kernel_trace.sh`.
    - Bucket the kernel durations per rank with
-     `scripts/multi_rank_analysis/trace_categories.py` (`load_category_map` + `bucket_trace_events`).
+     `scripts/mega/trace_categories.py` (`load_category_map` + `bucket_trace_events`).
    - Use a category map with keys `stage1`, `stage2`, `combine`. Start from
-     `knowledge/analysis_skills/moe_bottleneck/default_moe_category_map.json`. If the observed
+     `knowledge/mega/moe_category_map.json`. If the observed
      kernel names do not match it, write your own map from the observed names, save it under
      `EVAL_DIR`, and record its path.
    - Divide by the replay count, then take the rank-max per stage.
@@ -157,32 +156,12 @@ them:
 2. Run the target guard once with the meter armed. If time allows, also run one small regression
    guard. Also time the same guard meter-off once, and report
    `meter_overhead_pct = metered / meter_off − 1`.
-3. `python3 $SKILL_DIR/scripts/multi_rank_analysis/reduce_stage_meter.py --dump '<dir>/stage_meter_rank*.json'
+3. `python3 $SKILL_DIR/scripts/mega/reduce_stage_meter.py --dump '<dir>/stage_meter_rank*.json'
    --guard <guard> --evidence '<log path>; overhead=<pct>' --output <VERIFY_DIR>/stage_meter_<guard>.json`
 4. If `valid` is true, copy its `component_breakdown` rows unchanged into your return
    `component_breakdown` (`method: "timestamp"`, `guard` set). If `valid` is false, or the candidate
    has no meter, return no timestamp rows and give the reason (the reducer's `problems`, or
    "meter absent") in your notes. Never fill rows by estimate.
-
----
-
-## §3 Analysis (profile_engineer `PHASE=analyze_profile`, label `mega:analyze`)
-
-In the route-report pre-step, add the measured inputs to the builder call. Only add the ones that
-exist:
-
-- `--baseline-stages EVAL_DIR/mega_baseline_stages.json`, if §1 wrote it.
-- `--component-breakdown <file holding candidate_evidence.component_breakdown>
-  --breakdown-guard <target guard>`, if the rows exist. Use this flag **instead of** passing those
-  rows as `--component-timings`.
-
-With these inputs, each category carries its measured baseline and candidate ms, and the fused
-candidate's in-kernel wait appears as its own `fused_wait` category. Confidence rises to `medium`
-only when stage2 and combine were split on both sides and every candidate row is `timestamp`.
-Report the confidence the builder stamps; do not raise it.
-
-For the baseline call (`analyze_profile:baseline`, round 0) there is no candidate yet. Summarize
-the measured baseline stage shares from `PROFILE_SUMMARY` and stop there.
 
 ---
 

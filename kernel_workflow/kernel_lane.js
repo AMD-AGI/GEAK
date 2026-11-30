@@ -7,7 +7,7 @@ export const meta = {
     { title: 'Author', detail: 'author_engineer writes a fresh optimize-loop seed (only when mode=author); speedup denominator stays the frozen online kernel' },
     { title: 'Analyze', detail: 'tech_lead analyzes kernel + writes roadmap' },
     { title: 'Benchmark', detail: 'benchmark_engineer builds the COMMANDMENT + baseline' },
-    { title: 'Profile', detail: 'profile_engineer classifies the bottleneck (only with args.profile=on; off by default); mode=mega: optional MoE analysis (PHASE=analyze_profile) validates the evidence' },
+    { title: 'Profile', detail: 'profile_engineer classifies the bottleneck (only with args.profile=on; off by default); mode=mega: a measured per-stage baseline' },
     { title: 'Research', detail: 'OPT-IN (args.dra_enabled): researcher fans research questions out in parallel via native WebSearch/WebFetch, writes a ranked-directions brief the planner seeds from' },
     { title: 'WarmStart', detail: 'search the experience KB by canonical id (geak:kernel:*) — the shared service when credentialed, else the on-disk store, brought level with kb_artifacts/ first — for the best curated patch per optimization direction for this (kernel,language,gfx), validate each through the verify gate, adopt the first that passes [warm_start!=off]' },
     { title: 'Optimize', detail: 'budget loop: tech_lead plans, specialist OR deep_explore engineers optimize, reprofile; mode=mega: tech_lead picks one whole-kernel candidate per round, an engineer authors it in its own tree' },
@@ -2559,7 +2559,7 @@ ${cfg(inputs)}
 
 Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).`;
   if (MEGA) {
-    return base + megaExpertSkillsBlock(role, phase) + analysisSkillBlock(role, phase) +
+    return base + megaExpertSkillsBlock(role, phase) +
       (TASK_NOTES.length ? `\n\n## TASK NOTES\nRead ${TASK_NOTES.join(', ')}: this task's operator and ` +
         'harness conventions. The section for your role applies alongside your role file.' : '');
   }
@@ -2710,17 +2710,6 @@ const LAUNCH_TARGET = Number.isSafeInteger(launchTargetArg) && launchTargetArg >
 const ALLOW_PARTIAL_FUSION =
   String(A.allow_partial_fusion != null ? A.allow_partial_fusion : 'true') === 'true';
 
-// Optional profile-analysis skill (knowledge/analysis_skills/INDEX.md), run after Profile. Default none.
-const ANALYSIS_SKILL = String(A.analysis_skill != null ? A.analysis_skill : 'none').trim();
-const ANALYSIS_SKILL_ON = !!ANALYSIS_SKILL && ANALYSIS_SKILL !== 'none' && ANALYSIS_SKILL !== 'false';
-if (MEGA && ANALYSIS_SKILL_ON && !/^[a-z0-9][a-z0-9_-]*$/.test(ANALYSIS_SKILL)) {
-  throw new Error(`args.analysis_skill must be a safe skill slug, got ${JSON.stringify(ANALYSIS_SKILL)}`);
-}
-const ANALYSIS_SKILL_INPUTS = ANALYSIS_SKILL_ON ? {
-  ANALYSIS_SKILL: ANALYSIS_SKILL,
-  ANALYSIS_SKILL_DIR: `${WORKFLOW_DIR}/knowledge/analysis_skills/${ANALYSIS_SKILL}`,
-} : {};
-if (MEGA && ANALYSIS_SKILL_ON) log(`Profile-analysis skill: ${ANALYSIS_SKILL} (analysis only; Step-3 TechLead owns directions).`);
 // Generic mega (Expert Skills off) only; skill-on and non-mega runs get {}.
 const GMI = !USE_EXPERT_SKILLS ? {
   MEGA_MEASUREMENT_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_measurement.md`,
@@ -2736,9 +2725,9 @@ const MEGA_REGIMES_ON = A.mega_regimes != null
   ? String(A.mega_regimes) === 'true' : /^megamoe/.test(EXPERT_SKILL_ID);
 // Task notes: the conventions of this task's operator and harness (guard ids, extra contract flags, a
 // control recipe) that the generic mega roles leave to the task. args.task_notes names the files; a
-// MoE task (the moe_bottleneck analysis or a megamoe skill) defaults to the MoE EP notes.
+// MoE task (the mega_moe operator or a megamoe skill) defaults to the MoE EP notes.
 const TASK_NOTES = argList(A.task_notes != null ? A.task_notes
-  : (ANALYSIS_SKILL === 'moe_bottleneck' || /^megamoe/.test(EXPERT_SKILL_ID)
+  : (CANDIDATE_IMPORT_MODULES.includes('aiter.ops.flydsl.kernels.mega_moe') || /^megamoe/.test(EXPERT_SKILL_ID)
     ? [`${WORKFLOW_DIR}/knowledge/mega/tasks/megamoe_ep.md`] : []));
 const MRI = MEGA_REGIMES_ON ? {
   MEGA_REGIMES_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_regimes.md`,
@@ -3167,25 +3156,6 @@ const MEGA_BENCH_SCHEMA = obj({
   }, ['ran', 'claim_complete', 'switch_present', 'measured_pct']),
 }, ['commandment_path', 'baseline_per_case', 'baseline_geomean_ms']);
 
-const ANALYSIS_RESULT_SCHEMA = obj({
-  status: { type: 'string', enum: ['ready', 'degraded'] },
-  analysis_skill: STR,
-  analysis_schema_version: STR,
-  analysis_status: {
-    type: 'string',
-    enum: ['awaiting_measurement', 'evidence_complete', 'unavailable'],
-  },
-  analysis_json: STR,
-  failure_note: STR,
-}, [
-  'status',
-  'analysis_skill',
-  'analysis_schema_version',
-  'analysis_status',
-  'analysis_json',
-  'failure_note',
-]);
-
 const MEGA_PLAN_BASE_SCHEMA = obj({
   ...PLAN_SCHEMA.properties,
   directions: {
@@ -3571,26 +3541,6 @@ function megaExpertSkillsBlock(role, phase) {
     `A/B vs the oracle, never reducing a result below the measured baseline.`;
 }
 
-function analysisSkillBlock(role, phase) {
-  if (!ANALYSIS_SKILL_ON) return '';
-  if (role === 'profile_engineer' && phase === 'analyze_profile') {
-    return `\n\n## Profile-analysis skill (ANALYSIS ONLY — explicitly enabled this run)\n` +
-      `Read ${ANALYSIS_SKILL_INPUTS.ANALYSIS_SKILL_DIR}/SKILL.md, execute only its checked-in ` +
-      `builder/runner/analyzer/validator chain, and return the validated artifact contract. ` +
-      `Never improvise arithmetic or change the generic Profile result.`;
-  }
-  if (role === 'tech_lead' && phase === 'plan_round') {
-    return `\n\n## Profile-analysis evidence (explicitly enabled this run)\n` +
-      `Inspect PROFILE_SUMMARY.analysis_result. Only Read analysis_json when status=ready and ` +
-      `analysis_schema_version is the Skill's current schema. If analysis_status=awaiting_measurement, ` +
-      `use findings only at their declared confidence; do not treat hypotheses, bounds, or claims as ` +
-      `root cause and do not rank a direction from them. If evidence_complete, use only resolved ` +
-      `high/medium-confidence evidence alongside generic profile/per-case data. A degraded or unavailable ` +
-      `analysis contributes nothing; continue from the generic Profile result.`;
-  }
-  return '';
-}
-
 // Pool sample per round: it does not abort the run; an occupied pool redirects the round to lease-free work.
 async function samplePool(round, timeoutMs) {
   if (!(GPU_MIN_FREE_GIB > 0)) return null;
@@ -3624,39 +3574,6 @@ async function samplePool(round, timeoutMs) {
   return p;
 }
 
-async function runProfileAnalysis(profileSummary, round, label) {
-  if (!ANALYSIS_SKILL_ON || !profileSummary) return null;
-  const result = await agentT(
-    roleAgent(
-      'profile_engineer',
-      'analyze_profile',
-      'Execute and validate the optional Step-2 analysis pipeline.',
-      {
-        WORKSPACE: CANONICAL,
-        EVAL_DIR,
-        ROUND: round,
-        COMMANDMENT,
-        PROFILE_SUMMARY: profileSummary,
-        SKILL_DIR: WORKFLOW_DIR,
-        ...ANALYSIS_SKILL_INPUTS, ...GMI, ...MRI,
-      },
-    ),
-    {
-      phase: 'Profile',
-      label,
-      schema: ANALYSIS_RESULT_SCHEMA,
-      ...(MEGA_PRODUCTION ? { timeout_ms: 300000, max_retries: 1 } : {}),
-    },
-  );
-  return result || {
-    status: 'degraded',
-    analysis_skill: ANALYSIS_SKILL,
-    analysis_schema_version: '',
-    analysis_status: 'unavailable',
-    analysis_json: '',
-    failure_note: 'analysis agent failed or returned invalid structured output',
-  };
-}
 
 // Mega candidate registry (no blocking pre-loop reproduction phase).
 
@@ -5530,15 +5447,6 @@ function megaEngineerTurn(currentRound, d) {
           // reached Verify counts.
           const hardwareWasDue = !!shouldVerify;
           const blockerKey = String(record.next_blocker || '').slice(0, 160);
-          // Analysis gets the identity-bound evidence of THIS candidate instead of scanning EVAL_DIR.
-          if (ANALYSIS_SKILL_ON && ver) profileSummary = { ...profileSummary,
-            analysis_result: await runProfileAnalysis({ ...profileSummary, candidate_evidence: {
-              candidate_id: candidateId, head: record.head, attempt_id: record.attempt_id,
-              target_guard: record.target_guard, frozen_per_case: BASELINE_PER_CASE,
-              per_case: record.per_case, paired_readings: record.paired_readings,
-              denominator_mismatch: record.denominator_mismatch,
-              component_breakdown: record.component_breakdown, hot_path_counters: record.hot_path_counters,
-              evidence_manifest: record.evidence_manifest } }, currentRound, 'mega:analyze') };
           const verificationFaulted = !!(ver && ver.claim_complete === true &&
             (String(ver.correctness || '').toLowerCase().startsWith('fail') ||
               /fail|fault|crash|error/.test(String(ver.status || '').toLowerCase())));
@@ -6084,14 +5992,6 @@ async function megaAfterProfile(mp) {
   }
   if (profileSummary && profileSummary.__agent_timed_out) {
     return { exit: megaStopped('agent_timeout', 'baseline profile exceeded the production timeout; no candidate GPU work was started') };
-  }
-  const baselineAnalysisResult = await runProfileAnalysis(
-    profileSummary, 0, 'analyze_profile:baseline');
-  if (profileSummary) {
-    profileSummary = {
-      ...profileSummary,
-      analysis_result: baselineAnalysisResult,
-    };
   }
 
 }
