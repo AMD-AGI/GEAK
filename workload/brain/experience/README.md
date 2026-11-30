@@ -19,10 +19,11 @@ same external workload, resources and metric definitions. Pin its date and reuse
 the target or operating conditions change. Differences in engine, parallel layout or
 scheduling are hypotheses for the observed gap.
 
-When improving a supplied image, pin it as the candidate's base. Trace a later
-release to the changed call sites, activation conditions and dependencies. Port a
-measurable change onto the supplied stack and compare it there. Keep the published
-release score as a reference for the remaining gap.
+When improving a supplied image, pin it as the candidate's base. Trace when the
+historical path became active and which code or configuration changes it required.
+Port those prerequisites together on the supplied stack. Attribute the published
+gain to the measured combination. Use a matched toggle or removal to isolate a
+component when its contribution would change the plan.
 
 Retrieve by the cause of cost. Match the hardware, layout and operator semantics.
 Estimate coverage in the requests and phases that drive each objective. A common
@@ -35,11 +36,9 @@ historical match. Rank plausible serving impact and remaining headroom against t
 incremental delivery cost and usable parallel resources. A high-impact unknown can justify
 a bounded discriminator. History retrieval is not a gate for ready independent work.
 
-In `PLAN.md`, connect the observation and case to the next module call. For a bundle,
-choose the smallest comparison the runtime supports and name the dependencies that
-change with it. An intermediate can distinguish which phase merits development.
-State the outcome that changes priority. If a promising route must wait, identify
-which report or observation will reopen it. Pass the relevant evidence by reference.
+In `PLAN.md`, link the observation and case to the proposed route. Name the part the
+next call tests and the outcome that would change its priority. If the route must
+wait, identify the observation that would reopen it.
 
 On a new Report, re-rank the work that still executes, including ordinary fallback
 paths. Revisit history when the bottleneck, applicability or uncertainty changes.

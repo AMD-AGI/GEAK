@@ -46,9 +46,12 @@ preserve the inputs and evidence of in-flight calls.
    with the full remaining cost, including delay to a useful serving comparison.
    For each serving objective, estimate the effect on the work or waiting time of the
    requests driving it. Distinguish measured coverage and costs from assumptions.
-   If the implementation covers only part of a historical or simulated change, revise
-   that estimate before extending search. Weigh further local search against the cheapest
-   comparison that could shift resources to a broader operator or system change.
+   For a promising broader route, choose the smallest trial that exercises the whole
+   affected region. Compare correctness and elapsed time with the current path on matched
+   inputs, including required data movement. Check which requests use the new path
+   or its fallback. If only part of a historical or simulated change runs, revise the
+   expected serving gain and identify what would test the rest. Reserve shared devices
+   at a safe checkpoint when that comparison is worth the search time it displaces.
    When a measured fast path misses requests that drive an objective, weigh improving
    the fallback against a policy trial, even with an empty reference queue. Choose an
    admission, batching or routing change expected to move that work across the actual
