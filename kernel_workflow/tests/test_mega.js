@@ -138,7 +138,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
       author_score: scores.shift() }) } });
   const wl = { id: 'a', tree: '/e/lanes/a', head: '', attempts: 0 };
   const res = await w.MEGA_STRATEGY.author(1, { lane: wl, goal: 'g' });
-  ok(w.calls.length === 3 && wl.attempts === 3, 'an author that returns early takes more turns while 15 min of the window remain');
+  ok(w.calls.length === 3 && wl.attempts === 3, 'an author that returns early takes more turns while 30 min of the window remain');
   ok(wl.cand_score === 1.25 && wl.cand_head === 'h2' && res.eng.author_score === 1.25, 'the best correct head of the window goes to verify');
   const lost = sandbox({ deadline: 1, clock: [20000],
     replies: { 'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });

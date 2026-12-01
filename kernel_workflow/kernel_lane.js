@@ -2710,7 +2710,7 @@ const MEGA_STRATEGY = {
     return { directions: picked };
   },
   // A lane owns the round window (MEGA_TURN_S): an author that returns early takes another turn on the same lane
-  // while 15 min of it remain, so no slot idles waiting for the round's slowest lane. The best correct head of the
+  // while 30 min of it remain, so no slot idles waiting for the round's slowest lane. The best correct head of the
   // window is the one sent to verify.
   author: async (round, d) => {
     const l = d.lane;
@@ -2719,7 +2719,7 @@ const MEGA_STRATEGY = {
     let eng = null, best = null;
     for (let left = left0; ; left = await now()) {
       const windowS = Math.min(MEGA_TURN_S - (left0 - left), left - MEGA_RESERVE_S);
-      if (eng && !(Number.isFinite(left) && windowS > 900)) break;   // an unreadable clock means one turn
+      if (eng && !(Number.isFinite(left) && windowS > 1800)) break;   // an unreadable clock means one turn
       l.attempts += 1;
       const turnS = Math.round(Math.max(600, Math.min(MEGA_TURN_S, windowS)));
       const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
