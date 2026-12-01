@@ -27,17 +27,17 @@ except ImportError:
 
 
 def _lib():
-    key = "_c2num_ref_stage_lib"
-    if key not in sys.modules:
-        spec = importlib.util.spec_from_file_location(key, os.path.join(_SCRIPTS, "ref_stage_lib.py"))
+    mod_name = "_c2num_ref_stage_lib"
+    if mod_name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(mod_name, os.path.join(_SCRIPTS, "ref_stage_lib.py"))
         m = importlib.util.module_from_spec(spec)
-        sys.modules[key] = m
+        sys.modules[mod_name] = m
         try:
             spec.loader.exec_module(m)
         except BaseException:
-            sys.modules.pop(key, None)
+            sys.modules.pop(mod_name, None)
             raise
-    return sys.modules[key]
+    return sys.modules[mod_name]
 
 
 def _kernel_fp32(q, segs, scale, sink, splits, block_k=32):

@@ -23,3 +23,11 @@ paths = ['''perf_knowledge/languages/tilelang/overview\.md''']
 [[allowlists]]
 description = "torch dtype literals trip generic-api-key near KeyError/token_ prose"
 regexes = ['''^torch\.(bfloat16|float8_e4m3fn|float8_e4m3fnuz)$''']
+
+# vLLM environment variable names, read as credentials by `generic-api-key`: the layer
+# deploy map (kernel_workflow/layer/knowledge/contract_recipes/deploy_map.json) records
+# them as `"from": "env", "key": "<NAME>"`, and a long name supplies the entropy.
+# Matched on the secret, so only these names are excused and every file stays armed.
+[[allowlists]]
+description = "vLLM env var names in the layer deploy map trip generic-api-key"
+regexes = ['''^VLLM_[A-Z0-9_]+$''']
