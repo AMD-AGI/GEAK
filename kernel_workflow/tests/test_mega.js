@@ -131,6 +131,13 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(v.calls[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
 
+  console.log('# a turn that commits nothing ends the window');
+  const nocommit = sandbox({ deadline: 1, clock: [20000, 19900, 19800, 19700], args: { target_guards: 't64', mega_turn_s: 5400 },
+    replies: { 'mega:author': () => ({ lane_id: 'a', tree: '/e/lanes/a', head: 'abc1234', correctness: 'pass', author_score: 1.1 }) } });
+  const il = { id: 'a', tree: '/e/lanes/a', head: 'abc1234def', attempts: 0 };
+  await nocommit.MEGA_STRATEGY.author(1, { lane: il, goal: 'g' });
+  ok(nocommit.calls.filter((c) => c.label.startsWith('mega:author')).length === 1, 'an unchanged head (short or full sha) ends the window after one turn');
+
   console.log('# a lane keeps its slot for the whole round window');
   const scores = [1.10, 1.25, 1.05];
   const w = sandbox({ deadline: 1, clock: [20000, 18000, 16500, 15000], args: { target_guards: 't64', mega_turn_s: 5400 },
