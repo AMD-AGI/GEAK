@@ -263,6 +263,13 @@ Useful controls:
   Director validation, artifact materialization, and Cleanup. The default is
   10% with a 300-second floor and 900-second cap (clamped for short campaigns).
 - `gpu_ids`: comma-separated GPU IDs.
+- `operator_directions`: Team workers per step. Default: one per GPU and at
+  least two; four when one GPU is given. The number of workers and the number of
+  GPUs are independent settings: worker `i` uses GPU `i` modulo the number of
+  GPUs. With more workers than GPUs the workers share GPUs: their GPU commands
+  run one at a time on each GPU (`gpu_lock.sh`), and the time an agent spends
+  queued there is not charged to its time limit. This applies to the two lock
+  forms AVO uses: one GPU id, or a comma-separated list of ids.
 - `max_steps`: hard step cap.
 - `min_commits`: minimum desired accepted versions.
 - `verify_repeats`: repeated measurements during verification.
@@ -365,4 +372,6 @@ documented in `avo-source-impl/TESTING.md`.
 
 ## Provenance
 
-Imported from `PerfSkills-avo`, branch `GEAK-v4-integrated`, commit `8a57517`.
+Imported from `PerfSkills-avo`, branch `GEAK-v4-integrated`, commit `8a57517`,
+plus the single-GPU team change merged there as `5fdfab6` (without its edit to
+`gpu_lock.sh`: this checkout reuses GEAK's own lock script).

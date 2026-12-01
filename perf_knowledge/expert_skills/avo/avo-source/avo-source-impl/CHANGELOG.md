@@ -9,6 +9,28 @@ doc under `docs/` and its tests.
 
 ---
 
+## 2026-11-30 — Several team workers on one GPU
+
+- **Added:** team mode with more workers than GPUs. Worker `i` uses GPU `i` modulo
+  the number of GPUs; workers that share a GPU run their GPU commands one at a
+  time through `gpu_lock.sh`.
+- **Changed:** time an agent spends queued on the GPU lock behind other agents is
+  no longer charged to its wall-clock limit. `run_avo.mjs` gives each agent its
+  own lock-use log (`_shim_logs/gpu_wait/<tag>.jsonl`, through
+  `GEAK_GPU_USE_LOG`); when the limit is reached, the wait behind other agents is
+  given back (`lib/lock_wait.mjs`) and the agent is stopped when that is used up.
+  Waiting behind the agent's own commands is not given back, and a limit set by
+  the caller is not extended. Progress line:
+  `⏳ limit extended by Ns (time spent waiting for the GPU lock)`.
+- **Changed:** with one GPU, `operator_directions`, `start_k` and
+  `escalate_workers` default to 4 (was 2). Defaults for other GPU counts are
+  unchanged.
+- One line at start states the layout:
+  `Team: up to N workers per step on M GPU(s) [...]`.
+- Tests: `tests/lock_wait.test.mjs`, `tests/test_run_geak_avo.py`.
+
+---
+
 ## 2026-11-16 — End an agent call on its final answer
 
 - **Fixed:** `run_avo.mjs` ended an agent call only when the `claude` process

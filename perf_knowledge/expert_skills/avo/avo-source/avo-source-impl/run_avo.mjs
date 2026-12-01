@@ -31,6 +31,7 @@ import {
 import {
   isAgentTimeout, isTransportFailure, transportBackoffMs,
 } from './lib/agent_failure.mjs';
+import { lockWaitMs, parseUseLog } from './lib/lock_wait.mjs';
 
 const { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, existsSync } = fs;
 
@@ -115,6 +116,12 @@ if (VALIDATE_ONLY) {
 }
 const SHIM_LOGS = `${EXP_ROOT}/_shim_logs`;
 mkdirSync(SHIM_LOGS, { recursive: true });
+// Each agent gets its own GPU-lock use log (gpu_lock.sh appends to GEAK_GPU_USE_LOG),
+// so the time it spent queued behind other agents can be read back. The directory
+// must exist: the lock wrapper fails the command when it cannot append.
+const LOCK_WAIT_DIR = `${SHIM_LOGS}/gpu_wait`;
+mkdirSync(LOCK_WAIT_DIR, { recursive: true });
+const RUN_GPU_USE_LOG = process.env.GEAK_GPU_USE_LOG || '';
 
 const startedAt = Date.now();
 const ts = () => new Date().toISOString().replace(/[:.]/g, '-');
@@ -328,18 +335,23 @@ process.on('exit', () => shutdownAgents('SIGKILL'));
 // back gracefully: if no `result` event arrives, the raw stream is still captured.
 // `required` = the keys of the role's schema; a result that carries them all is the
 // final answer, and the call ends on it even if the process stays alive.
-function spawnClaude(prompt, label, timeoutMs = AGENT_TIMEOUT_MS, required = []) {
+// `creditLockWait`: time the agent spent blocked on the GPU lock by other agents is
+// not charged to `timeoutMs`.
+function spawnClaude(prompt, label, timeoutMs = AGENT_TIMEOUT_MS, required = [],
+  creditLockWait = false) {
   return new Promise((resolve) => {
     const a = ['--print', '--output-format', 'stream-json', '--verbose',
       '--dangerously-skip-permissions', '--add-dir', ROOT_DIR, '--add-dir', '/tmp'];
     if (CLAUDE_MODEL) a.push('--model', CLAUDE_MODEL);
     const tag = `${process.pid}-${++agentTagSeq}-${Math.random().toString(36).slice(2, 10)}`;
     LIVE_AGENT_TAGS.add(tag);
+    const waitLog = `${LOCK_WAIT_DIR}/${tag}.jsonl`;
     const child = spawn(CLAUDE_BIN, a, {
       cwd: ROOT_DIR,
       // IS_SANDBOX=1 lets --dangerously-skip-permissions run as root (this dev box).
       env: {
         ...process.env, HOME: CLAUDE_HOME, IS_SANDBOX: '1', [AGENT_TAG_VAR]: tag,
+        GEAK_GPU_USE_LOG: waitLog,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
       // Own process group: on timeout the agent's GPU grandchildren (benchmark
@@ -399,6 +411,10 @@ function spawnClaude(prompt, label, timeoutMs = AGENT_TIMEOUT_MS, required = [])
       const escaped = reapTagged(tag);
       LIVE_AGENT_TAGS.delete(tag);
       if (escaped) prog(`⚠ reaped ${escaped} background process(es) the agent left running`);
+      // Keep the run-level use log the launcher asked for.
+      if (RUN_GPU_USE_LOG) {
+        try { appendFileSync(RUN_GPU_USE_LOG, readFileSync(waitLog)); } catch { /* no GPU use */ }
+      }
       clearInterval(ticker); clearTimeout(timer); clearTimeout(graceTimer); resolve(res);
     };
     // Only ever signal the group while the child is known to be alive: once Node
@@ -407,11 +423,30 @@ function spawnClaude(prompt, label, timeoutMs = AGENT_TIMEOUT_MS, required = [])
       if (childExited) return;
       try { process.kill(-child.pid, signal); } catch { /* group already gone */ }
     };
-    const timer = setTimeout(() => {
+    // Time this agent was queued behind other agents' GPU commands, from the
+    // per-agent use logs of the whole run.
+    const lockWait = () => {
+      const own = [], others = [];
+      try {
+        for (const f of fs.readdirSync(LOCK_WAIT_DIR)) {
+          const recs = parseUseLog(readFileSync(`${LOCK_WAIT_DIR}/${f}`, 'utf8'));
+          (f === `${tag}.jsonl` ? own : others).push(...recs);
+        }
+      } catch { return 0; }
+      return lockWaitMs(own, others);
+    };
+    const onLimit = () => {
+      const left = creditLockWait ? t0 + timeoutMs + lockWait() - Date.now() : 0;
+      if (left >= 1000) {
+        prog(`⏳ limit extended by ${Math.round(left / 1000)}s (time spent waiting for the GPU lock)`);
+        timer = setTimeout(onLimit, left);
+        return;
+      }
       killTree('SIGTERM');
       setTimeout(() => killTree('SIGKILL'), 5000).unref();
       finish({ ok: false, raw, err: err + '\n[shim] TIMEOUT', resultText, costUsd, nTools });
-    }, timeoutMs);
+    };
+    let timer = setTimeout(onLimit, timeoutMs);
     // The final answer arrived and the process is still alive after the grace: stop
     // the agent's own group and everything that carries its tag, and return only
     // when all of it is gone, so nothing overlaps the next step's measurement.
@@ -445,7 +480,8 @@ function spawnClaude(prompt, label, timeoutMs = AGENT_TIMEOUT_MS, required = [])
 globalThis.agent = async (prompt, opts = {}) => {
   const label = opts.label || opts.phase || 'agent';
   const requestedTimeout = Number(opts.timeout_ms);
-  const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
+  const ownLimit = Number.isFinite(requestedTimeout) && requestedTimeout > 0;
+  const timeoutMs = ownLimit
     ? Math.min(AGENT_TIMEOUT_MS, Math.max(1000, Math.floor(requestedTimeout)))
     : AGENT_TIMEOUT_MS;
   const required = (opts.schema && Array.isArray(opts.schema.required)) ? opts.schema.required : [];
@@ -467,7 +503,7 @@ Conform to the JSON shape the role file specifies.`;
     const fullPrompt = prompt + contract + (contractAttempts > 0
       ? `\n\n[RETRY ${contractAttempts}] Your previous output was not a single valid JSON object with the required keys. Output ONLY the JSON object now.`
       : '');
-    const r = await spawnClaude(fullPrompt, label, timeoutMs, required);
+    const r = await spawnClaude(fullPrompt, label, timeoutMs, required, !ownLimit);
     const dt = ((Date.now() - t0) / 1000).toFixed(0);
 
     // stream-json: the final text is the `result` event (captured in spawnClaude);
