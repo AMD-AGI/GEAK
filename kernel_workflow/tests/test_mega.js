@@ -78,7 +78,9 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(!s.megaCalibrated(undefined), 'no control fails');
 
   console.log('# plan: slots, new lanes, investment floor, rewind');
-  const p = sandbox({ args: { target_guards: 't64', mega_lane_min_attempts: 3 }, replies: {
+  const k1 = sandbox({ replies: { 'mega:plan r1': { lanes: [{ lane_id: 'one', goal: 'g' }, { lane_id: 'two', goal: 'g' }] } } });
+  ok((await k1.MEGA_STRATEGY.plan(1, 12, { left: Infinity })).directions.length === 1, 'one lane per round by default');
+  const p = sandbox({ args: { target_guards: 't64', mega_lane_min_attempts: 3, mega_directions: 2 }, replies: {
     'mega:plan r1': { lanes: [{ lane_id: 'fuse', goal: 'one kernel' }, { lane_id: 'core', goal: 'gemm' },
       { lane_id: 'third', goal: 'x' }, { lane_id: 'Bad Id', goal: 'x' }] },
     'mega:plan r2': { lanes: [{ lane_id: 'core', goal: 'go', rewind_to: 'abc1234' }], close: ['fuse'] },
@@ -115,7 +117,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
 
   console.log('# a lane keeps its slot for the whole round window');
   const scores = [1.10, 1.25, 1.05];
-  const w = sandbox({ deadline: 1, clock: [20000, 18000, 16500, 15000],
+  const w = sandbox({ deadline: 1, clock: [20000, 18000, 16500, 15000], args: { target_guards: 't64', mega_turn_s: 5400 },
     replies: { 'mega:author': () => ({ lane_id: 'a', tree: '/e/lanes/a', head: `h${scores.length}`, correctness: 'pass',
       author_score: scores.shift() }) } });
   const wl = { id: 'a', tree: '/e/lanes/a', head: '', attempts: 0 };
