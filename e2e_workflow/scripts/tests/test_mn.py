@@ -2054,11 +2054,14 @@ class ProbeArgsTest(unittest.TestCase):
             self.assertEqual((args.record_shapes, args.with_stack), (True, "false"), phase)
             self.assertEqual(args.mode, "multinode", phase)
 
-    def test_atom_offers_no_probe_so_bench_refuses_it_before_the_boot(self):
+    def test_an_atom_pd_point_reads_its_engines_profiler_root(self):
         self.launch_json()
-        for fn in ("adapter_probe_args", "adapter_probe_after"):
-            rc, flags, proc = self.call(fn, "DECODE", facts=self.PD_FACTS, backend="atom")
-            self.assertEqual((rc, flags), (127, []), fn)
+        facts = self.PD_FACTS + "\nPROFILE_DIR=/fs/prof\ncurl() { echo '{\"data\": [{\"id\": \"m\"}]}'; }"
+        rc, flags, proc = self.call("adapter_probe_args", "DECODE", facts=facts, backend="atom")
+        self.assertEqual(rc, 0, proc.stdout + proc.stderr)
+        args = self.parsed(flags)
+        self.assertEqual((args.framework, args.served_model, args.profiler_root, args.decode_tokens),
+                         ("atom", "m", "/fs/prof/decode", 1024))
 
     def test_a_vllm_pd_point_reads_its_engines_profiler_root(self):
         self.launch_json()
@@ -2750,6 +2753,20 @@ class PdPointsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("decode_log_interval", proc.stderr)
         self.assertEqual(doc, {})
+
+    def test_atom_engine_logs_plan_in_the_atom_format(self):
+        pre = self.log("prefill.log", None, [
+            f"[atom 10:00:{i:02d}] Scheduled prefill batch: 1 reqs, {t} new tokens (done: [0], new: [{t}]), "
+            f"req_ids: ({i},)" for i, t in enumerate([3584, 256, 3584, 256, 7936, 256])])
+        dec = self.log("decode.log", None, [
+            f"[atom 10:01:{10 * i:02d}] Engine 000: Avg prompt throughput: 0.0 tokens/s, Avg generation "
+            f"throughput: {100.0 * bs} tokens/s, Running: {bs} reqs, Waiting: 0 reqs, GPU KV cache usage: "
+            "1.0%, Prefix cache hit rate: 0.0%" for i, bs in enumerate([4, 4, 2, 6])])
+        proc, doc = self.plan(pre, dec)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual({(p["engine"], p["phase"]) for p in doc["points"]},
+                         {("prefill", "PREFILL"), ("decode", "DECODE")})
+        self.assertIn(4, {p.get("batch_size") for p in doc["points"]})
 
 
 class PdMassTest(unittest.TestCase):
