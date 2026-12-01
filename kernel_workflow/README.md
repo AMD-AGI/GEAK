@@ -192,7 +192,7 @@ block), usually by fusing its launches. It is a search strategy on the lane's on
 (`MEGA_STRATEGY` in `kernel_lane.js`); Setup, Benchmark, Report and Validate are the lane's own multi-GPU
 phases. Design and evidence: `docs/mega/LEAN.md`.
 
-- **Lanes.** Each round up to `mega_directions` (default 2) deep_engineer turns run in parallel, each on its own
+- **Lanes.** Each round up to `mega_directions` (default 1) deep_engineer lanes run in parallel, each on its own
   git tree that persists across rounds (continue, open from the baseline or another lane, rewind to a commit).
   The tech_lead plans; a lane cannot be closed before `mega_lane_min_attempts` (default 6).
 - **Board.** Every agent reads and appends to `EVAL_DIR/board.md`.
@@ -213,7 +213,7 @@ Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
 }})
 ```
 
-Other args: `mega_turn_s` (author turn, 5400), `mega_final_reserve_s` (2700), `mega_pairs` (4),
+Other args: `mega_turn_s` (round window per lane, 10800; an author that returns early continues inside it), `mega_final_reserve_s` (2700), `mega_pairs` (4),
 `positive_control` (`{how, expected_pct_lo, expected_pct_hi}`; a device-side delay by default).
 
 ### Deep Research Agent / Research phase (NEW, opt-in)

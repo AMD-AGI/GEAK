@@ -35,6 +35,8 @@ steps in at checkpoints. Knowledge under `knowledge/mega/` is reference, not a r
   mode=mega gave authors 31-58 min turns, parked that rewrite after 4 attempts because its current GEMM was
   slow, and finished at 1.17x after 13.9 h, 4.1 h of it serial verification of slower-than-baseline WIP.
 - In lane runs most of the gain came in the first rounds; later rounds rarely paid.
+- A bare session reached 1.40x at 2.7 h (its own readings); two parallel lanes reached 1.10x verified at
+  2.9 h: they split the GPUs and the goal. One lane with a 3 h window is the default.
 - Telling an author to use its whole turn does not make it: turns ran 29-67 min against a 2 h allowance.
   Time, not the direction budget, should end a run (`deadline_epoch`, a large `budget`).
 - Together AI's agent-compiler ablations point the same way: a mandatory knowledge hub (-25-31%),

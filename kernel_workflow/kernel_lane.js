@@ -2569,11 +2569,13 @@ const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((
 const TARGET_GUARDS = argList(A.target_guards);
 const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
   ? A.regression_floor_by_guard : {};
-const MEGA_K = Math.max(1, parseInt(A.mega_directions || 2, 10) || 1);               // lanes per round
+// One lane by default: on MoE two lanes split the GPUs and the goal, and reached 1.10x at 2.9 h where one bare
+// session had 1.40x at 2.7 h. More lanes only where an on/off comparison shows they pay.
+const MEGA_K = Math.max(1, parseInt(A.mega_directions || 1, 10) || 1);               // lanes per round
 // Investment floor. Fixed, not a share of the budget: authors return early and often (29-67 min turns
 // against a 2 h allowance on MoE), so a deadline_epoch run should pass a large budget and let time end it.
 const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
-const MEGA_TURN_S = Math.max(600, Number(A.mega_turn_s || 5400));
+const MEGA_TURN_S = Math.max(600, Number(A.mega_turn_s || 10800));                    // round window: one long session
 const MEGA_RESERVE_S = Math.max(600, Number(A.mega_final_reserve_s || 2700));
 const MEGA_PAIRS = Math.max(4, parseInt(A.mega_pairs || 4, 10) || 4);
 const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control
