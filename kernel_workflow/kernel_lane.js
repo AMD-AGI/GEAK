@@ -2737,7 +2737,7 @@ const MEGA_STRATEGY = {
   // Independent measurement only for a head its author measured above the best; the gate decides.
   verify: async (round, prev) => {
     const l = prev.d.lane;
-    if (!prev.eng || !(l.cand_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
+    if (!prev.eng || l.cand_head === l.verified_head || !(l.cand_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
     const ver = await megaVerify(l, l.cand_head, `${EVAL_DIR}/round_${round}/${l.id}/verify`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
     const g = megaGate(ver, MEGA_PAIRS);
     log(`Mega r${round}: ${l.id} author ${l.cand_score}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);

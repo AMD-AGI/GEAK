@@ -107,6 +107,9 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   lane.cand_score = 1.2;
   await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
   ok(v.calls.length === 1 && lane.score > 1.15 && lane.verified_head === 'h1', 'a head above the best is verified and recorded');
+  lane.cand_score = 1.3;
+  await v.MEGA_STRATEGY.verify(2, { d: { lane }, eng: { correctness: 'pass' } });
+  ok(v.calls.length === 1, 'a head that was already verified is not verified again');
   ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(v.calls[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
 
