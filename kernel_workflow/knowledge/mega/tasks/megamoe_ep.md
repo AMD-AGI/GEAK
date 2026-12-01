@@ -24,11 +24,9 @@ declared address domains.
   (bench `--tokens <tokens> --route <route> --mtpr <M>`); without the suffix the harness default
   applies. Baseline and candidate use the same M, and a result line that does not report `mtpr=M`
   is void.
-- Positive control: `knowledge/mega/jit_arm_isolation.md` carries the confirmed, reproduce-it recipe
-  for this operator (a factory-local `GEAK_S2_SPIN` → nested-kernel `rocdl.s_sleep` spin, N≈640 for
-  ~+5.5%, and copy the tree WITH `csrc` so the build does not die on `aiter_enum.h`). An earlier
-  MegaMoE control was sunk by both failure modes that file guards (one interpreter for every dose,
-  and no two-process cache-key dump).
+- Positive control: a factory-local `GEAK_S2_SPIN` → nested-kernel `rocdl.s_sleep` spin (N≈640 for about
+  +5.5%) has passed on this operator. Copy the tree WITH `csrc` (the build needs `aiter_enum.h`), run every
+  dose in its own process, and put the switch into the JIT cache key.
 
 ## Verify engineer and director (graph contract)
 

@@ -192,7 +192,11 @@ jobs:
 
       - name: kernel_workflow lane golden test (optimize/author unchanged; no GPU)
         run: |
-          python -m pytest -q kernel_workflow/scripts/tests/test_lane_golden.py
+          python -m pytest -q kernel_workflow/scripts/tests/test_lane_golden.py kernel_workflow/tests/test_state_chunks.py
+
+      - name: kernel_workflow mode=mega flow test (scripted agents; no GPU)
+        run: |
+          node kernel_workflow/tests/test_mega_flow.mjs
 
       - name: expert skill static validation
         run: |

@@ -197,19 +197,20 @@ with its all-reduce, ...) are not validated yet. A UT that cannot count kernel l
 `mega_launch_gate=false`; with the gate on and `baseline_launch_count` set, a direction that would not
 use fewer launches than the baseline is refused before authoring.
 
-mega runs on the `kernel_lane.js` lifecycle, like `author`: the dispatcher (or any caller of the lane)
-passes `mode: "mega"`, the lane's phases run as usual, and under `MEGA` each phase calls a hook of the
-"mode=mega backend" section of `kernel_lane.js` for what mega adds. Instead of one canonical tree, mega
-keeps a portfolio of independent whole-kernel **candidates**:
+mega runs on the `kernel_lane.js` lifecycle and its round loop, like `optimize`: the phases and the
+plan -> engineer -> verify round are the lane's; under `MEGA` they call the "mode=mega backend" section of
+`kernel_lane.js` for what mega adds. Instead of one canonical tree that each round's patches merge into,
+mega keeps every **candidate** as its own git tree across rounds (an unfinished or slower candidate is kept
+and continued; a candidate may fork a scored one), selects instead of merging, and measures on all ranks:
 
-- **Setup / Analyze / Benchmark / Profile** freeze the baseline, write an operator-neutral plan
-  (MegaPlanIR: work domains, buffers, counters, queues, events, schedule) and build the paired A/B
-  harness (rank-max timing, CUDA-graph replay, positive/null controls).
-- **Optimize** runs candidate turns: the tech lead picks the next candidate, an engineer authors it
-  in its own tree, and every candidate is verified on-card — direct accuracy on the run's required
-  cases, graph-replay liveness, launch count, and paired A/B against the frozen baseline. Failures are
-  recorded as structured blockers that the next turn consumes.
-- **Validate** re-measures the finalists and delivers the fastest fully verified candidate (or none).
+- **Benchmark** freezes the rank-max baseline per guard and proves the harness with a positive control and
+  a null arm; until the control passes no candidate is ranked.
+- **Optimize**: each round the tech lead names up to `mega_directions_per_round` candidates (default 1), an
+  engineer advances each in its own tree, and Verify scores it on-card against the frozen baseline (direct
+  accuracy, graph-replay liveness, launch count, path marker on every rank, paired A/B with a null arm).
+  The candidate registry is persisted to `STATE.json`, so a run resumes from `state_dir`.
+- **Validate** re-tests the best candidates against the full contract (every guard, full replay count),
+  materializes the winner and checks its identity before delivering it (or nothing).
 
 Every job needs the operator's full rank count, so pass `gpus_per_job` (or `job_gpu_ids`) with
 `gpu_ids`; see "Multi-GPU jobs". Without a skill this runs the generic lifecycle. A task skill
@@ -231,7 +232,7 @@ Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
 }})
 ```
 
-All other args (time budgets, final top-k, Expert Skill pinning, gates) are read in the
+All other args (time budgets, positive control, floors, launch gate) are read in the
 "mode=mega args" part of `kernel_lane.js` with their defaults. Launching `kernel_lane.js` directly (with
 `mode: "mega"`) runs the same worker and shows its phases individually.
 
@@ -388,9 +389,8 @@ kernel_workflow.js     ENTRY POINT / dispatcher (mode=optimize|author|mega -> ke
 kernel_lane.js         WORKER: the deterministic optimize/author pipeline (called per lane), and its mode=mega
                        backend (multi-rank whole-kernel candidate search, hooks on the same phases)
 roles/_fragments/*_mega.md  what mode=mega changes in each role (sections replace the role's same-named ones)
-scripts/mega/          mode=mega helpers: mega_graph_ab, mega_regime, generic_graph_contract,
-                       state_chunks, region_ut_args, plan_gates.js (advisory analysis gates),
-                       reduce_stage_meter, run_rank_kernel_trace, trace_categories (stage timing)
+scripts/mega/          mode=mega helpers: generic_graph_contract (graph accuracy/replay/launch contract),
+                       mega_graph_ab (paired graph A/B), state_chunks (resume), region_ut_args (region UT)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)
 roles/               director, tech_lead, engineer, deep_engineer (deep_explore),
                      author_engineer, benchmark_engineer, profile_engineer,
@@ -399,10 +399,8 @@ roles/               director, tech_lead, engineer, deep_engineer (deep_explore)
                      researcher (DRA, opt-in)
 knowledge/           optimization_strategies, hip/triton/wrapper, profiling_guide,
                      amd_instinct (CDNA gfx942/gfx950), amd_rdna4 (RDNA4 gfx1201),
-                     self_monitoring, geomean_levers; for mode=mega also mega/ (distributed_fusion,
-                     fusion_preconditions, tile_task_graph, overlap_instrument, pipe_occupancy,
-                     resource_partition, gfx950_lowering, crash_bisection, jit_arm_isolation,
-                     mega_*)
+                     self_monitoring, geomean_levers; for mode=mega also mega/ (measurement guide,
+                     generic lessons, region UT contract, task notes)
 knowledge/learned/   distilled experience cards (ADVISORY priors; each card self-describing via its
                      discovery header, INDEX.md GENERATED from them; written by the
                      TechLead update_experience step at the end of EVERY run). This sink is

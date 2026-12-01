@@ -2568,15 +2568,13 @@ Return ONLY the structured JSON the role file specifies (a StructuredOutput tool
 
 // ===========================================================================
 // mode=mega backend: a multi-rank operator searched as independent whole-kernel candidates. The lane's
-// own phase and round calls run for every mode; this section holds only the mega inputs and the steps
-// around them. Hooks that can end the run early return {exit: result}.
+// phases and round loop run for every mode; this section holds what mega adds: candidate trees kept
+// across rounds, multi-GPU measurement gates and a final re-test of the best candidates.
 // ===========================================================================
 
 const STR = { type: 'string' };
 const NUM = { type: 'number' };
 const BOOL = { type: 'boolean' };
-const STR_N = { type: ['string', 'null'] };
-const NUM_N = { type: ['number', 'null'] };
 const STRS = { type: 'array', items: STR };
 const ANYOBJ = { type: 'object', additionalProperties: true };
 const ANYOBJS = { type: 'array', items: ANYOBJ };
@@ -2594,1234 +2592,226 @@ if (MEGA && A.region_ut) {
   for (const [k, v] of Object.entries(u)) if (A[k] == null && k !== 'ut') A[k] = v;
 }
 // Modeled time (allocated phase slices, not wall time) so a replay follows the same budget path.
-const WORKFLOW_STARTED_MS = 0;
 let MEGA_CLOCK_MS = 0;
 const MEGA_PREP_MODEL_MS = 90 * 1000;
-
-// Positive control calibrates detection; without it 1.000x is unfalsifiable. Null calibrates noise.
-const POSITIVE_CONTROL = (A.positive_control && typeof A.positive_control === 'object')
-  ? A.positive_control : null;
-const PC_ABORT = POSITIVE_CONTROL ? (A.positive_control.abort_on_fail !== false) : false;
-const GPU_MIN_FREE_GIB = Number(A.gpu_min_free_gib || 0);
-
-const MEGA_DEFAULT_SPECIALTY = GPU_RESOURCE.gpusPerJob > 1 ? 'distributed' : 'compute';
-const MEGA_PROFILE = String(A.mega_profile || 'production').trim();
-if (MEGA && !['production', 'audit'].includes(MEGA_PROFILE)) {
-  throw new Error(`args.mega_profile must be 'production' or 'audit', got '${MEGA_PROFILE}'`);
-}
-const MEGA_PRODUCTION = MEGA_PROFILE === 'production';
-const MEGA_STOP_ON_DELIVERABLE = A.mega_stop_on_deliverable != null
-  ? String(A.mega_stop_on_deliverable) === 'true' : MEGA_PRODUCTION;
-const MEGA_MIN_SEARCH_ATTEMPTS = Math.max(0, Number(A.mega_min_search_attempts != null
-  ? A.mega_min_search_attempts : 2));
-const MEGA_CANDIDATE_TIMEOUT_S = Math.max(300, Number(A.mega_candidate_timeout_s ||
-  3600));
-const MEGA_FINAL_TIMEOUT_S = Math.max(600, Number(A.mega_final_timeout_s ||
-  (MEGA_PRODUCTION ? 7200 : 3600)));
-const MEGA_TIME_BUDGET_S = Math.max(1800, Number(A.mega_time_budget_s ||
-  28800));
-const MEGA_FINAL_RESERVE_S = Math.max(600, Math.min(MEGA_TIME_BUDGET_S / 2,
-  Number(A.mega_final_reserve_s || (MEGA_PRODUCTION ? 7200 : 3600))));
+const argList = (value) => (Array.isArray(value) ? value : String(value || '').split(','))
+  .map((s) => String(s).trim()).filter(Boolean);
+const posInt = (value, fallback) => {
+  const n = Number(value == null ? fallback : value);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+};
+// The positive control proves the harness sees a known effect; until it passes no score is ranked.
+const POSITIVE_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control : null;
+const MEGA_STOP_ON_DELIVERABLE = String(A.mega_stop_on_deliverable != null ? A.mega_stop_on_deliverable : 'true') === 'true';
+const MEGA_MIN_SEARCH_ATTEMPTS = Math.max(0, Number(A.mega_min_search_attempts != null ? A.mega_min_search_attempts : 2));
+const MEGA_CANDIDATE_TIMEOUT_S = Math.max(300, Number(A.mega_candidate_timeout_s || 3600));
+const MEGA_FINAL_TIMEOUT_S = Math.max(600, Number(A.mega_final_timeout_s || 7200));
+const MEGA_TIME_BUDGET_S = Math.max(1800, Number(A.mega_time_budget_s || 28800));
+const MEGA_FINAL_RESERVE_S = Math.max(600, Math.min(MEGA_TIME_BUDGET_S / 2, Number(A.mega_final_reserve_s || 7200)));
 const MEGA_CLOSEOUT_RESERVE_S = Math.max(300, Number(A.mega_closeout_reserve_s || 900));
+// On-card Verify is reserved before the engineer's budget is sized.
+const MEGA_VERIFY_RESERVE_S = Math.max(300, Number(A.mega_verify_reserve_s || 1200));
+const MEGA_STALL_LIMIT = Math.max(0, Number(A.mega_stall_limit != null ? A.mega_stall_limit : 3));
+// Candidate lanes advanced per round; their GPU work queues on one lease pool.
+const MEGA_DIRECTIONS = posInt(A.mega_directions_per_round, 1);
+// Production validates the best candidate and pays for the second only if it fails.
+const MEGA_FINALISTS = 2;
+const MEGA_DEFAULT_SPECIALTY = GPU_RESOURCE.gpusPerJob > 1 ? 'distributed' : 'compute';
+if (MEGA && MEGA_CANDIDATE_TIMEOUT_S - 150 - MEGA_VERIFY_RESERVE_S < 900) {
+  throw new Error(`mega_candidate_timeout_s=${MEGA_CANDIDATE_TIMEOUT_S} cannot fit a 900s engineer turn ` +
+    `plus the ${MEGA_VERIFY_RESERVE_S}s on-card Verify reserve`);
+}
+// An optional task skill (expert_skill_id) contributes knowledge only: its planner and author guides.
 const EXPERT_SKILL_ID = String(A.expert_skill_id || '');
 if (MEGA && EXPERT_SKILL_ID && !/^[a-z0-9][a-z0-9_-]*$/.test(EXPERT_SKILL_ID)) {
   throw new Error('expert_skill_id must be a safe slug');
 }
-const gateArg = (value) => String(value) === 'true';
-const optionalNumber = (value) => {
-  const number = Number(value);
-  return value == null || value === '' || !Number.isFinite(number) ? null : number;
-};
-// Two finalists: production validates the best and pays for the second only if it fails; audit
-// re-measures both together.
-const MEGA_FINALISTS = 2;
-const MEGA_TIE_NOISE_PCT = Math.max(0, Number(
-  A.mega_tie_noise_pct != null ? A.mega_tie_noise_pct : 1.45));
-// Graph-captured targets require an isolated capture/replay smoke.
-const MEGA_REQUIRE_GRAPH_CAPTURE = A.require_graph_capture != null
-  ? String(A.require_graph_capture) === 'true'
-  : !!(OP_SPEC && OP_SPEC.cuda_graph_safe === true);
-const DIRECT_GRAPH_ACCURACY = String(A.direct_graph_accuracy) === 'true';
-const argList = (value) => (Array.isArray(value) ? value : String(value || '').split(','))
-  .map((s) => String(s).trim()).filter(Boolean);
-// Guards that create credit are separate from guards that can only veto, so a win on a
-// veto-only guard cannot be promoted as progress on the target.
+const EXPERT_SKILL_DIR = EXPERT_SKILL_ID ? `${EXPERT_SKILLS_DIR}/skills/${EXPERT_SKILL_ID}` : '';
+// Target guards create credit; regression guards only veto, each against its floor (default 1.0).
 const TARGET_GUARDS = argList(A.target_guards);
 const REGRESSION_GUARDS = argList(A.regression_guards);
-const BIMODAL_GUARDS = argList(A.bimodal_guards);
-const BASELINE_ACTIVATION = A.baseline_activation &&
-  typeof A.baseline_activation === 'object' ? A.baseline_activation : {};
-// operator_e2e is the only metric comparable across a launch-structure change; per-stage timers are
-// diagnostics.
-const PROMOTION_METRIC = String(A.promotion_metric || 'legacy').trim();
-if (MEGA && !['legacy', 'operator_e2e', 'changed_kernel'].includes(PROMOTION_METRIC)) {
-  throw new Error(`args.promotion_metric must be 'legacy', 'operator_e2e' or 'changed_kernel', got ${PROMOTION_METRIC}`);
-}
-// An optional task skill (expert_skill_id) contributes knowledge only: its planner and author guides.
-const EXPERT_SKILL_DIR = EXPERT_SKILL_ID
-  ? `${EXPERT_SKILLS_DIR}/skills/${EXPERT_SKILL_ID}` : '';
-const EXPERT_SKILL_PLANNER_GUIDE_FILE = `${EXPERT_SKILL_DIR}/planner_guide.md`;
-const EXPERT_SKILL_AUTHOR_GUIDE_FILE = `${EXPERT_SKILL_DIR}/author_guide.md`;
-const EXPERT_SKILL_PLANNER_EXTENSION_FILE = EXPERT_SKILL_DIR ? `${EXPERT_SKILL_DIR}/planner_extension.yaml` : '';
-// On-card Verify is reserved before the Author is sized (else Verify got <300s).
-const MEGA_VERIFY_RESERVE_S = Math.max(300, Number(A.mega_verify_reserve_s || 1200));
-const MEGA_POST_AUTHOR_RESERVE_S = MEGA_VERIFY_RESERVE_S;
-const MEGA_STALL_LIMIT = Math.max(0, Number(A.mega_stall_limit != null ? A.mega_stall_limit : 3));
-// Candidate lanes advanced per round. Their GPU work shares one lease pool and queues on it.
-const MEGA_DIRECTIONS = Math.max(1, Math.floor(Number(A.mega_directions_per_round || 1)) || 1);
-if (MEGA && MEGA_PRODUCTION &&
-    MEGA_CANDIDATE_TIMEOUT_S - 150 - MEGA_POST_AUTHOR_RESERVE_S < 900) {
-  throw new Error(`mega_candidate_timeout_s=${MEGA_CANDIDATE_TIMEOUT_S} cannot fit a 900s Author ` +
-    `plus the ${MEGA_POST_AUTHOR_RESERVE_S}s on-card Verify reserve`);
-}
-const GRAPH_CONTRACT_TOOL = String(A.graph_contract_tool ||
-  (!USE_EXPERT_SKILLS ? `${WORKFLOW_DIR}/scripts/mega/generic_graph_contract.py` : ''));
-const CANDIDATE_IMPORT_MODULES = Object.freeze(argList(
-  A.candidate_import_modules || [],
-));
-const REQUIRED_ACCURACY_CASES = Object.freeze(argList(A.required_accuracy_cases || []));
-const MEGA_EXPERT_SKILL_ROLES = new Set(['tech_lead', 'author_engineer', 'engineer', 'deep_engineer']);
-const megaPlanner = (role, phase) => role === 'tech_lead' && (phase === 'analyze' || phase === 'plan_round');
-
-const positiveIntArg = (name, value, fallback) => {
-  const n = Number(value == null ? fallback : value);
-  if (Number.isSafeInteger(n) && n > 0) return n;
-  return fallback;
-};
-const REQUIRED_REPLAYS = positiveIntArg('required_replays', A.required_replays, 1000);
-const REQUIRED_PAIRS = positiveIntArg('required_pairs', A.required_pairs, 5);
-const REQUIRED_PAIRS_BY_GUARD = (A.required_pairs_by_guard &&
-  typeof A.required_pairs_by_guard === 'object') ? A.required_pairs_by_guard : {};
 const RF = Object(A.regression_floor_by_guard);
-const RFI = { ...(A.regression_floor_by_guard ? { REGRESSION_FLOORS: RF } : {}),
-  ...(A.mega_min_speedup ? { MIN_TARGET_SPEEDUP: +A.mega_min_speedup } : {}) };
-const REQUIRE_OVERLAP = String(A.require_overlap != null ? A.require_overlap : 'false') === 'true';
-const REQUIRE_ATTRIBUTION = gateArg(A.require_attribution);
-const REQUIRE_ARTIFACT_DISTINCT = gateArg(A.require_artifact_distinct);
-// Require an activated switched path to have actually launched on hardware.
-const REQUIRE_HW_ACTIVATION = gateArg(A.require_hardware_activation);
+const floorOf = (guard) => Number(RF[guard]) || 1;
+const BASELINE_ACTIVATION = A.baseline_activation && typeof A.baseline_activation === 'object'
+  ? A.baseline_activation : {};
+const MEGA_REQUIRE_GRAPH_CAPTURE = A.require_graph_capture != null
+  ? String(A.require_graph_capture) === 'true' : !!(OP_SPEC && OP_SPEC.cuda_graph_safe === true);
+const GRAPH_CONTRACT_TOOL = String(A.graph_contract_tool || `${WORKFLOW_DIR}/scripts/mega/generic_graph_contract.py`);
+const CANDIDATE_IMPORT_MODULES = Object.freeze(argList(A.candidate_import_modules || []));
+const REQUIRED_ACCURACY_CASES = Object.freeze(argList(A.required_accuracy_cases || []));
+const REQUIRED_REPLAYS = posInt(A.required_replays, 1000);
+const REQUIRED_PAIRS = posInt(A.required_pairs, 5);
+const REQUIRED_PAIRS_BY_GUARD = A.required_pairs_by_guard && typeof A.required_pairs_by_guard === 'object'
+  ? A.required_pairs_by_guard : {};
+const REQUIRE_HW_ACTIVATION = String(A.require_hardware_activation) === 'true';
+const MAX_NO_HARDWARE = Math.max(1, parseInt(A.max_no_hardware != null ? A.max_no_hardware : MAX_NO_IMPROVE, 10));
 const ACCURACY_METRIC = String(A.accuracy_metric || 'relL2');
 const ACCURACY_THRESHOLD = Number(A.accuracy_threshold != null ? A.accuracy_threshold : 0.10);
-const launchTargetArg = Number(A.launch_target != null ? A.launch_target : 2);
-// Off when the benchmark cannot count launches (e.g. a region UT): then no fewer-launch requirement.
+// launch_target is an upper bound on launches per call; allow_partial_fusion accepts any count below the
+// baseline's. Off when the harness cannot count launches (e.g. a region UT).
+const LAUNCH_TARGET = posInt(A.launch_target, 2);
 const MEGA_LAUNCH_GATE = String(A.mega_launch_gate != null ? A.mega_launch_gate : 'true') !== 'false';
-const LAUNCH_TARGET = Number.isSafeInteger(launchTargetArg) && launchTargetArg > 0
-  ? launchTargetArg : 2;
-const ALLOW_PARTIAL_FUSION =
-  String(A.allow_partial_fusion != null ? A.allow_partial_fusion : 'true') === 'true';
-
-// Generic mega (Expert Skills off) only; skill-on and non-mega runs get {}.
-const GMI = !USE_EXPERT_SKILLS ? {
+const ALLOW_PARTIAL_FUSION = String(A.allow_partial_fusion != null ? A.allow_partial_fusion : 'true') === 'true';
+const BASELINE_LAUNCHES = A.baseline_launch_count == null || A.baseline_launch_count === ''
+  ? null : Number(A.baseline_launch_count);
+const MEGA_RESUME_STATE = !!STATE_DIR && String(A.mega_resume_state) === 'true';
+// Measurement guide and lessons (every mega role); the paired graph A/B tool for aiter's mega_moe operator.
+const MEGA_GUIDES = {
   MEGA_MEASUREMENT_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_measurement.md`,
-  GENERIC_MEGA_NOTE: 'Read MEGA_MEASUREMENT_GUIDE\'s role table and MEGA_GENERIC_LESSONS before acting; they apply to your role here.',
   MEGA_GENERIC_LESSONS: `${WORKFLOW_DIR}/knowledge/mega/mega_generic_lessons.md`,
-  // mega_graph_ab.py builds aiter's mega_moe operator; other operators time arms with their own harness.
   ...(CANDIDATE_IMPORT_MODULES.includes('aiter.ops.flydsl.kernels.mega_moe')
     ? { MEGA_AB_TOOL: `${WORKFLOW_DIR}/scripts/mega/mega_graph_ab.py` } : {}),
-} : {};
-// MoE regime guide + paired graph A/B for runs pinning a megamoe Skill (it names Skill designs, so a
-// generic run never gets it by default); args.mega_regimes='true'|'false' overrides.
-const MEGA_REGIMES_ON = A.mega_regimes != null
-  ? String(A.mega_regimes) === 'true' : /^megamoe/.test(EXPERT_SKILL_ID);
-// Task notes: the conventions of this task's operator and harness (guard ids, extra contract flags, a
-// control recipe) that the generic mega roles leave to the task. args.task_notes names the files; a
-// MoE task (the mega_moe operator or a megamoe skill) defaults to the MoE EP notes.
+};
+// Task notes: this task's operator and harness conventions. A MoE task defaults to the MoE EP notes.
 const TASK_NOTES = argList(A.task_notes != null ? A.task_notes
   : (CANDIDATE_IMPORT_MODULES.includes('aiter.ops.flydsl.kernels.mega_moe') || /^megamoe/.test(EXPERT_SKILL_ID)
     ? [`${WORKFLOW_DIR}/knowledge/mega/tasks/megamoe_ep.md`] : []));
-const MRI = MEGA_REGIMES_ON ? {
-  MEGA_REGIMES_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_regimes.md`,
-  MEGA_AB_TOOL: `${WORKFLOW_DIR}/scripts/mega/mega_graph_ab.py`,
-  MEGA_REGIME_NOTE: 'Read MEGA_REGIMES_GUIDE for the target size\'s regime before choosing a direction; use MEGA_AB_TOOL for fast paired graph A/B while iterating.',
-  ...(USE_EXPERT_SKILLS ? { MEGA_GENERIC_LESSONS: `${WORKFLOW_DIR}/knowledge/mega/mega_generic_lessons.md` } : {}),
-} : {};
+// The contract every score-tier and final measurement is held to.
+const MEGA_CONTRACT = {
+  TARGET_GUARDS, REGRESSION_GUARDS, ...(A.regression_floor_by_guard ? { REGRESSION_FLOORS: RF } : {}),
+  LAUNCH_TARGET, ALLOW_PARTIAL_FUSION, ...(BASELINE_LAUNCHES != null ? { BASELINE_LAUNCH_COUNT: BASELINE_LAUNCHES } : {}),
+  REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD, ACCURACY_METRIC, ACCURACY_THRESHOLD, REQUIRED_ACCURACY_CASES,
+  REQUIRE_GRAPH_CAPTURE: MEGA_REQUIRE_GRAPH_CAPTURE ? '1' : '0', GRAPH_CONTRACT_TOOL, CANDIDATE_IMPORT_MODULES,
+};
 
-const MEGA_RESUME_STATE = !!STATE_DIR &&
-  String(A.mega_resume_state != null ? A.mega_resume_state : 'false') === 'true';
-   // run-global cross-KERNEL technique blackboard (deep)
-
-// Three-valued so that "could not read the pool" never collapses into "free".
-const POOL_SCHEMA = obj({
-  verdict: { type: 'string', enum: ['free', 'occupied', 'unknown'] },
-  cards_total: NUM,
-  cards_free: NUM,
-  min_free_gib: NUM,
-  foreign_pids: STRS,
-  note: STR,
-}, ['verdict']);
-
-// mode=mega reply schemas. Where a lane schema exists, the mega one spreads it and adds or redefines only
-// what a mega role reports beyond it.
-// How a candidate's code path is switched on, and the marker that proves it ran.
-const MEGA_ACTIVATION = obj({
-  mode: STR, switch_name: STR, switch_value: STR,
-  path_marker: STR, marker_how: STR,
-  switches: { type: 'array', items: obj({ switch_name: STR, switch_value: STR }, []) },
-}, []);
-// Raw per-pair readings tagged by guard (bimodal split, target-guard check).
+// ---- mode=mega reply schemas (each extends the lane schema of the same step) ----
+const MEGA_ACTIVATION = obj({ mode: STR, switch_name: STR, switch_value: STR, path_marker: STR, marker_how: STR }, []);
+// Raw per-pair readings tagged by guard.
 const MEGA_PAIRS = { type: 'array', items: obj({ guard: STR, base: NUM, cand: NUM }, ['guard', 'base', 'cand']) };
-// A ledger row is keyed by id and names its roadmap_rung; a row without verdict is untried.
-const MEGA_LEDGER = { type: 'array', items: obj({
-  id: STR, title: STR, specialty: STR,
-  // confirmed | partial | unresolved | dead_end — see tech_lead.md "Verdict by SPEC, not by result".
-  verdict: { type: 'string', enum: ['confirmed', 'partial', 'unresolved', 'dead_end'] },
-  roadmap_rung: STR_N,
-  expected: NUM, actual: NUM,
-  lesson: STR,
-  first_round: NUM, last_round: NUM,
-}, ['id', 'verdict']) };
+const MEGA_ACCURACY = { type: 'array', items: obj({ metric: STR, value: NUM, threshold: NUM, guard: STR },
+  ['metric', 'value', 'guard']) };
+const MEGA_REPLAYS = { type: 'array', items: obj({ guard: STR, count: NUM, status: STR, graph_safe: STR },
+  ['guard', 'count', 'status']) };
 
 const MEGA_SETUP_SCHEMA = obj({
-  eval_dir: STR, workspace: STR, baseline_dir: STR,
-  kernel_name: STR, source_files: STRS, notes: STR,
-  // Frozen baseline: timing and parity must use the real online kernel (baseline_src/ or
-  // meta.baseline_callable), never kernel_src/. The run aborts if neither is confirmed.
-  baseline_frozen: BOOL, baseline_callable: STR,
-  mega_workspace_from_original: BOOL,
-  mega_candidate_state_checked: BOOL,
-  // Resume only: the director fills this when STATE_DIR holds a prior best, so a continued wave keeps
-  // its cumulative speedup and history. Absent on a fresh run.
-  resumed: BOOL,
-  workflow_revision: STR,
-  workflow_clean: BOOL,
-  prior_state: obj({
-    cumulative: NUM, insights: STRS,
-    ledger: MEGA_LEDGER,
-    bottleneck_now: STR, best_per_case: perCase,
-    candidate_registry: ANYOBJS,
-    measurement_calibration: ANYOBJ,
-    state_sequence: NUM,
-  }, []),
+  ...SETUP_SCHEMA.properties,
+  baseline_frozen: BOOL, mega_workspace_from_original: BOOL, resumed: BOOL, workflow_revision: STR,
+  prior_state: obj({ cumulative: NUM, insights: STRS, candidate_registry: ANYOBJS, state_sequence: NUM }, []),
 }, ['eval_dir', 'workspace', 'kernel_name']);
 
-const MEGA_CANDIDATE_SCHEMA = obj({
-  candidate_id: STR,
-  candidate_source: { type: 'string', enum: ['search', 'integrated'] },
-  base_candidate_id: STR,
-  candidate_status: {
-    type: 'string',
-    enum: ['authoring', 'runnable', 'scored', 'finalist', 'rejected'],
-    description: 'A finalized GPU-free source checkpoint remains authoring until runtime verification.',
-  },
-  claim_complete: {
-    type: 'boolean',
-    description: 'True when this turn finalized its committed artifact, including a GPU-free static checkpoint; hardware gates are separate fields.',
-  },
-  checkpoint_complete: BOOL,
-  runtime_verified: BOOL,
-  score_complete: BOOL,
-  verification_status: STR,
-  gpu_executed: BOOL,
-  contract_failures: { type: 'array', items: obj({
-    id: STR, category: STR,
-    severity: STR,
-    messages: STRS,
-  }, ['id', 'category', 'severity', 'messages']) },
-  failed_required_checks: STRS,
-  plan_consistency_errors: STRS,
-  input_errors: STRS,
-  provenance_attestation_valid: BOOL,
-  attempt_id: STR,
-  evidence_manifest: STR,
-  target_guard: STR,
-  correctness: STR,
-  build: BOOL,
-  tree: STR,
-  head: STR,
-  patch_file: STR,
-  changed_files: STRS,
-  topology: obj({}, []),
-  absolute_score: NUM,
-  per_case: perCase,
-  activation_on_hardware: STR,
-  path_marker: STR,
-  launches: NUM,
-  liveness_replays: NUM,
-  graph_safe: STR,
-  topology_sig: STR,
-  provenance: STR,
-  next_blocker: STR,
-  notes: STR,
-  activation: MEGA_ACTIVATION,
-}, ['candidate_id', 'candidate_source', 'candidate_status', 'claim_complete',
-  'contract_failures']);
-
-const MEGA_TOPOLOGY_SCHEMA = obj({
-  launch_count: NUM,
-  included_regions: STRS,
-  included_queues: STRS,
-  capabilities: STRS,
-  require_overlap: BOOL,
-  parameters: ANYOBJ,
-  notes: STR,
-});
-
-const MEGA_ANALYZE_BASE_SCHEMA = obj({
+const MEGA_ANALYZE_SCHEMA = obj({
   ...ANALYZE_SCHEMA.properties,
-  // The ladder: Analyze's ranked rungs and what each is conditional on.
+  // Whole-kernel designs worth a candidate, each with the launches per call it targets.
   candidate_directions: { type: 'array', items: obj({
-    id: STR,              // short, stable, quotable: D0, D1, ...
-    title: STR,
-    candidate_id: STR,
-    candidate_source: { type: 'string', enum: ['search', 'integrated'] },
-    base_candidate_id: STR,
-    specialty: STR,
-    focus_files: STRS,
-    prompt: STR,
-    rationale: STR,
-    rung_deviation: STR,
-    expected_speedup: NUM,
-    gated_on: STRS,
-    mandatory_arms: STRS,
-    is_positive_control: BOOL,
-    // How a rung closes: terminal on a measurement; enabling on functional acceptance, since a
-    // prerequisite step has no standalone speedup. See stepRoleOf.
-    step_role: { type: 'string', enum: ['enabling', 'terminal'] },
-    enables: STR,
-    cost_budget_pct: NUM,
-    // A terminal rung must say what shape closes it.
-    target_shape: {
-      type: 'object',
-      properties: {
-        launches: NUM,
-        stages_fused: STRS,
-        require_overlap: BOOL,
-      },
-      required: ['launches'],
-      additionalProperties: true,
-    },
-    target_topology: MEGA_TOPOLOGY_SCHEMA,
-  }, ['id', 'title', 'gated_on']) },
-  baseline_operator_map: { type: 'array', items: obj({
-    role: STR,
-    file: STR,
-    symbol: STR,
-    kind: STR,
-    semantics: STR,
-    inputs: STRS,
-    outputs: STRS,
-    layout: STR,
-    synchronization: STR,
-    action: { type: 'string', enum: [
-      'reuse', 'extract_shared', 'inline', 'rewrite_equivalent', 'rewire', 'extend',
-    ] },
-    target_role: STR,
-    proof: STR,
-  }, ['role', 'file', 'symbol', 'semantics', 'action']) },
-  prior_art: ANYOBJS,
-  // Fine-grained dependency graph; taskGraphGate (scripts/mega/plan_gates.js) checks its semantics.
-  task_graph: {
-    type: ['object', 'null'],
-    additionalProperties: true,
-    properties: {
-      nodes: { type: 'array', items: obj({
-        id: STR, stage: STR, duration_us: NUM,
-        // measured | assumed.
-        source: { type: 'string', enum: ['measured', 'assumed'] },
-      }, ['id', 'source']) },
-      edges: { type: 'array', items: obj({
-        from: STR, to: STR,
-        // data | launch_boundary | barrier | assumed.
-        enforced_by: STR,
-        scope: STR,
-        fan_in: NUM,
-        // Consumer operands the producer does not supply (weights, scales, descriptors).
-        producer_independent_operands: STRS,
-      }, ['from', 'to', 'enforced_by']) },
-      unknowns: ANYOBJS,
-      critical_path_us: NUM,
-      measured_e2e_us: NUM,
-    },
-  },
-  // Per-pipe resource timeline, required alongside task_graph: the graph says what MAY overlap, this
-  // says which unit is idle and what could fill it.
-  resource_timeline: {
-    type: ['object', 'null'],
-    additionalProperties: true,
-    properties: {
-      pipes: { type: 'array', items: obj({
-        stage: STR,
-        pipe: STR,   // valu|mfma|vmem|lds|hbm|interconnect|scalar
-        utilization_pct: NUM_N,
-        source: STR,
-      }, ['stage', 'pipe', 'utilization_pct']) },
-      interkernel_gap_us: obj({
-        median: NUM, max: NUM, n_boundaries: NUM,
-      }, ['median']),
-      // The gate derives the class from the numbers and reports a mismatch with this one.
-      class: { type: 'string', enum: ['throughput_bound', 'latency_bound', 'launch_bound', 'mixed'] },
-      // id, the size fields and rides_on are read by the gate, so they are declared; rides_on records that
-      // another rung absorbs this hole.
-      idle_pipe_opportunities: { type: 'array', items: obj({
-        id: STR, window: STR, idle_pipe: STR,
-        recoverable_us: NUM_N, pct_of_e2e: NUM_N,
-        rides_on: STR,
-      }, []) },
-      closed_axes: ANYOBJS,
-      unknowns: ANYOBJS,
-    },
-  },
-  // Lowerable whole-kernel schedule contract.
-  mega_plan_ir: {
-    type: ['object', 'null'],
-    additionalProperties: true,
-    properties: {
-      plan_version: STR,
-      target: obj({
-        launch_count: NUM,
-        required_regions: STRS,
-        required_queues: STRS,
-        required_capabilities: STRS,
-      }, ['launch_count', 'required_regions', 'required_queues']),
-      work_domains: { type: 'array', items: obj({
-        id: STR, unit: STR,
-        extent: STR, index_type: STR,
-      }, ['id', 'unit', 'extent', 'index_type']) },
-      regions: { type: 'array', items: obj({
-        id: STR, role: STR,
-        work_domain: STR, engine: STR,
-      }, ['id', 'role', 'work_domain']) },
-      buffers: { type: 'array', items: {
-        type: 'object', additionalProperties: true,
-        properties: {
-          id: STR, role: STR,
-          element_type: STR, capacity: STR,
-          address_space: STR, format: STR,
-          producers: STRS,
-          consumers: STRS,
-          lifetime: STR, alias_group: STR,
-        },
-        required: ['id', 'role', 'element_type', 'capacity', 'address_space'],
-      } },
-      counters: { type: 'array', items: {
-        type: 'object', additionalProperties: true,
-        properties: {
-          id: STR, element_type: STR,
-          capacity: STR, scope: STR,
-          lifecycle: STR, reset_owner: STR,
-          generation: STR,
-          producers: STRS,
-          consumers: STRS,
-          publish: STR, wait: STR,
-        },
-        required: [
-          'id', 'element_type', 'capacity', 'scope', 'lifecycle',
-          'producers', 'consumers',
-        ],
-      } },
-      queues: { type: 'array', items: obj({
-        id: STR, work_domain: STR,
-        claim_unit: STR, owner: STR,
-        shards: NUM, stride_bytes: NUM,
-        chunk_policy: STR, ready_when: STR,
-        priority: NUM,
-      }, ['id', 'work_domain', 'claim_unit', 'owner']) },
-      events: { type: 'array', items: obj({
-        id: STR, producer: STR,
-        consumer: STR, scope: STR,
-        counter: STR, publish: STR,
-        wait: STR,
-      }, ['id', 'producer', 'consumer', 'scope']) },
-      abi: {
-        type: 'object',
-        additionalProperties: true,
-        properties: {
-          entry_point: STR,
-          arguments: { type: 'array', items: {
-            type: 'object', additionalProperties: true,
-            properties: {
-              id: STR, type: STR,
-              role: STR, source: STR,
-              consumers: STRS,
-              optional: BOOL,
-            },
-            required: ['id', 'type', 'role'],
-          } },
-          parameters: ANYOBJ,
-        },
-        required: ['entry_point', 'arguments'],
-      },
-      resources: {
-        type: 'object',
-        additionalProperties: true,
-        properties: {
-          arch: STR,
-          workgroup: obj({
-            wave_size: NUM, wave_count: NUM,
-            thread_count: NUM,
-          }, ['wave_size', 'wave_count', 'thread_count']),
-          local_memory: obj({
-            total_bytes: NUM,
-            limit_bytes: NUM,
-            allocation_rule: STR,
-            allocations: { type: 'array', items: {
-              type: 'object', additionalProperties: true,
-            } },
-          }, ['total_bytes', 'limit_bytes', 'allocation_rule', 'allocations']),
-          registers: obj({
-            vgpr_max: NUM_N,
-            sgpr_max: NUM_N,
-            scratch_bytes_max: NUM_N,
-            source: STR,
-          }, ['vgpr_max', 'sgpr_max', 'scratch_bytes_max', 'source']),
-          occupancy: obj({
-            compute_units: NUM,
-            grid_blocks: NUM,
-            min_workgroups_per_cu: NUM,
-            requires_full_grid_residency: BOOL,
-          }, [
-            'compute_units', 'grid_blocks', 'min_workgroups_per_cu',
-            'requires_full_grid_residency',
-          ]),
-          engines: { type: 'array', items: obj({
-            region: STR, pipe: STR,
-          }, ['region', 'pipe']) },
-          parameters: ANYOBJ,
-        },
-        required: [
-          'arch', 'workgroup', 'local_memory', 'registers', 'occupancy', 'engines',
-        ],
-      },
-      schedule: {
-        type: 'object',
-        additionalProperties: true,
-        properties: {
-          primary_loop: obj({
-            kind: STR,
-            carried_state: STRS,
-            queue_priority: STRS,
-            queue_selection: STR,
-            progress_invariants: STRS,
-          }, ['kind', 'carried_state', 'progress_invariants']),
-          policies: ANYOBJ,
-          parameters: ANYOBJ,
-        },
-        required: ['primary_loop', 'policies'],
-      },
-      compiler_constraints: { type: 'array', items: {
-        type: 'object', additionalProperties: true,
-        properties: { id: STR, rule: STR },
-        required: ['id', 'rule'],
-      } },
-      evidence_requirements: ANYOBJ,
-      known_unknowns: ANYOBJS,
-    },
-    required: [
-      'plan_version', 'target', 'work_domains', 'regions', 'buffers', 'counters',
-      'queues', 'events', 'abi', 'resources', 'schedule',
-      'compiler_constraints', 'evidence_requirements', 'known_unknowns',
-    ],
-  },
-}, ['kernel_type', 'roadmap_summary']);
-const MEGA_ANALYZE_SCHEMA = {
-  ...MEGA_ANALYZE_BASE_SCHEMA,
-  properties: {
-    ...MEGA_ANALYZE_BASE_SCHEMA.properties,
-    candidate_directions: {
-      ...MEGA_ANALYZE_BASE_SCHEMA.properties.candidate_directions,
-      items: {
-        ...MEGA_ANALYZE_BASE_SCHEMA.properties.candidate_directions.items,
-        required: [...new Set([
-          ...(MEGA_ANALYZE_BASE_SCHEMA.properties.candidate_directions.items.required || []),
-          'candidate_id', 'candidate_source', 'base_candidate_id', 'specialty',
-          'focus_files', 'prompt', 'target_shape', 'target_topology',
-        ])],
-      },
-    },
-  },
-  required: [...new Set([
-    ...(MEGA_ANALYZE_BASE_SCHEMA.required || []),
-    'modifiable_files', 'candidate_directions', 'prior_art',
-    'baseline_operator_map', 'task_graph', 'resource_timeline', 'mega_plan_ir',
-  ])],
-};
+    id: STR, title: STR, candidate_id: STR, specialty: STR, focus_files: STRS, prompt: STR, launch_count: NUM,
+  }, ['id', 'title', 'prompt', 'launch_count']) },
+}, ['kernel_type', 'roadmap_summary', 'modifiable_files', 'candidate_directions']);
 
 const MEGA_BENCH_SCHEMA = obj({
   ...BENCH_SCHEMA.properties,
   positive_control: obj({
-    ran: BOOL,
-    claim_complete: BOOL,
-    attempt_id: STR,
-    evidence_manifest: STR,
-    switch_present: { type: ['boolean', 'null'] },
-    switch_checked: STR,
-    measured_pct: NUM_N,
-    expected_lo: NUM, expected_hi: NUM,
-    passed: BOOL, reps: NUM,
-    control_pairs_pct: { type: 'array', items: NUM },
-    null_pairs_pct: { type: 'array', items: NUM },
-    null_arm_pct: NUM,
-    note: STR,
-    // Required only when the object exists at all: a run with no control omits it entirely.
-  }, ['ran', 'claim_complete', 'switch_present', 'measured_pct']),
+    ran: BOOL, claim_complete: BOOL, attempt_id: STR, evidence_manifest: STR, switch_present: BOOL,
+    measured_pct: NUM, passed: BOOL, control_pairs_pct: { type: 'array', items: NUM },
+    null_pairs_pct: { type: 'array', items: NUM }, null_arm_pct: NUM, note: STR,
+  }, ['ran', 'claim_complete', 'measured_pct']),
 }, ['commandment_path', 'baseline_per_case', 'baseline_geomean_ms']);
 
-const MEGA_PLAN_BASE_SCHEMA = obj({
+const MEGA_PLAN_SCHEMA = obj({
   ...PLAN_SCHEMA.properties,
-  directions: {
-    type: 'array',
-    items: obj({
-      id: STR, title: STR,
-      specialty: { type: 'string', enum: ['algorithm', 'memory', 'compute', 'host_runtime', 'distributed', 'deep_explore'] },
-      focus_files: STRS,
-      expected_speedup: NUM, prompt: STR,
-      kk_refs: STRS, // optional: perf_knowledge card paths for THIS direction (REFERENCE ONLY)
-      // Binds the direction to Analyze's pipe table (knowledge/mega/pipe_occupancy.md).
-      fills_pipe: STR,
-      pipe_util_pct: NUM,
-      headroom_basis: STR,
-      graph_refs: STRS, // task_graph node/edge ids this direction acts on
-      // The idle_pipe_opportunities id this direction fills, so each hole can be checked as owned or not.
-      fills_hole: STR,
-      // Binds the direction to the ladder: roadmap_rung is the rung id or `off_ladder`.
-      roadmap_rung: STR,
-      rung_deviation: STR,
-      // Step kind: terminal (default) is judged on speed; enabling is a prerequisite in a multi-step
-      // fusion, judged on function (builds, path taken, correct, no deadlock).
-      step_role: { type: 'string', enum: ['enabling', 'terminal'] },
-      enables: STR,
-      cost_budget_pct: NUM,
-      gated_on: STRS,
-      mandatory_arms: STRS,
-      target_shape: {
-        type: 'object',
-        properties: {
-          launches: NUM,
-          stages_fused: STRS,
-          require_overlap: BOOL,
-        },
-        required: ['launches'],
-        additionalProperties: true,
-      },
-      // Operator-neutral multi-lever descriptor for a whole-kernel candidate.
-      target_topology: MEGA_TOPOLOGY_SCHEMA,
-      candidate_id: STR,
-      candidate_source: STR,
-      base_candidate_id: STR,
-    }, ['id', 'title', 'specialty', 'prompt']),
-  },
-}, ['stop', 'directions']);
+  directions: { type: 'array', items: obj({
+    id: STR, title: STR, specialty: STR, focus_files: STRS, prompt: STR,
+    // The candidate this direction writes (an existing one continues it), the tree it starts from and the
+    // launches per call it targets.
+    candidate_id: STR, base_candidate_id: STR, launch_count: NUM,
+    // Optional: freeze an unfinished candidate (resumable), or roll a candidate back to an earlier commit.
+    park_candidate_id: STR, park_reason: STR, rewind_head: STR, rewind_reason: STR,
+  }, ['id', 'title', 'prompt', 'candidate_id', 'base_candidate_id', 'launch_count']) },
+}, ['stop', 'reasoning', 'directions']);
 
-const MEGA_PLAN_SCHEMA = {
-  ...MEGA_PLAN_BASE_SCHEMA,
-  properties: {
-    ...MEGA_PLAN_BASE_SCHEMA.properties,
-    directions: {
-      ...MEGA_PLAN_BASE_SCHEMA.properties.directions,
-      items: {
-        ...MEGA_PLAN_BASE_SCHEMA.properties.directions.items,
-        properties: {
-          ...MEGA_PLAN_BASE_SCHEMA.properties.directions.items.properties,
-          candidate_source: {
-            type: 'string', enum: ['search', 'integrated'],
-          },
-        },
-        required: [...new Set([
-          ...(MEGA_PLAN_BASE_SCHEMA.properties.directions.items.required || []),
-          'candidate_id', 'candidate_source', 'base_candidate_id',
-          'focus_files', 'roadmap_rung', 'step_role', 'gated_on',
-          'target_shape', 'target_topology',
-        ])],
-      },
-    },
-  },
-  required: [...new Set([...(MEGA_PLAN_BASE_SCHEMA.required || []), 'reasoning'])],
-};
+const MEGA_CANDIDATE_SCHEMA = obj({
+  candidate_id: STR,
+  candidate_status: { type: 'string', enum: ['authoring', 'runnable', 'scored'] },
+  claim_complete: { type: 'boolean', description: 'True when this turn committed its result to the candidate tree.' },
+  head: STR, patch_file: STR, changed_files: STRS, launch_count: NUM, activation: MEGA_ACTIVATION,
+  build: BOOL, correctness: STR, gpu_executed: BOOL, attempt_id: STR, evidence_manifest: STR,
+  writer_quiescent: BOOL, next_blocker: STR, notes: STR,
+}, ['candidate_id', 'candidate_status', 'claim_complete']);
 
 const MEGA_VERIFY_SCHEMA = obj({
   ...VERIFY_SCHEMA.properties,
-  claim_complete: BOOL, attempt_id: STR,
-  timeout_recovery_safe: BOOL,
-  active_gpu_processes: NUM,
-  lane_lock_free: BOOL,
-  evidence_complete: BOOL,
-  evidence_manifest: STR, candidate_id: STR,
-  candidate_source: STR, candidate_tree: STR,
-  candidate_head: STR,
-  activation: MEGA_ACTIVATION,
-  verified_geomean: NUM_N, verified_arithmetic: NUM_N,
-  verified_weighted: NUM_N,
-  liveness: STR, // pass|fail|n/a — deadlock/stale-read stress (distributed specialty)
-  replay_count: NUM,
-  replay_results: { type: 'array', items: obj({
-    guard: STR, count: NUM,
-    status: STR, graph_safe: STR,
-  }, ['guard', 'count', 'status']) },
-  arms_run: STRS,
-  // Accuracy as a number (metric, value, threshold); missing fields fall back to `correctness`.
-  accuracy: obj({
-    metric: STR, value: { type: 'number', minimum: 0 },
-    threshold: { type: 'number', exclusiveMinimum: 0 },
-    guard: STR, method: STR,
-  }, []),
-  accuracy_results: { type: 'array', items: obj({
-    metric: STR, value: { type: 'number', minimum: 0 },
-    threshold: { type: 'number', exclusiveMinimum: 0 },
-    guard: STR, method: STR,
-  }, ['metric', 'value', 'threshold', 'guard']) },
-  // Paired launches per call; how_counted is the evidence. Missing fields leave the launch criterion unjudged.
-  launch_shape: obj({
-    launches_base: NUM, launches_cand: NUM,
-    per_rank: BOOL, target: NUM,
-    stages_fused: STRS, how_counted: STR,
-  }, []),
-  // reps = interleaved A/B pairs; null_arm_pct = the delta of an arm doing identical work (the noise
-  // floor).
-  reps: NUM, null_arm_pct: NUM,
-  // Raw per-pair readings tagged by guard/route (bimodal split, target-guard check).
-  paired_readings: MEGA_PAIRS,
-  // Did the patched path execute in the measured run?
-  activation_confirmed: STR,  // yes|no|unknown
-  activation_evidence: STR,   // the command + the marker output that proves it
-  // Did the switched path run on the device this round?
-  activation_on_hardware: STR, // yes|no|n/a|unknown
-  hardware_evidence: STR,       // the gpu_lock cmd + the device-side observable it produced
-  // A marker proves the host path ran, not that the arms compiled differently: a JIT disk cache can
-  // serve one binary to both arms if the switch is not in the cache key.
-  artifact_distinct: STR,     // yes|no|n/a|unknown
-  artifact_hash_base: STR,
-  artifact_hash_candidate: STR,
-  touched_files: STRS,
-  // Overlap (see knowledge/mega/overlap_instrument.md).
-  overlap: obj({
-    measured: { type: 'string', enum: ['yes', 'no', 'unknown'] },
-    fraction: NUM,        // wall-clock, >=2 distinct roles active
-    cu_fraction: NUM,     // CU-weighted; wall-clock alone is manufacturable
-    method: STR,
-    // The meter's controls: base_reading on the unfused path must read ~0 (else the meter is broken);
-    // forced_reading must read high (else the meter is dead).
-    base_reading: NUM,
-    forced_reading: NUM,
-    clock_skew_ns: NUM,   // s_memrealtime coherence across XCDs — assumed at your peril
-    meter_overhead_pct: NUM,
-    note: STR,
-  }, ['measured']),
-  // Attribution (knowledge/mega/fusion_preconditions.md) for a patch that changes the launch count.
-  attribution: obj({
-    changed_us: NUM,
-    replaced_sum_us: NUM,
-    guard: STR,
-    // e2e minus the sum of all kernel times, both arms. Where a gap-win hides.
-    residual_ms_base: NUM,
-    residual_ms_cand: NUM,
-    method: STR,
-    absolute_to_frozen: BOOL,
-    note: STR,
-  }, []),
-}, ['status', 'verified_geomean', 'touched_files']);
+  claim_complete: BOOL, attempt_id: STR, evidence_manifest: STR, candidate_head: STR,
+  accuracy_results: MEGA_ACCURACY,
+  launch_shape: obj({ launches_base: NUM, launches_cand: NUM, how_counted: STR }, []),
+  // reps = interleaved A/B pairs; null_arm_pct = the delta of two identical arms (the noise floor).
+  reps: NUM, null_arm_pct: NUM, paired_readings: MEGA_PAIRS,
+  liveness: STR, replay_count: NUM,
+  activation_confirmed: STR, activation_on_hardware: STR,
+  // A marker proves the host path ran, not that the arms compiled differently.
+  artifact_distinct: STR, artifact_hash_base: STR, artifact_hash_candidate: STR,
+  // Read-only recovery after a timeout.
+  timeout_recovery_safe: BOOL, active_gpu_processes: NUM, lane_lock_free: BOOL,
+}, ['status', 'verified_geomean']);
 
-const MEGA_MEMORY_SCHEMA = obj({
-  ...MEMORY_SCHEMA.properties,
-  candidate_registry: ANYOBJS,
-  measurement_calibration: ANYOBJ,
-  state_written: BOOL, state_round: NUM,
-  state_path: STR, state_generation: STR,
-  state_sequence: NUM,
-  ledger: MEGA_LEDGER,
-}, ['insights']);
+const MEGA_MEMORY_SCHEMA = obj({ state_written: BOOL, state_round: NUM, state_sequence: NUM, state_generation: STR }, ['state_written']);
 
 const MEGA_SELECTION_SCHEMA = obj({
-  claim_complete: BOOL,
-  attempt_id: STR,
-  evidence_manifest: STR,
-  selected_candidate_id: STR,
-  selected_source: STR,
-  selected_tree: STR,
-  selected_head: STR,
-  materialized_from_head: STR,
-  selected_score: NUM,
-  selected_patch: STR,
+  claim_complete: BOOL, attempt_id: STR, evidence_manifest: STR,
+  selected_candidate_id: STR, selected_tree: STR, selected_head: STR, materialized_from_head: STR,
+  selected_score: NUM, selected_patch: STR,
   candidates: { type: 'array', items: obj({
-    candidate_id: STR, source: STR,
-    tree: STR, head: STR, score: NUM,
-    status: STR,
-    touched_files: STRS,
-    activation: MEGA_ACTIVATION,
-    correctness: STR, guards_pass: BOOL,
-    path_marker: { type: 'string', description: 'The path marker line the candidate printed.' },
-    path_marker_count: { type: 'number', description: 'Distinct ranks that printed path_marker (a UT may print it once per layer).' },
-    world_size: NUM,
-    launches: NUM, launches_base: NUM,
-    graph_safe: { type: 'string', enum: ['pass', 'fail'] },
-    artifact_distinct: { type: 'string', enum: ['yes', 'no'] },
-    artifact_hash_base: STR, artifact_hash_candidate: STR,
-    overlap_measured: STR, overlap_fraction: NUM,
-    overlap_cu_fraction: NUM,
-    overlap_base_reading: NUM, overlap_forced_reading: NUM,
-    attribution_complete: BOOL,
-    attribution: obj({
-      changed_us: NUM, replaced_sum_us: NUM,
-      residual_ms_base: NUM, residual_ms_cand: NUM,
-      guard: STR, method: STR,
-      absolute_to_frozen: BOOL,
-    }, []),
-    accuracy_metric: STR, accuracy_value: NUM,
-    accuracy_results: { type: 'array', items: obj({
-      metric: STR, value: NUM,
-      threshold: NUM, guard: STR,
-      method: STR,
-    }, ['metric', 'value', 'guard']) },
-    liveness_replays: NUM, claim_complete: BOOL,
-    replay_results: { type: 'array',
-      description: 'One row per guard in TARGET_GUARDS and REGRESSION_GUARDS, named exactly as given.',
-      items: obj({
-      guard: STR, count: NUM,
-      status: { type: 'string', enum: ['pass', 'fail'] },
-      graph_safe: { type: 'string', enum: ['pass', 'fail'] },
-    }, ['guard', 'count', 'status', 'graph_safe']) },
-    paired_readings: MEGA_PAIRS,
-    null_arm_pct: NUM,
-    per_case: perCase,
-    reason: STR,
-  }, ['candidate_id', 'claim_complete', 'path_marker', 'path_marker_count', 'graph_safe',
-    'artifact_distinct', 'replay_results']) },
+    candidate_id: STR, tree: STR, head: STR, score: NUM, status: STR, claim_complete: BOOL,
+    correctness: STR, accuracy_metric: STR, accuracy_value: NUM, guards_pass: BOOL,
+    path_marker: STR, path_marker_count: { type: 'number', description: 'Distinct ranks that printed path_marker.' },
+    launches: NUM, launches_base: NUM, graph_safe: STR, liveness_replays: NUM,
+    artifact_distinct: STR, artifact_hash_base: STR, artifact_hash_candidate: STR,
+    replay_results: { ...MEGA_REPLAYS, description: 'One row per target and regression guard, named exactly as given.' },
+    paired_readings: MEGA_PAIRS, null_arm_pct: NUM, per_case: perCase, reason: STR,
+  }, ['candidate_id', 'claim_complete', 'path_marker', 'path_marker_count', 'graph_safe', 'replay_results']) },
   notes: STR,
 }, ['claim_complete', 'attempt_id', 'evidence_manifest', 'selected_candidate_id', 'selected_tree']);
 
-const MEGA_IDENTITY_SCHEMA = obj({
-  passed: BOOL,
-  selected_candidate_id: STR,
-  source_head: STR,
-  materialized_head: STR,
-  note: STR,
-}, ['passed', 'selected_candidate_id', 'source_head', 'materialized_head']);
+const MEGA_IDENTITY_SCHEMA = obj({ passed: BOOL, selected_candidate_id: STR, source_head: STR, materialized_head: STR, note: STR },
+  ['passed', 'selected_candidate_id', 'source_head', 'materialized_head']);
 
 const MEGA_VALIDATE_SCHEMA = obj({
-  kernel_name: STR,
-  director_verified_speedup_geomean: NUM,
-  director_verified_speedup_arithmetic: NUM,
-  director_verified_speedup_weighted: NUM, // PRIMARY when workload_aligned
-  tech_lead_reported_speedup_geomean: NUM,
-  validation_status: STR, correctness: STR,
-  workflow_unchanged: BOOL,
-  workflow_revision_end: STR,
-  materialization_matches: BOOL,
-  selected_source_head: STR,
-  selected_materialized_head: STR,
-  final_patch_verified: BOOL,
-  attribution: obj({
-    changed_us: NUM, replaced_sum_us: NUM,
-    guard: STR, residual_ms_base: NUM,
-    residual_ms_cand: NUM, method: STR,
-    absolute_to_frozen: BOOL,
-  }, []),
-  per_case: perCase, applied_to_original: STR,
-  // Count of GPU-lease jobs still alive for this EVAL_DIR when validation finished.
-  orphan_leases_swept: NUM,
-  arbitration_note: STR, final_patch: STR,
+  ...VALIDATE_SCHEMA.properties,
+  materialization_matches: BOOL, selected_source_head: STR, selected_materialized_head: STR,
+  final_patch_verified: BOOL, applied_to_original: STR, orphan_leases_swept: NUM, final_patch: STR,
 }, ['director_verified_speedup_geomean', 'validation_status', 'correctness']);
 
-// ---- mode=mega helpers and run state ----
-function megaNowMs() { return WORKFLOW_STARTED_MS + MEGA_CLOCK_MS; }
-function megaAdvanceMs(ms) { MEGA_CLOCK_MS += Math.max(0, Number(ms) || 0); }
-function megaChargeMs(allocatedMs) { megaAdvanceMs(allocatedMs); }
-
-// <<REPLAY:mega_topology_contract>>
-function topologyLaunchCount(topo) {
-  if (!topo || typeof topo !== 'object') return NaN;
-  const value = topo.launch_count != null ? topo.launch_count : topo.launches;
-  return Number(value);
-}
-
-function candidateClaimsPlanTarget(direction, planIr) {
-  const planned = Number(planIr && planIr.target && planIr.target.launch_count);
-  const declared = topologyLaunchCount(direction && direction.target_topology);
-  // launch_count is an upper bound.
-  return Number.isFinite(planned) && Number.isFinite(declared) && declared >= 1 &&
-    declared <= planned;
-}
-
-function megaEffectiveLaneCheckpoint(candidate) {
-  const c = candidate || {};
-  const w = c.working_snapshot && typeof c.working_snapshot === 'object'
-    ? c.working_snapshot : {};
-  return String(c.working_head || '') && String(w.head || '') === String(c.working_head)
-    ? w : c;
-}
-
-// Convert the operator-neutral descriptor into Verify's historical TARGET_SHAPE vocabulary.
-function megaShapeFromTopology(topo) {
-  if (!topo || typeof topo !== 'object') {
-    return { launches: LAUNCH_TARGET, stages_fused: [], require_overlap: false };
-  }
-  return {
-    launches: Number.isFinite(topologyLaunchCount(topo))
-      ? topologyLaunchCount(topo) : LAUNCH_TARGET,
-    stages_fused: Array.isArray(topo.included_regions)
-      ? topo.included_regions.map(String)
-      : (Array.isArray(topo.fused_stages) ? topo.fused_stages.map(String) : []),
-    queues: Array.isArray(topo.included_queues) ? topo.included_queues.map(String) : [],
-    capabilities: Array.isArray(topo.capabilities) ? topo.capabilities.map(String) : [],
-    require_overlap: topo.require_overlap === true,
-    parameters: topo.parameters && typeof topo.parameters === 'object'
-      ? { ...topo.parameters } : {},
-  };
-}
-
-function megaTopologyVerdict(direction, planIr, allowPartialFusion = true) {
-  const topo = direction && direction.target_topology;
-  if (!topo || typeof topo !== 'object') {
-    return { pass: false, reason: 'target_topology is missing' };
-  }
-  if (direction.topology_inferred === true) {
-    return { pass: false, reason:
-      'planner omitted target_topology; orchestrator inferred a compatibility fallback' };
-  }
-  const launches = topologyLaunchCount(topo);
-  const regions = Array.isArray(topo.included_regions)
-    ? topo.included_regions.filter(Boolean)
-    : (Array.isArray(topo.fused_stages) ? topo.fused_stages.filter(Boolean) : []);
-  if (!Number.isFinite(launches) || launches < 1 || !regions.length) {
-    return { pass: false, reason:
-      `target_topology must declare finite launch_count and non-empty included_regions; got ` +
-      `${JSON.stringify(topo)}` };
-  }
-  const terminal = String(direction.step_role || 'terminal') === 'terminal';
-  // A direction naming its bucket is held to that bucket's target (one per regime), else to `target`.
-  const bt = planIr && planIr.target_by_bucket;
-  const target = bt && bt[String(direction.bucket)] || planIr && planIr.target || {};
-  const planned = Number(target.launch_count); // an upper bound
-  if (terminal && Number.isFinite(planned) && launches > planned &&
-      !allowPartialFusion) {
-    return { pass: false, reason:
-      `partial fusion is disabled: terminal declares ${launches} launches, target is <= ${planned}` };
-  }
-  if (terminal && Number.isFinite(planned) && launches > planned &&
-      !String(direction.rung_deviation || '').trim()) {
-    return { pass: false, reason:
-      `terminal topology declares ${launches} launches but mega_plan_ir target is ${planned}; ` +
-      'declare rung_deviation for an intentional partial-fusion terminal' };
-  }
-  const requireAll = (declared, required, label) => {
-    const have = new Set(Array.isArray(declared) ? declared.map(String) : []);
-    const missing = (Array.isArray(required) ? required : [])
-      .map(String).filter((value) => !have.has(value));
-    return missing.length ? `${label} missing ${missing.join(',')}` : '';
-  };
-  if (terminal && launches <= planned) {
-    const regionError = requireAll(regions, target.required_regions, 'included_regions');
-    if (regionError) return { pass: false, reason: regionError };
-    const queueError = requireAll(
-      topo.included_queues, target.required_queues, 'included_queues');
-    if (queueError) return { pass: false, reason: queueError };
-    const capabilityError = requireAll(
-      topo.capabilities, target.required_capabilities, 'capabilities');
-    if (capabilityError) return { pass: false, reason: capabilityError };
-  }
-  return { pass: true, reason: '' };
-}
-// <</REPLAY:mega_topology_contract>>
-
-// Add Skill context only to roles that consume it.
-function megaExpertSkillsBlock(role, phase) {
-  if (!USE_EXPERT_SKILLS || !MEGA_EXPERT_SKILL_ROLES.has(role) || !EXPERT_SKILLS_DIR) return '';
-  if (EXPERT_SKILL_DIR) {
-    if (!megaPlanner(role, phase) && !['engineer', 'deep_engineer'].includes(role)) return '';
-    const guide = megaPlanner(role, phase)
-      ? (phase === 'analyze' ? EXPERT_SKILL_PLANNER_EXTENSION_FILE
-        : EXPERT_SKILL_PLANNER_GUIDE_FILE)
-      : EXPERT_SKILL_AUTHOR_GUIDE_FILE;
-    return `\n\n## MEGA TASK SKILL\n` +
-      `Read ${guide}. ${
-        megaPlanner(role, phase) && phase === 'analyze'
-          ? 'Use its Planner Extension to derive MegaPlanIR.'
-          : 'Independent Verify owns admission; the Skill is knowledge, not a gate.'
-      } ` +
-      `The Skill is one validated solution for its stated size range (its skill.md "When to use"): ` +
-      `inside that range treat it as a seed recipe — reproduce it first, then search beyond it; ` +
-      `outside the range use it only for mechanisms${MRI.MEGA_REGIMES_GUIDE ? ' and let MEGA_REGIMES_GUIDE decide what transfers' : ''}. ` +
-      `Candidate source remains search/integrated.`;
-  }
-  return `\n\n## Expert skills (ADVISORY — opt-in, enabled this run)\n` +
-    `Also Read ${WORKFLOW_DIR}/roles/_fragments/expert_skills.md and follow it: query ` +
-    `${EXPERT_SKILLS_DIR}/index.yaml for skills whose \`match\` fits this op (operator/dtype/regime, and ` +
-    `from_backend->to_backend for migration skills) and whose validation_status is \`validated\` and ` +
-    `auto_apply is true, and ` +
-    `treat each as a HIGH-PRIOR candidate to reproduce — advisory only, never overriding your isolated ` +
-    `A/B vs the oracle, never reducing a result below the measured baseline.`;
-}
-
-// Pool sample per round: it does not abort the run; an occupied pool redirects the round to lease-free work.
-async function samplePool(round, timeoutMs) {
-  if (!(GPU_MIN_FREE_GIB > 0)) return null;
-  const p = await agentT(
-    `Sample the GPU pool and report what you see. Do NOT acquire a lease, do NOT run any workload, ` +
-    `do NOT try to free anything. Reading is the whole job.\n\n` +
-    `1. Per-card free VRAM: read /sys/class/drm/card*/device/mem_info_vram_{total,used} (or ` +
-    `\`rocm-smi --showmeminfo vram --csv\`) and compute free = total - used in GiB for every card.\n` +
-    `2. Per-card utilisation: /sys/class/drm/card*/device/gpu_busy_percent.\n` +
-    `3. \`rocm-smi --showpids\`. For each KFD PID it lists, check whether that PID exists in your own ` +
-    `/proc. A PID that does NOT is in a FOREIGN NAMESPACE — that is an external tenant, not a stale ` +
-    `lease of ours, and the two have opposite remedies. List those PIDs in foreign_pids.\n\n` +
-    `verdict:"free" only if EVERY card has at least ${GPU_MIN_FREE_GIB} GiB free. If any card is ` +
-    `below that floor, or a foreign tenant holds memory, verdict:"occupied". If you cannot read the ` +
-    `pool at all, verdict:"unknown" — do not report an unreadable pool as free.`,
-    { phase: 'Optimize', label: `pool sample r${round}`, schema: POOL_SCHEMA,
-      ...(Number(timeoutMs) > 0 ? { timeout_ms: Number(timeoutMs), max_retries: 1 } : {}) });
-  if (!p) {
-    log(`POOL SAMPLE r${round}: sampler returned nothing. Treating as UNKNOWN, not free.`);
-    return { verdict: 'unknown', note: 'sampler agent returned nothing' };
-  }
-  const detail = `${p.cards_free != null ? `${p.cards_free}/${p.cards_total} cards free, ` : ''}` +
-    `min ${p.min_free_gib != null ? p.min_free_gib : '?'} GiB vs a ${GPU_MIN_FREE_GIB} GiB floor` +
-    `${(p.foreign_pids || []).length ? `, foreign PIDs ${p.foreign_pids.join(',')}` : ''}`;
-  if (p.verdict === 'free') {
-    log(`POOL SAMPLE r${round}: FREE — ${detail}.`);
-  } else {
-    log(`POOL ${p.verdict.toUpperCase()} r${round}: ${detail}. ${p.note || ''}\n` +
-        `  Plan this round GPU-LESS.`);
-  }
-  return p;
-}
-
-
-// Mega candidate registry (no blocking pre-loop reproduction phase).
-
-// One candidate portfolio and lifecycle, with or without Expert Skills.
-const MEGA_CANDIDATE_STATES = ['authoring', 'runnable', 'scored', 'finalist', 'rejected', 'parked'];
+// ---- run state ----
 let megaCandidateRegistry = [];
 let megaStateSequenceBase = 0;
+// An agent that timed out may still be running: no further GPU work starts.
 let megaUnsafeTimeout = null;
-// Consecutive rounds without new runtime evidence; drives measure-first and the stall stop.
+// Rounds without new runtime evidence (drives measure-first and the stall stop).
 let megaStall = 0;
 let megaLastBlocker = '';
-// A refused plan re-plans with the reason instead of ending the wave; 3 in a row still stops.
+// A refused plan re-plans with the reason; three in a row stop.
 let megaRefusal = null;
-let megaPcRemeasured = 0;
-let megaMeasurementCalibration = {
-  ready: false, candidate_id: '', attempt_id: '', evidence_manifest: '', note: 'not measured',
-};
+let megaPcAttempts = 0;
+let megaCalibration = { ready: false, note: 'not measured' };
+let noEvidence = 0;
+let noHardware = 0;
+let stopReason = null;
+let megaSelection = null;
+let megaSelectionPassed = false;
+let FINAL_WORKSPACE = null;
+let WORKFLOW_REVISION_START = null;
+let reportReady = false;
+const ACCEPTANCE_CAVEATS = [];
 
-// <<REPLAY:analyze_resume_fallback>>
-// A resumed Analyze with no ladder did not resume anything; rerun it once without the fast path.
-function megaPlanIRVerdict(plan) {
-  const errors = [];
-  if (!plan || typeof plan !== 'object') return { pass: false, errors: ['plan missing'] };
-  if (plan.plan_version !== 'mega-plan-v2') errors.push('plan_version must be mega-plan-v2');
-  const collections = [
-    'work_domains', 'regions', 'buffers', 'counters', 'queues', 'events',
-    'compiler_constraints', 'known_unknowns',
-  ];
-  const mayBeEmpty = new Set(['counters', 'known_unknowns']);
-  for (const name of collections) {
-    if (!Array.isArray(plan[name]) || (!mayBeEmpty.has(name) && !plan[name].length)) {
-      errors.push(`${name} must be a ${mayBeEmpty.has(name) ? '' : 'non-empty '}array`);
-    }
-  }
-  const ids = (values) => new Set((Array.isArray(values) ? values : [])
-    .map((value) => String(value && value.id || '')).filter(Boolean));
-  const domains = ids(plan.work_domains);
-  const regions = ids(plan.regions);
-  const counters = ids(plan.counters);
-  const queues = ids(plan.queues);
-  const requireUnique = (values, label) => {
-    const present = (Array.isArray(values) ? values : [])
-      .map((value) => String(value && value.id || '')).filter(Boolean);
-    if (present.length !== new Set(present).size) errors.push(`${label} ids must be unique`);
-  };
-  for (const name of ['work_domains', 'regions', 'buffers', 'counters', 'queues', 'events']) {
-    requireUnique(plan[name], name);
-  }
-  for (const d of Array.isArray(plan.work_domains) ? plan.work_domains : []) {
-    if (d.parameters && d.parameters.owned_subdomain)
-      errors.push(`work_domain ${d.id || '?'} owned_subdomain must be direct`);
-    const o = d.owned_subdomain;
-    if (o && ['unit', 'extent_per_claim', 'linear_index'].some((k) => !o[k]))
-      errors.push(`work_domain ${d.id || '?'} owned_subdomain incomplete`);
-  }
-  for (const region of Array.isArray(plan.regions) ? plan.regions : []) {
-    if (!domains.has(String(region.work_domain || ''))) {
-      errors.push(`region ${region.id || '?'} references unknown work_domain`);
-    }
-  }
-  const checkEndpoints = (item, label) => {
-    for (const producer of Array.isArray(item.producers) ? item.producers : []) {
-      if (!regions.has(String(producer))) errors.push(`${label} has unknown producer ${producer}`);
-    }
-    for (const consumer of Array.isArray(item.consumers) ? item.consumers : []) {
-      if (!regions.has(String(consumer))) errors.push(`${label} has unknown consumer ${consumer}`);
-    }
-  };
-  for (const buffer of Array.isArray(plan.buffers) ? plan.buffers : []) {
-    checkEndpoints(buffer, `buffer ${buffer.id || '?'}`);
-  }
-  for (const counter of Array.isArray(plan.counters) ? plan.counters : []) {
-    checkEndpoints(counter, `counter ${counter.id || '?'}`);
-  }
-  for (const queue of Array.isArray(plan.queues) ? plan.queues : []) {
-    if (!domains.has(String(queue.work_domain || ''))) {
-      errors.push(`queue ${queue.id || '?'} references unknown work_domain`);
-    }
-  }
-  for (const event of Array.isArray(plan.events) ? plan.events : []) {
-    if (!regions.has(String(event.producer || ''))) {
-      errors.push(`event ${event.id || '?'} has unknown producer`);
-    }
-    if (!regions.has(String(event.consumer || ''))) {
-      errors.push(`event ${event.id || '?'} has unknown consumer`);
-    }
-    if (event.counter && !counters.has(String(event.counter))) {
-      errors.push(`event ${event.id || '?'} references unknown counter`);
-    }
-  }
-  const target = plan.target || {};
-  if (!(Number(target.launch_count) > 0)) errors.push('target.launch_count must be positive');
-  const requireKnown = (values, known, label) => {
-    for (const value of Array.isArray(values) ? values : []) {
-      if (!known.has(String(value))) errors.push(`target ${label} has unknown id ${value}`);
-    }
-  };
-  requireKnown(target.required_regions, regions, 'required_regions');
-  requireKnown(target.required_queues, queues, 'required_queues');
-  const resources = plan.resources || {};
-  const workgroup = resources.workgroup || {};
-  const localMemory = resources.local_memory || {};
-  if (!String(resources.arch || '')) errors.push('resources.arch missing');
-  if (!(Number(workgroup.wave_size) > 0) || !(Number(workgroup.thread_count) > 0)) {
-    errors.push('resources.workgroup is incomplete');
-  }
-  if (!Number.isFinite(Number(localMemory.total_bytes)) ||
-      Number(localMemory.total_bytes) < 0 ||
-      Number(localMemory.total_bytes) > Number(localMemory.limit_bytes)) {
-    errors.push('resources.local_memory is invalid');
-  }
-  const primaryLoop = plan.schedule && plan.schedule.primary_loop || {};
-  if (!String(primaryLoop.kind || '')) errors.push('schedule.primary_loop.kind missing');
-  if (!String(primaryLoop.queue_selection || '') &&
-      !Array.isArray(primaryLoop.queue_priority)) {
-    errors.push('schedule.primary_loop requires queue_selection or queue_priority');
-  }
-  for (const queue of Array.isArray(primaryLoop.queue_priority) ? primaryLoop.queue_priority : []) {
-    if (!queues.has(String(queue))) errors.push(`primary loop references unknown queue ${queue}`);
-  }
-  if (!(plan.abi && String(plan.abi.entry_point || '') &&
-      Array.isArray(plan.abi.arguments) && plan.abi.arguments.length)) {
-    errors.push('abi entry_point/arguments missing');
-  }
-  if (!(plan.evidence_requirements && Object.keys(plan.evidence_requirements).length)) {
-    errors.push('evidence_requirements must be non-empty');
-  }
-  return { pass: errors.length === 0, errors };
+function megaNowMs() { return MEGA_CLOCK_MS; }
+function megaAdvanceMs(ms) { MEGA_CLOCK_MS += Math.max(0, Number(ms) || 0); }
+
+// Planner and engineer read the task skill's guides; Verify owns admission, the skill is knowledge.
+function megaExpertSkillsBlock(role, phase) {
+  if (!USE_EXPERT_SKILLS || !EXPERT_SKILL_DIR) return '';
+  const planner = role === 'tech_lead' && (phase === 'analyze' || phase === 'plan_round');
+  if (!planner && !['engineer', 'deep_engineer'].includes(role)) return '';
+  return `\n\n## MEGA TASK SKILL\nRead ${EXPERT_SKILL_DIR}/${planner ? 'planner_guide.md' : 'author_guide.md'}. ` +
+    'It is one validated solution for its stated size range: inside that range reproduce it first, then ' +
+    'search beyond it; outside it use it only for mechanisms. Independent Verify decides admission.';
 }
 
-function analyzeResumeDegenerate(
-  incremental,
-  ver,
-  requireCompleteGraph,
-  requireMegaPlan = false
-) {
-  const rungs = (ver && Array.isArray(ver.candidate_directions) ? ver.candidate_directions : [])
-    .filter((c) => c && (c.id || c.title));
-  const graphMissing = !!requireCompleteGraph &&
-    (!(ver && ver.task_graph && Array.isArray(ver.task_graph.nodes) &&
-       ver.task_graph.nodes.length) ||
-     !(ver && ver.resource_timeline && Array.isArray(ver.resource_timeline.pipes)));
-  const plan = ver && ver.mega_plan_ir;
-  const planVerdict = megaPlanIRVerdict(plan);
-  const megaPlanMissing = !!requireMegaPlan && !planVerdict.pass;
-  if (rungs.length && !graphMissing && !megaPlanMissing) return { retry: false, reason: '' };
-  if (!incremental && !graphMissing && !megaPlanMissing) return { retry: false, reason: '' };
-  return { retry: true, reason:
-    `${incremental ? 'ANALYZE RESUME DEGENERATE' : 'MEGA ANALYZE CONTRACT INCOMPLETE'}: ` +
-    `${!rungs.length ? 'no structured candidate_directions' : ''}` +
-    `${!rungs.length && graphMissing ? ' and ' : ''}` +
-    `${graphMissing ? 'required task_graph/resource_timeline missing' : ''}` +
-    `${(graphMissing || !rungs.length) && megaPlanMissing ? ' and ' : ''}` +
-    `${megaPlanMissing
-      ? `required mega_plan_ir invalid (${planVerdict.errors.slice(0, 4).join('; ')})`
-      : ''}.` };
-}
-// <</REPLAY:analyze_resume_fallback>>
-function applyBaselineOperatorMap(value) {
-  if (!value || !Array.isArray(value.baseline_operator_map)) return value;
-  const editable = [...new Set(value.baseline_operator_map
-    .filter((row) => row && row.file && row.action !== 'reuse')
-    .map((row) => String(row.file)))];
-  value.modifiable_files = [...new Set([...(value.modifiable_files || []), ...editable])];
-  for (const direction of (value.candidate_directions || [])) {
-    direction.focus_files = [...new Set([...(direction.focus_files || []), ...editable])];
-  }
-  if (editable.length) {
-    log(`Baseline operator map added ${editable.length} transformation file(s) to author scope.`);
-  }
-  return value;
-}
-
-// <<REPLAY:open_rungs>>
-// A rung is done when it produced a number, not when it was planned.
-const RUNG_OUTCOMES = ['never_planned', 'faulted', 'unmeasured', 'measured'];
-function rungIdOf(c) {
-  return String((c && c.id) || String((c && c.title) || '').trim().split(/\s+/)[0] || '').trim();
-}
-function openRungs(ladder, tally) {
-  const t = tally instanceof Map ? tally : new Map(Object.entries(tally || {}));
-  return (Array.isArray(ladder) ? ladder : [])
-    .filter((c) => c && (c.id || c.title))
-    .map((c) => {
-      const id = rungIdOf(c);
-      const e = t.get(id) || {};
-      const outcome = RUNG_OUTCOMES.includes(e.last_outcome) ? e.last_outcome : 'never_planned';
-      return { id, title: c.title || id, gated_on: Array.isArray(c.gated_on) ? c.gated_on : [],
-        is_positive_control: !!c.is_positive_control,
-        // Carried so the next wave knows what closing this rung would even mean.
-        step_role: stepRoleOf(c), enables: String(c.enables || '') || undefined,
-        mandatory_arms: Array.isArray(c.mandatory_arms) ? c.mandatory_arms : [],
-        target_shape: c.target_shape || undefined,
-        attempts: Number(e.attempts) || 0, last_outcome: outcome };
-    })
-    .filter((c) => c.last_outcome !== 'measured');
-}
-// <</REPLAY:open_rungs>>
-
-// <<REPLAY:direction_contract>>
-// Join the planner's direction back to Analyze's rung, so dropped step_role/mandatory_arms do not turn
-// a prerequisite into a terminal speed test.
-function enrichDirection(direction, ladder) {
-  const d = direction || {};
-  const idOf = (c) => String((c && (c.id || c.title)) || '').trim().split(/\s+/)[0];
-  const rungId = String(d.roadmap_rung || '').trim();
-  const rung = (Array.isArray(ladder) ? ladder : []).find((c) => idOf(c) === rungId) || {};
-  const pickArray = (a, b) => Array.isArray(a) ? a : (Array.isArray(b) ? b : []);
-  return {
-    ...d,
-    gated_on: pickArray(d.gated_on, rung.gated_on),
-    mandatory_arms: pickArray(d.mandatory_arms, rung.mandatory_arms),
-    step_role: d.step_role || rung.step_role || 'terminal',
-    enables: d.enables || rung.enables || undefined,
-    cost_budget_pct: d.cost_budget_pct != null ? d.cost_budget_pct : rung.cost_budget_pct,
-    target_shape: d.target_shape || rung.target_shape || undefined,
-  };
-}
-
-// <</REPLAY:direction_contract>>
-
-// <<REPLAY:autonomy_transition>>
-function finalStatusVerdict(directorStatus, scopedGuardFailure) {
-  if (directorStatus === 'flagged' || scopedGuardFailure) return 'flagged';
-  return directorStatus || 'unknown';
-}
-
-function finalMetricFailure(metric, targetGuards, primary, guards, attribution) {
-  const scoped = Array.isArray(targetGuards) && targetGuards.length > 0;
-  if ((scoped || metric === 'changed_kernel') && !(Number(primary) > 1.0)) return true;
-  if (scoped && (!guards || !guards.complete || !guards.regression_pass)) return true;
-  if (metric === 'changed_kernel') {
-    const a = attribution || {};
-    if (!(a.absolute_to_frozen === true && Number(a.changed_us) > 0 &&
-          Number(a.replaced_sum_us) > 0)) return true;
-  }
-  return false;
-}
-
-// <</REPLAY:autonomy_transition>>
-
-// <<REPLAY:mega_candidate_registry>>
-// Mega whole-kernel candidates remain independent lineages until verified.
+// ---- candidate registry ----
+// Each candidate is its own tree and lineage; candidates are never merged.
+const MEGA_STATES = ['authoring', 'runnable', 'scored', 'finalist', 'parked'];
 function validMegaCandidateId(value) {
   const id = String(value || '');
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) && id !== 'frozen_baseline';
 }
-// Resumed waves restart round numbers, so `_rN` lineage grows without bound; hash-compact at the cap.
+// A scored candidate is never rewritten: work on it continues in a child, hash-compacted at the id cap.
 function megaChildCandidateId(parentId, round) {
   const id = `${parentId}_r${round}`;
   if (validMegaCandidateId(id)) return id;
@@ -3830,55 +2820,7 @@ function megaChildCandidateId(parentId, round) {
   const tag = `_${h.toString(36)}_r${round}`;
   return parentId.slice(0, 64 - tag.length).replace(/[._-]+$/, '') + tag;
 }
-function validMegaCandidateSourceForId(_id, source) {
-  return source === 'search' || source === 'integrated';
-}
-function normalizeMegaActivation(raw) {
-  const a = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const switches = Array.isArray(a.switches)
-    ? a.switches.map((s) => ({
-      switch_name: String(s && s.switch_name || ''),
-      switch_value: String(s && s.switch_value || ''),
-    })).filter((s) => s.switch_name) : [];
-  return {
-    mode: String(a.mode || ''),
-    switch_name: String(a.switch_name || ''),
-    switch_value: String(a.switch_value || ''),
-    path_marker: String(a.path_marker || ''),
-    marker_how: String(a.marker_how || ''),
-    switches,
-  };
-}
-function normalizeContractFailures(raw) {
-  return (Array.isArray(raw) ? raw : []).map((failure) => ({
-    id: String(failure && failure.id || ''),
-    category: String(failure && failure.category || 'semantic'),
-    severity: String(failure && failure.severity || 'required'),
-    tier: failure && failure.tier === 'surface' ? 'surface' : 'semantic',
-    messages: Array.isArray(failure && failure.messages)
-      ? failure.messages.map(String) : [],
-  })).filter((failure) => failure.id);
-}
-function normalizeMegaWorkingSnapshot(raw) {
-  const w = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  return {
-    head: String(w.head || ''),
-    status: String(w.status || ''),
-    patch: String(w.patch || ''),
-    attempt_id: String(w.attempt_id || ''),
-    checkpoint_complete: w.checkpoint_complete === true,
-    evidence_manifest: String(w.evidence_manifest || ''),
-    activation: normalizeMegaActivation(w.activation),
-    topology_sig: String(w.topology_sig || ''),
-    topology: w.topology && typeof w.topology === 'object' && !Array.isArray(w.topology)
-      ? { ...w.topology } : {},
-    changed_files: Array.isArray(w.changed_files) ? w.changed_files.map(String) : [],
-    contract_failures: normalizeContractFailures(w.contract_failures),
-    next_blocker: String(w.next_blocker || ''),
-    notes: String(w.notes || ''),
-  };
-}
-// Git commit ids from different agents: one may be abbreviated (>= 7 hex), so compare by prefix.
+// Commit ids from different agents may be abbreviated (>= 7 hex): compare by prefix.
 function sameCommit(a, b) {
   const x = String(a || '').trim().toLowerCase();
   const y = String(b || '').trim().toLowerCase();
@@ -3886,2597 +2828,836 @@ function sameCommit(a, b) {
   if (!/^[0-9a-f]{7,40}$/.test(x) || !/^[0-9a-f]{7,40}$/.test(y)) return false;
   return x.length <= y.length ? y.startsWith(x) : x.startsWith(y);
 }
-
+const MEGA_PASS_FLAGS = ['correctness_pass', 'activation_pass', 'head_pass', 'launch_pass', 'liveness_pass',
+  'graph_pass', 'guards_pass', 'artifact_distinct', 'measurement_pass'];
 function normalizeMegaCandidate(raw) {
   const c = raw || {};
-  const sourceValid = ['search', 'integrated'].includes(c.source);
-  const source = sourceValid ? c.source : 'search';
-  const idValid = validMegaCandidateId(c.id);
-  const sourceIdValid = validMegaCandidateSourceForId(c.id, source);
-  const candidateStates = typeof MEGA_CANDIDATE_STATES === 'undefined'
-    ? ['authoring', 'runnable', 'scored', 'finalist', 'rejected', 'parked'] : MEGA_CANDIDATE_STATES;
-  const status = (!sourceValid || !idValid || !sourceIdValid) ? 'rejected'
-    : (candidateStates.includes(c.status) ? c.status : 'authoring');
   const score = Number(c.absolute_score);
   const launches = Number(c.launches);
-  return {
+  const out = {
     id: String(c.id || ''),
-    id_valid: idValid,
-    source,
-    source_valid: sourceValid,
-    source_id_valid: sourceIdValid,
     base_id: String(c.base_id || 'frozen_baseline'),
-    tree: String(c.tree || ''),
-    head: String(c.head || ''),
+    tree: String(c.tree || ''), head: String(c.head || ''), patch: String(c.patch || ''),
+    // An unverified newer commit on a scored candidate (its evidence stays bound to `head`).
     working_head: String(c.working_head || ''),
-    working_status: String(c.working_status || ''),
-    working_snapshot: normalizeMegaWorkingSnapshot(c.working_snapshot),
-    patch: String(c.patch || ''),
-    status,
-    topology_sig: String(c.topology_sig || ''),
-    topology: c.topology && typeof c.topology === 'object' && !Array.isArray(c.topology)
-      ? { ...c.topology } : {},
-    activation: normalizeMegaActivation(c.activation),
-    provenance: String(c.provenance || source),
+    status: validMegaCandidateId(c.id) && MEGA_STATES.includes(c.status) ? c.status : 'authoring',
+    activation: c.activation && typeof c.activation === 'object' ? { ...c.activation } : {},
     claim_complete: c.claim_complete === true,
-    checkpoint_complete: c.checkpoint_complete === true,
-    runtime_verified: c.runtime_verified === true,
-    score_complete: c.score_complete === true,
-    verification_status: String(c.verification_status || ''),
-    correctness: String(c.correctness || ''),
-    gpu_executed: c.gpu_executed === true,
-    activation_on_hardware: String(c.activation_on_hardware || ''),
-    contract_failures: normalizeContractFailures(c.contract_failures),
-    attempt_id: String(c.attempt_id || ''),
-    changed_files: Array.isArray(c.changed_files) ? c.changed_files.map(String) : [],
-    evidence_manifest: String(c.evidence_manifest || ''),
-    target_guard: String(c.target_guard || ''),
-    final_tree: String(c.final_tree || ''),
-    final_head: String(c.final_head || ''),
-    final_attempt_id: String(c.final_attempt_id || ''),
-    final_evidence_manifest: String(c.final_evidence_manifest || ''),
+    attempt_id: String(c.attempt_id || ''), evidence_manifest: String(c.evidence_manifest || ''),
     absolute_score: Number.isFinite(score) && score > 0 ? score : null,
     per_case: Array.isArray(c.per_case) ? c.per_case : [],
     paired_readings: Array.isArray(c.paired_readings) ? c.paired_readings : [],
-    denominator_mismatch: Array.isArray(c.denominator_mismatch) ? c.denominator_mismatch : [],
-    component_breakdown: Array.isArray(c.component_breakdown) ? c.component_breakdown : [],
-    hot_path_counters: c.hot_path_counters && typeof c.hot_path_counters === 'object'
-      ? c.hot_path_counters : {},
     null_arm_pct: c.null_arm_pct == null ? null : Number(c.null_arm_pct),
-    reps: Math.max(0, Number(c.reps || 0)),
     artifact_hash_base: String(c.artifact_hash_base || ''),
     artifact_hash_candidate: String(c.artifact_hash_candidate || ''),
-    correctness_pass: c.correctness_pass === true,
-    activation_pass: c.activation_pass === true,
-    head_pass: c.head_pass === true,
-    launch_pass: c.launch_pass === true,
-    liveness_pass: c.liveness_pass === true,
-    graph_pass: c.graph_pass === true,
-    guards_pass: c.guards_pass !== false,
-    artifact_distinct: c.artifact_distinct === true,
-    measurement_pass: c.measurement_pass === true,
     launches: Number.isInteger(launches) && launches > 0 ? launches : null,
     attempts: Math.max(0, Number(c.attempts || 0)),
-    next_blocker: String(c.next_blocker || ''),
-    notes: String(c.notes || ''),
+    verification_status: String(c.verification_status || ''), correctness: String(c.correctness || ''),
+    next_blocker: String(c.next_blocker || ''), notes: String(c.notes || ''),
   };
+  for (const f of MEGA_PASS_FLAGS) out[f] = c[f] === true;
+  return out;
 }
-
 function upsertMegaCandidate(registry, incoming) {
-  const list = Array.isArray(registry) ? registry.map(normalizeMegaCandidate) : [];
+  const list = (Array.isArray(registry) ? registry : []).map(normalizeMegaCandidate);
   const next = normalizeMegaCandidate(incoming);
   if (!next.id) return list;
   const i = list.findIndex((c) => c.id === next.id);
   if (i < 0) return [...list, next];
   const prev = list[i];
-  if (prev.claim_complete && !next.claim_complete) {
-    list[i] = normalizeMegaCandidate({
-      ...prev,
-      attempts: Math.max(prev.attempts, next.attempts),
-      working_head: next.head || next.working_head || prev.working_head,
-      working_status: next.status || next.working_status || prev.working_status,
-      working_snapshot: {
-        head: next.head || next.working_head || prev.working_head,
-        status: next.status || next.working_status || prev.working_status,
-        patch: next.patch,
-        attempt_id: next.attempt_id,
-        checkpoint_complete: next.checkpoint_complete,
-        evidence_manifest: next.evidence_manifest,
-        activation: next.activation,
-        topology_sig: next.topology_sig,
-        topology: next.topology,
-        changed_files: next.changed_files,
-        contract_failures: next.contract_failures,
-        next_blocker: next.next_blocker,
-        notes: next.notes,
-      },
-      next_blocker: next.next_blocker || prev.next_blocker,
-      notes: next.notes || prev.notes,
-    });
-  } else {
-    list[i] = normalizeMegaCandidate({
-      ...prev,
-      ...next,
-      claim_complete: next.claim_complete === true,
-      attempts: Math.max(prev.attempts, next.attempts),
-      working_head: '',
-      working_status: '',
-      working_snapshot: {},
-    });
-  }
+  // An unverified checkpoint never erases a verified record: it is kept as the working head.
+  list[i] = prev.claim_complete && !next.claim_complete
+    ? normalizeMegaCandidate({ ...prev, attempts: Math.max(prev.attempts, next.attempts),
+      working_head: next.head, next_blocker: next.next_blocker || prev.next_blocker, notes: next.notes || prev.notes })
+    : normalizeMegaCandidate({ ...prev, ...next, attempts: Math.max(prev.attempts, next.attempts), working_head: '' });
   return list;
 }
-
-function megaRegistryForSearch(registry) {
-  return (Array.isArray(registry) ? registry : []).map(normalizeMegaCandidate).map((c) => {
-    const effective = megaEffectiveLaneCheckpoint(c);
-    return {
-      id: c.id,
-      source: c.source,
-      base_id: c.base_id,
-      tree: c.tree,
-      head: c.head,
-      working_head: c.working_head,
-      working_status: c.working_status,
-      status: c.status,
-      checkpoint_complete: effective.checkpoint_complete === true,
-      runtime_verified: c.runtime_verified,
-      score_complete: c.score_complete,
-      contract_failures: effective.contract_failures || [],
-      verification_status: c.verification_status,
-      correctness: c.correctness,
-      gpu_executed: c.gpu_executed,
-      activation_on_hardware: c.activation_on_hardware,
-      absolute_score: c.absolute_score,
-      target_guard: c.target_guard,
-      per_case: c.per_case,
-      denominator_mismatch: c.denominator_mismatch,
-      component_breakdown: c.component_breakdown,
-      hot_path_counters: c.hot_path_counters,
-      topology_sig: effective.topology_sig || c.topology_sig,
-      next_blocker: effective.next_blocker || c.next_blocker,
-      notes: effective.notes || c.notes,
-      attempts: c.attempts,
-    };
-  });
+function megaCandidateById(id) { return megaCandidateRegistry.find((c) => c.id === id) || null; }
+function megaLaneTree(id) {
+  if (!validMegaCandidateId(id)) throw new Error(`invalid mega candidate id '${id}'`);
+  const prior = megaCandidateById(id);
+  if (prior && prior.tree) return prior.tree;
+  return STATE_DIR ? `${STATE_DIR}/candidates/${id}/tree` : `${EVAL_DIR}/candidate_lanes/${id}`;
+}
+// A candidate may start from the frozen baseline or from a scored candidate.
+function megaScoredBase(id) {
+  const base = megaCandidateById(id);
+  return base && ['scored', 'finalist'].includes(base.status) ? base : null;
+}
+// The planner's view of the registry (no raw pair rows).
+function megaRegistryView() {
+  return megaCandidateRegistry.map(({ paired_readings, ...c }) => c);
 }
 
-function megaHistoryForSearch(sourceHistory, registry) {
-  const h = sourceHistory || {};
-  const searchRegistry = megaRegistryForSearch(registry)
-    .filter((c) => c.source === 'search' || c.source === 'integrated');
-  return {
-    ...h,
-    // Global insights are free-form and have no reliable source label.
-    insights: searchRegistry.flatMap((c) =>
-      [c.next_blocker, c.notes].filter((text) => String(text || '').trim())),
-    rounds: (Array.isArray(h.rounds) ? h.rounds : []).map((round) => {
-      const directions = (Array.isArray(round.directions) ? round.directions : [])
-        .filter((d) => ['search', 'integrated'].includes(String(d && d.candidate_source || '')));
-      const directionIds = new Set(directions.map((d) => String(d && d.id || '')));
-      const results = (Array.isArray(round.results) ? round.results : [])
-        .filter((r) => directionIds.has(String(r && r.id || '')));
-      return { ...round, directions, results };
-    }).filter((round) => round.directions.length),
-    ledger: searchRegistry.map((c) => ({
-      id: c.id,
-      direction: c.id,
-      candidate_id: c.id,
-      candidate_source: c.source,
-      expected: null,
-      actual: c.absolute_score,
-      verdict: c.status,
-      lesson: c.next_blocker || c.notes || '',
-    })),
-  };
-}
-
-function megaCandidateHardPass(c) {
-  const n = normalizeMegaCandidate(c);
-  const configuredTarget = typeof TARGET_GUARDS === 'undefined'
-    ? '' : TARGET_GUARDS.join(',');
-  const targetReadout = megaTargetsReadout(n.paired_readings,
-    String(configuredTarget || n.target_guard).split(','));
-  return n.claim_complete && n.correctness_pass && n.activation_pass && n.head_pass &&
-    n.launch_pass && n.liveness_pass && n.graph_pass && n.guards_pass &&
-    n.artifact_distinct && n.id_valid && n.source_valid && n.source_id_valid &&
-    n.measurement_pass && String(n.attempt_id) && String(n.evidence_manifest) &&
-    n.artifact_hash_base && n.artifact_hash_candidate &&
-    n.artifact_hash_base !== n.artifact_hash_candidate &&
-    n.reps >= 5 && Number.isFinite(n.null_arm_pct) &&
-    targetReadout.count >= 5 && Number(targetReadout.score) > 0 &&
-    Math.abs(Number(targetReadout.score) - Number(n.absolute_score)) <= 0.002 &&
-    targetReadout.sign_p <= 0.05 &&
-    (Number(targetReadout.min) - 1) * 100 > Math.abs(n.null_arm_pct) &&
-    Number.isFinite(n.absolute_score) && n.absolute_score > 0;
-}
-
-function selectMegaCandidate(registry, tieNoisePct) {
-  const eligible = (Array.isArray(registry) ? registry : [])
-    .map(normalizeMegaCandidate)
-    .filter((c) => (c.status === 'scored' || c.status === 'finalist') &&
-      megaCandidateHardPass(c) && c.absolute_score > 1.0)
-    .sort((a, b) => b.absolute_score - a.absolute_score);
-  if (!eligible.length) return { selected: null, eligible: [], tie_kept_skill: false };
-  return { selected: eligible[0], eligible, tie_kept_skill: false };
-}
-
-function selectMegaSearchParent(registry) {
-  return (Array.isArray(registry) ? registry : [])
-    .map(normalizeMegaCandidate)
-    .filter((c) => (c.source === 'search' || c.source === 'integrated') &&
-      (c.status === 'scored' || c.status === 'finalist') &&
-      megaCandidateHardPass(c) && c.absolute_score > 1.0)
-    .sort((a, b) => b.absolute_score - a.absolute_score)[0] || null;
-}
-
-function megaCalibrationClaimPass(pc, configured) {
-  const p = pc || {};
-  const c = configured || {};
-  const got = Number(p.measured_pct);
-  const lo = Number(c.expected_pct_lo), hi = Number(c.expected_pct_hi);
-  const sign = Math.sign(lo + hi) || 1;
-  const ctrl = Array.isArray(p.control_pairs_pct)
-    ? p.control_pairs_pct.map(Number).filter(Number.isFinite) : [];
-  const nul = Array.isArray(p.null_pairs_pct)
-    ? p.null_pairs_pct.map(Number).filter(Number.isFinite) : [];
-  const requiredControlPairs = Math.max(1, Number(c.required_control_pairs || 5));
-  const requiredNullPairs = Math.max(1, Number(c.required_null_pairs || 8));
-  const nullWorst = nul.length ? Math.max(...nul.map(Math.abs)) : NaN;
-  const minEffect = Math.min(Math.abs(lo), Math.abs(hi));
-  const maxPlausible = Number.isFinite(Number(c.implausible_pct))
-    ? Math.abs(Number(c.implausible_pct)) : Math.max(Math.abs(lo), Math.abs(hi)) * 2;
-  return p.claim_complete === true && p.ran === true && p.switch_present === true &&
-    String(p.attempt_id || '').length > 0 && String(p.evidence_manifest || '').length > 0 &&
-    p.passed === true && Number.isFinite(got) && Math.sign(got) === sign &&
-    Math.abs(got) >= minEffect * 0.5 && Math.abs(got) <= maxPlausible &&
-    ctrl.length >= requiredControlPairs && ctrl.every((x) => Math.sign(x) === sign) &&
-    nul.length >= requiredNullPairs && Number.isFinite(nullWorst) && Math.abs(got) >= 3 * nullWorst;
-}
-
-function pairedGuardReadout(rows, guard, bimodalGuards = []) {
-  const rawPairs = (Array.isArray(rows) ? rows : []).filter((r) =>
-    String(r.guard || '') === String(guard) &&
-    Number(r.base) > 0 && Number(r.cand) > 0);
-  let pairs = rawPairs;
-  let bimodal = false, split = null;
-  if ((Array.isArray(bimodalGuards) ? bimodalGuards : [])
-      .map(String).includes(String(guard)) && rawPairs.length >= 8) {
-    const values = rawPairs.flatMap((r, index) => [
-      { value: Number(r.base), arm: 'base', index },
-      { value: Number(r.cand), arm: 'cand', index },
-    ]).sort((a, b) => a.value - b.value);
-    let widest = 0, splitAt = -1;
-    for (let i = 0; i + 1 < values.length; i++) {
-      const gap = (values[i + 1].value - values[i].value) / values[i].value;
-      if (gap > widest) { widest = gap; splitAt = i; }
-    }
-    if (widest >= 0.03 && splitAt >= 0) {
-      const lowArms = new Set(values.slice(0, splitAt + 1).map((x) => x.arm));
-      const highArms = new Set(values.slice(splitAt + 1).map((x) => x.arm));
-      // Arm-blind state conditioning is valid only when BOTH arms draw both states.
-      if (lowArms.size === 2 && highArms.size === 2) {
-        split = (values[splitAt].value + values[splitAt + 1].value) / 2;
-        pairs = rawPairs.filter((r) => Number(r.base) <= split && Number(r.cand) <= split);
-        bimodal = true;
-      }
-    }
-  }
-  const medianOf = (values) => {
+// ---- measurement gates ----
+// Median of per-pair base/cand ratios with a one-sided sign test.
+function pairedGuardReadout(rows, guard) {
+  const pairs = (Array.isArray(rows) ? rows : []).filter((r) =>
+    String(r.guard || '') === String(guard) && Number(r.base) > 0 && Number(r.cand) > 0);
+  const median = (values) => {
     const v = [...values].sort((a, b) => a - b);
     return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
   };
-  const ratios = pairs.map((r) => Number(r.base) / Number(r.cand)).sort((a, b) => a - b);
-  const median = medianOf(ratios);
-  // The same pairs as median(base) / median(cand), which a task A/B tool may report: accepted only as a
-  // summary of the row, never the gated score.
-  const ratioOfMedians = pairs.length
-    ? medianOf(pairs.map((r) => Number(r.base))) / medianOf(pairs.map((r) => Number(r.cand))) : null;
+  const ratios = pairs.map((r) => Number(r.base) / Number(r.cand));
   const favorable = ratios.filter((v) => v > 1.0).length;
-  const choose = (n, k) => {
-    let out = 1;
-    for (let i = 1; i <= k; i++) out = out * (n - k + i) / i;
-    return out;
-  };
-  let signP = 1;
-  if (ratios.length) {
-    let tail = 0;
-    for (let k = favorable; k <= ratios.length; k++) tail += choose(ratios.length, k);
-    signP = tail / Math.pow(2, ratios.length);
+  let tail = 0;
+  for (let k = favorable; k <= ratios.length; k++) {
+    let c = 1;
+    for (let i = 1; i <= k; i++) c = c * (ratios.length - k + i) / i;
+    tail += c;
   }
   return {
-    raw_count: rawPairs.length, count: ratios.length, score: median, ratio_of_medians: ratioOfMedians,
-    favorable, sign_p: signP, bimodal, split,
+    count: ratios.length, score: median(ratios),
+    // median(base)/median(cand), which a task A/B tool may report: accepted as a summary, never as the gate.
+    ratio_of_medians: pairs.length ? median(pairs.map((r) => Number(r.base))) / median(pairs.map((r) => Number(r.cand))) : null,
+    sign_p: ratios.length ? tail / Math.pow(2, ratios.length) : 1,
   };
 }
-
-// Each target passes alone; headline = geomean.
-function megaTargetsReadout(rows, guards) {
-  const rs = guards.filter(Boolean).map((g) => pairedGuardReadout(rows, g,
-    typeof BIMODAL_GUARDS === 'undefined' ? [] : BIMODAL_GUARDS));
-  if (rs.length < 2) return { ...(rs[0] || { count: 0, score: null, sign_p: 1 }), min: rs[0] ? rs[0].score : null };
+// Every target must pass alone; the headline is their geomean.
+function megaTargetsReadout(rows) {
+  const rs = TARGET_GUARDS.map((g) => pairedGuardReadout(rows, g));
   const s = rs.map((r) => Number(r.score));
-  return { count: Math.min(...rs.map((r) => r.count)), sign_p: Math.max(...rs.map((r) => r.sign_p)),
-    score: s.every((v) => v > 0) ? Math.exp(s.reduce((a, v) => a + Math.log(v), 0) / s.length) : null,
-    min: Math.min(...s) };
-}
-
-function megaFinalSelectionVerdict(selection, finalists, opts) {
-  const s = selection || {};
-  const o = opts || {};
-  const list = Array.isArray(finalists) ? finalists.map(normalizeMegaCandidate) : [];
-  const source = list.find((c) => c.id === String(s.selected_candidate_id || ''));
-  const row = Array.isArray(s.candidates)
-    ? s.candidates.find((c) => String(c.candidate_id || '') === String(s.selected_candidate_id || ''))
-    : null;
-  const reasons = [];
-  const returnedIds = Array.isArray(s.candidates)
-    ? s.candidates.map((c) => String(c.candidate_id || '')) : [];
-  for (const candidate of list) {
-    if (returnedIds.filter((id) => id === candidate.id).length !== 1) {
-      reasons.push(`finalist ${candidate.id} does not have exactly one evidence row`);
-    }
-  }
-  if (returnedIds.some((id) => !list.some((c) => c.id === id))) {
-    reasons.push('selection contains an evidence row outside the supplied finalists');
-  }
-  const allGuards = [...new Set([...(o.targetGuards || []), ...(o.regressionGuards || [])])];
-  const tol = Number(o.scoreTolerance || 0.002);
-  // A reported speedup must summarize the row's own pairs, by either summary; pass/floor decisions use
-  // the median of per-pair ratios.
-  const summarizesPairs = (reported, readout) => [readout.score, readout.ratio_of_medians]
-    .some((v) => v != null && Number.isFinite(Number(v)) && Math.abs(Number(reported) - Number(v)) <= tol);
-  const rowFailures = (r) => {
-    const fail = [];
-    if (!r || r.claim_complete !== true) return ['incomplete evidence row'];
-    if (String(r.status || '').toLowerCase() !== 'verified') fail.push('verification status');
-    const registered = list.find((c) => c.id === String(r.candidate_id || ''));
-    if (!registered) fail.push('candidate is not registered');
-    else {
-      if (String(r.source || '') !== registered.source) fail.push('source mismatch');
-      if (String(r.tree || '') !== registered.tree) fail.push('tree mismatch');
-      if (!sameCommit(r.head, registered.head)) fail.push('head mismatch');
-    }
-    if (!(Number(r.score) > 1.0)) fail.push('score <= 1.0');
-    if (typeof megaFrozenPerCase === 'function' &&
-        megaFrozenPerCase(r.per_case, o.frozenBaseline, 0.05).mismatch.length) {
-      fail.push('paired base drifted from the frozen baseline');
-    }
-    if (!String(r.correctness || '').toLowerCase().startsWith('pass')) fail.push('correctness');
-    const perCase = new Map((Array.isArray(r.per_case) ? r.per_case : [])
-      .map((x) => [String(x.name || ''), Number(x.speedup)]));
-    const pairs = Array.isArray(r.paired_readings) ? r.paired_readings : [];
-    const nullArm = r.null_arm_pct == null ? null : Number(r.null_arm_pct);
-    for (const guard of o.targetGuards || []) {
-      const readout = pairedGuardReadout(pairs, guard, BIMODAL_GUARDS);
-      const needed = Number((o.requiredPairsByGuard || {})[guard] || o.requiredPairs || 1);
-      if (readout.raw_count < needed || readout.count < Math.min(5, needed) ||
-          !(Number(readout.score) > 1.0) ||
-          readout.sign_p > 0.05 || !Number.isFinite(nullArm) ||
-          (Number(readout.score) - 1) * 100 <= Math.abs(nullArm)) {
-        fail.push(`target paired result ${guard}`);
-      }
-      if (readout.bimodal && readout.raw_count < 16) fail.push(`bimodal guard ${guard} needs 16 pairs`);
-      if (!(perCase.get(String(guard)) > 1.0) ||
-          !summarizesPairs(perCase.get(String(guard)), readout)) fail.push(`target guard ${guard}`);
-    }
-    for (const guard of o.regressionGuards || []) {
-      const readout = pairedGuardReadout(pairs, guard, BIMODAL_GUARDS);
-      const needed = Number((o.requiredPairsByGuard || {})[guard] || o.requiredPairs || 1);
-      const fl = typeof RF > 'u' ? 1 : RF[guard] || 1;
-      if (readout.raw_count < needed || readout.count < Math.min(5, needed) ||
-          !(Number(readout.score) >= fl)) {
-        fail.push(`regression paired result ${guard}`);
-      }
-      if (readout.bimodal && readout.raw_count < 16) fail.push(`bimodal guard ${guard} needs 16 pairs`);
-      if (!(perCase.get(String(guard)) >= fl) ||
-          !summarizesPairs(perCase.get(String(guard)), readout)) fail.push(`regression guard ${guard}`);
-    }
-    const targetReadouts = (o.targetGuards || []).map((guard) => pairedGuardReadout(pairs, guard, BIMODAL_GUARDS));
-    const geomeanOf = (key) => {
-      const v = targetReadouts.map((x) => Number(x[key]));
-      return v.length && v.every((x) => Number.isFinite(x) && x > 0)
-        ? Math.exp(v.reduce((sum, value) => sum + Math.log(value), 0) / v.length) : null;
-    };
-    if (![geomeanOf('score'), geomeanOf('ratio_of_medians')].some((v) => v != null && Math.abs(Number(r.score) - v) <= tol)) {
-      fail.push('headline score does not match paired target readings');
-    }
-    if (!Number.isFinite(nullArm)) fail.push('null arm');
-    if (r.guards_pass !== true) fail.push('guard verdict');
-    const worldSize = Number(o.worldSize || r.world_size);
-    const marker = String(r.path_marker || '');
-    if (!marker || !Number.isInteger(worldSize) || worldSize < 1 ||
-        Number(r.path_marker_count) !== worldSize) {
-      fail.push('candidate path marker');
-    }
-    const realizedLaunches = Number(r.launches);
-    const baselineLaunches = Number(r.launches_base || o.baselineLaunches);
-    const targetLaunches = Number(o.launchTarget || 2);
-    // launch_target is an upper bound.
-    const launchPass = o.launchGate === false || Number.isInteger(realizedLaunches) && realizedLaunches >= 1 &&
-      (o.allowPartialFusion === true || realizedLaunches <= targetLaunches) &&
-      realizedLaunches < baselineLaunches;
-    if (!launchPass) fail.push('no measured partial/full fusion');
-    if (String(r.graph_safe || '').toLowerCase() !== 'pass') fail.push('graph safety');
-    const hb = String(r.artifact_hash_base || ''), hc = String(r.artifact_hash_candidate || '');
-    if (String(r.artifact_distinct || '').toLowerCase() !== 'yes' || !hb || !hc || hb === hc) {
-      fail.push('artifact distinctness');
-    }
-    const replayRows = Array.isArray(r.replay_results) ? r.replay_results : [];
-    for (const guard of allGuards) {
-      const replay = replayRows.find((x) => String(x.guard || '') === String(guard));
-      const needed = Number(o.requiredReplays || 0);
-      if (!replay || Number(replay.count || 0) < needed ||
-          String(replay.status || '').toLowerCase() !== 'pass' ||
-          String(replay.graph_safe || '').toLowerCase() !== 'pass') {
-        fail.push(`replay ${guard}`);
-      }
-    }
-    if (Number(r.liveness_replays || 0) < Number(o.requiredReplays || 0)) fail.push('liveness depth');
-    if (String(r.accuracy_metric || '') !== String(o.accuracyMetric || '') ||
-        r.accuracy_value == null ||
-        !Number.isFinite(Number(r.accuracy_value)) ||
-        Number(r.accuracy_value) < 0 ||
-        Number(r.accuracy_value) >= Number(o.accuracyThreshold)) fail.push('accuracy');
-    if (o.requireOverlap) {
-      if (String(r.overlap_measured || '').toLowerCase() !== 'yes' ||
-          !(Number(r.overlap_fraction) > 0) ||
-          !(Number(r.overlap_cu_fraction) > 0) ||
-          r.overlap_base_reading == null || r.overlap_forced_reading == null ||
-          Math.abs(Number(r.overlap_base_reading)) > 0.05 ||
-          !(Number(r.overlap_forced_reading) > 0.10)) fail.push('controlled overlap');
-    }
-    if (o.requireAttribution) {
-      const a = r.attribution || {};
-      if (r.attribution_complete !== true || !(Number(a.changed_us) > 0) ||
-          !(Number(a.replaced_sum_us) > 0) ||
-          a.residual_ms_base == null || a.residual_ms_cand == null ||
-          !Number.isFinite(Number(a.residual_ms_base)) ||
-          !Number.isFinite(Number(a.residual_ms_cand)) ||
-          !(o.targetGuards || []).includes(String(a.guard || '')) ||
-          !String(a.method || '') || a.absolute_to_frozen !== true) fail.push('attribution');
-    }
-    return fail;
+  return {
+    count: rs.length ? Math.min(...rs.map((r) => r.count)) : 0,
+    sign_p: rs.length ? Math.max(...rs.map((r) => r.sign_p)) : 1,
+    score: s.length && s.every((v) => v > 0) ? Math.exp(s.reduce((a, v) => a + Math.log(v), 0) / s.length) : null,
+    ratio_of_medians: rs.length && rs.every((r) => r.ratio_of_medians > 0)
+      ? Math.exp(rs.reduce((a, r) => a + Math.log(r.ratio_of_medians), 0) / rs.length) : null,
+    min: s.length ? Math.min(...s) : null,
   };
-  for (const candidate of list) {
-    const candidateRow = (Array.isArray(s.candidates) ? s.candidates : [])
-      .find((r) => String(r.candidate_id || '') === candidate.id);
-    if (!candidateRow || candidateRow.claim_complete !== true) {
-      reasons.push(`finalist ${candidate.id} did not complete independent final measurement`);
-    }
-  }
-  if (s.claim_complete !== true) reasons.push('selection claim is incomplete');
-  if (!String(s.attempt_id || '') || !String(s.evidence_manifest || '')) {
-    reasons.push('selection evidence manifest is missing');
-  }
-  if (!source) reasons.push('selected id is not a supplied finalist');
-  if (!row || row.claim_complete !== true) reasons.push('selected finalist evidence row is incomplete');
-  if (source && String(s.selected_source || '') !== source.source) reasons.push('selected source mismatches registry');
-  if (source && row && String(row.source || '') !== source.source) reasons.push('finalist row source mismatches registry');
-  if (source && row && String(row.tree || '') !== source.tree) reasons.push('finalist row tree mismatches registry');
-  if (source && row && !sameCommit(row.head, source.head)) reasons.push('finalist row head mismatches registry');
-  if (String(s.selected_tree || '') !== String(o.selectedWorkspace || '')) {
-    reasons.push('selected tree is not the controlled materialized workspace');
-  }
-  if (!String(s.selected_head || '') || !source || !sameCommit(s.materialized_from_head, source.head)) {
-    reasons.push('materialized workspace is not bound to the selected candidate head');
-  }
-  if (!(Number(s.selected_score) > 1.0)) reasons.push('selected score does not beat frozen baseline');
-  if (row && Math.abs(Number(row.score) - Number(s.selected_score)) > 1e-9) {
-    reasons.push('selected score mismatches finalist evidence row');
-  }
-  if (row) reasons.push(...rowFailures(row).map((x) => `selected finalist: ${x}`));
-  const passedRows = (Array.isArray(s.candidates) ? s.candidates : [])
-    .filter((r) => rowFailures(r).length === 0)
-    .map((row) => {
-      const scores = (o.targetGuards || []).map((guard) =>
-        pairedGuardReadout(row.paired_readings, guard, BIMODAL_GUARDS).score);
-      return {
-        row,
-        score: Math.exp(scores.reduce((sum, value) => sum + Math.log(Number(value)), 0) /
-          scores.length),
-      };
-    })
-    .sort((a, b) => b.score - a.score);
-  if (passedRows.length) {
-    const expected = passedRows[0];
-    if (String(s.selected_candidate_id || '') !== String(expected.row.candidate_id || '')) {
-      reasons.push('selection is not the fastest fully passing finalist under the tie policy');
-    }
-  } else {
-    reasons.push('no finalist evidence row clears the full contract');
-  }
-  return { pass: reasons.length === 0, reasons, source, row };
 }
-
-// The absolute score is frozen-relative.
-function megaFrozenPerCase(rows, frozen, tol) {
-  const f = new Map((Array.isArray(frozen) ? frozen : []).map((r) =>
-    [String(r && r.name || ''), Number(r && (r.latency_ms || r.baseline_ms))]));
+// A target gain counts only when it is significant and larger than the null arm's noise.
+function megaTargetsClear(readout, nullArm, pairsNeeded) {
+  return readout.count >= pairsNeeded && Number(readout.score) > 1.0 && readout.sign_p <= 0.05 &&
+    Number.isFinite(nullArm) && (Number(readout.min) - 1) * 100 > Math.abs(nullArm);
+}
+function megaLaunchPass(launches, baseLaunches) {
+  if (!MEGA_LAUNCH_GATE) return true;
+  const base = Number.isInteger(baseLaunches) ? baseLaunches : BASELINE_LAUNCHES;
+  return Number.isInteger(launches) && launches >= 1 && (base == null || launches < base) &&
+    (ALLOW_PARTIAL_FUSION || launches <= LAUNCH_TARGET);
+}
+// Scores are frozen-relative: a paired base that drifted from the frozen baseline is re-based on it.
+function megaFrozenPerCase(rows) {
+  const f = new Map(BASELINE_PER_CASE.map((r) => [String(r && r.name || ''), Number(r && (r.latency_ms || r.baseline_ms))]));
   const mismatch = [];
   const perCase = (Array.isArray(rows) ? rows : []).map((r) => {
-    const ms = f.get(String(r && r.name || '')), opt = Number(r && r.optimized_ms);
-    const base = Number(r && r.baseline_ms);
-    if (!(ms > 0 && opt > 0 && base > 0) || Math.abs(base - ms) / ms <= tol) return r;
-    mismatch.push({ name: r.name, reported_base_ms: base, frozen_ms: ms,
-      deviation_pct: Math.round(1000 * (base - ms) / ms) / 10 });
-    return { ...r, baseline_ms: ms, speedup: ms / opt, switch_speedup: Number(r.speedup) };
+    const ms = f.get(String(r && r.name || '')), opt = Number(r && r.optimized_ms), base = Number(r && r.baseline_ms);
+    if (!(ms > 0 && opt > 0 && base > 0) || Math.abs(base - ms) / ms <= 0.05) return r;
+    mismatch.push(`${r.name} ${base}ms vs frozen ${ms}ms`);
+    return { ...r, baseline_ms: ms, speedup: ms / opt };
   });
   return { perCase, mismatch };
 }
-
-function megaCandidateFromVerification(meta, ver, opts) {
-  const o = opts || {};
-  const frozenFix = megaFrozenPerCase((ver || {}).per_case, o.frozenBaseline,
-    Number(o.denominatorTolerance || 0.05));
-  const denomBad = frozenFix.mismatch.length > 0;
-  const v = denomBad ? { ...ver, per_case: frozenFix.perCase } : (ver || {});
-  const aggregate = denomBad ? NaN
-    : Number(v.verified_weighted != null ? v.verified_weighted : v.verified_geomean);
-  const score = promotionScore(v, o.promotionMetric || 'operator_e2e',
-    o.targetGuards || [], o.regressionGuards || [], aggregate);
+function megaGuardScore(perCase) {
+  const byName = new Map((perCase || []).map((r) => [String(r.name || ''), Number(r.speedup)]));
+  const t = TARGET_GUARDS.map((g) => byName.get(g));
+  return {
+    score: t.length && t.every((v) => v > 0) ? Math.exp(t.reduce((a, v) => a + Math.log(v), 0) / t.length) : 0,
+    regression_pass: REGRESSION_GUARDS.every((g) => byName.get(g) >= floorOf(g)),
+  };
+}
+function megaAccuracyPass(rows) {
+  const metric = (Array.isArray(rows) ? rows : []).filter((a) => String(a.metric) === ACCURACY_METRIC);
+  const required = REQUIRED_ACCURACY_CASES.length
+    ? REQUIRED_ACCURACY_CASES.map((n) => metric.find((a) => String(a.guard) === n || String(a.guard).startsWith(`${n}_`)))
+    : metric.filter((a) => TARGET_GUARDS.includes(String(a.guard)));
+  return required.length > 0 && required.every((a) => a && Number(a.value) >= 0 && Number(a.value) < ACCURACY_THRESHOLD);
+}
+// One score-tier Verify reply -> the candidate's record and status.
+function megaCandidateFromVerification(meta, ver) {
+  const frozen = megaFrozenPerCase(ver.per_case);
+  const v = { ...ver, per_case: frozen.perCase };
+  const guards = megaGuardScore(v.per_case);
+  const readout = megaTargetsReadout(v.paired_readings);
+  const nullArm = v.null_arm_pct == null ? NaN : Number(v.null_arm_pct);
   const launches = Number(v.launch_shape && v.launch_shape.launches_cand);
-  const baseLaunches = Number(v.launch_shape && v.launch_shape.launches_base);
-  const targetLaunches = Number(o.launchTarget || 2);
-  // launch_target is an upper bound; partial fusion lifts it.
-  const launchPass = o.launchGate === false ? true : o.allowPartialFusion === true
-    ? (Number.isInteger(launches) && Number.isInteger(baseLaunches) &&
-       launches >= 1 && launches < baseLaunches)
-    : (Number.isInteger(launches) && launches >= 1 && launches <= targetLaunches &&
-       (!Number.isInteger(baseLaunches) || launches < baseLaunches));
-  const accuracy = Array.isArray(v.accuracy_results) ? v.accuracy_results : [];
-  const metricAccuracy = accuracy.filter((a) =>
-    !o.accuracyMetric || String(a.metric) === String(o.accuracyMetric));
-  const requiredAccuracyCases = Array.isArray(o.requiredAccuracyCases)
-    ? o.requiredAccuracyCases.map(String) : [];
-  const requiredAccuracy = requiredAccuracyCases.length
-    ? requiredAccuracyCases.map((name) =>
-      metricAccuracy.find((a) => {
-        const guard = String(a.guard || '');
-        return guard === name || guard.startsWith(`${name}_`);
-      })).filter(Boolean)
-    : metricAccuracy.filter((a) =>
-      !(o.targetGuards || []).length || (o.targetGuards || []).includes(String(a.guard)));
-  const accuracyPass = requiredAccuracy.length > 0 &&
-    (!requiredAccuracyCases.length || requiredAccuracy.length === requiredAccuracyCases.length) &&
-    requiredAccuracy.every((a) => Number.isFinite(Number(a.value)) &&
-      Number(a.value) >= 0 && Number(a.value) < Number(o.accuracyThreshold || a.threshold));
-  const livenessPass = String(v.liveness || '').toLowerCase() === 'pass';
-  const guards = guardContract(v, o.targetGuards || [], o.regressionGuards || [], score);
-  const targetGuard = (o.targetGuards || []).join(',');
-  const targetReadout = megaTargetsReadout(v.paired_readings, o.targetGuards || []);
-  const nullArm = v.null_arm_pct == null ? null : Number(v.null_arm_pct);
-  const measurementPass = !!targetGuard &&
-    targetReadout.count >= Number(o.requiredPairs || 1) &&
-    Number.isFinite(Number(targetReadout.score)) &&
-    Math.abs(Number(targetReadout.score) - Number(score)) <= Number(o.scoreTolerance || 0.002) &&
-    targetReadout.sign_p <= 0.05 &&
-    Number.isFinite(nullArm) &&
-    (Number(targetReadout.min) - 1) * 100 > Math.abs(nullArm);
-  const verificationStatusPass = String(v.status || '').toLowerCase() === 'verified';
-  const verificationFailed = v.claim_complete === true && !verificationStatusPass;
+  const verified = String(v.status || '').toLowerCase() === 'verified';
+  const onHardware = String(v.activation_on_hardware || '').toLowerCase() === 'yes';
+  const score = frozen.mismatch.length ? NaN : guards.score;
   const record = normalizeMegaCandidate({
-    ...(meta || {}),
+    ...meta,
     claim_complete: v.claim_complete === true,
-    attempt_id: v.attempt_id || (meta && meta.attempt_id),
-    evidence_manifest: v.evidence_manifest || '',
-    target_guard: targetGuard,
-    absolute_score: score,
-    per_case: v.per_case || [],
-    paired_readings: v.paired_readings || [],
-    denominator_mismatch: frozenFix.mismatch,
-    component_breakdown: v.component_breakdown || [],
-    hot_path_counters: v.hot_path_counters || {},
-    null_arm_pct: nullArm,
-    reps: Number(v.reps || targetReadout.count),
-    artifact_hash_base: v.artifact_hash_base || '',
-    artifact_hash_candidate: v.artifact_hash_candidate || '',
-    launches,
-    correctness_pass: verificationStatusPass &&
-      accuracyPass && String(v.correctness || '').toLowerCase().startsWith('pass'),
-    activation_pass: verificationStatusPass &&
-      String(v.activation_confirmed || '').toLowerCase() === 'yes' &&
-      String(v.activation_on_hardware || '').toLowerCase() === 'yes',
-    head_pass: !!String(meta && meta.head || '') &&
-      sameCommit(v.candidate_head, meta && meta.head),
-    launch_pass: launchPass,
-    liveness_pass: livenessPass && Number(v.replay_count || 0) >= Number(o.requiredReplays || 30),
+    attempt_id: v.attempt_id || meta.attempt_id, evidence_manifest: v.evidence_manifest || '',
+    absolute_score: score, per_case: v.per_case, paired_readings: v.paired_readings || [],
+    null_arm_pct: Number.isFinite(nullArm) ? nullArm : null,
+    artifact_hash_base: v.artifact_hash_base, artifact_hash_candidate: v.artifact_hash_candidate,
+    launches, verification_status: v.status, correctness: v.correctness,
+    correctness_pass: verified && megaAccuracyPass(v.accuracy_results) && String(v.correctness || '').toLowerCase().startsWith('pass'),
+    activation_pass: verified && onHardware && String(v.activation_confirmed || '').toLowerCase() === 'yes',
+    head_pass: !!meta.head && sameCommit(v.candidate_head, meta.head),
+    launch_pass: megaLaunchPass(launches, Number(v.launch_shape && v.launch_shape.launches_base)),
+    liveness_pass: String(v.liveness || '').toLowerCase() === 'pass' && Number(v.replay_count || 0) >= Math.min(30, REQUIRED_REPLAYS),
     graph_pass: String(v.graph_safe || '').toLowerCase() === 'pass',
-    guards_pass: guards.regression_pass !== false,
-    artifact_distinct: String(v.artifact_distinct || '').toLowerCase() === 'yes' ||
-      (!!v.artifact_hash_base && !!v.artifact_hash_candidate &&
-       v.artifact_hash_base !== v.artifact_hash_candidate),
-    measurement_pass: verificationStatusPass && measurementPass,
-    runtime_verified: verificationStatusPass && accuracyPass &&
-      String(v.activation_on_hardware || '').toLowerCase() === 'yes' &&
-      launchPass && livenessPass,
-    score_complete: verificationStatusPass && measurementPass,
-    verification_status: String(v.status || ''),
-    correctness: String(v.correctness || ''),
-    gpu_executed: String(v.activation_on_hardware || '').toLowerCase() === 'yes',
-    activation_on_hardware: String(v.activation_on_hardware || ''),
-    next_blocker: (denomBad ? `DENOMINATOR: paired base deviates from the frozen baseline (${
-      frozenFix.mismatch.map((m) => `${m.name} ${m.reported_base_ms}ms vs frozen ${m.frozen_ms}ms, ${
-        m.deviation_pct}%`).join('; ')}); score re-based on frozen latency. If the base arm was the frozen tree ` +
-      'this is machine drift: re-check GPU state and re-measure, do not edit code for it; if it was the ' +
-      'candidate switch-off path, shared code regressed: fix that first. ' : '') + (verificationFailed
-      ? `independent Verify ${v.status || 'failed'} at HEAD ${
-        v.candidate_head || meta && meta.head || '(missing)'}; correctness=${
-        v.correctness || 'unknown'}, activation_on_hardware=${
-        v.activation_on_hardware || 'unknown'}; evidence=${
-        v.evidence_manifest || '(missing)'}; prior_handoff=${
-        meta && meta.next_blocker || '(none)'}`
-      : String(meta && meta.next_blocker || '')),
-    notes: v.claim_complete === true && v.notes ? String(v.notes) :
-      String(meta && meta.notes || ''),
+    guards_pass: guards.regression_pass,
+    artifact_distinct: !!v.artifact_hash_base && !!v.artifact_hash_candidate && v.artifact_hash_base !== v.artifact_hash_candidate,
+    measurement_pass: verified && megaTargetsClear(readout, nullArm, REQUIRED_PAIRS) &&
+      [readout.score, readout.ratio_of_medians].some((x) => Math.abs(Number(x) - score) <= 0.002),
+    next_blocker: frozen.mismatch.length
+      ? `DENOMINATOR: paired base drifted from the frozen baseline (${frozen.mismatch.join('; ')}); re-check the ` +
+        'machine and re-measure before editing code'
+      : verified ? meta.next_blocker
+      : `independent Verify ${v.status || 'failed'} at HEAD ${v.candidate_head || meta.head}; correctness=${
+        v.correctness || 'unknown'}, activation_on_hardware=${v.activation_on_hardware || 'unknown'}; evidence=${
+        v.evidence_manifest || '(missing)'}`,
+    notes: v.notes || meta.notes,
   });
-  record.status = megaCandidateHardPass(record) ? 'scored'
-    : (record.correctness_pass && record.activation_pass && record.launch_pass ? 'runnable' : 'authoring');
+  record.status = megaHardPass(record) && record.absolute_score > 1.0 ? 'scored'
+    : record.correctness_pass && record.activation_pass && record.launch_pass ? 'runnable' : 'authoring';
+  if (record.status === 'runnable' && megaHardPass(record)) {
+    record.next_blocker = `correct but ${record.absolute_score.toFixed(4)}x does not beat the frozen baseline; keep optimizing`;
+  }
   return record;
 }
-// <</REPLAY:mega_candidate_registry>>
-
-// <<REPLAY:enabling_step>>
-function stepRoleOf(d) {
-  const s = String((d && d.step_role) || '').trim().toLowerCase();
-  return s === 'enabling' ? 'enabling' : 'terminal';
+function megaHardPass(c) {
+  return c.claim_complete && MEGA_PASS_FLAGS.every((f) => c[f] === true) && !!c.attempt_id &&
+    !!c.evidence_manifest && Number.isFinite(c.null_arm_pct) && Number(c.absolute_score) > 0;
+}
+// The best scored candidate; selection waits for a passed positive control.
+function megaSelectCandidate() {
+  if (!megaCalibration.ready) return null;
+  return megaRanked()[0] || null;
+}
+function megaRanked() {
+  return megaCandidateRegistry.filter((c) => ['scored', 'finalist'].includes(c.status) && megaHardPass(c) &&
+    c.absolute_score > 1.0).sort((a, b) => b.absolute_score - a.absolute_score);
 }
 
-// <</REPLAY:enabling_step>>
-
-const REQUIRE_TASK_GRAPH = !!A.require_task_graph;
-const ACCEPTANCE_CAVEATS = [];
-const LADDER_MEASURED = new Set();
-const dispatchedRungs = new Set();
-// "Did taking this rung produce a number" (the set above answers "was it taken").
-const rungTally = new Map();
-function recordRungOutcome(id, outcome) {
-  const key = String(id || '').trim();
-  if (!key) return;
-  const e = rungTally.get(key) || { attempts: 0, last_outcome: 'never_planned' };
-  if (e.last_outcome !== 'measured') e.last_outcome = outcome;
-  rungTally.set(key, e);
+// ---- positive control ----
+function megaControlPass(pc) {
+  const p = pc || {};
+  const c = POSITIVE_CONTROL || {};
+  const got = Number(p.measured_pct);
+  const lo = Number(c.expected_pct_lo), hi = Number(c.expected_pct_hi);
+  const sign = Math.sign(lo + hi) || 1;
+  const ctrl = (p.control_pairs_pct || []).map(Number).filter(Number.isFinite);
+  const nul = (p.null_pairs_pct || []).map(Number).filter(Number.isFinite);
+  const nullWorst = nul.length ? Math.max(...nul.map(Math.abs)) : NaN;
+  const maxPlausible = Number.isFinite(Number(c.implausible_pct)) ? Math.abs(Number(c.implausible_pct))
+    : 2 * Math.max(Math.abs(lo), Math.abs(hi));
+  return p.claim_complete === true && p.ran === true && p.switch_present !== false && !!p.attempt_id &&
+    Number.isFinite(got) && Math.sign(got) === sign && Math.abs(got) >= 0.5 * Math.min(Math.abs(lo), Math.abs(hi)) &&
+    Math.abs(got) <= maxPlausible && ctrl.length >= Number(c.required_control_pairs || 5) &&
+    ctrl.every((x) => Math.sign(x) === sign) && nul.length >= Number(c.required_null_pairs || 8) &&
+    Math.abs(got) >= 3 * nullWorst;
+}
+function megaRecordControl(pc, label) {
+  const ok = !!POSITIVE_CONTROL && megaControlPass(pc);
+  log(`MEGA positive control (${label}): ${pc && Number.isFinite(Number(pc.measured_pct))
+    ? `${Number(pc.measured_pct).toFixed(2)}%` : 'no reading'} -> ${ok ? 'PASS' : 'FAIL'}${pc && pc.note ? `; ${pc.note}` : ''}`);
+  if (ok) megaCalibration = { ready: true, attempt_id: pc.attempt_id, evidence_manifest: pc.evidence_manifest || '',
+    note: `positive control passed at ${Number(pc.measured_pct).toFixed(2)}% (${label})` };
+  return ok;
+}
+// A failed or incomplete control is re-measured fresh, at most twice in a run; the gate never changes.
+async function megaRemeasureControl(label, prior) {
+  if (megaCalibration.ready || !POSITIVE_CONTROL || megaPcAttempts >= 2) return;
+  megaPcAttempts += 1;
+  const r = await agentT(roleAgent('benchmark_engineer', 'recalibrate',
+    `Re-measure the positive control fresh (attempt ${megaPcAttempts}/2). Same gate; never reuse or drop pairs.`, {
+      WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
+      POSITIVE_CONTROL, PREVIOUS_CONTROL: prior || {}, ...MEGA_CONTRACT, ...MEGA_GUIDES,
+    }), { phase: 'Benchmark', label: `mega recalibration ${label}`, schema: MEGA_BENCH_SCHEMA,
+    timeout_ms: 7200000, timeout_marker: true, max_retries: 1 });
+  if (r && r.__agent_timed_out) { megaUnsafeTimeout = r; return; }
+  megaRecordControl(r && r.positive_control, label);
 }
 
-
-let PC_OVERSHOOT = '';
-let PC_UNDERSHOOT = '';
-let PC_PASSED = false;
-let noEvidence = 0;
-// Rounds in which the switched path never reached a card.
-let noHardware = 0;
-// max_no_hardware (default MAX_NO_IMPROVE): raise it for whole-fusion authoring, whose early rounds
-// may crash before launch; a run truly stuck off-hardware still stops.
-const MAX_NO_HARDWARE = Math.max(1, parseInt(A.max_no_hardware != null ? A.max_no_hardware : MAX_NO_IMPROVE, 10));
-let stopReason = null;
-
-// <<REPLAY:bimodal_split>>
-  // a gap smaller than this is a spread, not two states.
-
-// Credit comes only from explicit target guards; regression guards are vetoes.
-function guardContract(result, targetGuards, regressionGuards, fallbackScore) {
-  const rows = Array.isArray(result && result.per_case) ? result.per_case : [];
-  const byName = new Map(rows.map((r) => [String(r.name || '').trim(), r]));
-  const targets = (Array.isArray(targetGuards) ? targetGuards : []).map(String).filter(Boolean);
-  const regressions = (Array.isArray(regressionGuards) ? regressionGuards : []).map(String).filter(Boolean);
-  const missingTargets = targets.filter((g) => !byName.has(g));
-  const missingRegressions = regressions.filter((g) => !byName.has(g));
-  const targetValues = targets.map((g) => Number((byName.get(g) || {}).speedup))
-    .filter((v) => Number.isFinite(v) && v > 0);
-  const score = targets.length
-    ? (targetValues.length === targets.length
-      ? Math.exp(targetValues.reduce((s, v) => s + Math.log(v), 0) / targetValues.length)
-      : 0)
-    : Number(fallbackScore || 0);
-  const regressed = regressions.filter((g) => {
-    const v = Number((byName.get(g) || {}).speedup);
-    return Number.isFinite(v) && v < (typeof RF > 'u' ? 1 : RF[g] || 1);
-  });
-  return {
-    score,
-    complete: missingTargets.length === 0 && missingRegressions.length === 0,
-    regression_pass: missingRegressions.length === 0 && regressed.length === 0,
-    missing_targets: missingTargets,
-    missing_regressions: missingRegressions,
-    regressed,
-  };
-}
-
-function promotionScore(result, metric, targetGuards, regressionGuards, fallbackScore) {
-  if (!result) return 0;
-  if (metric === 'changed_kernel') {
-    const a = result.attribution || {};
-    const changed = Number(a.changed_us), replaced = Number(a.replaced_sum_us);
-    return a.absolute_to_frozen === true &&
-      Number.isFinite(changed) && changed > 0 && Number.isFinite(replaced) && replaced > 0
-      ? replaced / changed : 0;
-  }
-  return guardContract(result, targetGuards, regressionGuards, fallbackScore).score;
-}
-// <</REPLAY:bimodal_split>>
-
-// A COMPLETE control that failed the gate is re-measured fresh (bounded); the gate never changes.
-async function remeasureMegaCalibration(label, prior) {
-  if (megaMeasurementCalibration.ready || !POSITIVE_CONTROL ||
-      megaPcRemeasured >= 2 || !prior) return;
-  megaPcRemeasured += 1;
-  const r = await agentT(
-    roleAgent('benchmark_engineer', 'recalibrate',
-      `RE-MEASURE the positive control fresh (attempt ${megaPcRemeasured}/2): the last ` +
-      `${prior.claim_complete === true ? 'complete attempt failed the gate' : 'attempt ended incomplete'}. ` +
-      'Same gate; never re-gate, drop or reuse pairs.', {
-        WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
-        ANALYSIS: analysis, POSITIVE_CONTROL, PREVIOUS_CONTROL: prior,
-        TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
-        REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-      }),
-    { phase: 'Benchmark', label: `mega recalibration ${label}`, schema: MEGA_BENCH_SCHEMA,
-      ...(MEGA_PRODUCTION ? { timeout_ms: 7200000, timeout_marker: true, max_retries: 1 } : {}) });
-  const pc = r && r.positive_control;
-  const ok = megaCalibrationClaimPass(pc, POSITIVE_CONTROL);
-  log(`MEGA recalibration ${megaPcRemeasured}/2 (${label}): ` + (pc ? `${pc.measured_pct}%, ` +
-    `worst null ${Math.max(...(pc.null_pairs_pct || [NaN]).map(Math.abs))}% -> ` : '') +
-    (ok ? 'PASS' : 'FAIL'));
-  if (ok) {
-    megaMeasurementCalibration = {
-      ready: true, candidate_id: 'synthetic_control',
-      attempt_id: pc.attempt_id || `recalibrated:${label}`,
-      evidence_manifest: pc.evidence_manifest || '',
-      note: `re-measured synthetic control passed at ${Number(pc.measured_pct).toFixed(2)}% ` +
-        `(attempt ${megaPcRemeasured}; earlier failed attempts kept on disk)`,
-    };
-  }
-}
-
-async function recoverMegaCalibration(label) {
-  if (megaMeasurementCalibration.ready || !POSITIVE_CONTROL) return;
-  const recovered = await agentT(
-    roleAgent('benchmark_engineer', 'recover',
-      `RECOVER ONLY the completed positive-control aggregate from ${EVAL_DIR}. Do not run a GPU ` +
-      `command or take a lease. Ignore force-emitted/partial claims and return claim_complete:false ` +
-      `unless the evidence manifest and every pair are final.`, {
-        WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR,
-        ANALYSIS: analysis, POSITIVE_CONTROL,
-        TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
-        REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-      }),
-    { phase: 'Benchmark', label: `mega calibration recovery ${label}`, schema: MEGA_BENCH_SCHEMA,
-      ...(MEGA_PRODUCTION ? { timeout_ms: 300000, max_retries: 1 } : {}) });
-  const pc = recovered && recovered.positive_control;
-  if (megaCalibrationClaimPass(pc, POSITIVE_CONTROL)) {
-    megaMeasurementCalibration = {
-      ready: true, candidate_id: 'synthetic_control',
-      attempt_id: pc.attempt_id || `recovered:${label}`,
-      evidence_manifest: pc.evidence_manifest || '',
-      note: `recovered completed synthetic control at ${Number(pc.measured_pct).toFixed(2)}%`,
-    };
-    log(`MEGA measurement calibration RECOVERED (${label}): ${megaMeasurementCalibration.note}.`);
-  } else await remeasureMegaCalibration(label, pc);
-}
-
-async function persistMegaCandidateState(currentRound, finalizing) {
+// ---- STATE.json: the registry outside the model's context, for resume ----
+async function megaPersistState(currentRound, finalizing) {
   if (!STATE_DIR) return true;
-  const w = megaStateWrite(currentRound, finalizing);
-  return megaCheckStateWrite(currentRound, w,
-    await agentT(roleAgent('tech_lead', 'update_memory', w.task, w.inputs), w.opts));
-}
-
-// mode=mega memory step: the tech_lead update_memory call writes the candidate registry to STATE.json.
-function megaStateWrite(currentRound, finalizing) {
   const sequence = megaStateSequenceBase + Number(currentRound) * 10 + (finalizing ? 9 : 0);
-  const generation = `mega:${currentRound}:${megaCandidateRegistry.reduce(
-    (m, c) => Math.max(m, Number(c.attempts || 0)), 0)}:${sequence}`;
-  return {
-    sequence, generation,
-    task: 'Persist the mega candidate registry exactly; do not benchmark, plan, or modify candidate source.',
-    inputs: {
-        STATE_DIR, CANONICAL, ROUND: currentRound,
-        CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase,
-        CANDIDATE_REGISTRY: megaCandidateRegistry,
-        MEASUREMENT_CALIBRATION: megaMeasurementCalibration,
-        STATE_GENERATION: generation,
-        STATE_SEQUENCE: sequence,
-        PRIOR_HISTORY: history, OPEN_RUNGS: [], ROADMAP_LADDER: [],
-        LADDER_DISPATCHED: [], LADDER_COMPLETED: [],
-      },
-    opts: { phase: 'Optimize', label: `mega candidate state r${currentRound}`, schema: MEGA_MEMORY_SCHEMA,
-      // Large late-round registries need a real-time hung guard wider than the modeled turn clock.
-      ...(MEGA_PRODUCTION ? { timeout_ms: 600000, max_retries: 1 } : {}) },
-  };
-}
-
-// Checks the STATE write's echo; on a lost echo reads STATE.json back and retries the write once.
-async function megaCheckStateWrite(currentRound, w, persisted) {
-  const { sequence, generation } = w;
-  const echoOk = (r) => Boolean(r && r.state_written === true &&
-    Number(r.state_round) === Number(currentRound) &&
-    Number(r.state_sequence) === sequence &&
+  const generation = `mega:${currentRound}:${sequence}`;
+  const inputs = { STATE_DIR, ROUND: currentRound, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase,
+    CANDIDATE_REGISTRY: megaCandidateRegistry, STATE_SEQUENCE: sequence, STATE_GENERATION: generation,
+    PRIOR_HISTORY: history };
+  const ok = (r) => !!(r && r.state_written === true && Number(r.state_sequence) === sequence &&
     String(r.state_generation || '') === generation);
-  if (!echoOk(persisted)) {
-    // Distinguish a landed write with a lost echo from a genuinely missing write.
-    const readState = (labelSuffix) => agentT(
-      roleAgent('tech_lead', 'update_memory',
-        'READ-ONLY verification: read STATE.json in STATE_DIR and report its state_written (true iff ' +
-        'the file exists and parses as JSON), state_round (its last_round), state_sequence, and ' +
-        'state_generation EXACTLY as stored. Do NOT write, benchmark, plan, or modify anything.', {
-          STATE_DIR, ROUND: currentRound,
-          EXPECT_SEQUENCE: sequence, EXPECT_GENERATION: generation,
-        }),
-      { phase: 'Optimize', label: `mega state verify r${currentRound}${labelSuffix || ''}`, schema: MEGA_MEMORY_SCHEMA,
-        ...(MEGA_PRODUCTION ? { timeout_ms: 180000, max_retries: 1 } : {}) });
-    let verify = await readState('');
-    if (!echoOk(verify)) {
-      // Genuinely-missing write. Retry the WRITE once with a larger cap (registry grown by round 4+).
-      const retry = await agentT(
-        roleAgent('tech_lead', 'update_memory',
-          'RETRY persist: the prior attempt did not land STATE.json on disk. Persist the mega ' +
-          'candidate registry exactly and WRITE STATE.json now; do not benchmark, plan, or modify ' +
-          'candidate source.', w.inputs),
-        { phase: 'Optimize', label: `mega candidate state r${currentRound} retry`, schema: MEGA_MEMORY_SCHEMA,
-          ...(MEGA_PRODUCTION ? { timeout_ms: 600000, max_retries: 1 } : {}) });
-      if (!echoOk(retry)) verify = await readState(' recheck');
-      if (!echoOk(retry) && !echoOk(verify)) {
-        // In-memory-only checkpoint is not resumable. Stop before a round advances from stale state (lane git commit stays intact).
-        log(`MEGA STATE PERSIST FAILED r${currentRound}: STATE.json did not advance to seq=${sequence} ` +
-          `after retry.`);
-        return false;
-      }
-    }
-    log(`MEGA state persist r${currentRound}: primary echo was incomplete, but STATE.json on disk ` +
-      `verifies (seq=${sequence}, gen=${generation}); lineage intact, continuing.`);
+  const write = (label, task) => agentT(roleAgent('tech_lead', 'update_memory', task, inputs),
+    { phase: 'Optimize', label, schema: MEGA_MEMORY_SCHEMA, timeout_ms: 600000, max_retries: 1 });
+  if (ok(await write(`mega candidate state r${currentRound}`,
+    'Persist the mega candidate registry to STATE.json exactly; do not benchmark, plan, or edit candidate source.'))) return true;
+  // A lost echo is not a lost write: read the file back before retrying once.
+  if (ok(await write(`mega state verify r${currentRound}`, 'READ-ONLY: report state_written, state_sequence and ' +
+    'state_generation exactly as STATE.json in STATE_DIR stores them (state_written=false if it is missing).'))) return true;
+  if (ok(await write(`mega candidate state r${currentRound} retry`,
+    'RETRY: the previous write did not land. Write STATE.json now, exactly; nothing else.'))) return true;
+  log(`MEGA STATE PERSIST FAILED r${currentRound}: STATE.json did not reach seq=${sequence}.`);
+  return false;
+}
+
+// ---- plan: directions bound to candidate lanes ----
+// The unfinished candidate the next direction must continue, if any.
+function megaWip() {
+  return megaCandidateRegistry.find((c) => c.status === 'authoring' || c.status === 'runnable') || null;
+}
+function megaPlanPrompt(currentRound, remaining) {
+  return roleAgent('tech_lead', 'plan_round', 'Choose this round\'s whole-kernel candidate direction(s).', {
+    EVAL_DIR, ROUND: currentRound, BUDGET_REMAINING: remaining, CUMULATIVE_SPEEDUP: cumulative,
+    BASELINE_PER_CASE, PROFILE_SUMMARY: profileSummary, HISTORY: history, ROADMAP: `${EVAL_DIR}/roadmap.md`,
+    ANALYZED_DIRECTIONS: analysis && analysis.candidate_directions || [],
+    MEGA_CANDIDATE_REGISTRY: megaRegistryView(), MEASUREMENT_CALIBRATION: megaCalibration,
+    MEGA_STALL: { rounds: megaStall, limit: MEGA_STALL_LIMIT },
+    MAX_DIRECTIONS: MEGA_DIRECTIONS, CANDIDATE_TIMEOUT_S: MEGA_CANDIDATE_TIMEOUT_S,
+    ...(megaRefusal ? { PREVIOUS_PLAN_REFUSED: megaRefusal.reason } : {}),
+    ...MEGA_CONTRACT, ...MEGA_GUIDES, SKILL_DIR: WORKFLOW_DIR, ...KB_INPUTS,
+  });
+}
+// A planned direction -> a lane assignment (parking, WIP binding, child id, base), or a refusal reason.
+function megaLane(currentRound, p, bindWip) {
+  const parkId = String(p.park_candidate_id || '');
+  const parked = parkId && String(p.park_reason || '').trim() && megaCandidateById(parkId);
+  if (parked && ['authoring', 'runnable'].includes(parked.status) && String(p.candidate_id || '') !== parkId) {
+    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry,
+      { ...parked, status: 'parked', notes: `parked r${currentRound}: ${p.park_reason}. ${parked.notes}` });
+    log(`Mega round ${currentRound}: parked lane ${parkId} (${p.park_reason}); resumable.`);
+    bindWip = false;
   }
-  return true;
-}
-
-function megaCandidateById(id) {
-  return megaCandidateRegistry.find((c) => c.id === id) || null;
-}
-
-function megaLaneTree(candidateId) {
-  if (!validMegaCandidateId(candidateId)) {
-    throw new Error(`invalid mega candidate id '${candidateId}'`);
+  const wip = bindWip ? megaWip() : null;
+  // The unfinished candidate keeps its id and base: a plan may not rename or rebase it.
+  const d = wip ? { ...p, candidate_id: wip.id, base_candidate_id: wip.base_id,
+    launch_count: String(p.candidate_id) === wip.id ? p.launch_count : wip.launches || p.launch_count,
+    prompt: `${p.prompt || ''}\n\nLANE STATE (${wip.id}): ${wip.next_blocker || 'continue the first unresolved blocker'}` } : p;
+  let id = validMegaCandidateId(d.candidate_id) ? String(d.candidate_id) : `search_r${currentRound}`;
+  if (megaScoredBase(id)) id = megaChildCandidateId(id, currentRound);
+  const baseId = megaScoredBase(d.base_candidate_id) ? String(d.base_candidate_id)
+    : (id !== d.candidate_id && megaScoredBase(d.candidate_id) ? String(d.candidate_id) : 'frozen_baseline');
+  const launches = Number(d.launch_count);
+  const measured = (megaCandidateById(id) || {}).launches;
+  const n = Number.isInteger(measured) ? measured : launches;
+  let refused = '';
+  if (!Number.isFinite(launches) || launches < 1) refused = 'launch_count is missing';
+  else if (MEGA_LAUNCH_GATE && BASELINE_LAUNCHES != null && n >= BASELINE_LAUNCHES) {
+    refused = `${n === measured ? `lane ${id} measured` : 'the direction declares'} ${n} launches, not fewer ` +
+      `than the baseline's ${BASELINE_LAUNCHES}; plan a lane with fewer launches`;
+  } else if (MEGA_LAUNCH_GATE && !ALLOW_PARTIAL_FUSION && launches > LAUNCH_TARGET) {
+    refused = `partial fusion is off: the direction declares ${launches} launches, the target is <= ${LAUNCH_TARGET}`;
   }
-  const prior = megaCandidateById(candidateId);
-  if (prior && prior.tree) return prior.tree;
-  return STATE_DIR
-    ? `${STATE_DIR}/candidates/${candidateId}/tree`
-    : `${EVAL_DIR}/candidate_lanes/${candidateId}`;
+  return { refused, d: { ...d, id: d.id || id, candidate_id: id, base_candidate_id: baseId,
+    specialty: d.specialty || MEGA_DEFAULT_SPECIALTY, tree: megaLaneTree(id), launch_count: launches } };
 }
-
-function megaBaseTree(baseId, requesterSource) {
-  if (!baseId || baseId === 'frozen_baseline') return `${EVAL_DIR}/baseline`;
-  const base = megaCandidateById(baseId);
-  return base && base.tree && base.status !== 'rejected' &&
-    (!(requesterSource === 'search' || requesterSource === 'integrated') ||
-      base.source === 'search' || base.source === 'integrated') &&
-    (base.status === 'scored' || base.status === 'finalist') &&
-    base.id_valid && base.source_valid && base.source_id_valid
-    ? base.tree : `${EVAL_DIR}/baseline`;
-}
-
-function megaBaseHead(baseId, requesterSource) {
-  if (!baseId || baseId === 'frozen_baseline') return '';
-  const base = megaCandidateById(baseId);
-  return base &&
-    (!(requesterSource === 'search' || requesterSource === 'integrated') ||
-      base.source === 'search' || base.source === 'integrated') &&
-    (base.status === 'scored' || base.status === 'finalist')
-    ? String(base.head || '') : '';
-}
-
-function validMegaSearchDirection(direction) {
-  const d = direction || {};
-  const identity = `${d.candidate_id || d.id || ''} ${d.title || ''}`.toLowerCase();
-  // Reject only explicit diagnostic-only work, never generic "control" substrings.
-  if (/\b(?:no[-_ ]?payload|diagnostic[-_ ]only|instrument(?:ation)?[-_ ]only|meter(?:ing)?[-_ ]only|control[-_ ]only|profil(?:e|ing)[-_ ]only)\b/.test(identity)) {
-    return false;
+function megaPlanStep(currentRound, remaining, plan) {
+  let raws = plan && !plan.stop && Array.isArray(plan.directions) ? plan.directions : [];
+  // An unfinished candidate is continued even past a stop; a planner that returned nothing never chose to
+  // stop, so the best candidate continues then.
+  if (!raws.length) {
+    const c = megaWip() || (!plan ? megaRanked()[0] : null);
+    if (c) raws = [{ id: `r${currentRound}_continue_${c.id}`, title: `continue ${c.id}`, candidate_id: c.id,
+      base_candidate_id: c.id, launch_count: c.launches, prompt: c.next_blocker || 'Continue the first unresolved blocker.' }];
   }
-  return true;
-}
-
-function safeVerifyTimeoutRecovery(result) {
-  const r = result || {};
-  return r.timeout_recovery_safe === true &&
-    Number(r.active_gpu_processes || 0) === 0 &&
-    r.lane_lock_free === true;
-}
-
-function megaWipContinuationDirection(currentRound) {
-  const lane = megaCandidateRegistry.find((c) =>
-    (c.source === 'search' || c.source === 'integrated') &&
-    (c.status === 'authoring' || c.status === 'runnable'));
-  if (!lane) return null;
-  // Resume from the working checkpoint; the top-level record can hold an older (empty) topology.
-  const e = typeof megaEffectiveLaneCheckpoint === 'function' ? megaEffectiveLaneCheckpoint(lane) : lane;
-  const wip = { ...lane,
-    topology: e.topology && Object.keys(e.topology).length ? e.topology : (lane.topology || {}),
-    contract_failures: Array.isArray(e.contract_failures) ? e.contract_failures : [],
-    next_blocker: e.next_blocker || lane.next_blocker };
-  const sem = wip.contract_failures.filter((f) => f && f.tier !== 'surface');
-  const surf = wip.contract_failures.filter((f) => f && f.tier === 'surface');
-  const target = analysis && analysis.mega_plan_ir && analysis.mega_plan_ir.target || {};
-  const wipLaunches = topologyLaunchCount(wip.topology);
-  const reachesTarget = Number.isFinite(wipLaunches) &&
-    wipLaunches === Number(target.launch_count);
-    return {
-    id: `r${currentRound}_continue_${wip.id}`, candidate_id: wip.id,
-    candidate_source: wip.source, base_candidate_id: wip.base_id,
-    title: `continue candidate ${wip.id}`, specialty: MEGA_DEFAULT_SPECIALTY,
-    tree: wip.tree,
-    target_topology: {
-      launch_count: wipLaunches,
-      included_regions: Array.isArray(wip.topology.included_regions)
-        ? wip.topology.included_regions
-        : (Array.isArray(wip.topology.fused_stages) ? wip.topology.fused_stages : []),
-      included_queues: Array.isArray(wip.topology.included_queues)
-        ? wip.topology.included_queues : (reachesTarget ? target.required_queues || [] : []),
-      capabilities: Array.isArray(wip.topology.capabilities)
-        ? wip.topology.capabilities
-        : (reachesTarget ? target.required_capabilities || [] : []),
-      parameters: wip.topology.parameters || {},
-      require_overlap: wip.topology.require_overlap === true,
-    },
-    contract_failures: wip.contract_failures,
-    prompt: (sem.length
-      ? `Resolve required semantic contract failures: ${JSON.stringify(sem)}`
-      : (wip.next_blocker || 'Continue the first unresolved measured blocker.')) +
-      (surf.length ? ` Surface-tier spelling hints (never outrank runtime evidence): ${
-        surf.map((f) => f.id).join(', ')}.` : ''),
-  };
-}
-
-function bindMegaDirectionToWip(currentRound, direction) {
-  const continuation = megaWipContinuationDirection(currentRound);
-  if (!continuation) return direction;
-  const planned = direction || {};
-  // WIP identity is controller-owned: a Planner may not rename the lane or rebase an authoring WIP (silent frozen_baseline fallback).
-  const ask = String(planned.prompt || '');
-  const other = String(planned.candidate_id || '');
-  const keepAsk = ask && !(other && other !== continuation.candidate_id && ask.includes(other)) &&
-    !/\b(?:restart|recreate|re-create|rebase|from scratch)\b/i.test(ask);
-  return {
-    ...planned,
-    ...continuation,
-    id: planned.id || continuation.id,
-    title: planned.title || continuation.title,
-    specialty: planned.specialty || continuation.specialty,
-    ...(planned.roadmap_rung ? { roadmap_rung: planned.roadmap_rung } : {}),
-    ...(planned.step_role ? { step_role: planned.step_role } : {}),
-    ...(Array.isArray(planned.gated_on) ? { gated_on: planned.gated_on } : {}),
-    ...(Array.isArray(planned.focus_files) ? { focus_files: planned.focus_files } : {}),
-    ...(planned.target_shape ? { target_shape: planned.target_shape } : {}),
-    ...(planned.rewind_head ? { rewind_head: planned.rewind_head,
-      rewind_reason: planned.rewind_reason } : {}),
-    // Keep the Planner's task (unless it renames the lane/base) and, for the same lane, its topology.
-    prompt: keepAsk ? `${ask}\n\nLANE STATE (${continuation.candidate_id}): ${continuation.prompt}`
-      : continuation.prompt,
-    target_topology: other === continuation.candidate_id && planned.target_topology ||
-      continuation.target_topology,
-  };
-}
-
-// mode=mega inputs of the lane's tech_lead plan_round call.
-function megaPlanPrompt(currentRound, remaining, pool) {
-  const searchHistory = megaHistoryForSearch(history, megaCandidateRegistry);
-  return roleAgent('tech_lead', 'plan_round',
-      'Choose one whole-kernel candidate direction. Expert knowledge guides the common candidate lifecycle; it never creates a reserved lane.', {
-        ...(pool ? { GPU_POOL: pool, GPU_MIN_FREE_GIB } : {}),
-        EVAL_DIR, ROUND: currentRound, BUDGET_REMAINING: remaining,
-        CUMULATIVE_SPEEDUP: cumulative, BASELINE_GEOMEAN_MS,
-        SKILL_DIR: WORKFLOW_DIR, PROFILE_SUMMARY: profileSummary, ...GMI, ...MRI,
-        CURRENT_BEST_PER_CASE: bestPerCase, HISTORY: searchHistory,
-        MEGA_CANDIDATE_REGISTRY: megaRegistryForSearch(megaCandidateRegistry),
-        MEASUREMENT_CALIBRATION: megaMeasurementCalibration,
-        MEGA_STALL: { rounds: megaStall, limit: MEGA_STALL_LIMIT },
-        ...(MEGA_DIRECTIONS > 1 ? { MAX_DIRECTIONS: MEGA_DIRECTIONS } : {}),
-        ...(megaRefusal ? { PREVIOUS_PLAN_REFUSED: megaRefusal.reason } : {}),
-        MEGA_PROFILE, CANDIDATE_TIMEOUT_S: MEGA_CANDIDATE_TIMEOUT_S,
-        DEFAULT_BASE_CANDIDATE: (selectMegaSearchParent(megaCandidateRegistry) || {}).id ||
-          'frozen_baseline',
-        ROADMAP: `${EVAL_DIR}/roadmap.md`, ROADMAP_LADDER: LADDER,
-        LADDER_DISPATCHED: [...dispatchedRungs], LADDER_COMPLETED: [...LADDER_MEASURED],
-        OPEN_RUNGS: openRungs(LADDER, rungTally),
-        ...(analysis && analysis.task_graph
-          ? { TASK_GRAPH: analysis.task_graph } : {}),
-        ...(analysis && analysis.resource_timeline
-          ? { RESOURCE_TIMELINE: analysis.resource_timeline } : {}),
-        ...(analysis && analysis.mega_plan_ir
-          ? { MEGA_PLAN_IR: analysis.mega_plan_ir } : {}),
-        BASELINE_OPERATOR_MAP: analysis && analysis.baseline_operator_map || [],
-        ...(USE_EXPERT_SKILLS && EXPERT_SKILL_DIR ? {
-          EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_GUIDE_FILE, EXPERT_SKILL_ID,
-        } : {}),
-        TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC, LAUNCH_TARGET,
-        REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
-        REQUIRED_REPLAYS, REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-        KERNEL_KNOWLEDGE_DIR: '', KK_OPERATOR: '', KK_LANGUAGE: '', KK_REFS: [], ...KB_INPUTS,
-      });
-}
-
-function megaPlanOpts(currentRound) {
-  return { phase: 'Optimize', label: `mega:plan r${currentRound}`, schema: MEGA_PLAN_SCHEMA,
-    // Late-round plans read a large registry and ran 6-7 min; a 5 min guard nulled them.
-    ...(MEGA_PRODUCTION ? { timeout_ms: 900000, max_retries: 1 } : {}) };
-}
-
-// The planned directions, each bound to a candidate lane. A plan with no direction continues the WIP lane.
-function megaPlannedDirections(currentRound, remaining, plan) {
-  const noPlan = !plan || plan.stop || !Array.isArray(plan.directions) || !plan.directions.length;
-  const wipDir = noPlan ? megaWipContinuationDirection(currentRound) : null;
-  // A planner that returned nothing never decided to stop: optimize the best scored lane.
-  const best = noPlan && !wipDir && !plan ? selectMegaSearchParent(megaCandidateRegistry) : null;
-  if (noPlan && !best) return wipDir ? [wipDir] : [];
-  const raws = best ? [{ id: `r${currentRound}_child_${best.id}`, candidate_id: best.id,
-    candidate_source: best.source, base_candidate_id: best.id, title: `optimize ${best.id}`,
-    specialty: MEGA_DEFAULT_SPECIALTY, step_role: 'terminal', focus_files: [],
-    roadmap_rung: 'off_ladder', target_topology: best.topology,
-    prompt: best.next_blocker || 'Continue the first unresolved measured blocker.' }]
-    : plan.directions.slice(0, Math.max(1, Math.min(MEGA_DIRECTIONS, remaining)));
+  if (!raws.length) {
+    stopReason = plan && plan.stop ? `planner stopped: ${plan.reasoning || ''}` : 'no mega direction was planned';
+    return { stop: true };
+  }
+  raws = raws.slice(0, Math.max(1, Math.min(MEGA_DIRECTIONS, remaining)));
   // The WIP lane takes the slot naming it, else the last one, so the planner's first choice still runs.
-  let bindAt = 0;
-  const wip = raws.length > 1 ? megaWipContinuationDirection(currentRound) : null;
-  if (wip) {
-    const named = raws.findIndex((p) => String(p && p.candidate_id || '') === wip.candidate_id);
-    const parks = raws.some((p) => p && String(p.park_candidate_id || '') === wip.candidate_id &&
-      String(p.park_reason || '').trim());
-    bindAt = parks ? -1 : named >= 0 ? named : raws.length - 1;
-  }
-  const out = [];
-  for (const [i, planned] of raws.entries()) {
-    const d = normalizePlannedMegaDirection(currentRound, planned, i !== bindAt);
-    if (!d) continue;
-    if (out.some((o) => o.candidate_id === d.candidate_id)) {
-      log(`Mega round ${currentRound}: dropped a second direction for lane ${d.candidate_id}; ` +
-        'one writer per lane per round.');
-      continue;
-    }
-    out.push(d);
-  }
-  return out;
-}
-
-// With the launch gate on, a direction with no fewer launches than the baseline (declared, or measured
-// on its lane) can never be selected: refuse it before authoring.
-function megaLaunchGateVerdict(d) {
-  const base = Number(A.baseline_launch_count);
-  if (!MEGA_LAUNCH_GATE || !Number.isFinite(base)) return null;
-  const measured = Number((megaCandidateById(d && d.candidate_id) || {}).launches);
-  const n = Number.isFinite(measured) && measured >= base ? measured : topologyLaunchCount(d && d.target_topology);
-  if (!Number.isFinite(n) || n < base) return null;
-  return { pass: false, reason: `${n === measured ? `lane ${d.candidate_id} measured` : 'target_topology declares'} ` +
-    `${n} launches, not fewer than the baseline's ${base}; plan a new lane whose every bucket uses fewer launches` };
-}
-
-// Rebinding must not turn a valid new lane into one refused every round: park the WIP (resumable) and
-// keep the Planner's lane. Returns true when it parked.
-function megaParkWipForPlannerLane(currentRound, raw, bound) {
-  const planIr = analysis && analysis.mega_plan_ir;
-  const plannerId = String(raw.candidate_id || '');
-  if (!plannerId || plannerId === bound.candidate_id || !raw.target_topology ||
-      !megaTopologyVerdict(raw, planIr, ALLOW_PARTIAL_FUSION).pass ||
-      megaTopologyVerdict(bound, planIr, ALLOW_PARTIAL_FUSION).pass) return false;
-  megaCandidateRegistry = megaCandidateRegistry.map((c) => c.id !== bound.candidate_id ? c
-    : normalizeMegaCandidate({ ...c, status: 'parked',
-      notes: `parked r${currentRound}: Planner lane ${plannerId} needs another topology. ${c.notes || ''}` }));
-  log(`Mega round ${currentRound}: parked WIP ${bound.candidate_id}; the Planner's lane ${plannerId} starts.`);
-  return true;
-}
-
-// One planned direction -> a lane assignment (parking, WIP binding, id, base, topology), or
-// null. `extra` marks a direction that is not rebound to the active WIP lane.
-function normalizePlannedMegaDirection(currentRound, planned, extra) {
-  let raw = planned;
-  // Parking freezes (never deletes) the active lane so a structurally different lane can start.
-  const parkId = String(raw.park_candidate_id || '');
-  const parked = parkId && String(raw.park_reason || '').trim() && megaCandidateById(parkId);
-  const parkedNow = !!parked && ['authoring', 'runnable'].includes(parked.status) &&
-    String(raw.candidate_id || '') !== parkId;
-  if (parkedNow) {
-    megaCandidateRegistry = megaCandidateRegistry.map((c) => c.id !== parkId ? c
-      : normalizeMegaCandidate({ ...c, status: 'parked',
-        notes: `parked r${currentRound}: ${raw.park_reason}. ${c.notes || ''}` }));
-    log(`Mega round ${currentRound}: Planner parked lane ${parkId} (${raw.park_reason}); resumable.`);
-  }
-  const plannerCandidateId = String(raw.candidate_id || '');
-  const bound = parkedNow || extra ? raw : bindMegaDirectionToWip(currentRound, raw);
-  if (bound !== raw && !megaParkWipForPlannerLane(currentRound, raw, bound)) {
-    if (plannerCandidateId && plannerCandidateId !== bound.candidate_id) {
-      log(`Mega round ${currentRound}: Planner requested replacement lane ${plannerCandidateId}; ` +
-        `continuing recoverable WIP ${bound.candidate_id} in place instead.`);
-    }
-    raw = bound;
-  }
-  if (!validMegaSearchDirection(raw)) {
-    log(`Mega round ${currentRound}: diagnostic-only direction ` +
-      `${String(raw.candidate_id || raw.id || raw.title || '(unnamed)')} rejected.`);
-    const continuation = megaWipContinuationDirection(currentRound);
-    if (continuation) {
-      log(`Mega round ${currentRound}: continuing WIP lane ${continuation.candidate_id}.`);
-      raw = continuation;
-    } else {
-      raw = {
-        id: `search_whole_r${currentRound}`,
-        candidate_id: `search_whole_r${currentRound}`,
-        candidate_source: 'search',
-        base_candidate_id: 'frozen_baseline',
-        title: 'autonomous runnable Mega-kernel candidate',
-        specialty: MEGA_DEFAULT_SPECIALTY,
-        step_role: 'terminal',
-        focus_files: [],
-        prompt: 'Author a complete runnable operator candidate from the frozen source/task graph. Full ' +
-          'or partial fusion is valid if paired rank-max performance beats the frozen baseline. ' +
-          'Diagnostics may be temporary inside this turn but cannot be its output.',
-      };
-    }
-  }
-  const requestedId = String(raw.candidate_id || raw.id || `search_r${currentRound}`);
-  const safeRequestedId = validMegaCandidateId(requestedId)
-    ? requestedId : `search_r${currentRound}`;
-  const requested = megaCandidateById(safeRequestedId);
-  const candidateId = requested && (requested.status === 'scored' || requested.status === 'finalist')
-    ? megaChildCandidateId(safeRequestedId, currentRound) : safeRequestedId;
-  const requestedBaseId = String(raw.base_candidate_id ||
-    (candidateId !== safeRequestedId ? safeRequestedId : '') ||
-    ((selectMegaSearchParent(megaCandidateRegistry) || {}).id || 'frozen_baseline'));
-  const requestedBase = megaCandidateById(requestedBaseId);
-  const baseId = requestedBaseId === 'frozen_baseline' ||
-    (requestedBase &&
-      (requestedBase.source === 'search' || requestedBase.source === 'integrated') &&
-      (requestedBase.status === 'scored' || requestedBase.status === 'finalist'))
-    ? requestedBaseId : 'frozen_baseline';
-  const targetShape = raw.target_shape || {};
-  const planIr = analysis && analysis.mega_plan_ir || {};
-  const targetTopology = raw.target_topology || {
-    launch_count: Number.isFinite(Number(targetShape.launches))
-      ? Number(targetShape.launches)
-      : Number(planIr.target && planIr.target.launch_count || LAUNCH_TARGET),
-    included_regions: Array.isArray(targetShape.stages_fused)
-      ? targetShape.stages_fused.map(String)
-      : (Array.isArray(planIr.regions) ? planIr.regions.map((r) => String(r.id || '')).filter(Boolean) : []),
-    included_queues: Array.isArray(planIr.queues)
-      ? planIr.queues.map((queue) => String(queue.id || '')).filter(Boolean) : [],
-    capabilities: [],
-    require_overlap: targetShape.require_overlap === true || REQUIRE_OVERLAP,
-  };
-  return {
-    ...enrichDirection(raw, LADDER),
-    id: raw.id || candidateId,
-    candidate_id: candidateId,
-    candidate_source: raw.candidate_source === 'integrated' ? 'integrated' : 'search',
-    base_candidate_id: baseId,
-    tree: megaLaneTree(candidateId),
-    // The topology descriptor is the lowerable whole-kernel contract shared by Author and Verify.
-    target_topology: targetTopology,
-    topology_inferred: !raw.target_topology,
-  };
-}
-
-// The direction contract of one round: up to MEGA_DIRECTIONS directions, each on its own candidate lane.
-function megaPlanRound(currentRound, remaining, plan) {
-  const planned = megaPlannedDirections(currentRound, remaining, plan);
-  if (!planned.length) return { stop: true, reason: 'no mega candidate direction was planned' };
+  const wip = megaWip();
+  const named = wip ? raws.findIndex((p) => String(p.candidate_id || '') === wip.id) : -1;
+  const parks = wip && raws.some((p) => String(p.park_candidate_id || '') === wip.id && String(p.park_reason || '').trim());
+  const bindAt = !wip || parks ? -1 : named >= 0 ? named : raws.length - 1;
   const directions = [];
   let refusal = '';
-  for (const d of planned) {
-    const rung = String(d.roadmap_rung || '').trim();
-    const plannedRungs = LADDER.length && rung && rung !== 'off_ladder' ? [rung] : [];
-    const topologyVerdict = megaLaunchGateVerdict(d) || megaTopologyVerdict(
-      d, analysis && analysis.mega_plan_ir, ALLOW_PARTIAL_FUSION);
-    if (!topologyVerdict.pass) {
-      log(`Mega round ${currentRound}: TOPOLOGY CONTRACT: ${topologyVerdict.reason}`);
-      refusal = `Mega direction refused before authoring: ${topologyVerdict.reason}`;
-      continue;
-    }
-    for (const rung of plannedRungs) {
-      dispatchedRungs.add(rung);
-      const tally = rungTally.get(rung) || { attempts: 0, last_outcome: 'never_planned' };
-      tally.attempts += 1;
-      if (tally.last_outcome !== 'measured') tally.last_outcome = 'unmeasured';
-      rungTally.set(rung, tally);
-    }
-    directions.push(d);
+  raws.forEach((p, i) => {
+    const { refused, d } = megaLane(currentRound, p, i === bindAt);
+    if (refused) { refusal = `direction refused before authoring: ${refused}`; log(`Mega round ${currentRound}: ${refusal}`); }
+    else if (directions.some((o) => o.candidate_id === d.candidate_id)) log(`Mega round ${currentRound}: one writer per lane; dropped a second direction for ${d.candidate_id}.`);
+    else directions.push(d);
+  });
+  if (!directions.length) {
+    const count = megaRefusal ? megaRefusal.count + 1 : 1;
+    megaRefusal = { reason: refusal, count };
+    dispatched += 1;
+    megaStall += 1;
+    if (count >= 3) { stopReason = `${count} consecutive refused plans; last: ${refusal}`; return { stop: true }; }
+    return { skip: true };
   }
-  if (!directions.length) return { refused: true, reason: refusal };
-  return { directions, refusal };
+  // A refused extra direction still reaches the next plan; it does not count toward the stop.
+  megaRefusal = refusal ? { reason: refusal, count: 0 } : null;
+  megaRoundStartMs = MEGA_CLOCK_MS;
+  return { directions };
 }
 
-// mode=mega engineer step for one candidate lane: the engineer call's prompt/options and `after` (-> verifyStep).
-// Lanes run concurrently, each on its own modeled clock (`clock.ms`); the round charges the longest.
+// ---- one candidate turn: the engineer writes, then Verify scores ----
+// Lanes of a round run concurrently, each on its own modeled clock; the round charges the longest.
 let megaRoundStartMs = 0;
 function megaEngineerTurn(currentRound, d) {
   const clock = { ms: megaRoundStartMs };
-  const megaNowMs = () => WORKFLOW_STARTED_MS + clock.ms;
-  const megaAdvanceMs = (ms) => { clock.ms += Math.max(0, Number(ms) || 0); };
-  const megaChargeMs = megaAdvanceMs;
-  const turnStartedMs = megaNowMs();
-  const dispatchDeadlineMs = WORKFLOW_STARTED_MS +
-    (MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) * 1000;
-  const candidateId = d.candidate_id;
-  const source = d.candidate_source;
-  if (!['search', 'integrated'].includes(source)) {
-    return { result: { d, clock, stop: true, reason: `invalid Mega candidate source '${String(source)}'; Expert Skills ` +
-      'must use the common search/integrated lifecycle' } };
+  const dispatchDeadlineMs = (MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) * 1000;
+  const id = d.candidate_id;
+  const existing = megaCandidateById(id);
+  clock.ms += MEGA_PREP_MODEL_MS;
+  const turnBudgetS = Math.min(MEGA_CANDIDATE_TIMEOUT_S, (dispatchDeadlineMs - megaRoundStartMs) / 1000);
+  if (turnBudgetS - MEGA_PREP_MODEL_MS / 1000 < 900) {
+    return { result: { d, clock, stop: true, reason: 'too little time before the final-validation reserve for another candidate turn' } };
   }
-  const existing = megaCandidateById(candidateId);
-  if (existing && existing.status === 'parked') {
-    megaCandidateRegistry = megaCandidateRegistry.map((c) => c.id !== candidateId ? c
-      : normalizeMegaCandidate({ ...c, status: 'authoring' }));
-    log(`Mega round ${currentRound}: resuming parked lane ${candidateId}.`);
-  }
-  megaAdvanceMs(MEGA_PREP_MODEL_MS);
-  const dispatchRemainingS = (dispatchDeadlineMs - megaNowMs()) / 1000;
-  if (MEGA_PRODUCTION && dispatchRemainingS < 900) {
-    return { result: {
-      d, clock, stop: true,
-      reason: `only ${Math.max(0, Math.round(dispatchRemainingS))}s remain before the production ` +
-        `final-validation reserve; no new candidate attempt was started`,
-    } };
-  }
-  const requestedTurnS = MEGA_CANDIDATE_TIMEOUT_S;
-  const turnDeadlineMs = MEGA_PRODUCTION
-    ? Math.min(turnStartedMs + requestedTurnS * 1000, dispatchDeadlineMs)
-    : turnStartedMs + requestedTurnS * 1000;
-  const turnBudgetS = (turnDeadlineMs - turnStartedMs) / 1000;
-  const prepElapsedS = (megaNowMs() - turnStartedMs) / 1000;
-  const availableAfterPrepS = (turnDeadlineMs - megaNowMs()) / 1000;
-  if (MEGA_PRODUCTION && availableAfterPrepS < 900) {
-    return { result: {
-      d, clock, stop: true,
-      reason: `candidate preparation consumed ${Math.round(prepElapsedS)}s; only ` +
-        `${Math.max(0, Math.round(availableAfterPrepS))}s remain in the shared turn budget, so no ` +
-        `Engineer was started`,
-    } };
-  }
-  const engineerBudgetS = MEGA_PRODUCTION
-    ? Math.max(240, Math.min(
-      Math.floor(turnBudgetS * 0.60),
-      Math.floor(availableAfterPrepS - Math.max(360, 60 + MEGA_POST_AUTHOR_RESERVE_S))))
-    : MEGA_CANDIDATE_TIMEOUT_S;
-  const commandBudgetS = Math.max(180, engineerBudgetS - 60);
-
-  const baseCandidateId = (existing && existing.base_id) || d.base_candidate_id || 'frozen_baseline';
+  const engineerBudgetS = Math.max(240, Math.floor(Math.min(turnBudgetS * 0.6,
+    turnBudgetS - MEGA_PREP_MODEL_MS / 1000 - Math.max(360, 60 + MEGA_VERIFY_RESERVE_S))));
   const attempts = (existing ? existing.attempts : 0) + 1;
-  const attemptId = `${candidateId}:r${currentRound}:a${attempts}`;
-  const tree = d.tree || megaLaneTree(candidateId);
-  const laneManifest = tree.replace(/\/tree$/, '') + '/lane.json';
-  const laneLock = tree.replace(/\/tree$/, '') + '/author.lock';
-  const baseTree = megaBaseTree(baseCandidateId, source);
-  const baseHead = megaBaseHead(baseCandidateId, source);
-  const outDir = `${EVAL_DIR}/round_${currentRound}/candidate_${candidateId}`;
-  const persistentJitCache = STATE_DIR
-    ? `${STATE_DIR}/jit_cache/${candidateId}` : `${outDir}/jit_cache`;
-  const effectivePrior = existing ? megaEffectiveLaneCheckpoint(existing) : null;
-  const priorForAgent = existing ? {
-    ...existing,
-    ...effectivePrior,
-    ...(effectivePrior.head !== existing.head ? {
-      verification_status: '', correctness: 'pending', gpu_executed: false,
-      activation_on_hardware: 'unknown', runtime_verified: false,
-      score_complete: false, absolute_score: null,
-    } : {}),
-  } : null;
-  const candidateClaimsSkillTarget =
-    candidateClaimsPlanTarget(d, analysis && analysis.mega_plan_ir);
-  let eng = null;
-  let laneWriterTimedOut = false;
-  let laneTimeoutMarker = null;
-  const role = 'engineer';
+  const attemptId = `${id}:r${currentRound}:a${attempts}`;
+  const tree = d.tree;
+  const laneDir = tree.replace(/\/tree$/, '');
+  const laneLock = `${laneDir}/author.lock`;
+  const base = megaScoredBase(d.base_candidate_id);
+  const outDir = `${EVAL_DIR}/round_${currentRound}/candidate_${id}`;
+  const jitCache = STATE_DIR ? `${STATE_DIR}/jit_cache/${id}` : `${outDir}/jit_cache`;
+  const lane = { CANDIDATE_ID: id, CANDIDATE_TREE: tree, KERNEL_PATH: tree, OUTPUT_DIR: outDir, ATTEMPT_ID: attemptId,
+    LANE_LOCK: laneLock, PERSISTENT_JIT_CACHE_DIR: jitCache, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT };
   return {
-    prompt:
-      roleAgent(role, 'optimize',
-        `Advance candidate lane ${candidateId}; never edit or replace another candidate lane.`, {
-          CANDIDATE_ID: candidateId, CANDIDATE_SOURCE: source,
-          BASE_CANDIDATE_ID: baseCandidateId, BASE_TREE: baseTree, BASE_HEAD: baseHead,
-          CANDIDATE_TREE: tree, OUTPUT_DIR: outDir, ATTEMPT_ID: attemptId,
-          CANDIDATE_PYTHONPATH: tree,
-          CANDIDATE_IMPORT_MODULES,
-          LANE_MANIFEST: laneManifest, LANE_LOCK: laneLock,
-          CANDIDATE_TIMEOUT_S: commandBudgetS, ENGINEER_BUDGET_S: engineerBudgetS,
-          PERSISTENT_JIT_CACHE_DIR: persistentJitCache,
-          SPECIALTY: d.specialty || MEGA_DEFAULT_SPECIALTY, DIRECTION: d,
-          KERNEL_PATH: tree, OP_SPEC, TASK_DIR: KERNEL_PATH_ORIG, COMMANDMENT,
-          GPU_ID: GPU_SINGLE,
-          GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
-          AUTHOR_GPU_MODE: 'bounded_smoke',
-          ...(MEGA_STALL_LIMIT && megaStall >= MEGA_STALL_LIMIT ? { MEASURE_FIRST: String(megaStall) } : {}),
-          ...(/^[0-9a-f]{7,40}$/.test(String(d.rewind_head || ''))
-            ? { REWIND_TO: d.rewind_head, REWIND_REASON: String(d.rewind_reason || '') } : {}),
-          FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG,
-          TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC, LAUNCH_TARGET,
-          SKILL_DIR: WORKFLOW_DIR,
-          KERNEL_KNOWLEDGE_DIR: '',
-          ...(USE_EXPERT_SKILLS ? {
-            EXPERT_SKILL_ID,
-            EXPERT_SKILL_RECIPE: EXPERT_SKILL_AUTHOR_GUIDE_FILE,
-          } : {}),
-          codebase_context: `${EVAL_DIR}/codebase_context.md`,
-          profiling_summary: profileSummary ? profileSummary.summary_path : '',
-          baseline_per_case: BASELINE_PER_CASE,
-          UT_PATH: KERNEL_PATH_ORIG,
-          BASELINE_OPERATOR_MAP: analysis && analysis.baseline_operator_map || [],
-          INSIGHTS: megaHistoryForSearch(history, megaCandidateRegistry).insights,
-          PRIOR_CANDIDATE: priorForAgent, ...GMI, ...MRI,
-        }) +
-      '\n\nFollow "Candidate lane procedure" in the mode=mega engineer fragment.',
-    opts: { phase: 'Optimize', label: `mega:${source}:${candidateId}`, schema: MEGA_CANDIDATE_SCHEMA,
+    prompt: roleAgent('engineer', 'optimize', `Advance candidate lane ${id}; never edit another candidate lane.`, {
+      ...lane, BASE_CANDIDATE_ID: base ? base.id : 'frozen_baseline', BASE_TREE: base ? base.tree : `${EVAL_DIR}/baseline`,
+      BASE_HEAD: base ? base.head : '', DIRECTION: d, SPECIALTY: d.specialty, PRIOR_CANDIDATE: existing,
+      ENGINEER_BUDGET_S: engineerBudgetS, CANDIDATE_TIMEOUT_S: Math.max(180, engineerBudgetS - 60),
+      FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG, OP_SPEC, GPU_ID: GPU_SINGLE, GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
+      baseline_per_case: BASELINE_PER_CASE, codebase_context: `${EVAL_DIR}/codebase_context.md`,
+      ...(MEGA_STALL_LIMIT && megaStall >= MEGA_STALL_LIMIT ? { MEASURE_FIRST: String(megaStall) } : {}),
+      ...(/^[0-9a-f]{7,40}$/.test(String(d.rewind_head || '')) ? { REWIND_TO: d.rewind_head, REWIND_REASON: String(d.rewind_reason || '') } : {}),
+      ...MEGA_CONTRACT, ...MEGA_GUIDES,
+    }) + '\n\nFollow "Candidate lane procedure" in the mode=mega engineer fragment.',
+    opts: { phase: 'Optimize', label: `mega:search:${id}`, schema: MEGA_CANDIDATE_SCHEMA,
       timeout_ms: engineerBudgetS * 1000, timeout_marker: true, max_retries: 1 },
-    after: async (engReply) => {
-      eng = engReply;
-      if (eng && eng.__agent_timed_out) {
-        megaUnsafeTimeout = eng;
-        laneTimeoutMarker = eng;
-        laneWriterTimedOut = true;
-        log(`Mega round ${currentRound}: candidate author ${eng.label || candidateId} exceeded its ` +
-          `deadline. Stopping this workflow invocation because the underlying agent cannot be ` +
-          `cancelled and may still hold ${laneLock}.`);
-        eng = null;
-      }
+    after: async (reply) => {
+      let eng = reply;
+      let writerLive = false;
+      if (eng && eng.__agent_timed_out) { writerLive = true; megaUnsafeTimeout = eng; eng = null; }
       if (!eng || eng.claim_complete !== true) {
-        // A timed-out writer usually exits within minutes; wait for it instead of ending the wave.
-        const drainS = laneWriterTimedOut ? 1500 : 0;
-        const laneDir = tree.replace(/\/tree$/, '');
-        const recovered = await agentT(
-          roleAgent('engineer', 'recover',
-            `RECOVER ONLY candidate ${candidateId}: follow "PHASE=recover" in the mode=mega engineer fragment.`, {
-              ...(drainS ? { DRAIN_S: drainS, LANE_LOCK: laneLock, LANE_DIR: laneDir } : {}),
-              OUT_DIR: outDir, OUTPUT_DIR: outDir, CANDIDATE_ID: candidateId,
-              CANDIDATE_SOURCE: source, BASE_CANDIDATE_ID: baseCandidateId,
-              CANDIDATE_TREE: tree, KERNEL_PATH: tree, ATTEMPT_ID: attemptId,
-              SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-            }),
-          { phase: 'Optimize', label: `mega:recover:${candidateId}`, schema: MEGA_CANDIDATE_SCHEMA,
-            ...(MEGA_PRODUCTION ? { timeout_ms: (180 + drainS) * 1000, max_retries: 1 } : {}) });
-        megaAdvanceMs(drainS * 1000);
-        // Before the claim branch, else megaUnsafeTimeout survives and skips the finalist.
-        if (laneWriterTimedOut && recovered && !recovered.__agent_timed_out &&
-            recovered.writer_quiescent === true) {
-          laneWriterTimedOut = false;
-          // Clear only this lane's marker; a parallel lane may have set its own.
-          if (megaUnsafeTimeout === laneTimeoutMarker) megaUnsafeTimeout = null;
-          log(`Mega round ${currentRound}: timed-out author of ${candidateId} is quiescent; continuing.`);
+        // A timed-out writer usually exits within minutes: wait for it (bounded) and read its claim back.
+        const drainS = writerLive ? 1500 : 0;
+        const rec = await agentT(roleAgent('engineer', 'recover',
+          `RECOVER ONLY candidate ${id}: follow "PHASE=recover" in the mode=mega engineer fragment.`, {
+            ...lane, ...(drainS ? { DRAIN_S: drainS, LANE_DIR: laneDir } : {}),
+          }), { phase: 'Optimize', label: `mega:recover:${id}`, schema: MEGA_CANDIDATE_SCHEMA,
+          timeout_ms: (180 + drainS) * 1000, max_retries: 1 });
+        clock.ms += drainS * 1000;
+        if (writerLive && rec && !rec.__agent_timed_out && rec.writer_quiescent === true) {
+          writerLive = false;
+          if (megaUnsafeTimeout === reply) megaUnsafeTimeout = null;
         }
-        if (recovered && recovered.claim_complete === true) {
-          eng = recovered;
-          laneWriterTimedOut = false;
-        }
+        if (rec && rec.claim_complete === true) eng = rec;
       }
-      megaChargeMs(engineerBudgetS * 1000);
-
-      const reportedChangedFiles = Array.isArray(eng && eng.changed_files)
-        ? eng.changed_files.map(String) : [];
-      const preVerifyStatus = 'authoring';
-      const candidateActivation = normalizeMegaActivation(
-        (eng && eng.activation) || (existing && existing.activation)
-      );
-      let meta = normalizeMegaCandidate({
-        id: candidateId, source, base_id: baseCandidateId, tree,
-        status: preVerifyStatus,
-        head: (eng && eng.head) || (eng && eng.candidate_head) ||
-          (existing && existing.working_head) || (existing && existing.head) || '',
+      clock.ms += engineerBudgetS * 1000;
+      const meta = normalizeMegaCandidate({
+        ...(existing || {}), id, base_id: base ? base.id : 'frozen_baseline', tree, status: 'authoring',
+        head: (eng && eng.head) || (existing && (existing.working_head || existing.head)) || '',
         patch: (eng && eng.patch_file) || (existing && existing.patch) || '',
-        topology_sig: (eng && eng.topology_sig) || (existing && existing.topology_sig) || '',
-        topology: (eng && eng.topology) || d.target_topology ||
-          (existing && existing.topology) || {},
-        activation: candidateActivation,
-        provenance: (eng && eng.provenance) || (existing && existing.provenance) || source,
-        claim_complete: false,
-        checkpoint_complete: !!(eng && eng.claim_complete === true),
-        runtime_verified: false,
-        score_complete: false,
-        contract_failures: normalizeContractFailures(eng && eng.contract_failures),
-        attempt_id: (eng && eng.attempt_id) || attemptId,
-        evidence_manifest: String(eng && eng.evidence_manifest || ''),
-        attempts,
-        changed_files: reportedChangedFiles,
-        next_blocker: (eng && eng.next_blocker) || '',
-        notes: (eng && eng.notes) || '',
+        activation: (eng && eng.activation) || (existing && existing.activation) || {},
+        claim_complete: false, attempt_id: (eng && eng.attempt_id) || attemptId,
+        launches: eng && eng.launch_count, attempts,
+        next_blocker: (eng && eng.next_blocker) || '', notes: (eng && eng.notes) || '',
       });
       megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, meta);
-      if (laneWriterTimedOut) {
-        await persistMegaCandidateState(currentRound);
-        return {
-          d, clock, stop: true,
-          reason: `candidate author timeout for ${candidateId}; invocation stopped to preserve single-writer ` +
-            `lineage safety`,
-        };
+      if (writerLive) {
+        await megaPersistState(currentRound);
+        return { d, clock, stop: true, reason: `engineer timeout on ${id}; stopped to keep a single writer per lane` };
       }
-
-      // mode=mega verify step of the round pipeline: score this lane on the 8-GPU pool.
-      const verifyStep = async () => {
-        let ver = null;
-        let verifierTimedOut = false;
-        const turnRemainingS = turnBudgetS - (megaNowMs() - turnStartedMs) / 1000;
-        const verifyBudgetS = MEGA_PRODUCTION
-          ? Math.max(0, Math.min(Math.floor(turnRemainingS - 60),
-            Math.floor((dispatchDeadlineMs - megaNowMs()) / 1000 - 60)))
-          : MEGA_CANDIDATE_TIMEOUT_S;
-        const expectedHead = String(eng && (eng.head || eng.candidate_head) || '');
-        const priorLaneHead = existing
-          ? String(existing.working_head || existing.head || '') : '';
-        const sourceAdvancedThisTurn = existing
-          ? expectedHead !== priorLaneHead : reportedChangedFiles.length > 0;
-        const readyAuthoring = !!(
-          eng && String(eng.candidate_status || '') === 'authoring' &&
-          eng.claim_complete === true && eng.build !== false &&
-          meta.checkpoint_complete
-        );
-        const postAuthoringVerify = readyAuthoring &&
-          ((sourceAdvancedThisTurn && candidateClaimsSkillTarget) || !sourceAdvancedThisTurn);
-        const gpuWaitBudgetS = Math.max(30, Math.min(300 * MEGA_DIRECTIONS,
-          Math.floor(verifyBudgetS / (MEGA_DIRECTIONS > 1 ? 2 : 4))));
-        const gpuRunBudgetS = Math.max(60, verifyBudgetS - gpuWaitBudgetS - 60);
-        const shouldVerify = eng && eng.claim_complete === true && expectedHead &&
-          (!MEGA_PRODUCTION || verifyBudgetS >= 300) &&
-          (postAuthoringVerify ||
-            ['runnable', 'scored', 'finalist'].includes(String(eng.candidate_status || '')));
-        const verifyInputs = !shouldVerify ? null : {
-              CANDIDATE_ID: candidateId, CANDIDATE_SOURCE: source,
-              CANDIDATE_TREE: tree, EXPECTED_HEAD: expectedHead,
-          PERSISTENT_JIT_CACHE_DIR: persistentJitCache,
-          CANDIDATE_IMPORT_MODULES,
-          LANE_LOCK: laneLock,
-          GPU_WAIT_TIMEOUT_S: gpuWaitBudgetS,
-          GPU_RUN_TIMEOUT_S: gpuRunBudgetS,
-              BASE_CANDIDATE_ID: baseCandidateId,
-              CANONICAL: baseTree, PATCH: (eng && eng.patch_file) || '',
-              VERIFY_DIR: `${outDir}/verify`, ATTEMPT_ID: attemptId,
-              VERIFY_TIMEOUT_S: verifyBudgetS,
-              GPU_ID: GPU_SINGLE, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-              BASELINE_PER_CASE, FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG,
-          VERIFY_TIER: 'score',
-          MODIFIABLE_FILES: 'WHOLE_CANDIDATE_TREE',
-          SPECIALTY: d.specialty || MEGA_DEFAULT_SPECIALTY,
-          TARGET_SHAPE: megaShapeFromTopology(d.target_topology),
-              TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
-              REQUIRE_ARTIFACT_DISTINCT: true, REQUIRE_OVERLAP: false,
-              REQUIRE_ATTRIBUTION: false, REQUIRED_REPLAYS: 30,
-          REQUIRE_GRAPH_CAPTURE: MEGA_REQUIRE_GRAPH_CAPTURE ? '1' : '0',
-              REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD, LAUNCH_TARGET,
-              ACCURACY_METRIC, ACCURACY_THRESHOLD,
-          REQUIRED_ACCURACY_CASES,
-          MEGA_PLAN_IR: analysis && analysis.mega_plan_ir || {},
-          RESOURCE_TIMELINE: analysis && analysis.resource_timeline || {},
-          REQUIRE_RESOURCE_VERIFY: '1',
-          SEARCH_ACCEPTS_PARTIAL_FUSION: ALLOW_PARTIAL_FUSION ? '1' : '0',
-          GRAPH_CONTRACT_TOOL, ...RFI, ...GMI, ...MRI,
-          GRAPH_CONTRACT_REPLAYS: 30,
-          ACTIVATION: (eng && eng.activation) ? JSON.stringify(eng.activation) : 'UNDECLARED',
-        };
-        const verifyAfter = async (verReply) => {
-          if (shouldVerify) {
-            ver = verReply;
-            if (ver && ver.__agent_timed_out) {
-              verifierTimedOut = true;
-              log(`Mega round ${currentRound}: verify for ${ver.label || candidateId} exceeded its ` +
-                `deadline.`);
-              ver = null;
-            }
-            if (!ver || ver.claim_complete !== true) {
-              const recoveryBudgetS = MEGA_PRODUCTION
-                ? Math.max(0, Math.floor(turnBudgetS - (megaNowMs() - turnStartedMs) / 1000 - 60))
-                : 300;
-              if (recoveryBudgetS >= 30) {
-                const recoveredVer = await agentT(
-                  roleAgent('verify_engineer', 'recover',
-                    `RECOVER verification for candidate ${candidateId}, attempt ${attemptId}: follow "PHASE=recover" ` +
-                    'in the mode=mega verify_engineer fragment.', {
-                      VERIFY_DIR: `${outDir}/verify`, CANDIDATE_ID: candidateId,
-                      CANDIDATE_SOURCE: source, CANDIDATE_TREE: tree,
-                      EXPECTED_HEAD: expectedHead, ATTEMPT_ID: attemptId,
-                      SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-                    }),
-                  { phase: 'Verify', label: `mega:verify-recover:${candidateId}`, schema: MEGA_VERIFY_SCHEMA,
-                    timeout_ms: Math.min(120, recoveryBudgetS) * 1000, max_retries: 1 });
-                if (recoveredVer && recoveredVer.claim_complete === true) {
-                  ver = recoveredVer;
-                  verifierTimedOut = false;
-                } else if (verifierTimedOut && safeVerifyTimeoutRecovery(recoveredVer)) {
-                  const retryBudgetS = Math.max(300, Math.min(1800, MEGA_FINAL_RESERVE_S));
-                  const retry = await agentT(
-                    roleAgent('verify_engineer', 'verify',
-                      'TIMEOUT RECOVERY: verify the same exact HEAD read-only. Run only the earliest unresolved ' +
-                      'GPU stage (construction/JIT, then the smallest correctness smoke) and return its concrete ' +
-                      'result; do not run the full score suite unless the smoke is already cached.', {
-                        ...verifyInputs,
-                        VERIFY_DIR: `${outDir}/verify_timeout_retry`,
-                        VERIFY_TIER: 'timeout_recovery_smoke',
-                        GPU_WAIT_TIMEOUT_S: Math.min(120, gpuWaitBudgetS),
-                        GPU_RUN_TIMEOUT_S: Math.min(600, gpuRunBudgetS),
-                        VERIFY_TIMEOUT_S: retryBudgetS,
-                        REQUIRED_REPLAYS: 1,
-                        REQUIRED_PAIRS: 1,
-                        TIMEOUT_RECOVERY_ATTEMPT: '1',
-                      }),
-                    { phase: 'Verify', label: `mega:verify-timeout-retry:${candidateId}`,
-                      schema: MEGA_VERIFY_SCHEMA, timeout_ms: retryBudgetS * 1000,
-                      timeout_marker: true, max_retries: 1 });
-                  if (retry && retry.claim_complete === true) {
-                    ver = retry;
-                    verifierTimedOut = false;
-                  } else if (retry && !retry.__agent_timed_out) {
-                    // Quiescent and the bounded retry returned: the round ends unscored, the wave continues.
-                    verifierTimedOut = false;
-                    meta.next_blocker = `independent Verify of HEAD ${expectedHead} timed out before ` +
-                      `sealing (retry: ${retry.status || 'unscored'}); route a fresh full Verify of this ` +
-                      `HEAD before new edits`;
-                    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, meta);
-                  } else {
-                    megaUnsafeTimeout = retry || { label: `mega:verify-timeout-retry:${candidateId}` };
-                  }
-                } else if (verifierTimedOut) {
-                  megaUnsafeTimeout = { label: `mega:verify:${candidateId}` };
-                }
-              }
-            }
-          }
-          if (shouldVerify) megaChargeMs(verifyBudgetS * 1000);
-
-          let record = meta;
-          if (ver) {
-            record = megaCandidateFromVerification(meta, ver, {
-              targetGuards: TARGET_GUARDS, regressionGuards: [],
-              launchTarget: LAUNCH_TARGET, launchGate: MEGA_LAUNCH_GATE, promotionMetric: PROMOTION_METRIC,
-              accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
-              requiredAccuracyCases: REQUIRED_ACCURACY_CASES,
-              requiredReplays: Math.min(30, REQUIRED_REPLAYS), requiredPairs: REQUIRED_PAIRS,
-              allowPartialFusion: ALLOW_PARTIAL_FUSION, frozenBaseline: BASELINE_PER_CASE,
-            });
-            record.attempts = attempts;
-            record.tree = tree;
-            if (record.status === 'scored' && record.absolute_score <= 1.0) {
-              record.status = 'runnable';
-              record.next_blocker = record.next_blocker ||
-                `candidate is correct but ${record.absolute_score.toFixed(4)}x does not beat frozen ` +
-                `baseline; keep optimizing this lane, never promote it to a finalist`;
-            }
-            megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, record);
-          }
-          if (verifierTimedOut) {
-            await persistMegaCandidateState(currentRound);
-            return {
-              d, clock, stop: true,
-              reason: `candidate score verification timeout for ${candidateId}; invocation stopped before any ` +
-                `other EP8 work was dispatched`,
-            };
-          }
-
-          const hasEvidence = !!(ver && ver.claim_complete === true);
-          const reachedHardware = !!(ver &&
-            String(ver.activation_on_hardware || '').toLowerCase() === 'yes');
-          // Source-only checkpoints do not consume the hardware-failure budget; only a complete candidate that
-          // reached Verify counts.
-          const hardwareWasDue = !!shouldVerify;
-          const blockerKey = String(record.next_blocker || '').slice(0, 160);
-          const verificationFaulted = !!(ver && ver.claim_complete === true &&
-            (String(ver.correctness || '').toLowerCase().startsWith('fail') ||
-              /fail|fault|crash|error/.test(String(ver.status || '').toLowerCase())));
-          const rungOutcome = ver && ver.claim_complete === true &&
-              Array.isArray(ver.per_case) && ver.per_case.length
-            ? 'measured'
-            : (verificationFaulted || eng && (eng.build === false ||
-              String(eng.correctness || '').toLowerCase().startsWith('fail')))
-              ? 'faulted' : 'unmeasured';
-          recordRungOutcome(d.roadmap_rung, rungOutcome);
-          if (rungOutcome === 'measured' && d.roadmap_rung) {
-            LADDER_MEASURED.add(String(d.roadmap_rung));
-          }
-          return { d, clock, stop: false, direction: d, record, ver, hasEvidence, reachedHardware, hardwareWasDue,
-            blockerKey, gpuExecuted: !!(eng && eng.gpu_executed === true),
-            engStatus: eng ? eng.candidate_status : 'pending' };
-        };
-        return !shouldVerify ? { after: verifyAfter } : {
-          prompt: roleAgent('verify_engineer', 'verify',
-            'Independently verify and score this whole-tree mega candidate against the frozen baseline.',
-            verifyInputs),
-          opts: { phase: 'Verify', label: `mega:verify:${candidateId}`, schema: MEGA_VERIFY_SCHEMA,
-            timeout_ms: verifyBudgetS * 1000, timeout_marker: true, max_retries: 1 },
-          after: verifyAfter,
-        };
-      };
+      const verifyStep = async () => megaVerifyTurn(currentRound, d, clock, { eng, meta, existing, lane, outDir, attempts });
       return { d, clock, verifyStep };
     },
   };
 }
 
-// mode=mega round bookkeeping, called from the lane round after Verify.
-// The round's modeled clock is its longest lane; a lane that stopped (timeout) ends the run.
-function megaCloseRound(turns) {
-  MEGA_CLOCK_MS = Math.max(megaRoundStartMs, ...turns.filter((t) => t && t.clock).map((t) => t.clock.ms));
-  return { done: turns.filter((t) => t && !t.stop), stopped: turns.find((t) => t && t.stop) || null };
-}
-
-// Candidates are never merged: the winner is the best eligible registry candidate, and only once the
-// positive control has calibrated the harness.
-function megaSelectCandidate() {
-  return megaMeasurementCalibration.ready
-    ? selectMegaCandidate(megaCandidateRegistry, MEGA_TIE_NOISE_PCT).selected : null;
-}
-
-function megaWinnerOf(selected) {
-  return {
-    id: selected.id, source: selected.source, geomean: selected.absolute_score,
-    per_case: selected.per_case, patch: selected.patch, tree: selected.tree,
-    topology_sig: selected.topology_sig, provenance: selected.provenance,
-    activation: selected.activation,
+function megaVerifyTurn(currentRound, d, clock, t) {
+  const { eng, meta, existing, lane, outDir } = t;
+  const id = d.candidate_id;
+  const head = String(eng && eng.head || '');
+  const verifyBudgetS = Math.max(0, Math.floor(Math.min(MEGA_CANDIDATE_TIMEOUT_S - (clock.ms - megaRoundStartMs) / 1000,
+    (MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) - clock.ms / 1000) - 60));
+  // An authoring checkpoint is verified once it builds; a runnable one always is.
+  const shouldVerify = !!(eng && eng.claim_complete === true && head && verifyBudgetS >= 300 && eng.build !== false &&
+    ['authoring', 'runnable', 'scored'].includes(String(eng.candidate_status || '')));
+  const gpuWaitS = Math.max(30, Math.min(300 * MEGA_DIRECTIONS, Math.floor(verifyBudgetS / (MEGA_DIRECTIONS > 1 ? 2 : 4))));
+  const inputs = { ...lane, EXPECTED_HEAD: head, VERIFY_DIR: `${outDir}/verify`, CANONICAL: `${EVAL_DIR}/baseline`,
+    PATCH: (eng && eng.patch_file) || '', BASELINE_PER_CASE, FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG, GPU_ID: GPU_SINGLE,
+    VERIFY_TIER: 'score', VERIFY_TIMEOUT_S: verifyBudgetS, GPU_WAIT_TIMEOUT_S: gpuWaitS,
+    GPU_RUN_TIMEOUT_S: Math.max(60, verifyBudgetS - gpuWaitS - 60), TARGET_LAUNCHES: d.launch_count,
+    ACTIVATION: eng && eng.activation ? JSON.stringify(eng.activation) : 'UNDECLARED',
+    ...MEGA_CONTRACT, REQUIRED_REPLAYS: Math.min(30, REQUIRED_REPLAYS), ...MEGA_GUIDES };
+  const after = async (reply) => {
+    let ver = shouldVerify ? reply : null;
+    let verifierLive = false;
+    if (ver && ver.__agent_timed_out) { verifierLive = true; ver = null; }
+    if (shouldVerify && (!ver || ver.claim_complete !== true)) {
+      const rec = await agentT(roleAgent('verify_engineer', 'recover',
+        `RECOVER verification for candidate ${id}: follow "PHASE=recover" in the mode=mega verify_engineer fragment.`,
+        { ...lane, VERIFY_DIR: `${outDir}/verify`, EXPECTED_HEAD: head }),
+        { phase: 'Verify', label: `mega:verify-recover:${id}`, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 300000, max_retries: 1 });
+      if (rec && rec.claim_complete === true) { ver = rec; verifierLive = false; }
+      else if (verifierLive && rec && rec.timeout_recovery_safe === true && Number(rec.active_gpu_processes || 0) === 0 &&
+        rec.lane_lock_free === true) verifierLive = false;
+    }
+    if (shouldVerify) clock.ms += verifyBudgetS * 1000;
+    let record = meta;
+    if (ver) {
+      record = megaCandidateFromVerification(meta, ver);
+      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, record);
+    } else if (shouldVerify) {
+      record = normalizeMegaCandidate({ ...meta, next_blocker: `independent Verify of HEAD ${head} returned no ` +
+        `complete result; run a fresh full Verify of this HEAD before new edits` });
+      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, record);
+    }
+    if (verifierLive) {
+      megaUnsafeTimeout = { label: `mega:verify:${id}` };
+      await megaPersistState(currentRound);
+      return { d, clock, stop: true, reason: `Verify timeout on ${id}; stopped before other multi-GPU work` };
+    }
+    return { d, clock, stop: false, direction: d, record, ver,
+      hasEvidence: !!(ver && ver.claim_complete === true),
+      reachedHardware: !!(ver && String(ver.activation_on_hardware || '').toLowerCase() === 'yes'),
+      hardwareWasDue: shouldVerify, blockerKey: String(record.next_blocker || '').slice(0, 160),
+      gpuExecuted: !!(eng && eng.gpu_executed === true), engStatus: eng ? eng.candidate_status : 'pending' };
+  };
+  return !shouldVerify ? { after } : {
+    prompt: roleAgent('verify_engineer', 'verify',
+      'Independently verify and score this whole-tree mega candidate against the frozen baseline.', inputs),
+    opts: { phase: 'Verify', label: `mega:verify:${id}`, schema: MEGA_VERIFY_SCHEMA,
+      timeout_ms: verifyBudgetS * 1000, timeout_marker: true, max_retries: 1 },
+    after,
   };
 }
 
-function megaRoundCounters(turns, improved) {
-  const hasEvidence = turns.some((t) => t.hasEvidence);
-  noEvidence = hasEvidence ? 0 : noEvidence + 1;
-  noImprove = improved ? 0 : noImprove + 1;
-  if (turns.some((t) => t.reachedHardware)) noHardware = 0;
-  else if (turns.some((t) => t.hardwareWasDue)) noHardware += 1;
-  const blockerMoved = turns.some((t) => t.gpuExecuted && t.blockerKey !== megaLastBlocker);
-  megaStall = hasEvidence || improved || blockerMoved ? 0 : megaStall + 1;
-  megaLastBlocker = turns.length ? turns[turns.length - 1].blockerKey : megaLastBlocker;
-}
-
-function megaRoundEntry(currentRound, turns, selected, improved) {
-  return {
-    round: currentRound,
-    directions: turns.map(({ direction: d, record }) => ({ id: d.id, title: d.title,
-      specialty: d.specialty, candidate_id: record.id, candidate_source: record.source })),
-    results: turns.map(({ direction: d, record, ver, engStatus }) => ({ id: d.id,
-      status: ver ? ver.status : engStatus,
-      verified: record.absolute_score, candidate_status: record.status })),
-    winner: selected ? { source: selected.id, geomean: selected.absolute_score } : null,
-    improved, cumulative,
-  };
-}
-
-// mode=mega's search strategy for the shared round loop. Each direction advances one whole-kernel
-// candidate tree; the registry keeps every candidate across rounds, and the winner is selected by
-// measurement, never merged into or applied to CANONICAL.
+// ---- mode=mega's search strategy for the shared round loop ----
+// Each direction advances one candidate tree; the registry keeps every candidate across rounds and the
+// winner is selected by measurement, never merged into or applied to CANONICAL.
 const MEGA_STRATEGY = {
-  beforeRound: megaBeforePlan,
-  plan: async (currentRound, remaining, pre) => megaPlanStep(currentRound, remaining,
-    await agentT(megaPlanPrompt(currentRound, remaining, pre.pool), megaPlanOpts(currentRound))),
-  // The engineer authors one candidate in its own tree; mt.after checks and records it.
+  beforeRound: async (currentRound) => {
+    if (megaNowMs() / 1000 >= MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) {
+      stopReason = `dispatch deadline reached; ${Math.round(MEGA_FINAL_RESERVE_S / 60)} minutes kept for the final re-test`;
+      return { stop: true };
+    }
+    if (!megaCalibration.ready && currentRound === 2) await megaRemeasureControl('before-round-2');
+    return {};
+  },
+  plan: async (currentRound, remaining) => megaPlanStep(currentRound, remaining,
+    await agentT(megaPlanPrompt(currentRound, remaining), { phase: 'Optimize', label: `mega:plan r${currentRound}`,
+      schema: MEGA_PLAN_SCHEMA, timeout_ms: 900000, max_retries: 1 })),
   author: async (currentRound, d) => {
     const mt = megaEngineerTurn(currentRound, d);
     if (mt.result) return mt.result;
     return agentT(mt.prompt, mt.opts, null).then((eng) => mt.after(eng));
   },
-  // The candidate's independent Verify; mv.after scores and records it.
   verify: async (currentRound, prev) => {
     const mv = prev.verifyStep ? await prev.verifyStep() : { result: prev };
     if (mv.result) return mv.result;
     if (!mv.prompt) return mv.after(null);
-    const vlabel = mv.opts.label;
     return agentT(mv.prompt, mv.opts, null)
-      .then((ver) => stopAfterTimeout(ver, vlabel, `${prev.d.out_dir}/verify`, 'Verify'))
+      .then((ver) => stopAfterTimeout(ver, mv.opts.label, `${EVAL_DIR}/round_${currentRound}/candidate_${prev.d.candidate_id}/verify`, 'Verify'))
       .then((ver) => mv.after(ver));
   },
-  closeRound: megaCloseRound,
+  closeRound: (turns) => {
+    MEGA_CLOCK_MS = Math.max(megaRoundStartMs, ...turns.filter((t) => t && t.clock).map((t) => t.clock.ms));
+    return { done: turns.filter((t) => t && !t.stop), stopped: turns.find((t) => t && t.stop) || null };
+  },
   select: megaSelectCandidate,
-  winnerOf: megaWinnerOf,
+  winnerOf: (c) => ({ id: c.id, geomean: c.absolute_score, per_case: c.per_case, patch: c.patch, tree: c.tree }),
   recordWinner: (winner, improved) => {
     if (!winner || !(improved || !finalWinner)) return;
     cumulative = Math.max(cumulative, winner.geomean);
     bestPerCase = winner.per_case.length ? winner.per_case : bestPerCase;
     finalWinner = winner;
   },
-  roundCounters: (turns, improved) => megaRoundCounters(turns.done, improved),
-  // The round's history entry and the candidate registry are persisted to STATE.
-  memory: async (currentRound, turns, selected, improved) => {
-    history.rounds.push(megaRoundEntry(currentRound, turns.done, selected, improved));
-    const w = STATE_DIR ? megaStateWrite(currentRound) : null;
-    const mem = !w ? true : await megaCheckStateWrite(currentRound, w,
-      await agentT(roleAgent('tech_lead', 'update_memory', w.task, w.inputs), w.opts));
-    if (turns.stopped) return turns.stopped.reason;
-    return mem ? '' : `candidate state for round ${currentRound} could not be persisted; stopped ` +
-      'before dispatching another lane';
+  roundCounters: ({ done }, improved) => {
+    const evidence = done.some((t) => t.hasEvidence);
+    noEvidence = evidence ? 0 : noEvidence + 1;
+    noImprove = improved ? 0 : noImprove + 1;
+    if (done.some((t) => t.reachedHardware)) noHardware = 0;
+    else if (done.some((t) => t.hardwareWasDue)) noHardware += 1;
+    const moved = done.some((t) => t.gpuExecuted && t.blockerKey !== megaLastBlocker);
+    megaStall = evidence || improved || moved ? 0 : megaStall + 1;
+    if (done.length) megaLastBlocker = done[done.length - 1].blockerKey;
   },
-  stop: (currentRound, turns, selected) => megaStopRule(currentRound, turns.done, selected),
+  memory: async (currentRound, turns, selected, improved) => {
+    history.rounds.push({ round: currentRound,
+      results: turns.done.map(({ direction: d, record, ver, engStatus }) => ({ id: d.id, title: d.title,
+        candidate_id: record.id, status: ver ? ver.status : engStatus, verified: record.absolute_score,
+        candidate_status: record.status })),
+      winner: selected ? { source: selected.id, geomean: selected.absolute_score } : null, improved, cumulative });
+    const saved = await megaPersistState(currentRound);
+    if (turns.stopped) return turns.stopped.reason;
+    return saved ? '' : `candidate state for round ${currentRound} could not be persisted`;
+  },
+  stop: (currentRound, { done }, selected) => {
+    for (const t of done) {
+      log(`Mega round ${currentRound}: ${t.record.id}[${t.record.status}] score=${t.record.absolute_score != null
+        ? t.record.absolute_score.toFixed(4) + 'x' : 'pending'}, selected=${selected ? selected.id : 'none'}, ` +
+        `calibration=${megaCalibration.ready ? 'ready' : 'pending'}, budget=${dispatched}/${BUDGET}.`);
+    }
+    const attempts = megaCandidateRegistry.reduce((s, c) => s + c.attempts, 0);
+    if (MEGA_STOP_ON_DELIVERABLE && selected && attempts >= MEGA_MIN_SEARCH_ATTEMPTS) {
+      stopReason = `early stop: ${selected.id} has a calibrated ${selected.absolute_score.toFixed(4)}x after ` +
+        `${attempts} candidate turn(s); the rest of the budget goes to the final re-test`;
+      return true;
+    }
+    if (REQUIRE_HW_ACTIVATION && noHardware >= MAX_NO_HARDWARE) {
+      stopReason = `${noHardware} consecutive rounds never ran a candidate on hardware`;
+      return true;
+    }
+    if (MEGA_STALL_LIMIT && megaStall >= 2 * MEGA_STALL_LIMIT) {
+      stopReason = `${megaStall} consecutive rounds produced no new runtime evidence`;
+      return true;
+    }
+    return false;
+  },
   afterLoop: megaAfterLoop,
 };
 
-let megaSelection = null;
-let megaSelectionContractPassed = false;
-const runFinalistBatch = async (batch, label) => {
-  if (!batch.length || !megaMeasurementCalibration.ready) return null;
-  const batchStartedMs = megaNowMs();
-  const remainingS = MEGA_TIME_BUDGET_S -
-    (megaNowMs() - WORKFLOW_STARTED_MS) / 1000 - MEGA_CLOSEOUT_RESERVE_S;
-  if (remainingS < 600) {
-    log(`MEGA finalist skipped: ${Math.max(0, Math.round(remainingS))}s left before the closeout reserve.`);
-    return null;
-  }
-  const finalistTimeoutS = Math.min(MEGA_FINAL_TIMEOUT_S, remainingS);
-  const batchDeadlineMs = batchStartedMs + finalistTimeoutS * 1000;
-  // We are committed to running this finalist batch; charge its budget to the deterministic
-  // clock so a subsequent fallback batch sees the closeout window shrink.
-  megaAdvanceMs(finalistTimeoutS * 1000);
-  const result = await agentT(
-    roleAgent('director', 'select_mega',
-      MEGA_PRODUCTION
-        ? 'Validate this highest-ranked workflow-authored candidate; do not pay for lower-ranked fallbacks unless it fails.'
-        : 'Re-measure the top workflow-authored Mega candidates together; select the fastest correct whole kernel.', {
-        EVAL_DIR, FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG,
-        BASELINE_TREE: `${EVAL_DIR}/baseline`, COMMANDMENT,
-        GPU_ID: GPU_SINGLE, SKILL_DIR: WORKFLOW_DIR,
-        CANDIDATES: batch, TOP_K: batch.length, CANDIDATE_IMPORT_MODULES,
-        MEGA_PROFILE,
-        TIE_NOISE_PCT: MEGA_TIE_NOISE_PCT,
-        TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
-        LAUNCH_TARGET, BASELINE_LAUNCH_COUNT: optionalNumber(A.baseline_launch_count),
-        BIMODAL_GUARDS, BASELINE_ACTIVATION,
-        REQUIRED_REPLAYS, REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-        ACCURACY_METRIC, ACCURACY_THRESHOLD,
-        REQUIRED_ACCURACY_CASES,
-        REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
-        REQUIRE_GRAPH_CAPTURE: MEGA_REQUIRE_GRAPH_CAPTURE ? '1' : '0',
-        DIRECT_GRAPH_ACCURACY: DIRECT_GRAPH_ACCURACY ? '1' : '0',
-        GRAPH_CONTRACT_TOOL, ...RFI, ...GMI, ...MRI,
-        GRAPH_CONTRACT_REPLAYS: REQUIRED_REPLAYS,
-        SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected`,
-      }),
-    { phase: 'Validate', label, schema: MEGA_SELECTION_SCHEMA,
-      timeout_ms: finalistTimeoutS * 1000, timeout_marker: true, max_retries: 1 });
-  if (result && (result.__agent_timed_out || result.claim_complete === true)) return result;
-  // Recovery is a read-only reconciliation; model a fixed bounded window on the deterministic clock.
-  const recoveryRemainingS = Math.min(300, Math.max(0, Math.floor(finalistTimeoutS)));
-  if (recoveryRemainingS < 30) return result;
-  const recovered = await agentT(
-    roleAgent('director', 'recover_mega',
-      `RECOVER ONLY a completed finalist selection from ${EVAL_DIR}. Read the atomic selection ` +
-      `evidence and ${EVAL_DIR}/mega_selected; do not run a GPU command, take a lease, edit a ` +
-      `candidate, or create a new selection.`, {
-        EVAL_DIR, CANDIDATES: batch, SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected`,
-        SKILL_DIR: WORKFLOW_DIR,
-      }),
-    { phase: 'Validate', label: `${label}:recover`, schema: MEGA_SELECTION_SCHEMA,
-      timeout_ms: Math.min(300, recoveryRemainingS) * 1000, max_retries: 1 });
-  return recovered && recovered.claim_complete === true ? recovered : result;
-};
-let finalists = [];
-
-// Mega provenance/topology labels never change the quality bar.
-let mega_deliverable = null, mega_note = '';
-// Set by the phase hooks below, read across phases.
-let FINAL_WORKSPACE = null;
-let LADDER = null;
-let PRIOR_ART = null;
-let PRIOR_ART_RECORDED = null;
-let WORKFLOW_REVISION_START = null;
-let benchR = null;
-let ranked = null;
-let reportReady = null;
-
-// ---- mode=mega phase hooks ----
-async function megaAfterSetup() {
-  if (setup.mega_workspace_from_original !== true || setup.mega_candidate_state_checked !== true) {
-    throw new Error(
-      'MEGA SETUP REFUSED: ordinary workspace must be seeded from KERNEL_PATH_ORIG.');
-  }
-  // A grown registry (~120 KB after 18 rounds) does not fit in the director's setup reply: read it in chunks.
-  if (MEGA_RESUME_STATE && setup.resumed && setup.prior_state) {
-    const stateFile = `${STATE_DIR}/STATE.json`;
-    const chunkTool = `python3 ${WORKFLOW_DIR}/scripts/mega/state_chunks.py ${stateFile}`;
-    const runChunk = (cmd, label, props) => agent(
-      `Run exactly: ${cmd}\nIt prints one JSON object. Return its fields verbatim. If the command ` +
-      `fails, return error with its last output lines. Do nothing else.`,
-      { phase: 'Setup', label, schema: { type: 'object', additionalProperties: true,
-        properties: { ...props, error: STR }, required: [] } });
-    for (const field of ['candidate_registry', 'insights', 'ledger']) {
-      const replied = setup.prior_state[field];
-      if (field !== 'candidate_registry' && Array.isArray(replied)) continue;
-      const head = (await runChunk(`${chunkTool} ${field}`, `state:${field}`,
-        { length: NUM, chunks: NUM })) || {};
-      if (head.error || !Number.isInteger(head.chunks)) {
-        throw new Error(`MEGA RESUME REFUSED: reading ${field} from ${stateFile} failed: ` +
-          `${head.error || 'no output'}`);
-      }
-      const values = [];
-      for (let i = 0; i < head.chunks; i++) {
-        const part = (await runChunk(`${chunkTool} ${field} --chunk ${i}`, `state:${field}:${i}`,
-          { chunk: NUM, items: { type: 'array' } })) || {};
-        if (part.error || part.chunk !== i || !Array.isArray(part.items)) {
-          throw new Error(`MEGA RESUME REFUSED: reading ${field} chunk ${i} from ${stateFile} failed: ` +
-            `${part.error || 'bad reply'}`);
-        }
-        values.push(...part.items);
-      }
-      if (values.length !== head.length) {
-        throw new Error(`MEGA RESUME REFUSED: ${field} in ${stateFile} has ${head.length} entries, ` +
-          `${values.length} were read back.`);
-      }
-      if (field === 'candidate_registry' && Array.isArray(replied)) {
-        const byId = new Map(values.map((r) => [r && r.id, r]));
-        const merged = values.map((r) => ({ ...r }));
-        for (const r of replied) {
-          const i = merged.findIndex((m) => r && m.id === r.id);
-          if (i >= 0) merged[i] = { ...merged[i], ...r };
-          else merged.push(r);
-        }
-        setup.prior_state[field] = merged;
-        log(`Resume: read ${values.length} candidate rows from STATE.json; setup returned ` +
-          `${replied.length} (${replied.filter((r) => r && !byId.has(r.id)).length} not in STATE.json).`);
-      } else {
-        setup.prior_state[field] = values;
-        log(`Resume: read ${values.length} ${field} entries from STATE.json.`);
-      }
+// ---- final re-test of the best candidates ----
+// The deterministic check of one final selection reply against the full contract.
+function megaFinalVerdict(s, finalists) {
+  const reasons = [];
+  const rows = Array.isArray(s && s.candidates) ? s.candidates : [];
+  const rowFailures = (r) => {
+    const fail = [];
+    const reg = finalists.find((c) => c.id === String(r.candidate_id || ''));
+    if (!r || r.claim_complete !== true) return ['incomplete evidence row'];
+    if (String(r.status || '').toLowerCase() !== 'verified') fail.push('verification status');
+    if (!reg) fail.push('not a supplied finalist');
+    else if (String(r.tree || '') !== reg.tree || !sameCommit(r.head, reg.head)) fail.push('tree/head mismatch');
+    if (megaFrozenPerCase(r.per_case).mismatch.length) fail.push('paired base drifted from the frozen baseline');
+    if (!String(r.correctness || '').toLowerCase().startsWith('pass')) fail.push('correctness');
+    if (String(r.accuracy_metric || '') !== ACCURACY_METRIC || !(Number(r.accuracy_value) >= 0) ||
+        Number(r.accuracy_value) >= ACCURACY_THRESHOLD) fail.push('accuracy');
+    const pairs = r.paired_readings || [];
+    const nullArm = r.null_arm_pct == null ? NaN : Number(r.null_arm_pct);
+    const need = (g) => Number(REQUIRED_PAIRS_BY_GUARD[g] || REQUIRED_PAIRS);
+    for (const g of TARGET_GUARDS) {
+      const ro = pairedGuardReadout(pairs, g);
+      if (!(ro.count >= need(g) && megaTargetsClear({ ...ro, min: ro.score }, nullArm, Math.min(5, need(g))))) fail.push(`target ${g}`);
     }
+    for (const g of REGRESSION_GUARDS) {
+      const ro = pairedGuardReadout(pairs, g);
+      if (!(ro.count >= need(g) && Number(ro.score) >= floorOf(g))) fail.push(`regression ${g}`);
+    }
+    const tr = megaTargetsReadout(pairs);
+    if (![tr.score, tr.ratio_of_medians].some((v) => v != null && Math.abs(Number(r.score) - v) <= 0.002)) {
+      fail.push('headline score does not match the paired target readings');
+    }
+    if (r.guards_pass !== true) fail.push('guard verdict');
+    if (!r.path_marker || Number(r.path_marker_count) !== GPU_RESOURCE.gpusPerJob) fail.push('path marker on every rank');
+    if (!megaLaunchPass(Number(r.launches), Number(r.launches_base))) fail.push('launch count');
+    if (String(r.graph_safe || '').toLowerCase() !== 'pass') fail.push('graph safety');
+    if (!r.artifact_hash_base || !r.artifact_hash_candidate || r.artifact_hash_base === r.artifact_hash_candidate) {
+      fail.push('artifact distinctness');
+    }
+    for (const g of [...TARGET_GUARDS, ...REGRESSION_GUARDS]) {
+      const rep = (r.replay_results || []).find((x) => String(x.guard || '') === g);
+      if (!rep || Number(rep.count) < REQUIRED_REPLAYS || String(rep.status).toLowerCase() !== 'pass') fail.push(`replay ${g}`);
+    }
+    if (Number(r.liveness_replays || 0) < REQUIRED_REPLAYS) fail.push('liveness depth');
+    return fail;
+  };
+  if (!s || s.claim_complete !== true || !s.attempt_id || !s.evidence_manifest) reasons.push('selection evidence incomplete');
+  const source = finalists.find((c) => c.id === String(s && s.selected_candidate_id || ''));
+  const row = rows.find((r) => String(r.candidate_id || '') === String(s && s.selected_candidate_id || ''));
+  if (!source || !row) reasons.push('selected candidate is not a finalist with an evidence row');
+  if (s && String(s.selected_tree || '') !== `${EVAL_DIR}/mega_selected`) reasons.push('selected tree is not the materialized workspace');
+  if (source && !sameCommit(s.materialized_from_head, source.head)) reasons.push('materialized tree is not the candidate head');
+  if (row && Math.abs(Number(row.score) - Number(s.selected_score)) > 1e-9) reasons.push('selected score mismatches its row');
+  if (row) reasons.push(...rowFailures(row).map((x) => `selected: ${x}`));
+  return { pass: reasons.length === 0, reasons, source, row };
+}
+async function megaFinalistTurn(c, i) {
+  const remainingS = MEGA_TIME_BUDGET_S - megaNowMs() / 1000 - MEGA_CLOSEOUT_RESERVE_S;
+  if (remainingS < 600) { log(`MEGA finalist skipped: ${Math.round(remainingS)}s left.`); return null; }
+  const timeoutS = Math.min(MEGA_FINAL_TIMEOUT_S, remainingS);
+  megaAdvanceMs(timeoutS * 1000);
+  const inputs = { EVAL_DIR, FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG, BASELINE_TREE: `${EVAL_DIR}/baseline`, COMMANDMENT,
+    GPU_ID: GPU_SINGLE, SKILL_DIR: WORKFLOW_DIR, CANDIDATES: [c], BASELINE_ACTIVATION, ...MEGA_CONTRACT,
+    REQUIRED_REPLAYS, ...MEGA_GUIDES, SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected` };
+  const label = `director:mega-finalist-${i + 1}`;
+  let r = await agentT(roleAgent('director', 'select_mega', 'Re-test this candidate against the full contract.', inputs),
+    { phase: 'Validate', label, schema: MEGA_SELECTION_SCHEMA, timeout_ms: timeoutS * 1000, timeout_marker: true, max_retries: 1 });
+  if (r && !r.__agent_timed_out && r.claim_complete !== true) {
+    const rec = await agentT(roleAgent('director', 'recover_mega', `RECOVER ONLY a completed selection from ${EVAL_DIR}; ` +
+      'no GPU command, no lease, no new selection.', inputs),
+      { phase: 'Validate', label: `${label}:recover`, schema: MEGA_SELECTION_SCHEMA, timeout_ms: 300000, max_retries: 1 });
+    if (rec && rec.claim_complete === true) r = rec;
+  }
+  return r;
+}
+async function megaAfterLoop() {
+  if (!stopReason) {
+    stopReason = dispatched >= BUDGET ? `direction budget exhausted (${dispatched}/${BUDGET})`
+      : noImprove >= MAX_NO_IMPROVE ? `${noImprove} rounds without a better candidate`
+      : `loop ended after ${round} round(s)`;
+  }
+  log(`Rounds ended: ${stopReason}`);
+  const timedOut = (note) => ({ exit: { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout', mega_candidate_registry: megaCandidateRegistry,
+    mega_note: note, rounds: round, budget_used: dispatched, budget_total: BUDGET, stop_reason: stopReason } });
+  if (megaUnsafeTimeout) return timedOut('an agent timed out and may still run; candidate trees are kept, nothing else started');
+  FINAL_WORKSPACE = CANONICAL;
+  if (!megaCalibration.ready) await megaRemeasureControl('before-final-selection');
+  const finalists = megaCalibration.ready ? megaRanked().slice(0, MEGA_FINALISTS) : [];
+  let verdict = { pass: false, reasons: [] };
+  for (let i = 0; i < finalists.length; i++) {
+    const c = finalists[i];
+    const r = await megaFinalistTurn(c, i);
+    if (r && r.__agent_timed_out) { megaUnsafeTimeout = r; break; }
+    verdict = megaFinalVerdict(r, [c]);
+    if (verdict.pass) {
+      const id = await agentT(roleAgent('director', 'check_mega_identity',
+        'Compare the materialized tree with the exact candidate head; no GPU work.', {
+          EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, SELECTED_CANDIDATE_ID: c.id, SELECTED_SOURCE_TREE: c.tree,
+          SELECTED_SOURCE_HEAD: c.head, SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected`, SELECTED_MATERIALIZED_HEAD: r.selected_head,
+        }), { phase: 'Validate', label: `director:mega-identity-${i + 1}`, schema: MEGA_IDENTITY_SCHEMA,
+        timeout_ms: 60000, timeout_marker: true, max_retries: 1 });
+      if (id && id.__agent_timed_out) { megaUnsafeTimeout = id; break; }
+      if (id && id.passed === true && id.selected_candidate_id === c.id && sameCommit(id.source_head, c.head) &&
+          sameCommit(id.materialized_head, r.selected_head)) { megaSelection = r; break; }
+      verdict = { pass: false, reasons: ['materialized tree does not match the candidate head'] };
+    }
+    log(`MEGA finalist ${c.id} failed: ${verdict.reasons.join('; ')}.`);
+  }
+  if (megaUnsafeTimeout) return timedOut('a finalist agent timed out; no fallback was started');
+  if (megaSelection) {
+    megaSelectionPassed = true;
+    FINAL_WORKSPACE = megaSelection.selected_tree;
+    const c = verdict.source;
+    const tr = megaTargetsReadout(verdict.row.paired_readings);
+    cumulative = Number(tr.score);
+    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, { ...c, status: 'finalist', absolute_score: cumulative,
+      per_case: verdict.row.per_case || c.per_case });
+    finalWinner = { id: c.id, geomean: cumulative, tree: FINAL_WORKSPACE, source_tree: c.tree, source_head: c.head,
+      materialized_head: megaSelection.selected_head, patch: megaSelection.selected_patch || '', per_case: verdict.row.per_case || [] };
+    log(`MEGA FINALIST SELECTED: ${c.id} ${cumulative.toFixed(4)}x.`);
+  } else {
+    const why = !megaCalibration.ready ? 'the positive control never passed'
+      : !finalists.length ? 'no candidate passed the score-tier contract' : verdict.reasons.join('; ');
+    ACCEPTANCE_CAVEATS.push(`no deliverable: ${why}`);
+    log(`MEGA: no deliverable (${why}).`);
+    finalWinner = null;
+  }
+}
+
+// ---- phase hooks ----
+async function megaAfterSetup() {
+  if (setup.mega_workspace_from_original !== true) {
+    throw new Error('MEGA SETUP REFUSED: the workspace must be seeded from the original kernel path.');
   }
   WORKFLOW_REVISION_START = String(setup.workflow_revision || '');
+  // A grown registry does not fit in the setup reply: read it from STATE.json in chunks.
+  if (!(MEGA_RESUME_STATE && setup.resumed && setup.prior_state)) return;
+  const tool = `python3 ${WORKFLOW_DIR}/scripts/mega/state_chunks.py ${STATE_DIR}/STATE.json`;
+  const run = (cmd, label) => agent(`Run exactly: ${cmd}\nIt prints one JSON object. Return its fields verbatim; ` +
+    'if the command fails, return error with its last output lines. Do nothing else.',
+    { phase: 'Setup', label, schema: { type: 'object', additionalProperties: true, properties: { error: STR }, required: [] } });
+  for (const field of ['candidate_registry', 'insights']) {
+    const head = (await run(`${tool} ${field}`, `state:${field}`)) || {};
+    if (head.error || !Number.isInteger(head.chunks)) throw new Error(`MEGA RESUME REFUSED: ${field}: ${head.error || 'no output'}`);
+    const values = [];
+    for (let i = 0; i < head.chunks; i++) {
+      const part = (await run(`${tool} ${field} --chunk ${i}`, `state:${field}:${i}`)) || {};
+      if (part.error || part.chunk !== i || !Array.isArray(part.items)) throw new Error(`MEGA RESUME REFUSED: ${field} chunk ${i}`);
+      values.push(...part.items);
+    }
+    if (values.length !== head.length) throw new Error(`MEGA RESUME REFUSED: ${field} read ${values.length}/${head.length}`);
+    setup.prior_state[field] = values;
+  }
 }
-
 function megaAnalyzeInputs() {
-  return {
-    WORKSPACE: CANONICAL, EVAL_DIR, TASK, SKILL_DIR: WORKFLOW_DIR,
-    KERNEL_KNOWLEDGE_DIR: '',
-    GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
-    ...(A.require_task_graph ? { REQUIRE_TASK_GRAPH: '1' } : {}),
-    ...(USE_EXPERT_SKILLS && EXPERT_SKILL_DIR ? {
-      EXPERT_SKILL_PLANNER_EXTENSION: EXPERT_SKILL_PLANNER_EXTENSION_FILE, EXPERT_SKILL_ID,
-    } : {}),
-  };
+  return { WORKSPACE: CANONICAL, EVAL_DIR, TASK, SKILL_DIR: WORKFLOW_DIR, GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
+    ...MEGA_CONTRACT, ...MEGA_GUIDES };
 }
-
-// Whether an analysis misses its structured contract.
-function megaAnalyzeContract(incremental, a) {
-  return analyzeResumeDegenerate(incremental, a, !!A.require_task_graph, true);
-}
-
-// mode=mega after the analyze call: contract check, one full re-run, task graph and ladder gates.
 async function megaAfterAnalyze() {
-  if (analysis && analysis.__agent_timed_out) {
-    return { exit: megaStopped('agent_timeout', 'Analyze exceeded the production timeout; no second Analyze or GPU phase was started') };
+  if (analysis && analysis.__agent_timed_out) return { exit: megaStopped('agent_timeout', 'Analyze timed out') };
+  if (!(analysis && Array.isArray(analysis.candidate_directions) && analysis.candidate_directions.length)) {
+    return { exit: megaStopped('analyze_contract_incomplete', 'Analyze returned no candidate directions') };
   }
-
-  {
-    const d = megaAnalyzeContract(INCREMENTAL, analysis);
-    if (d.retry) {
-      log(d.reason);
-      // The same call again, as a full (non-incremental) analysis.
-      const full = await agentT(
-        roleAgent('tech_lead', 'analyze', 'Analyze the kernel and write the roadmap.', megaAnalyzeInputs()),
-        { phase: 'Analyze', label: 'tech_lead:analyze:full',
-          schema: MEGA_ANALYZE_SCHEMA,
-          ...(MEGA_PRODUCTION
-            // 900s: same rationale as the primary analyze call site above.
-            ? { timeout_ms: 900000, timeout_marker: true, max_retries: 1 } : {}) });
-      if (full && full.__agent_timed_out) {
-        return { exit: megaStopped('agent_timeout',
-          'full Analyze fallback exceeded the production timeout; no GPU phase was started') };
-      }
-      const got = (full && Array.isArray(full.candidate_directions) ? full.candidate_directions : [])
-        .filter((c) => c && (c.id || c.title));
-      const fullContract = megaAnalyzeContract(false, full);
-      if (got.length && !fullContract.retry) {
-        log(`ANALYZE RE-RUN recovered a ladder of ${got.length} rung(s). Using the full analysis.`);
-        analysis = full;
-      } else {
-        log(`ANALYZE RE-RUN still missed its structured contract: ${fullContract.reason}`);
-        if (full) analysis = full;
-        return { exit: megaStopped('analyze_contract_incomplete', fullContract.reason) };
-      }
-    }
-  }
-  analysis = applyBaselineOperatorMap(analysis);
-
-  // Analyze's ladder and what has been taken off it, threaded into every plan_round call. Its
-  // advisory gates (task graph, pipe table, ladder) are scripts/mega/plan_gates.js, run by the roles.
-  LADDER = (analysis && Array.isArray(analysis.candidate_directions)) ? analysis.candidate_directions : [];
-
-  // Prior art: a missing prior_art key (unknown) differs from [] (searched, none found).
-  PRIOR_ART_RECORDED = !!(analysis && Array.isArray(analysis.prior_art));
-  PRIOR_ART = PRIOR_ART_RECORDED ? analysis.prior_art : [];
-  if (!PRIOR_ART_RECORDED) {
-    log('PRIOR ART UNRECORDED: analysis.json has no "prior_art" key (not the same as none found).');
-  } else if (PRIOR_ART.length === 0) {
-    log(`PRIOR ART: none — the sweep ran and reported an empty result.`);
-  }
-  for (const pa of PRIOR_ART) {
-    const where = pa.implemented_at || '?';
-    const eff = pa.measured_effect ? ` (measured ${pa.measured_effect})` : '';
-    if (pa.in_baseline === false) {
-      log(`PRIOR ART NOT IN BASELINE: "${pa.direction}" exists at ${where}${eff} but not in this tree.`);
-    } else {
-      log(`PRIOR ART: "${pa.direction}" already implemented at ${where}${eff}; ` +
-          `enable via ${pa.how_to_enable || '?'}. Measure it, do not re-derive it.`);
-    }
-    // in_baseline must carry evidence.
-    if (pa.in_baseline != null && !pa.evidence) {
-      log(`PRIOR ART UNEVIDENCED: "${pa.direction}" in_baseline=${pa.in_baseline} has no evidence.`);
-    }
-  }
-
 }
-
 function megaBenchInputs() {
-  return {
-    WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
-    ANALYSIS: analysis,
-    TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
-    REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD, ...RFI, ...GMI, ...MRI,
-    ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
-    ...(WORKLOAD_SPEC_PATH ? { WORKLOAD_SPEC_PATH } : {}),
-    ...(WORKLOAD_SPEC ? { WORKLOAD_SPEC } : {}),
-    ...(POSITIVE_CONTROL ? { POSITIVE_CONTROL } : {}),
-  };
+  return { WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE, ANALYSIS: analysis,
+    ...MEGA_CONTRACT, ...MEGA_GUIDES, ...(POSITIVE_CONTROL ? { POSITIVE_CONTROL } : {}),
+    ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}) };
 }
-
-// mode=mega after the setup call: recover a baseline a dead or timed-out setup agent left on disk.
-async function megaAfterBenchmark(benchFirst) {
-  // A bench agent that dies usually failed to report, not to measure.
-  benchR = benchFirst;
-  // A timed-out setup agent usually left its baseline/control on disk: fall through to the GPU-free
-  // RECOVERY below; only an empty disk makes the timeout terminal.
-  const benchTimedOut = !!(benchR && benchR.__agent_timed_out);
-  if (benchTimedOut) {
-    log('Benchmark setup hit its full timeout window without returning.');
-    benchR = null; // a timeout marker carries no baseline_per_case; force the recovery path below
-  }
-  if (!benchR || !benchR.baseline_per_case) {
-    log('Benchmark setup returned nothing.');
-    benchR = await agentT(
-      roleAgent('benchmark_engineer', 'recover',
-        'The previous benchmark_engineer for this EVAL_DIR did not return: follow "PHASE=recover" in the ' +
-        'mode=mega benchmark_engineer fragment.',
-        { WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, ANALYSIS: analysis,
-          TARGET_GUARDS, REGRESSION_GUARDS, PROMOTION_METRIC,
-          REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-          ...(POSITIVE_CONTROL ? { POSITIVE_CONTROL } : {}) }),
-      { phase: 'Benchmark', label: 'benchmark_recover', schema: MEGA_BENCH_SCHEMA,
-        ...(MEGA_PRODUCTION ? { timeout_ms: 1200000, max_retries: 1 } : {}) });
-    if (!benchR || !Array.isArray(benchR.baseline_per_case) || !benchR.baseline_per_case.length) {
-      if (benchTimedOut) {
-        // Nothing recoverable: return an explicit timeout status rather than throwing.
-        return { exit: megaStopped('agent_timeout', 'benchmark/calibration agent exceeded the production ' +
-          'timeout; recovery from EVAL_DIR found no baseline on disk') };
-      }
-      throw new Error('Benchmark setup failed: no baseline recorded, and none recoverable from EVAL_DIR');
+// A setup agent that died or timed out usually left its baseline on disk: recover it without the GPU.
+async function megaAfterBenchmark(first) {
+  let b = first && !first.__agent_timed_out ? first : null;
+  if (!b || !Array.isArray(b.baseline_per_case) || !b.baseline_per_case.length) {
+    b = await agentT(roleAgent('benchmark_engineer', 'recover',
+      'The previous benchmark_engineer did not return: follow "PHASE=recover" in the mode=mega benchmark_engineer fragment.',
+      megaBenchInputs()), { phase: 'Benchmark', label: 'benchmark_recover', schema: MEGA_BENCH_SCHEMA, timeout_ms: 1200000, max_retries: 1 });
+    if (!b || !Array.isArray(b.baseline_per_case) || !b.baseline_per_case.length) {
+      return { exit: megaStopped(first && first.__agent_timed_out ? 'agent_timeout' : 'benchmark_failed',
+        'no baseline recorded, and none recoverable from EVAL_DIR') };
     }
-    log(`Benchmark RECOVERED from disk: ${benchR.baseline_per_case.length} cases. ${benchR.notes || ''}`);
   }
-  bench = benchR;
+  bench = b;
 }
-
 async function megaCalibrate() {
-  if (POSITIVE_CONTROL) {
-    const pc = benchR.positive_control || {};
-    const pcComplete = pc.claim_complete === true;
-    if (!pcComplete) {
-      log(`Positive control PENDING (claim incomplete${pc.attempt_id ? `, attempt ${pc.attempt_id}` : ''}): ` +
-        'authoring continues; ranking waits for a completed calibration.');
-    } else {
-    const lo = Number(POSITIVE_CONTROL.expected_pct_lo);
-    const hi = Number(POSITIVE_CONTROL.expected_pct_hi);
-    const got = Number(pc.measured_pct);
-    // The bounds are asymmetric: below lo the instrument cannot see the effect (abort); above hi it
-    // over-reads (pass with overshoot); absurd or wrong sign measures something else (abort).
-    // <<REPLAY:pc_gate>>  keep this region pure (reads only
-    // lo, hi, got, pc, POSITIVE_CONTROL; no log, throw or outside state).
-    const mLo = Math.min(Math.abs(lo), Math.abs(hi));       // smallest effect the loop must resolve
-    const mHi = Math.max(Math.abs(lo), Math.abs(hi));
-    const wantSign = Math.sign(lo + hi) || 1;               // +1 = control is faster, -1 = slower
-    const mGot = Math.abs(got);
-    const ABSURD = Number.isFinite(Number(POSITIVE_CONTROL.implausible_pct))
-      ? Math.abs(Number(POSITIVE_CONTROL.implausible_pct)) : (Number.isFinite(mHi) ? 2 * mHi : NaN);
-    const nullArm = Number(pc.null_arm_pct);
-    // An overshoot is only benign if the null arm is quiet.
-    const nullQuiet = Number.isFinite(nullArm) && Math.abs(nullArm) <= mLo / 2;
-    // switch_present=false: both arms ran the same code, so the control did not run.
-    const switchAbsent = pc.switch_present === false;
-    const ran = pc.ran !== false && !switchAbsent &&
-      Number.isFinite(got) && Number.isFinite(lo) && Number.isFinite(hi);
-
-    // magnitude=constructed marks a synthetic control whose band is a target.
-    const constructed = String(POSITIVE_CONTROL.magnitude || 'recorded') === 'constructed';
-    const UNDERSHOOT_FRAC = 0.5;   // below half the target, assume the injection did not take
-    const RESOLVE_K = 3;           // effect must beat the worst null pair by this factor
-    const nullPairs = Array.isArray(pc.null_pairs_pct) ? pc.null_pairs_pct.map(Number).filter(Number.isFinite) : [];
-    const nullWorst = nullPairs.length ? Math.max(...nullPairs.map(Math.abs))
-      : (Number.isFinite(nullArm) ? Math.abs(nullArm) : NaN);
-    const ctrlPairs = Array.isArray(pc.control_pairs_pct) ? pc.control_pairs_pct.map(Number).filter(Number.isFinite) : [];
-    const signUnanimous = ctrlPairs.length >= 3 && ctrlPairs.every((d) => Math.sign(d) === wantSign);
-    const resolvedByScale = Number.isFinite(nullWorst) && mGot >= RESOLVE_K * nullWorst;
-
-    // For a bimodal null, a second distribution-free route: effect and null pairs do not overlap by
-    // magnitude. Both routes must still clear mLo * UNDERSHOOT_FRAC.
-    const absCtrl = ctrlPairs.map(Math.abs);
-    const absNull = nullPairs.map(Math.abs);
-    const resolvedBySeparation = absCtrl.length >= 5 && absNull.length >= 5 &&
-      Math.min(...absCtrl) > Math.max(...absNull);
-    const resolved = resolvedByScale || resolvedBySeparation;
-    const undershoot = ran && constructed && Math.sign(got) === wantSign &&
-      mGot < mLo && mGot >= mLo * UNDERSHOOT_FRAC && resolved && signUnanimous;
-
-    // Wrong sign is an insensitivity failure, not an overshoot: the loop did not see the change it was
-    // handed, whatever else it saw.
-    const tooSmall = ran && (Math.sign(got) !== wantSign || (mGot < mLo && !undershoot));
-    const absurd = ran && Number.isFinite(ABSURD) && mGot > ABSURD;
-    const overshoot = ran && mGot > mHi && !absurd;
-    const ok = ran && !tooSmall && !absurd && (!overshoot || nullQuiet);
-    // <</REPLAY:pc_gate>>
-    PC_PASSED = ok && (megaCalibrationClaimPass({ ...pc, passed: ok }, POSITIVE_CONTROL));
-    if (switchAbsent) {
-      log(`POSITIVE CONTROL SWITCH ABSENT: "${POSITIVE_CONTROL.name || 'unnamed'}" names a knob that is not ` +
-        'in the tree, so both arms ran identical code: a launch-args defect, not an instrument failure ' +
-        '(knowledge/mega/mega_measurement.md §6).');
-    }
-    log(`Positive control "${POSITIVE_CONTROL.name || 'unnamed'}": ` +
-        `measured ${Number.isFinite(got) ? got.toFixed(2) + '%' : 'NOT RUN'}, ` +
-        `expected ${lo}..${hi}% (absurd above ${Number.isFinite(ABSURD) ? ABSURD.toFixed(2) + '% in magnitude' : '?'}) ` +
-        `-> ${ok ? (overshoot ? 'PASS (OVERSHOOT)' : undershoot ? 'PASS (UNDERSHOOT)' : 'PASS') : 'FAIL'}` +
-        (Number.isFinite(nullArm) ? ` (null arm ${nullArm.toFixed(2)}%)` : ' (null arm UNREPORTED)'));
-    if (ok && undershoot) {
-      // An undershoot may proceed, but every reported number carries the caveat.
-      PC_UNDERSHOOT = `the positive control read ${got.toFixed(2)}% for a CONSTRUCTED effect targeted at ` +
-        `${lo}..${hi}% (null arm ${Number.isFinite(nullArm) ? nullArm.toFixed(2) : '?'}%, worst null pair ` +
-        `${Number.isFinite(nullWorst) ? nullWorst.toFixed(2) : '?'}pp, ${ctrlPairs.length}/${ctrlPairs.length} pairs ` +
-        `agreeing in sign). The loop resolves the effect, but every effect below may read LOW by about ` +
-        `${(mLo - mGot).toFixed(2)}pp at this size (knowledge/mega/mega_measurement.md §6).`;
-      log(`POSITIVE CONTROL UNDERSHOOT: ${PC_UNDERSHOOT}`);
-    }
-    if (ok && overshoot) {
-      // Not a failure, but it must not vanish either: it is a standing caveat on every number the run
-      // goes on to report, and the report has to say so.
-      PC_OVERSHOOT = `the positive control read ${got.toFixed(2)}% for a change recorded at ${lo}..${hi}%, ` +
-        `with a ${nullArm.toFixed(2)}% null arm: sensitive enough to trust, but every speedup below may read ` +
-        `HIGH by about ${(mGot - mHi).toFixed(2)}pp at this size (knowledge/mega/mega_measurement.md §6).`;
-      log(`POSITIVE CONTROL OVERSHOOT: ${PC_OVERSHOOT}`);
-    }
-    if (!ok) {
-      // What each verdict means and how to fix it: knowledge/mega/mega_measurement.md §6.
-      const cause = !ran ? 'the control did not run (no reading, or its switch is absent)'
-        : absurd ? `beyond the ${ABSURD.toFixed(2)}% plausibility ceiling, so it measures something else`
-        : overshoot ? `over the ceiling with a ${Number.isFinite(nullArm) ? Math.abs(nullArm).toFixed(2) + '%' : 'UNREPORTED'} ` +
-          `null arm, indistinguishable from interleave drift`
-        : Math.sign(got) !== wantSign ? 'the WRONG SIGN, a wiring error before a sensitivity one'
-        : !constructed ? 'an under-read of a recorded effect, so the instrument is at fault'
-        : mGot < mLo * UNDERSHOOT_FRAC ? `under half the target (${(mLo * UNDERSHOOT_FRAC).toFixed(2)}%): the injection ` +
-          'probably never took effect (check the arms\' JIT disk keys)'
-        : !signUnanimous ? `${ctrlPairs.length} pair(s) that disagree in sign`
-        : `unresolved: ${Number.isFinite(nullWorst) && nullWorst > 0 ? (mGot / nullWorst).toFixed(1) + 'x' : '?'} the ` +
-          `worst null pair (${Number.isFinite(nullWorst) ? nullWorst.toFixed(2) : '?'}pp), under ${RESOLVE_K}x, and the ` +
-          `pairs do not separate (control min ${absCtrl.length ? Math.min(...absCtrl).toFixed(2) : '?'}pp vs null max ` +
-          `${absNull.length ? Math.max(...absNull).toFixed(2) : '?'}pp${absCtrl.length >= 5 && absNull.length >= 5 ? '' : '; separation needs >=5 pairs on both arms'})`;
-      const why = `Positive control FAILED: a change with a known effect of ${lo}..${hi}% measured ` +
-        `${Number.isFinite(got) ? got.toFixed(2) + '%' : 'nothing'}: ${cause}. Every number this harness reports, ` +
-        `including 1.000x, is uninterpretable until it passes; fix the harness, not the kernel ` +
-        `(knowledge/mega/mega_measurement.md §6). Note from benchmark engineer: ${pc.note || '(none)'}`;
-      if (PC_ABORT) throw new Error(why);
-      log(`WARNING: ${why}`);
-    }
-    }
-  }
-
-  if (PC_PASSED) {
-    const pc = benchR.positive_control || {};
-    megaMeasurementCalibration = {
-      ready: true,
-      candidate_id: 'synthetic_control',
-      attempt_id: pc.attempt_id || 'benchmark-control',
-      evidence_manifest: pc.evidence_manifest || '',
-      note: `independent synthetic control passed at ${Number(pc.measured_pct).toFixed(2)}%`,
-    };
-  }
-  if (!PC_PASSED) {
-    await remeasureMegaCalibration('after-setup', benchR.positive_control);
-  }
+  if (!POSITIVE_CONTROL) { log('MEGA: no positive_control configured: no score can be ranked or delivered.'); return; }
+  if (!megaRecordControl(bench.positive_control, 'setup')) await megaRemeasureControl('after-setup', bench.positive_control);
 }
-
-// mode=mega baseline profile before any agent: only the measured baseline table and declared launch shape.
 function megaProfileStub() {
-  const targetBaseline = BASELINE_PER_CASE.find((row) =>
-    TARGET_GUARDS.includes(String(row && row.name || ''))) || BASELINE_PER_CASE[0] || {};
-  return {
-    bottleneck: 'unknown',
-    profiler_used: 'benchmark-only',
-    device: String(A.device_description || 'task-declared accelerator'),
-    dispatch_count: Number(A.baseline_launch_count ||
-      targetBaseline.launch_count || targetBaseline.dispatch_count || 0),
-    key_metrics: {},
-    top_kernels: [],
-    top_opportunities: [
-      'derive search directions from the frozen-source task graph and rank-max baseline; ' +
-      'do not infer fused overlap before a fused candidate exists',
-    ],
-    rank_max_ms: Number(targetBaseline.latency_ms || targetBaseline.baseline_ms || 0),
-    path_marker: '',
-    summary_path: '',
-    shift_note: 'pre-candidate baseline only',
-  };
+  const t = BASELINE_PER_CASE.find((r) => TARGET_GUARDS.includes(String(r && r.name || ''))) || BASELINE_PER_CASE[0] || {};
+  return { bottleneck: 'unknown', profiler_used: 'benchmark-only', dispatch_count: Number(BASELINE_LAUNCHES || 0),
+    rank_max_ms: Number(t.latency_ms || t.baseline_ms || 0), summary_path: '' };
 }
-
-// mode=mega merges the per-stage baseline measurement (if any) into the stub, then runs the analysis skill.
-async function megaAfterProfile(mp) {
-  // Failure or timeout keeps the stub; it never ends the wave.
-  if (mp && mp.bottleneck) profileSummary = { ...profileSummary, ...mp };
-  if (mp && mp.resource_timeline && (mp.resource_timeline.pipes || []).some((p) =>
-    p && p.utilization_pct != null && Number.isFinite(Number(p.utilization_pct)))) {
-    analysis = { ...analysis, resource_timeline: { ...(analysis && analysis.resource_timeline), ...mp.resource_timeline } };
-  }
-  if (profileSummary && profileSummary.__agent_timed_out) {
-    return { exit: megaStopped('agent_timeout', 'baseline profile exceeded the production timeout; no candidate GPU work was started') };
-  }
-
-}
-
 async function megaLoopInit() {
   if (!(setup.resumed && setup.prior_state)) return;
   const ps = setup.prior_state;
-  // Carried insights are deduplicated, capped at the 40 most recent and tagged as prior-wave findings.
-  if (Array.isArray(ps.insights)) {
-    const seen = new Set();
-    const kept = [];
-    for (const raw of ps.insights) {
-      const text = String(raw == null ? '' : raw).replace(/^\[r\d+[^\]]*\]\s*/, '').trim();
-      const key = text.replace(/\s+/g, ' ').toLowerCase();
-      if (!text || seen.has(key)) continue;
-      seen.add(key);
-      kept.push(text);
-    }
-    history.insights = kept.slice(-40).map((text) => `[r0] ${text}`);
+  if (Array.isArray(ps.insights)) history.insights = [...new Set(ps.insights.map(String))].slice(-40);
+  const rejected = [];
+  for (const c of ps.candidate_registry || []) {
+    if (!validMegaCandidateId(c && c.id)) { rejected.push(String(c && c.id || '(empty)')); continue; }
+    // State carries evidence and a head, never authority to move the lane outside its root.
+    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, { ...c, tree: megaLaneTree(c.id) });
   }
-  const megaRestoreRejected = [];
-  if (Array.isArray(ps.candidate_registry)) {
-    for (const c of ps.candidate_registry) {
-      const n = normalizeMegaCandidate(c);
-      if (!n.id_valid || !n.source_valid || !n.source_id_valid) {
-        log(`MEGA candidate state rejected: id=${n.id || '(empty)'} source=${String(c && c.source || '')}.`);
-        megaRestoreRejected.push(n.id || '(empty)');
-        continue;
-      }
-      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, {
-        ...n,
-        // State may carry evidence and a head, never authority to redirect the lane outside its root.
-        tree: megaLaneTree(n.id),
-      });
-    }
-  }
-  // A resume whose rows were compacted past validity (`source` dropped) silently ran fresh.
-  if (megaRestoreRejected.length) {
-    throw new Error(`MEGA RESUME REFUSED: setup returned invalid candidate_registry rows ` +
-      `(${megaRestoreRejected.join(', ')}); rows must keep id/source/base_id/tree/head/status.`);
-  }
-  if (Number.isFinite(Number(ps.state_sequence))) {
-    megaStateSequenceBase = Math.max(0, Number(ps.state_sequence));
-  }
-  // Calibration is intentionally NOT restored as authority.
-  log(`  mega candidates: ${megaCandidateRegistry.length}, calibration=${megaMeasurementCalibration.ready ? 'ready' : 'pending'}.`);
+  if (rejected.length) throw new Error(`MEGA RESUME REFUSED: invalid candidate rows (${rejected.join(', ')})`);
+  if (Number.isFinite(Number(ps.state_sequence))) megaStateSequenceBase = Math.max(0, Number(ps.state_sequence));
+  log(`  mega candidates restored: ${megaCandidateRegistry.length}; the positive control is re-measured, not restored.`);
 }
-
-// mode=mega before the lane's plan call: the modeled-clock deadline, calibration recovery and the GPU pool.
-// Returns {stop} or {pool}.
-async function megaBeforePlan(currentRound) {
-  const elapsedS = (megaNowMs() - WORKFLOW_STARTED_MS) / 1000;
-  if (elapsedS >= MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) {
-    stopReason = `${MEGA_PROFILE} dispatch deadline reached after ${Math.round(elapsedS / 60)} minutes; ` +
-      `preserving ${Math.round(MEGA_FINAL_RESERVE_S / 60)} minutes for finalist validation.`;
-    return { stop: true };
-  }
-  if (!megaMeasurementCalibration.ready &&
-      (currentRound === 2 || (currentRound > 2 && currentRound % 3 === 1))) {
-    await recoverMegaCalibration(`before-round-${currentRound}`);
-  }
-  return { pool: await samplePool(currentRound, MEGA_PRODUCTION ? 120000 : 0) };
-}
-
-// mode=mega after the lane's plan call: the direction contract. Returns {directions}, {skip} for a refused
-// plan (re-plan next round) or {stop}.
-function megaPlanStep(currentRound, remaining, rawPlan) {
-  const plan = megaPlanRound(currentRound, remaining, rawPlan);
-  if (plan.refused && !plan.stop) {
-    const count = megaRefusal ? megaRefusal.count + 1 : 1;
-    megaRefusal = { reason: plan.reason, count };
-    dispatched += 1;
-    megaStall += 1;
-    log(`Mega round ${currentRound}: ${plan.reason} (refusal ${count}/3; re-planning).`);
-    if (count >= 3) {
-      stopReason = `${count} consecutive refused directions; last: ${plan.reason}`;
-      return { stop: true };
-    }
-    return { skip: true };
-  }
-  // A refused extra direction still reaches the next plan; it does not count toward the stop.
-  megaRefusal = plan.refusal ? { reason: plan.refusal, count: 0 } : null;
-  if (plan.stop) {
-    stopReason = plan.reason;
-    return { stop: true };
-  }
-  megaRoundStartMs = MEGA_CLOCK_MS;
-  return { directions: plan.directions };
-}
-
-// mode=mega stop rules, checked at the end of the lane round.
-function megaStopRule(currentRound, done, selected) {
-  for (const t of done) {
-    log(`Mega round ${round}: candidate=${t.record.id}[${t.record.source}:${t.record.status}], ` +
-      `score=${Number.isFinite(t.record.absolute_score) ? t.record.absolute_score.toFixed(4) + 'x' : 'pending'}, ` +
-      `selected=${selected ? selected.id : 'none'}, calibration=` +
-      `${megaMeasurementCalibration.ready ? 'ready' : 'pending'}, budget=${dispatched}/${BUDGET}.`);
-  }
-  const searchAttempts = megaCandidateRegistry
-    .filter((c) => c.source === 'search' || c.source === 'integrated')
-    .reduce((sum, c) => sum + Number(c.attempts || 0), 0);
-  if (MEGA_STOP_ON_DELIVERABLE && selected &&
-      Number(selected.absolute_score) > 1.0 &&
-      searchAttempts >= MEGA_MIN_SEARCH_ATTEMPTS) {
-    stopReason = `production early-stop after ${round} round(s): candidate ${selected.id} ` +
-      `has calibrated ${Number(selected.absolute_score).toFixed(4)}x speedup over frozen ` +
-      `baseline, ` +
-      `and ${searchAttempts} search attempt(s) have run; reserve the remaining ` +
-      `${BUDGET - dispatched} direction(s) for finalist validation instead of exhaustive search.`;
-    return true;
-  }
-  if (REQUIRE_HW_ACTIVATION && noHardware >= MAX_NO_HARDWARE) {
-    stopReason = `${noHardware} consecutive portfolio attempts did not execute the candidate path ` +
-      `on hardware; stopping before another unmeasured direction. Lane WIP remains resumable.`;
-    log(`Mega hardware stop: ${stopReason}`);
-    return true;
-  }
-  if (MEGA_STALL_LIMIT && megaStall >= 2 * MEGA_STALL_LIMIT) {
-    stopReason = `${megaStall} consecutive rounds produced no new runtime evidence (independent ` +
-      'Verify, better score, or a changed on-card blocker); lane WIP remains resumable.';
-    log(`Mega stall stop: ${stopReason}`);
-    return true;
-  }
-  return false;
-}
-
-// A run that ends before any candidate work: the status and why.
 function megaStopped(status, reason) {
   return { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
     final_speedup: 0, final_geomean: 0, validation_status: status, reason };
 }
-
-// A run stopped by an agent that may still be running: the registry is kept, nothing else starts.
-function megaTimedOut(note, stop, rep) {
-  return { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
-    final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout', mega_selected_candidate: '',
-    mega_selected_source: '', mega_candidate_registry: megaCandidateRegistry, mega_note: note,
-    rounds: round, budget_used: dispatched, budget_total: BUDGET, stop_reason: stop,
-    report_path: rep ? rep.report_path : '', final_patch: rep ? rep.final_patch : '' };
-}
-
-async function megaAfterLoop() {
-
-  // Record which stop fired, in loop order: the budget counts directions, not GPU leases, so the
-  // artifacts alone cannot tell "budget spent" from "hardware left".
-  if (!stopReason) {
-    const left = BUDGET - dispatched;
-    if (dispatched >= BUDGET) {
-      stopReason = `the direction budget was exhausted (${dispatched}/${BUDGET} charged over ${round} round(s)).`;
-    } else if (noEvidence >= MAX_NO_IMPROVE) {
-      stopReason = `${noEvidence} consecutive round(s) produced no admissible measurement, which is the ` +
-        `max_no_improve cap (${MAX_NO_IMPROVE}). ${left} of ${BUDGET} budget unit(s) were left unspent.`;
-    } else if (noImprove >= MAX_NO_IMPROVE) {
-      stopReason = `${noImprove} round(s) in a row measured a candidate and none beat the current best by ` +
-        `more than ${(MIN_IMPROVE * 100).toFixed(0)}%, which is the max_no_improve cap (${MAX_NO_IMPROVE}). ` +
-        `${left} of ${BUDGET} budget unit(s) were left unspent.`;
-    } else {
-      stopReason = `the loop ended after ${round} round(s) with ${left} of ${BUDGET} budget unit(s) unspent ` +
-        'and no stop condition recorded.';
-    }
-  }
-  log(`Rounds ended: ${stopReason}`);
-
-  if (megaUnsafeTimeout) {
-    log(`MEGA SAFE STOP: ${megaUnsafeTimeout.label || 'agent'} may still be running after the ` +
-      `orchestration timeout.`);
-    return { exit: megaTimedOut(
-      'agent timeout: candidate lane WIP is preserved, but no overlapping work was launched', stopReason) };
-  }
-  FINAL_WORKSPACE = CANONICAL;
-  if (!megaMeasurementCalibration.ready) await recoverMegaCalibration('before-final-selection');
-  const provisional = selectMegaCandidate(megaCandidateRegistry, MEGA_TIE_NOISE_PCT);
-  const orderedEligible = provisional.selected
-    ? [provisional.selected, ...provisional.eligible.filter((c) => c.id !== provisional.selected.id)]
-    : provisional.eligible;
-  ranked = orderedEligible.slice(0, MEGA_FINALISTS);
-  const finalistOrder = ranked;
-  // The contract every finalist's re-measurement is judged against.
-  const finalistContract = {
-    selectedWorkspace: `${EVAL_DIR}/mega_selected`,
-    launchTarget: LAUNCH_TARGET, launchGate: MEGA_LAUNCH_GATE, worldSize: GPU_RESOURCE.gpusPerJob,
-    allowPartialFusion: ALLOW_PARTIAL_FUSION,
-    baselineLaunches: optionalNumber(A.baseline_launch_count),
-    frozenBaseline: BASELINE_PER_CASE,
-    targetGuards: TARGET_GUARDS, regressionGuards: REGRESSION_GUARDS,
-    requiredReplays: REQUIRED_REPLAYS, requiredPairs: REQUIRED_PAIRS,
-    requiredPairsByGuard: REQUIRED_PAIRS_BY_GUARD,
-    accuracyMetric: ACCURACY_METRIC, accuracyThreshold: ACCURACY_THRESHOLD,
-    requireOverlap: REQUIRE_OVERLAP, requireAttribution: REQUIRE_ATTRIBUTION,
-    tieNoisePct: MEGA_TIE_NOISE_PCT,
-  };
-  let selectionVerdict = megaFinalSelectionVerdict(null, [], {
-    selectedWorkspace: `${EVAL_DIR}/mega_selected`,
-  });
-  if (MEGA_PRODUCTION) {
-    for (let i = 0; i < finalistOrder.length; i++) {
-      const batch = [finalistOrder[i]];
-      const attempt = await runFinalistBatch(batch, `director:mega-finalist-${i + 1}`);
-      if (attempt && attempt.__agent_timed_out) {
-        megaUnsafeTimeout = attempt;
-        selectionVerdict = megaFinalSelectionVerdict(null, batch, {
-          selectedWorkspace: `${EVAL_DIR}/mega_selected`,
-        });
-        finalists = batch;
-        break;
-      }
-      const verdict = megaFinalSelectionVerdict(attempt, batch, finalistContract);
-      finalists = batch;
-      selectionVerdict = verdict;
-      if (verdict.pass) {
-        const identity = await agentT(
-          roleAgent('director', 'check_mega_identity',
-            'Independently compare the selected materialized tree with the exact source candidate head; do not run GPU work.', {
-              EVAL_DIR, SKILL_DIR: WORKFLOW_DIR,
-              SELECTED_CANDIDATE_ID: finalistOrder[i].id,
-              SELECTED_SOURCE_TREE: finalistOrder[i].tree,
-              SELECTED_SOURCE_HEAD: finalistOrder[i].head,
-              SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected`,
-              SELECTED_MATERIALIZED_HEAD: attempt.selected_head,
-            }),
-          { phase: 'Validate', label: `director:mega-identity-${i + 1}`,
-            schema: MEGA_IDENTITY_SCHEMA, timeout_ms: 60000,
-            timeout_marker: true, max_retries: 1 });
-        if (identity && identity.__agent_timed_out) {
-          megaUnsafeTimeout = identity;
-          selectionVerdict = { pass: false, reasons: ['independent materialization identity timed out'] };
-          break;
-        }
-        if (!(identity && identity.passed === true &&
-            identity.selected_candidate_id === finalistOrder[i].id &&
-            sameCommit(identity.source_head, finalistOrder[i].head) &&
-            sameCommit(identity.materialized_head, attempt.selected_head))) {
-          log(`MEGA production finalist ${finalistOrder[i].id} materialization identity failed. ` +
-            `${i + 1 < finalistOrder.length ? 'Trying the next scored fallback.' : 'No fallback remains.'}`);
-          selectionVerdict = { pass: false, reasons: ['independent materialization identity failed'] };
-          continue;
-        }
-        megaSelection = attempt;
-        break;
-      }
-      log(`MEGA production finalist ${finalistOrder[i].id} failed: ${verdict.reasons.join('; ')}. ` +
-        `${i + 1 < finalistOrder.length ? 'Trying the next scored fallback.' : 'No fallback remains.'}`);
-    }
-  } else {
-    finalists = finalistOrder;
-    megaSelection = await runFinalistBatch(finalists, 'director:mega-finalist-selection');
-    if (megaSelection && megaSelection.__agent_timed_out) {
-      megaUnsafeTimeout = megaSelection;
-      megaSelection = null;
-    }
-    selectionVerdict = megaFinalSelectionVerdict(megaSelection, finalists, finalistContract);
-  }
-  if (selectionVerdict.pass) {
-    megaSelectionContractPassed = true;
-    FINAL_WORKSPACE = megaSelection.selected_tree;
-    const selectedRecord = selectionVerdict.source;
-    const finalRow = selectionVerdict.row;
-    const finalTargetReadout = megaTargetsReadout(finalRow.paired_readings, TARGET_GUARDS);
-    selectedRecord.status = 'finalist';
-    selectedRecord.absolute_score = Number(finalTargetReadout.score);
-    selectedRecord.per_case = Array.isArray(finalRow.per_case) ? finalRow.per_case : [];
-    selectedRecord.claim_complete = true;
-    selectedRecord.attempt_id = String(megaSelection.attempt_id || '');
-    selectedRecord.evidence_manifest = String(megaSelection.evidence_manifest || '');
-    selectedRecord.paired_readings = Array.isArray(finalRow.paired_readings)
-      ? finalRow.paired_readings : [];
-    selectedRecord.null_arm_pct = Number(finalRow.null_arm_pct);
-    selectedRecord.reps = finalTargetReadout.count;
-    selectedRecord.artifact_hash_base = String(finalRow.artifact_hash_base || '');
-    selectedRecord.artifact_hash_candidate = String(finalRow.artifact_hash_candidate || '');
-    selectedRecord.correctness_pass = true;
-    selectedRecord.activation_pass = true;
-    selectedRecord.head_pass = true;
-    selectedRecord.launch_pass = true;
-    selectedRecord.liveness_pass = true;
-    selectedRecord.graph_pass = true;
-    selectedRecord.guards_pass = true;
-    selectedRecord.artifact_distinct = true;
-    selectedRecord.measurement_pass = true;
-    selectedRecord.final_tree = megaSelection.selected_tree;
-    selectedRecord.final_head = String(megaSelection.selected_head || '');
-    selectedRecord.final_attempt_id = String(megaSelection.attempt_id || '');
-    selectedRecord.final_evidence_manifest = String(megaSelection.evidence_manifest || '');
-    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, selectedRecord);
-    // The paired-ratio median is the canonical score; the reply's own summary only had to agree with it.
-    cumulative = Number(finalTargetReadout.score) || Number(megaSelection.selected_score) || cumulative;
-    finalWinner = {
-      id: megaSelection.selected_candidate_id,
-      source: megaSelection.selected_source,
-      geomean: cumulative,
-      tree: FINAL_WORKSPACE,
-      source_tree: selectedRecord.tree,
-      source_head: selectedRecord.head,
-      materialized_head: megaSelection.selected_head,
-      patch: megaSelection.selected_patch || '',
-      provenance: selectedRecord ? selectedRecord.provenance : megaSelection.selected_source,
-      topology_sig: selectedRecord ? selectedRecord.topology_sig : '',
-      activation: selectedRecord ? selectedRecord.activation : {},
-      per_case: selectedRecord.per_case,
-    };
-    log(`MEGA FINALIST SELECTED: ${finalWinner.id}[${finalWinner.source}] ${cumulative.toFixed(4)}x.`);
-  } else {
-    const why = !megaMeasurementCalibration.ready
-      ? 'measurement calibration is incomplete'
-      : (!finalistOrder.length
-        ? 'no workflow-authored candidate passed the score-tier contract'
-        : `final selection contract failed: ${selectionVerdict.reasons.join('; ')}`);
-    ACCEPTANCE_CAVEATS.push(`Mega finalist selection unavailable: ${why}.`);
-    log(`MEGA FINALIST SELECTION INCOMPLETE: ${why}; no performance result will be presented as a deliverable.`);
-    finalWinner = null;
-  }
-
-  if (megaUnsafeTimeout) {
-    log(`MEGA SAFE STOP: finalist agent ${megaUnsafeTimeout.label || ''} timed out.`);
-    return { exit: megaTimedOut('finalist timeout: no overlapping fallback was launched',
-      'finalist agent timeout') };
-  }
-}
-
-function megaFinalStepOpts() {
-  return MEGA_PRODUCTION ? { timeout_ms: 300000, timeout_marker: true, max_retries: 1 } : {};
-}
-
+function megaFinalStepOpts() { return { timeout_ms: 300000, timeout_marker: true, max_retries: 1 }; }
 function megaReportInputs() {
-  return {
-    EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR,
-    HISTORY: history, FINAL_WINNER: finalWinner, BASELINE_PER_CASE,
-    ...({
-      MEGA_CANDIDATE_REGISTRY: megaCandidateRegistry,
-      MEGA_SELECTION: megaSelection || {},
-    }),
-    PROMOTION_METRIC, TARGET_GUARDS, REGRESSION_GUARDS,
-    LAUNCH_TARGET, REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
-    REQUIRED_REPLAYS, REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-    ACCURACY_METRIC, ACCURACY_THRESHOLD,
-    ...(ACCEPTANCE_CAVEATS.length ? { ACCEPTANCE_CAVEATS } : {}),
-    STOP_REASON: stopReason,
-    BASELINE_GEOMEAN_MS, CUMULATIVE_SPEEDUP: cumulative,
-    PROFILE_SUMMARY: profileSummary,
-    PRIOR_ART_SWEEP: PRIOR_ART_RECORDED ? JSON.stringify(PRIOR_ART) : 'UNRECORDED',
-    ...(PC_OVERSHOOT ? { POSITIVE_CONTROL_OVERSHOOT: PC_OVERSHOOT } : {}),
-    ...(PC_UNDERSHOOT ? { POSITIVE_CONTROL_UNDERSHOOT: PC_UNDERSHOOT } : {}),
-    ...(LADDER.length || REQUIRE_TASK_GRAPH ? { PLAN_GATES: `node ${WORKFLOW_DIR}/scripts/mega/plan_gates.js ` +
-      `${EVAL_DIR}/analysis.json --done ${[...LADDER_MEASURED].join(',')}` } : {}),
-    ...(REQUIRE_TASK_GRAPH && analysis && analysis.task_graph
-      ? { TASK_GRAPH: JSON.stringify(analysis.task_graph).slice(0, 4000) } : {}),
-    ...(REQUIRE_TASK_GRAPH && analysis && analysis.resource_timeline
-      ? { RESOURCE_TIMELINE: JSON.stringify(analysis.resource_timeline).slice(0, 3000) } : {}),
-  };
+  return { EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR, HISTORY: history, FINAL_WINNER: finalWinner,
+    BASELINE_PER_CASE, BASELINE_GEOMEAN_MS, CUMULATIVE_SPEEDUP: cumulative, MEGA_CANDIDATE_REGISTRY: megaRegistryView(),
+    MEGA_SELECTION: megaSelection || {}, STOP_REASON: stopReason, MEASUREMENT_CALIBRATION: megaCalibration,
+    ...(ACCEPTANCE_CAVEATS.length ? { ACCEPTANCE_CAVEATS } : {}), ...MEGA_CONTRACT };
 }
-
 async function megaAfterReport() {
-  reportReady = !!(report && !report.__agent_timed_out &&
-    String(report.report_path || '') && String(report.final_patch || ''));
-  if (report && report.__agent_timed_out) megaUnsafeTimeout = report;
-  if (megaUnsafeTimeout) {
-    return { exit: megaTimedOut('report timeout: no identity validation or state writer was started afterward',
-      'report agent timeout') };
+  reportReady = !!(report && !report.__agent_timed_out && report.report_path && report.final_patch);
+  if (report && report.__agent_timed_out) {
+    return { exit: megaStopped('agent_timeout', 'the report agent timed out; no validation was started') };
   }
 }
-
-// mode=mega: production runs validate only a reported, selected finalist.
-function megaSkipsValidation() {
-  return MEGA_PRODUCTION && !(reportReady && !!finalWinner && megaSelectionContractPassed);
-}
-
+// Validation runs only on a reported, selected finalist; it checks identity, not speed again.
+function megaSkipsValidation() { return !(reportReady && finalWinner && megaSelectionPassed); }
 function megaValidateInputs() {
-  return {
-    KERNEL_PATH_ORIG, EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
-    APPLY_TO_ORIGINAL, COMMANDMENT,
-    FINAL_PATCH: reportReady ? report.final_patch : `${EVAL_DIR}/final_patch.diff`,
-    TECH_LEAD_REPORTED_GEOMEAN: report ? report.final_speedup_geomean : cumulative,
-    PROMOTION_METRIC, TARGET_GUARDS, REGRESSION_GUARDS,
-    LAUNCH_TARGET, REQUIRE_OVERLAP, REQUIRE_ATTRIBUTION, REQUIRE_ARTIFACT_DISTINCT,
-    REQUIRED_REPLAYS, REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD,
-    ACCURACY_METRIC, ACCURACY_THRESHOLD,
-    WORKFLOW_REVISION_START,
-    ...(finalWinner ? {
-      VALIDATION_TIER: MEGA_PRODUCTION ? 'identity_only' : 'full',
-      MEGA_SELECTION_EVIDENCE: megaSelection,
-      SELECTED_SOURCE_TREE: finalWinner.source_tree,
-      SELECTED_SOURCE_HEAD: finalWinner.source_head,
-      SELECTED_MATERIALIZED_HEAD: finalWinner.materialized_head,
-    } : {}),
-    ...(HAS_WORKLOAD && report && report.final_speedup_weighted != null
-        ? { TECH_LEAD_REPORTED_WEIGHTED: report.final_speedup_weighted } : {}),
-    BASELINE_TIMING: BASELINE_PER_CASE,
-  };
+  return { KERNEL_PATH_ORIG, EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
+    APPLY_TO_ORIGINAL, COMMANDMENT, FINAL_PATCH: report.final_patch, TECH_LEAD_REPORTED_GEOMEAN: report.final_speedup_geomean,
+    WORKFLOW_REVISION_START, VALIDATION_TIER: 'identity_only', MEGA_SELECTION_EVIDENCE: megaSelection,
+    SELECTED_SOURCE_TREE: finalWinner.source_tree, SELECTED_SOURCE_HEAD: finalWinner.source_head,
+    SELECTED_MATERIALIZED_HEAD: finalWinner.materialized_head, BASELINE_TIMING: BASELINE_PER_CASE, ...MEGA_CONTRACT };
 }
-
 async function megaFinish() {
-  if (validation && validation.__agent_timed_out) {
-    return megaTimedOut('identity validation timeout: no state writer was started afterward',
-      'identity validation agent timeout', reportReady ? report : null);
-  }
-  const aggregatePrimary = HAS_WORKLOAD && Number.isFinite(finalWeighted) ? finalWeighted : finalGeomean;
-  const finalPrimary = (TARGET_GUARDS.length || PROMOTION_METRIC === 'changed_kernel')
-    ? promotionScore(validation || {}, PROMOTION_METRIC, TARGET_GUARDS,
-      REGRESSION_GUARDS, aggregatePrimary)
-    : aggregatePrimary;
-  const finalGuards = guardContract(validation || {}, TARGET_GUARDS, REGRESSION_GUARDS, aggregatePrimary);
-  const directorStatus = validation ? validation.validation_status : 'unknown';
-  const finalAttribution = (validation && validation.attribution) || {};
-  const scopedGuardFailure = finalMetricFailure(
-    PROMOTION_METRIC, TARGET_GUARDS, finalPrimary, finalGuards, finalAttribution);
-  // Scoped regression guards are vetoes in every mode.
-  const finalValidationStatus = finalStatusVerdict(directorStatus, scopedGuardFailure);
-  // Surface leaked lease jobs in the completion line: they keep running after the report and contend
-  // with the measurements just accepted.
-  if (validation && validation.orphan_leases_swept > 0) {
-    log(`WARNING: ${validation.orphan_leases_swept} orphaned GPU lease(s) were still alive at closeout ` +
-        `and have been killed.`);
-  }
-  const correctnessClean = directorStatus === 'accepted' &&
-    reportReady &&
-    String(validation && validation.correctness || '').toLowerCase().startsWith('pass') &&
-    validation && validation.materialization_matches === true &&
-    validation.final_patch_verified === true &&
-    (APPLY_TO_ORIGINAL !== 'true' ||
-      String(validation.applied_to_original || '').toLowerCase() === 'true') &&
-    sameCommit(validation.selected_source_head, finalWinner && finalWinner.source_head) &&
-    sameCommit(validation.selected_materialized_head, finalWinner && finalWinner.materialized_head) &&
-    finalGuards && finalGuards.regression_pass !== false;
-  mega_deliverable = !!(megaSelection && megaSelection.claim_complete === true &&
-    megaSelectionContractPassed && finalWinner && correctnessClean && Number.isFinite(finalPrimary) &&
-    finalPrimary > 1.0 && !scopedGuardFailure);
-  mega_note = mega_deliverable
-    ? `mega: selected ${finalWinner.id}[${finalWinner.source}] at ${finalPrimary.toFixed(3)}x vs ` +
-      `the frozen baseline; all finalist gates passed.`
-    : `mega: no fully verified finalist cleared the common correctness/guard/performance contract; ` +
-      `workflow-authored candidate WIP remains recorded, but no result is presented as shipped.`;
-  if (!mega_deliverable && finalWinner) {
-    const rejectedFinal = megaCandidateById(finalWinner.id);
-    if (rejectedFinal) {
-      rejectedFinal.status = 'runnable';
-      rejectedFinal.next_blocker =
-        `independent final validation failed (${finalValidationStatus}); re-establish materialization, ` +
-        `correctness and full guard evidence before finalist selection`;
-      rejectedFinal.notes = `${rejectedFinal.notes || ''} FINAL VALIDATION: ${mega_note}`.trim();
-      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, rejectedFinal);
-    }
-    const fallback = selectMegaCandidate(megaCandidateRegistry, MEGA_TIE_NOISE_PCT).selected;
-    cumulative = fallback ? fallback.absolute_score : 1.0;
+  if (validation && validation.__agent_timed_out) return megaStopped('agent_timeout', 'identity validation timed out');
+  const v = validation || {};
+  const status = v.validation_status || 'unknown';
+  const clean = status === 'accepted' && reportReady && String(v.correctness || '').toLowerCase().startsWith('pass') &&
+    v.materialization_matches === true && v.final_patch_verified === true &&
+    (APPLY_TO_ORIGINAL !== 'true' || String(v.applied_to_original || '').toLowerCase() === 'true') &&
+    sameCommit(v.selected_source_head, finalWinner && finalWinner.source_head) &&
+    sameCommit(v.selected_materialized_head, finalWinner && finalWinner.materialized_head);
+  let deliverable = !!(megaSelectionPassed && finalWinner && clean && cumulative > 1.0);
+  if (!deliverable && finalWinner) {
+    const c = megaCandidateById(finalWinner.id);
+    if (c) megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, { ...c, status: 'runnable',
+      next_blocker: `final validation failed (${status}); re-establish materialization and correctness first` });
     finalWinner = null;
   }
-  const finalStateSaved = await persistMegaCandidateState(round, true);
-  if (!finalStateSaved) {
-    mega_deliverable = false;
-    finalWinner = null;
-    mega_note = 'mega: final candidate state could not be persisted; no result is presented as shipped.';
-  }
-  log(mega_note);
-
-  log(`COMPLETE. ${KERNEL_NAME}: verified ${TARGET_GUARDS.length ? `target-guard ${PROMOTION_METRIC}` :
-      (HAS_WORKLOAD ? 'time-weighted' : 'geomean')} ${finalPrimary ? finalPrimary.toFixed(2) : '?'}x` +
-      `${HAS_WORKLOAD && Number.isFinite(finalGeomean) ? ` (unweighted geomean ${finalGeomean.toFixed(2)}x)` : ''}` +
-      ` (status ${finalValidationStatus}${`, mega_deliverable=${mega_deliverable}, selected=${finalWinner ? finalWinner.id : 'none'}`}). Results in ${EVAL_DIR}`);
-
+  if (!(await megaPersistState(round, true))) { deliverable = false; finalWinner = null; }
+  const note = deliverable ? `mega: delivered ${finalWinner.id} at ${cumulative.toFixed(3)}x vs the frozen baseline`
+    : 'mega: no candidate cleared the final re-test and validation; candidate trees are kept, nothing is shipped';
+  log(note);
+  if (v.orphan_leases_swept > 0) log(`WARNING: ${v.orphan_leases_swept} orphaned GPU lease(s) were killed at closeout.`);
   return {
-    mode: MODE,
-    ...({
-      mega_deliverable,
-      mega_selected_candidate: finalWinner ? finalWinner.id : '',
-      mega_selected_source: finalWinner ? finalWinner.source : '',
-      mega_candidate_registry: megaCandidateRegistry,
-      mega_note,
-    }),
-    target_language: undefined,
-    authored: undefined,
-    eval_dir: EVAL_DIR,
-    kernel_name: KERNEL_NAME,
-    workload_aligned: HAS_WORKLOAD,
-    final_speedup: finalPrimary,                 // PRIMARY metric (weighted when workload-aligned)
-    final_weighted: finalWeighted,
-    final_geomean: finalGeomean,
-    final_arithmetic: validation ? validation.director_verified_speedup_arithmetic : null,
-    tech_lead_reported_geomean: report ? report.final_speedup_geomean : cumulative,
-    validation_status: finalValidationStatus,
-    acceptance_caveats: ACCEPTANCE_CAVEATS,
-    rounds: report ? report.rounds : round,
-    budget_used: dispatched,
-    budget_total: BUDGET,
-    stop_reason: stopReason,
-    report_path: report ? report.report_path : `${EVAL_DIR}/tech_lead_report.md`,
-    final_patch: report ? report.final_patch : `${EVAL_DIR}/final_patch.diff`,
+    mode: MODE, mega_deliverable: deliverable, mega_selected_candidate: finalWinner ? finalWinner.id : '',
+    mega_candidate_registry: megaCandidateRegistry, mega_note: note, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: deliverable ? cumulative : 0, final_geomean: finalGeomean, validation_status: deliverable ? status : 'flagged',
+    acceptance_caveats: ACCEPTANCE_CAVEATS, rounds: round, budget_used: dispatched, budget_total: BUDGET,
+    stop_reason: stopReason, report_path: report ? report.report_path : '', final_patch: report ? report.final_patch : '',
   };
 }
 // ===========================================================================
@@ -6501,7 +3682,7 @@ const setup = await agentT(
   }),
   { phase: 'Setup', label: 'director:setup', schema: MEGA ? MEGA_SETUP_SCHEMA : SETUP_SCHEMA,
     // 5min cut the mega director off while reproducing a grown prior_state; 15min cut an 18-row resume.
-    ...(MEGA && MEGA_PRODUCTION ? { timeout_ms: 1800000, max_retries: 1 } : {}) });
+    ...(MEGA ? { timeout_ms: 1800000, max_retries: 1 } : {}) });
 if (!setup || !setup.eval_dir) throw new Error('Setup failed: director did not return an eval_dir');
 const EVAL_DIR = setup.eval_dir;
 const CANONICAL = setup.workspace;       // canonical current-best workspace (advances each round)
@@ -6703,7 +3884,7 @@ let analysis = await agentT(
   }),
   { phase: 'Analyze', label: 'tech_lead:analyze', schema: MEGA ? MEGA_ANALYZE_SCHEMA : ANALYZE_SCHEMA,
     // mode=mega: 30 min; the task-graph analysis took 13.5 min fresh and was cut at 15 min on a resume.
-    ...(MEGA && MEGA_PRODUCTION ? { timeout_ms: 1800000, timeout_marker: true, max_retries: 1 } : {}) });
+    ...(MEGA ? { timeout_ms: 1800000, timeout_marker: true, max_retries: 1 } : {}) });
 if (MEGA) {
   const r = await megaAfterAnalyze();
   if (r) return r.exit;
@@ -6732,7 +3913,7 @@ let bench = await agentT(
   }),
   { phase: 'Benchmark', label: 'benchmark_engineer', schema: MEGA ? MEGA_BENCH_SCHEMA : UT_MR ? BENCH_SCHEMA_MR : BENCH_SCHEMA,
     // Baseline/control setup has a separate production window and can recover artifacts on timeout.
-    ...(MEGA && MEGA_PRODUCTION ? { timeout_ms: 10800000, timeout_marker: true, max_retries: 1 } : {}) });
+    ...(MEGA ? { timeout_ms: 10800000, timeout_marker: true, max_retries: 1 } : {}) });
 if (MEGA) {
   const r = await megaAfterBenchmark(bench);
   if (r) return r.exit;
@@ -6767,27 +3948,16 @@ if (MEGA) {
 // PHASE: Baseline profile (Profile Engineer) — only with args.profile='on' (see PROFILE_ON).
 // ===========================================================================
 phase('Profile');
-// mode=mega profiles per stage (MEGA_MEASUREMENT_GUIDE §1) when the guide is given and GPUs are used.
+// mode=mega starts from the benchmark's baseline table; candidates profile themselves.
 let profileSummary = MEGA ? megaProfileStub() : null;
-const baselineProfile = !(MEGA ? GMI.MEGA_MEASUREMENT_GUIDE : PROFILE_ON) ? null : await agentT(
-  MEGA ? roleAgent('profile_engineer', 'mega_baseline',
-    'Measure the frozen baseline per stage: follow MEGA_MEASUREMENT_GUIDE §1, not the role file.', {
-      WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
-      COMMANDMENT, BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_GUARDS, ...GMI, ...MRI,
-    })
-  : roleAgent('profile_engineer', 'baseline', 'Profile the baseline and classify the bottleneck.', {
+if (!MEGA && PROFILE_ON) profileSummary = await agentT(
+  roleAgent('profile_engineer', 'baseline', 'Profile the baseline and classify the bottleneck.', {
     WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL, ROUND: 0,
     COMMANDMENT, GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
     ...COUNTER_INPUTS,
     ...RESUME_INPUT,
   }),
-  MEGA ? { phase: 'Profile', label: 'profile_engineer:mega_baseline', schema: PROFILE_SCHEMA,
-    timeout_ms: 3600000, max_retries: 1 }
-  : { phase: 'Profile', label: 'profile_engineer:baseline', schema: PROFILE_SCHEMA });
-if (MEGA) {
-  const r = await megaAfterProfile(baselineProfile);
-  if (r) return r.exit;
-} else profileSummary = baselineProfile;
+  { phase: 'Profile', label: 'profile_engineer:baseline', schema: PROFILE_SCHEMA });
 log(PROFILE_ON
   ? `Baseline bottleneck: ${profileSummary ? profileSummary.bottleneck : '?'} (dispatch_count=${profileSummary ? profileSummary.dispatch_count : '?'})`
   : 'Profile: skipped (args.profile is off).');
