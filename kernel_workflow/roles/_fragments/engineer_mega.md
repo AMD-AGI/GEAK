@@ -42,8 +42,8 @@ other sections add a mode=mega procedure. Everything else in `engineer.md` appli
 3. Each turn commits a coherent, importable source checkpoint that advances the kernel body. An unchanged
    HEAD, a renamed helper or instrumentation alone is not a turn's output.
 4. A correct candidate slower than the frozen baseline is kept (`candidate_status:"runnable"`) and improved
-   next turn; it is never a final result. A partial fusion is valid when the operator is complete, correct,
-   uses fewer launches than the baseline, and is faster.
+   next turn; it is never a final result. The run delivers the fastest verified candidate, fused or not;
+   any candidate is valid when the operator is complete, correct and faster.
 5. Numbers are frozen-relative: speedup = `baseline_per_case` latency / candidate latency. A same-tree
    switch-off arm is a diagnostic; more than 5% away from the frozen latency means you regressed shared code.
 6. A JIT-cached kernel (FlyDSL, Triton, torch.compile) gated by an env var or constant must put that switch

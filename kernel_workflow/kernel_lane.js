@@ -2647,10 +2647,11 @@ const REQUIRE_HW_ACTIVATION = String(A.require_hardware_activation) === 'true';
 const MAX_NO_HARDWARE = Math.max(1, parseInt(A.max_no_hardware != null ? A.max_no_hardware : MAX_NO_IMPROVE, 10));
 const ACCURACY_METRIC = String(A.accuracy_metric || 'relL2');
 const ACCURACY_THRESHOLD = Number(A.accuracy_threshold != null ? A.accuracy_threshold : 0.10);
-// launch_target is an upper bound on launches per call; allow_partial_fusion accepts any count below the
-// baseline's. Off when the harness cannot count launches (e.g. a region UT).
+// Delivery is the fastest verified candidate, whatever its launch count. mega_launch_gate=true is for a
+// task that must fuse: a direction or candidate must then use fewer launches than the baseline, and at most
+// launch_target unless allow_partial_fusion accepts any count below the baseline's.
 const LAUNCH_TARGET = posInt(A.launch_target, 2);
-const MEGA_LAUNCH_GATE = String(A.mega_launch_gate != null ? A.mega_launch_gate : 'true') !== 'false';
+const MEGA_LAUNCH_GATE = String(A.mega_launch_gate) === 'true';
 const ALLOW_PARTIAL_FUSION = String(A.allow_partial_fusion != null ? A.allow_partial_fusion : 'true') === 'true';
 const BASELINE_LAUNCHES = A.baseline_launch_count == null || A.baseline_launch_count === ''
   ? null : Number(A.baseline_launch_count);

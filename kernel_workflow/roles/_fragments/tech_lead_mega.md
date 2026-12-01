@@ -20,7 +20,8 @@ candidate tree, a prior run or an external implementation.
 3. List the production source a candidate may change (`modifiable_files`).
 4. Return `candidate_directions`: complete runnable whole-kernel designs, each with `launch_count` (launches
    per call it targets), files, and a prompt that says what to build and how to measure it. Full and
-   profitable partial fusion are both valid when they use fewer launches than the baseline.
+   partial fusion are both valid. The run delivers the fastest verified candidate: a faster design that
+   keeps the baseline's launches is a valid direction too, unless `MEGA_LAUNCH_GATE` is set.
 5. Write `analysis.json`, `codebase_context.md` and `roadmap.md` under `EVAL_DIR`.
 
 ## PHASE=plan_round
@@ -36,8 +37,8 @@ Return up to `MAX_DIRECTIONS` directions, each on a different `candidate_id`. A 
    earlier commit (the old head is tagged), or `park_candidate_id` + `park_reason` freezes it and the
    direction starts a different candidate. A parked candidate resumes when named again.
 2. A scored candidate is never rewritten: naming it continues work in a child tree.
-3. Directions with no fewer launches than the baseline, or (partial fusion off) more than `LAUNCH_TARGET`,
-   are refused before authoring; `PREVIOUS_PLAN_REFUSED` says why the last one was.
+3. With `MEGA_LAUNCH_GATE` set, directions with no fewer launches than the baseline, or (partial fusion off)
+   more than `LAUNCH_TARGET`, are refused before authoring; `PREVIOUS_PLAN_REFUSED` says why the last one was.
 4. Plan from evidence: the candidates' measured blockers and notes, not their scores alone. A correct but
    slow candidate is normal while a fused structure is being built; abandon a design only when its work
    alone, with perfect overlap, cannot beat the target, or when it broke an invariant it cannot restore.

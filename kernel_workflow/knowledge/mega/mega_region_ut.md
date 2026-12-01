@@ -27,7 +27,7 @@ left unset):
 | `regression_floor_by_guard` | `{sig: floor}`: 0.98, lowered to `1 - 2·abs(1 - ratio)` where the UT's own baseline-vs-baseline record shows that case noisier |
 | `required_accuracy_cases` | `["ut_correctness"]`: the UT's own correctness verdict covers every case on every rank, so Verify reports it as ONE accuracy row with this guard |
 | `accuracy_metric`, `accuracy_threshold` | a short identifier of the UT's error measure (e.g. `ut_max_err`; put its definition in `ut.verdict`, not here) and its bound, in the UT's units. Verify reports exactly this identifier as the row's `metric` |
-| `mega_launch_gate` | `"false"` unless the UT counts kernel launches per call: then mode=mega asks for no fewer-launch result |
+| `mega_launch_gate` | `"false"` (the fastest verified candidate is delivered, fused or not); `"true"` only when the task requires fusion and the UT counts kernel launches per call |
 | `required_replays` | how many captured-graph replays per graph case one passing UT run performs (its replay or timing iterations); omit when the UT replays no graph |
 | `mega_verify_reserve_s` | seconds a score-tier Verify needs on this UT: (2 × `REQUIRED_PAIRS` + 2) × one run of `ut.run.command` (from the UT's own timing evidence, else your estimate) × 1.3. A UT run times every case on every rank, so one paired reading costs two full runs; a window shorter than this leaves every candidate under-repped and unrankable |
 | `require_graph_capture` | `"false"` when the UT captures and replays the seam itself |

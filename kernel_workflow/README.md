@@ -193,9 +193,9 @@ separate launches today.
 
 **Scope:** validated on EP MoE layers (MegaMoE) and on attention blocks: a TP attention-output block and
 a context-parallel attention region given as a region UT. TP MoE layers and other operators (a GEMM fused
-with its all-reduce, ...) are not validated yet. A UT that cannot count kernel launches runs with
-`mega_launch_gate=false`; with the gate on and `baseline_launch_count` set, a direction that would not
-use fewer launches than the baseline is refused before authoring.
+with its all-reduce, ...) are not validated yet. The run delivers the fastest verified candidate, fused or
+not. `mega_launch_gate=true` (default off) is for a task that must fuse: with `baseline_launch_count` set,
+a direction or candidate that would not use fewer launches than the baseline is then refused.
 
 mega runs on the `kernel_lane.js` lifecycle and its round loop, like `optimize`: the phases and the
 plan -> engineer -> verify round are the lane's; under `MEGA` they call the "mode=mega backend" section of

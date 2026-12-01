@@ -1,5 +1,6 @@
 // mode=mega end to end with scripted agents (no GPU, no LLM): a two-launch candidate is authored, scored by
-// Verify, re-tested as a finalist and delivered; a slower or uncalibrated run delivers nothing.
+// Verify, re-tested as a finalist and delivered; a slower or uncalibrated run delivers nothing; a faster
+// unfused candidate is delivered unless the run requires fusion.
 //   node kernel_workflow/tests/test_mega_flow.mjs
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -18,6 +19,7 @@ const perCase = (s) => [{ name: GUARDS.target, baseline_ms: 1, optimized_ms: 1 /
 
 function scripted(opts) {
   const speed = opts.speed;
+  const n = opts.launches || 2;
   let verifies = 0;
   const pc = { ran: true, claim_complete: true, attempt_id: 'pc1', evidence_manifest: 'm', switch_present: true,
     measured_pct: opts.controlPct, passed: true, control_pairs_pct: [-6, -6, -6, -6, -6],
@@ -25,7 +27,7 @@ function scripted(opts) {
   const verify = { status: 'verified', correctness: 'pass', verified_geomean: speed, claim_complete: true,
     attempt_id: 'a', evidence_manifest: 'ev', candidate_head: 'abc1234', per_case: perCase(speed),
     accuracy_results: [{ metric: 'relL2', value: 0.05, threshold: 0.1, guard: GUARDS.target }],
-    launch_shape: { launches_base: 4, launches_cand: 2 }, reps: 6, null_arm_pct: 0.3, paired_readings: pairs(speed),
+    launch_shape: { launches_base: 4, launches_cand: n }, reps: 6, null_arm_pct: 0.3, paired_readings: pairs(speed),
     liveness: 'pass', replay_count: 30, graph_safe: 'pass', activation_confirmed: 'yes', activation_on_hardware: 'yes',
     artifact_hash_base: 'h0', artifact_hash_candidate: 'h1', touched_files: ['k.py'] };
   return [
@@ -38,14 +40,14 @@ function scripted(opts) {
       positive_control: pc })],
     [/^mega recalibration/, () => ({ positive_control: pc })],
     [/^mega:plan r1$/, () => ({ stop: false, reasoning: 'r', directions: [{ id: 'd1', title: 'fuse', prompt: 'p',
-      candidate_id: 'fused', base_candidate_id: 'frozen_baseline', launch_count: 2 }] })],
+      candidate_id: 'fused', base_candidate_id: 'frozen_baseline', launch_count: n }] })],
     // A plan that names a new lane while 'fused' is unfinished still continues 'fused'.
     [/^mega:plan r2$/, () => (opts.failFirst ? { stop: false, reasoning: 'r', directions: [{ id: 'd2', title: 'fix',
       prompt: 'p', candidate_id: 'other', base_candidate_id: 'frozen_baseline', launch_count: 2 }] }
       : { stop: true, reasoning: 'done', directions: [] })],
     [/^mega:plan r\d+$/, () => ({ stop: true, reasoning: 'done', directions: [] })],
     [/^mega:search:fused$/, () => ({ candidate_id: 'fused', candidate_status: 'runnable', claim_complete: true,
-      head: 'abc1234', launch_count: 2, build: true, gpu_executed: true, activation: { switch_name: 'FUSE' } })],
+      head: 'abc1234', launch_count: n, build: true, gpu_executed: true, activation: { switch_name: 'FUSE' } })],
     [/^mega:verify:fused$/, () => (opts.failFirst && verifies++ === 0
       ? { ...verify, status: 'correctness_failed', correctness: 'fail' } : verify)],
     [/^mega (candidate state|state verify)/, (p) => {
@@ -58,7 +60,7 @@ function scripted(opts) {
       materialized_from_head: 'abc1234', selected_score: speed, candidates: [{ candidate_id: 'fused',
         tree: '/x/state/candidates/fused/tree', head: 'abc1234', score: speed, status: 'verified', claim_complete: true,
         correctness: 'pass', accuracy_metric: 'relL2', accuracy_value: 0.05, guards_pass: true, path_marker: 'MEGA',
-        path_marker_count: 8, launches: 2, launches_base: 4, graph_safe: 'pass', liveness_replays: 256,
+        path_marker_count: 8, launches: n, launches_base: 4, graph_safe: 'pass', liveness_replays: 256,
         artifact_distinct: 'yes', artifact_hash_base: 'h0', artifact_hash_candidate: 'h1',
         replay_results: [GUARDS.target, GUARDS.regression].map((g) => ({ guard: g, count: 256, status: 'pass', graph_safe: 'pass' })),
         paired_readings: pairs(speed), null_arm_pct: 0.3, per_case: perCase(speed) }] })],
@@ -92,7 +94,8 @@ async function run(opts) {
     use_learned_kb: 'false', warm_start: 'off', target_guards: [GUARDS.target], regression_guards: [GUARDS.regression],
     required_pairs: 5, required_replays: 256, baseline_launch_count: 4, launch_target: 2,
     mega_candidate_timeout_s: 7200, mega_stop_on_deliverable: 'false',
-    positive_control: { name: 'delay', expected_pct_lo: -9, expected_pct_hi: -4, magnitude: 'constructed' } };
+    positive_control: { name: 'delay', expected_pct_lo: -9, expected_pct_hi: -4, magnitude: 'constructed' },
+    ...(opts.args || {}) };
   const src = (await readFile(SCRIPT, 'utf8')).replace(/^[ \t]*export\s+(?=(const|let|var|function|class|async|default)\b)/gm, '');
   const fn = new (Object.getPrototypeOf(async function () {}).constructor)(
     'agent', 'parallel', 'pipeline', 'phase', 'log', 'workflow', 'args', 'budget', src);
@@ -123,6 +126,13 @@ ok(slow.result.mega_deliverable === false && !slow.calls.includes('director:mega
 const blind = await run({ speed: 1.12, controlPct: -0.4 });
 ok(blind.result.mega_deliverable === false && blind.calls.filter((l) => /^mega recalibration/.test(l)).length === 2,
   'a positive control that misses its band blocks delivery after two fresh re-measurements');
+
+const unfused = await run({ speed: 1.08, controlPct: -6, launches: 4 });
+ok(unfused.result.mega_deliverable === true && Math.abs(unfused.result.final_speedup - 1.08) < 1e-6,
+  'the fastest verified candidate is delivered even when it keeps the baseline\'s launches');
+const mustFuse = await run({ speed: 1.08, controlPct: -6, launches: 4, args: { mega_launch_gate: 'true' } });
+ok(mustFuse.result.mega_deliverable === false && !mustFuse.calls.includes('mega:search:fused'),
+  'with mega_launch_gate=true an unfused direction is refused before authoring');
 
 console.log(failures ? `FAILED: ${failures}` : 'PASS: mode=mega flow');
 process.exit(failures ? 1 : 0);
