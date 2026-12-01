@@ -7,9 +7,15 @@ lane (a git tree that persists across rounds) for up to `TURN_S` seconds. Read `
   has to do (bytes / measured bandwidth, FLOPs / peak, unavoidable cross-rank rounds) already exceeds the best
   verified time. Being slower than the baseline in the middle of a rewrite is not a bound. The controller
   refuses to close a lane before `LANE_MIN_ATTEMPTS` attempts.
+- Two scopes. A `whole` lane owns the operator: it integrates, runs the full multi-GPU UT, and only whole lanes
+  are verified and delivered. Keep one, continuously; a second whole lane splits the GPUs and the goal. A
+  `part` lane works on one component (the GEMM, the exchange, the routing/quant prologue, ...) on a single GPU
+  against its own microbenchmark at the task's shapes, so it adds width without taking the whole lane's
+  GPUs. Spend the other slots on the parts the whole lane is waiting on or that bound its time; close a part
+  once it has been absorbed or has hit a measured bound.
 - Open a lane only for a structurally different idea, from the frozen baseline (`parent: ""`) or from a lane
   (`parent: <id>`). `rewind_to: <commit>` restarts a lane from an earlier commit of its own history.
 - `goal` is the outcome you want, not a procedure.
 
-Return `lanes: [{lane_id, parent, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
+Return `lanes: [{lane_id, scope, parent, goal, rewind_to}]` (`scope`: `whole` or `part`) (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
 `stop` (only when no lane can win and no new idea is left) and `reasoning` (two sentences).

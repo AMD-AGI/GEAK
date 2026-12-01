@@ -2569,9 +2569,12 @@ const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((
 const TARGET_GUARDS = argList(A.target_guards);
 const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
   ? A.regression_floor_by_guard : {};
-// One lane by default: on MoE two lanes split the GPUs and the goal, and reached 1.10x at 2.9 h where one bare
-// session had 1.40x at 2.7 h. More lanes only where an on/off comparison shows they pay.
-const MEGA_K = Math.max(1, parseInt(A.mega_directions || 1, 10) || 1);               // lanes per round
+// Depth plus width. A whole lane owns the operator and every full multi-GPU UT run; part lanes work on one
+// component at a time on a single GPU (its own microbenchmark at the task's shapes) and hand results over
+// through their trees and the board. On MoE two whole lanes split the GPUs and the goal (1.10x at 2.9 h vs
+// 1.40x for one bare session); parts add width without taking the whole lane's GPUs.
+const MEGA_K = Math.max(1, parseInt(A.mega_directions || 3, 10) || 1);               // lane turns per round
+const megaPartGpus = () => (GPU_JOB ? `pool:1:${GPU_LIST.join(',')}` : GPU_SINGLE);
 // Investment floor. Fixed, not a share of the budget: authors return early and often (29-67 min turns
 // against a 2 h allowance on MoE), so a deadline_epoch run should pass a large budget and let time end it.
 const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
@@ -2590,8 +2593,10 @@ const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
-const megaTable = () => megaLanes.map(({ id, parent, attempts, author_score, score, launches, closed, note, next }) =>
-  ({ lane_id: id, parent, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
+const megaTable = () => megaLanes.map(({ id, scope, parent, tree, head, attempts, author_score, score, launches, closed, note, next }) =>
+  ({ lane_id: id, scope: scope || 'whole', parent, tree, head, attempts, author_score, verified_score: score, launches,
+    closed: !!closed, note, next }));
+const megaPart = (l) => l.scope === 'part';
 
 // The positive control must move every pair into its expected band and clear 3x the worst null pair.
 function megaCalibrated(pc) {
@@ -2633,8 +2638,8 @@ function megaGate(ver, pairsNeeded) {
   return { pass: true, why: '', score, per_case, noise };
 }
 
-const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, goal: STR,
-  rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
+const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, scope: STR,
+  parent: STR, goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
@@ -2678,23 +2683,27 @@ const MEGA_STRATEGY = {
     const live = (id) => megaLanes.find((l) => l.id === id && !l.closed);
     for (const id of (reply && reply.close) || []) {
       const l = live(id);
-      if (l && l.attempts >= MEGA_MIN_ATTEMPTS) { l.closed = true; log(`Mega r${round}: closed ${id}.`); }
+      if (l && (megaPart(l) || l.attempts >= MEGA_MIN_ATTEMPTS)) { l.closed = true; log(`Mega r${round}: closed ${id}.`); }
       else if (l) log(`Mega r${round}: close of ${id} refused (${l.attempts}/${MEGA_MIN_ATTEMPTS} attempts).`);
     }
     const picked = [];
     const take = (l, goal, rewind) => { if (picked.length < slots && l.idle_until !== round && !picked.some((d) => d.lane === l)) {
       l.rewind_to = /^[0-9a-f]{7,40}$/.test(String(rewind || '')) ? rewind : '';
       picked.push({ id: `r${round}_${l.id}`, lane: l, goal: String(goal || l.next || 'continue'), specialty: 'mega' }); } };
-    for (const a of (reply && reply.lanes) || []) {
+    // Whole lanes first (planned, then any under the attempt floor), then parts: the operator never loses its slot.
+    const asks = (reply && reply.lanes) || [];
+    const isPart = (a) => (live(a.lane_id) ? megaPart(live(a.lane_id)) : a.scope === 'part');
+    const order = [...asks.filter((a) => !isPart(a)), 'floor', ...asks.filter(isPart)];
+    for (const a of order) {
+      if (a === 'floor') { for (const l of megaLanes) if (!l.closed && !megaPart(l) && l.attempts < MEGA_MIN_ATTEMPTS) take(l, l.next); continue; }
       if (live(a.lane_id)) take(live(a.lane_id), a.goal, a.rewind_to);
       else if (/^[a-z0-9_]{1,40}$/.test(String(a.lane_id || '')) && !megaLanes.some((l) => l.id === a.lane_id)) {
         const p = megaLanes.find((l) => l.id === a.parent && l.head);
-        const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
+        const lane = { id: a.lane_id, scope: a.scope === 'part' ? 'part' : 'whole', parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
           parent_head: p ? p.head : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '', attempts: 0, score: null };
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
-    for (const l of megaLanes) if (!l.closed && l.attempts < MEGA_MIN_ATTEMPTS) take(l, l.next);   // floor keeps its slot
     if (!picked.length && megaLanes.some((l) => !l.closed && l.idle_until === round)) return { skip: true };
     if (!picked.length) { stopReason = (reply && reply.reasoning) || 'no lane planned'; return { stop: true }; }
     return { directions: picked };
@@ -2712,12 +2721,13 @@ const MEGA_STRATEGY = {
       if (eng && !(Number.isFinite(left) && windowS > 900)) break;   // an unreadable clock means one turn
       l.attempts += 1;
       const turnS = Math.round(Math.max(600, Math.min(MEGA_TURN_S, windowS)));
-      eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
-        LANE_ID: l.id, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
+      const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
+      eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance ${l.scope || 'whole'} lane ${l.id} only.`, {
+        LANE_ID: l.id, SCOPE: l.scope || 'whole', PEERS: peers, WHOLE_GPU_ID: megaGpus(), LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
         REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS,
         BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
-        GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob), SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-        BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
+        GPU_ID: megaPart(l) ? megaPartGpus() : megaGpus(), GPUS_PER_JOB: megaPart(l) ? '1' : String(GPU_RESOURCE.gpusPerJob),
+        SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
       }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
         timeout_ms: (turnS + 900) * 1000, timeout_marker: true, max_retries: 1 });
       if (!eng || eng.__agent_timed_out) {   // the agent may still be writing: the lane sits out next round
@@ -2739,7 +2749,7 @@ const MEGA_STRATEGY = {
   // Independent measurement only for a head its author measured above the best; the gate decides.
   verify: async (round, prev) => {
     const l = prev.d.lane;
-    if (!prev.eng || l.cand_head === l.verified_head || !(l.cand_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
+    if (!prev.eng || megaPart(l) || l.cand_head === l.verified_head || !(l.cand_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
     const ver = await megaVerify(l, l.cand_head, `${EVAL_DIR}/round_${round}/${l.id}/verify`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
     const g = megaGate(ver, MEGA_PAIRS);
     log(`Mega r${round}: ${l.id} author ${l.cand_score}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);

@@ -192,9 +192,11 @@ block), usually by fusing its launches. It is a search strategy on the lane's on
 (`MEGA_STRATEGY` in `kernel_lane.js`); Setup, Benchmark, Report and Validate are the lane's own multi-GPU
 phases. Design and evidence: `docs/mega/LEAN.md`.
 
-- **Lanes.** Each round up to `mega_directions` (default 1) deep_engineer lanes run in parallel, each on its own
+- **Lanes.** Each round up to `mega_directions` (default 3) deep_engineer lanes run in parallel, each on its own
   git tree that persists across rounds (continue, open from the baseline or another lane, rewind to a commit).
-  The tech_lead plans; a lane cannot be closed before `mega_lane_min_attempts` (default 6).
+  One `whole` lane owns the operator and its full multi-GPU UT; `part` lanes work on one component each on a
+  single GPU and the whole lane pulls their results in. The tech_lead plans; a whole lane cannot be closed
+  before `mega_lane_min_attempts` (default 6).
 - **Board.** Every agent reads and appends to `EVAL_DIR/board.md`.
 - **Gates in code.** A head its author measured above the best is measured by verify_engineer (paired A/B,
   null pairs, launches per case, graph replay); `megaGate` decides. Benchmark first proves a positive control

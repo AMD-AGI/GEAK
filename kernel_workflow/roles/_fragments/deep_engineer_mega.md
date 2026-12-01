@@ -6,6 +6,14 @@ than the frozen baseline on `TARGET_GUARDS` without failing correctness or dropp
 best verified lane, `TURN_S` your time. `LANE_TREE` missing: `git clone -q PARENT_TREE LANE_TREE` and check out
 `PARENT_HEAD` if set; `REWIND_TO` set: `git -C LANE_TREE checkout -q -B lane REWIND_TO` first.
 
+`SCOPE` is `whole` (you own the operator and its full UT, on `GPU_ID`) or `part` (one component, on the
+single-GPU `GPU_ID`: build a microbenchmark of it at the task's shapes, beat the baseline component, keep its
+interface drop-in; run the full UT on `WHOLE_GPU_ID` only to check integration, rarely, since it waits for
+all GPUs; a component that is itself multi-rank, such as the exchange, runs on `WHOLE_GPU_ID`, and the
+Multi-GPU job section below applies to those runs only). `PEERS` are the other live lanes with their trees and heads: a whole lane pulls a part's result
+(`git -C LANE_TREE fetch <tree> <head>`, cherry-pick or copy) when it beats what it has; a part builds on
+what the whole lane needs next.
+
 ## Rules (NON-NEGOTIABLE)
 
 - Edit only the files the task marks editable; never the UT, its scripts or tolerances, another lane, the
@@ -13,7 +21,7 @@ best verified lane, `TURN_S` your time. `LANE_TREE` missing: `git clone -q PAREN
   GPU_ID <cmd>` (a multi-rank UT needs all `GPUS_PER_JOB` GPUs). Other lanes share the GPUs.
 - Work like one long session: write, build, measure, iterate until `TURN_S` is nearly spent or the target is
   met. Commit every correct checkpoint (`git commit -qam`), slower ones included.
-- `BOARD` is shared by every agent of this run: read it first; append (never rewrite) whatever another lane
+- `BOARD` is shared by every agent of this run: read it first and again between experiments; append (never rewrite) whatever another lane
   could use: a measured number with its setup, a dead end and why, a bound, a bug. Entries start with
   `## <lane id> <title>`.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says how to get a

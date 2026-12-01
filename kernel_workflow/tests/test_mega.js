@@ -26,7 +26,7 @@ function sandbox(opts = {}) {
   const env = new Function('A', 'agentT', 'opts', `
     const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace';
     const COMMANDMENT = '/e/COMMANDMENT.md', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = opts.deadline || 0;
-    const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_RESOURCE = { gpusPerJob: 2 };
+    const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_LIST = ['0', '1'], GPU_RESOURCE = { gpusPerJob: 2 };
     let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
     const history = { rounds: [] };
     const says = (v, w) => String(v == null ? '' : v).trim().toLowerCase().startsWith(w);
@@ -78,8 +78,22 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(!s.megaCalibrated(undefined), 'no control fails');
 
   console.log('# plan: slots, new lanes, investment floor, rewind');
-  const k1 = sandbox({ replies: { 'mega:plan r1': { lanes: [{ lane_id: 'one', goal: 'g' }, { lane_id: 'two', goal: 'g' }] } } });
-  ok((await k1.MEGA_STRATEGY.plan(1, 12, { left: Infinity })).directions.length === 1, 'one lane per round by default');
+  const k3 = sandbox({ replies: { 'mega:plan r1': { lanes: [{ lane_id: 'gemm', scope: 'part', goal: 'g' },
+    { lane_id: 'xchg', scope: 'part', goal: 'g' }, { lane_id: 'sort', scope: 'part', goal: 'g' }, { lane_id: 'op', goal: 'g' }] },
+  'mega:plan r2': { lanes: [{ lane_id: 'gemm', goal: 'g' }], close: ['gemm'] },
+  'mega:author': (prompt) => ({ lane_id: 'x', tree: '/t', head: 'h1', correctness: 'pass', author_score: 1.3, prompt }) } });
+  const d3 = (await k3.MEGA_STRATEGY.plan(1, 12, { left: Infinity })).directions;
+  ok(d3.length === 3 && d3[0].lane.id === 'op' && d3[0].lane.scope === 'whole', 'three turns by default; the whole lane comes first');
+  await k3.MEGA_STRATEGY.author(1, d3[1]);
+  const pp = k3.calls[k3.calls.length - 1].prompt;
+  ok(/"GPU_ID":"pool:1:0,1"/.test(pp) && /"SCOPE":"part"/.test(pp) && /"WHOLE_GPU_ID":"group:0,1"/.test(pp),
+    'a part lane leases one GPU and knows the whole lane GPUs');
+  ok(/"PEERS":\[\{"lane_id":"op"/.test(pp), 'an author sees its peers');
+  const nv = k3.calls.length;
+  await k3.MEGA_STRATEGY.verify(1, { d: d3[1], eng: { correctness: 'pass' } });
+  ok(k3.calls.length === nv, 'a part lane is never verified');
+  await k3.MEGA_STRATEGY.plan(2, 11, { left: Infinity });
+  ok(k3.lanes().find((l) => l.id === 'gemm').closed === true, 'a part lane closes under the attempt floor');
   const p = sandbox({ args: { target_guards: 't64', mega_lane_min_attempts: 3, mega_directions: 2 }, replies: {
     'mega:plan r1': { lanes: [{ lane_id: 'fuse', goal: 'one kernel' }, { lane_id: 'core', goal: 'gemm' },
       { lane_id: 'third', goal: 'x' }, { lane_id: 'Bad Id', goal: 'x' }] },
