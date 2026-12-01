@@ -1967,6 +1967,41 @@ class PdLoadWaitTest(unittest.TestCase):
         self.assertLess(took, 5)
         self.assertIn("the prefill engine serves no /metrics", proc.stderr)
 
+    # adapter_health (pd_disagg), in this class for its fake-curl harness: H_<host>_<path> is the
+    # HTTP code that endpoint answers (default 200, 000 = no answer).
+    def run_health(self, **codes):
+        with open(LAUNCHER, encoding="utf-8") as handle:
+            text = handle.read()
+        func = re.search(r"^  adapter_health\(\) \{\n.*?^  \}\n", text, re.M | re.S).group(0)
+        bin_dir = exec_tmpdir(self)
+        with open(os.path.join(bin_dir, "curl"), "w", newline="\n") as f:
+            f.write('#!/bin/bash\nfor a; do u="$a"; done\nk="${u#http://}"; k="H_${k//\\//_}"; c="${!k:-200}"\n'
+                    'case " $* " in *" -w "*) printf "%s" "$c" ;; esac\n'
+                    '[ "$c" = 000 ] && exit 28; [ "$c" -ge 400 ] && exit 22; exit 0\n')
+        os.chmod(os.path.join(bin_dir, "curl"), 0o755)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "BASE_URL": "http://lb",
+               "_MN_PD_HEALTH": "http://p\nhttp://d", "_MN_PD_HEALTH_TIMEOUT_S": "1",
+               **{f"H_{k}": v for k, v in codes.items()}}
+        proc = subprocess.run([BASH, "-c", func + "\nadapter_health; echo rc=$?"], env=env,
+                              capture_output=True, text=True, timeout=60)
+        return proc.stdout.strip()
+
+    def test_health_waits_for_the_routers_readiness(self):
+        # sglang's router answers /health at once and activates an engine seconds after the
+        # engine answers: until it holds a prefill AND a decode, /readiness is 503.
+        self.assertEqual(self.run_health(lb_readiness="503"), "rc=1")
+        self.assertEqual(self.run_health(lb_readiness="000"), "rc=1")
+        self.assertEqual(self.run_health(lb_readiness="200"), "rc=0")
+
+    def test_health_passes_a_router_without_readiness(self):
+        # The mini-LB serves no /readiness; the engines' own /health is all there is to ask.
+        self.assertEqual(self.run_health(lb_readiness="404"), "rc=0")
+
+    def test_health_still_asks_every_engine(self):
+        self.assertEqual(self.run_health(d_health="503"), "rc=1")
+        self.assertEqual(self.run_health(d_health="000"), "rc=1")
+        self.assertEqual(self.run_health(lb_health="000"), "rc=1")
+
 
 KX_SCRIPTS = os.path.join(os.path.dirname(SCRIPTS_DIR), "knowledge", "kernel_extraction_skills",
                           "kernel-profile", "scripts")
