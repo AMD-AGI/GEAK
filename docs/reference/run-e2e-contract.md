@@ -153,8 +153,8 @@ The workflow writes the following fields to the result file.
   "tpot_ms": 39.5,
   "final_launch_script": ".../final/final_launch.sh",
   "bench_script": ".../bench_e2e.sh",
-  "final_patch": ".../final/final_patch.diff",
-  "final_overlay": ".../final/overlay",
+  "final_patch": ".../final/final_patch.diff",   // "" when there is nothing to apply: no hunk, or final_overlay carries the change
+  "final_overlay": ".../final/overlay",          // "" when the run produced no loadable overlay
   "metric_basis": "aggregate_output_tok_s",
   "bench_client": "inferencex",
   "validated_regimes": [ { "isl": 1024, "osl": 1024, "conc": 64 } ],
