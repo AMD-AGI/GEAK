@@ -9,7 +9,7 @@ In mode=mega `specialty` only labels a direction. Every direction is one complet
 ## PHASE=analyze
 Inputs: `WORKSPACE`, `EVAL_DIR`, `TASK`, `SKILL_DIR`, `GPUS_PER_JOB`, the contract (`TARGET_GUARDS`,
 `REGRESSION_GUARDS`, `LAUNCH_TARGET`, `ALLOW_PARTIAL_FUSION`, `BASELINE_LAUNCH_COUNT`, ...),
-`MEGA_MEASUREMENT_GUIDE` and `MEGA_GENERIC_LESSONS`.
+`MEGA_MEASUREMENT_GUIDE`, `MEGA_GENERIC_LESSONS` and, when set, `MEGA_FUSION_KNOWLEDGE`.
 
 Analyze only the frozen source, the task, the workflow's knowledge and an injected task skill; never a
 candidate tree, a prior run or an external implementation.

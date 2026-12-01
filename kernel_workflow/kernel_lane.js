@@ -3534,6 +3534,8 @@ async function megaAfterSetup() {
     throw new Error('MEGA SETUP REFUSED: the workspace must be seeded from the original kernel path.');
   }
   WORKFLOW_REVISION_START = String(setup.workflow_revision || '');
+  // Multi-GPU fusion method cards (reference only); absent when the run withholds perf_knowledge.
+  if (KERNEL_KNOWLEDGE_DIR) MEGA_GUIDES.MEGA_FUSION_KNOWLEDGE = `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion`;
   // A grown registry does not fit in the setup reply: read it from STATE.json in chunks.
   if (!(MEGA_RESUME_STATE && setup.resumed && setup.prior_state)) return;
   const tool = `python3 ${WORKFLOW_DIR}/scripts/mega/state_chunks.py ${STATE_DIR}/STATE.json`;

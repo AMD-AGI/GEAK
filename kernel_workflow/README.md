@@ -218,6 +218,9 @@ Every job needs the operator's full rank count, so pass `gpus_per_job` (or `job_
 its guides, and independent Verify still owns every gate.  `task_notes` (files) hands every role the conventions of
 the task's operator and harness that the generic roles leave open (guard ids, extra contract flags, a
 control recipe); a MoE task defaults to `knowledge/mega/tasks/megamoe_ep.md`.
+Every role also gets `perf_knowledge/optimization/multi_gpu_fusion/` (method cards: when a multi-GPU
+fusion pays, dependency graph and CU partition, synchronization, debugging, measurement) unless the run
+withholds `perf_knowledge`.
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {

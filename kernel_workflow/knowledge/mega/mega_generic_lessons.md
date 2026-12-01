@@ -1,7 +1,10 @@
 # Generic lessons for whole-operator fusion runs
 
 You get this file as `MEGA_GENERIC_LESSONS` in a `mode=mega` run. A task skill, when one is given,
-adds its own guides on top; the process lessons below still apply.
+adds its own guides on top; the process lessons below still apply. When `MEGA_FUSION_KNOWLEDGE` is
+set, it is a directory of method cards (when a fusion pays, dependency graph and CU partition,
+synchronization and liveness, debugging, measurement); read its `README.md` and the card your step
+needs. They are reference material: a measurement on this run wins over them.
 
 Each lesson below cost at least one full round in an earlier run. None of them names an operator or
 a design. They are failure patterns of the *process*: measuring, debugging, and choosing what to
@@ -148,7 +151,8 @@ Which sections to read:
 3. **Overlap is not free.**
    - Running stages concurrently helps only when the time hidden exceeds the machinery added:
      readiness polling, extra synchronization, lost occupancy.
-   - Measure `wait` against `busy` with the stage meter (MEGA_MEASUREMENT_GUIDE §2) before and after.
+   - Measure the time spent waiting against the time doing work, before and after (an in-kernel
+     per-workgroup phase log; `MEGA_FUSION_KNOWLEDGE/measuring_fused_kernels.md`).
 4. **Build in stages, each proven on the card.**
    - For a multi-step rebuild, land and measure each stage.
    - Do not scaffold every stage and hand off an untested whole.
@@ -244,7 +248,7 @@ three of them, so a single design rarely wins everywhere.
    the producer needs. Count residency per scheduling domain (per chiplet / per cache domain where
    the hardware has them), not only per device.
 8. **Planner: say it per bucket.** In every plan, name the bucket of each guard (from the regime
-   map, or "unmapped" if the profile did not produce one), the path each bucket will run (new, tuned,
+   map of §5.1, or "unmapped" if you could not compute it), the path each bucket will run (new, tuned,
    or the baseline as a declared fallback), the dispatch rule between them, and the lever family you
    chose for the target's bucket and why. A plan that changes only the largest guard's path must say
    what keeps the small guards at or above their floors.
