@@ -28,10 +28,19 @@ def trace(scenario):
             "result": hashlib.sha256(json.dumps(out["result"], sort_keys=True).encode()).hexdigest()}
 
 
+def dump(got):
+    # One call per line, so the fixture stays short and its diffs readable.
+    rows = []
+    for name, run in got.items():
+        calls = ",\n".join("  " + json.dumps(c) for c in run["calls"])
+        rows.append(' "%s": {"result": "%s", "calls": [\n%s]}' % (name, run["result"], calls))
+    return "{\n" + ",\n".join(rows) + "\n}\n"
+
+
 def test_optimize_and_author_runs_are_unchanged():
     got = {s: trace(s) for s in SCENARIOS}
     if os.environ.get("GEAK_REGEN_LANE_GOLDEN"):
-        GOLDEN.write_text(json.dumps(got, indent=1) + "\n")
+        GOLDEN.write_text(dump(got))
     want = json.loads(GOLDEN.read_text())
     for s in SCENARIOS:
         assert [c[0] for c in got[s]["calls"]] == [c[0] for c in want[s]["calls"]], f"{s}: agent sequence changed"
