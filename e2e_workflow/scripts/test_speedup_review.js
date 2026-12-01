@@ -89,14 +89,14 @@ test('#524 feedback: profile and A/B of the same workload share one workload ide
   const evidence = measurement('original', { workload_digest: workload, protocol_digest: sha({
     bench_client: 'inferencex', measurement_mode: 'warm_server', num_prompts: 40, num_warmups: 8,
     metric_basis: 'aggregate_output_tok_s' }) });
-  const c = candidate({ pct_gpu_time: 6.49, isolated_speedup: 1.7746, e2e_delta_pct: 6.2,
+  const c = candidate({ pct_gpu_time: 6.49, isolated_speedup: 1.7746, e2e_delta_pct: 10.0,
     measurement_evidence: evidence, affected_gpu_time: { ...coverage([6.49, 2.84, 2.84]), workload_digest: workload } });
   const h = harness();
   const estimate = h.speedupEstimate(6.49, 1.7746, c);
   assert.equal(estimate.source, 'coverage_uniform_estimate');
   assert.ok(Math.abs(estimate.pct_gpu_time - 12.17) < 1e-9);
   assert.ok(Math.abs(estimate.estimate_pct - 5.61) < 0.01);
-  assert.equal(h.speedupNeedsReview(6.49, 1.7746, c), false, '+6.2% is within twice the coverage estimate');
+  assert.equal(h.speedupNeedsReview(6.49, 1.7746, c), false, '+10% is within three times the coverage estimate');
   const headOnly = { ...c, affected_gpu_time: undefined };
   assert.equal(h.speedupNeedsReview(6.49, 1.7746, headOnly), true, 'the head-only estimate would review');
 });

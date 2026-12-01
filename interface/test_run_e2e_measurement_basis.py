@@ -416,12 +416,62 @@ def test_a_marker_only_overlay_and_a_hunkless_patch_report_nothing(
     assert out["final_patch"] == ""
 
 
-def test_a_real_overlay_and_a_hunked_patch_report_their_paths(tmp_path: Path) -> None:
+def _bundle_with_overlay_and_patch(tmp_path: Path) -> Path:
+    """A final bundle holding a loadable overlay and a patch with a hunk."""
     eval_dir = _eval_dir(tmp_path, setup_base=1000.0, base_leg=1000.0, final_leg=1100.0)
     _write(eval_dir / "final" / "overlay" / "_overlay_manifest.json", {"modules": ["m"]})
     _write(eval_dir / "final" / "overlay" / "sitecustomize.py", "# entry\n")
     _write(eval_dir / "final" / "final_patch.diff", PATCH_WITH_HUNK)
+    return eval_dir
+
+
+def test_a_hunked_patch_with_no_overlay_beside_it_reports_its_path(tmp_path: Path) -> None:
+    """With nothing loadable beside it, the patch is the whole product."""
+    eval_dir = _eval_dir(tmp_path, setup_base=1000.0, base_leg=1000.0, final_leg=1100.0)
+    _write(eval_dir / "final" / "overlay" / "EMPTY_NO_ACCEPTED_OVERLAY.txt", "none\n")
+    _write(eval_dir / "final" / "final_patch.diff", PATCH_WITH_HUNK)
     out = rx.normalize_result({}, _wf(eval_dir, base=1000.0, final=1100.0, speedup=1.1))
+
+    assert out["final_overlay"] == ""
+    assert out["final_patch"] == str(eval_dir / "final" / "final_patch.diff")
+
+
+@pytest.mark.parametrize("tuning", [None, {"enabled": True, "ran": False, "gate": "phase_not_selected"},
+                                    {"enabled": True, "ran": True, "gate": "no_win"}],
+                         ids=["no_tuning_phase", "tuning_not_run", "tuning_banked_nothing"])
+def test_a_patch_beside_a_real_overlay_is_a_record_not_a_deliverable(
+    tmp_path: Path, tuning: dict | None,
+) -> None:
+    """The overlay carries every code change and is what the run was measured
+    with. The diff Finalize concatenates beside it names the kernel lanes'
+    working copies, so a caller handed both has to place a diff no installed
+    tree matches before it may measure the overlay that already holds the change."""
+    eval_dir = _bundle_with_overlay_and_patch(tmp_path)
+    patch = eval_dir / "final" / "final_patch.diff"
+    wf = _wf(eval_dir, base=1000.0, final=1100.0, speedup=1.1, final_patch=str(patch))
+    if tuning is not None:
+        wf["tuning_skillset"] = tuning
+    out = rx.normalize_result({}, wf)
+
+    assert out["final_overlay"] == str(eval_dir / "final" / "overlay")
+    assert out["final_patch"] == ""
+    assert rx._patch_has_hunks(patch), "the record stays where Finalize wrote it"
+
+
+@pytest.mark.parametrize("sign", ["workflow_return", "final_bundle"])
+def test_a_patch_carrying_tuned_data_is_reported_beside_its_overlay(
+    tmp_path: Path, sign: str,
+) -> None:
+    """A tuned config table is data a library reads from its own package dir,
+    so it cannot ride the overlay: its diff ships in the patch, and a caller
+    that is not handed the patch loses the tuning."""
+    eval_dir = _bundle_with_overlay_and_patch(tmp_path)
+    wf = _wf(eval_dir, base=1000.0, final=1100.0, speedup=1.1)
+    if sign == "workflow_return":
+        wf["tuning_skillset"] = {"enabled": True, "ran": True, "gate": "accepted"}
+    else:
+        _write(eval_dir / "final" / "tuning" / "deploy.sh", "#!/bin/sh\n")
+    out = rx.normalize_result({}, wf)
 
     assert out["final_overlay"] == str(eval_dir / "final" / "overlay")
     assert out["final_patch"] == str(eval_dir / "final" / "final_patch.diff")
