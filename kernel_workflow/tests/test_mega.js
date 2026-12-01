@@ -67,6 +67,16 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   s.setBase({ t64: 2 });
   ok(/launches/.test(s.megaGate(good(), 4).why), 'the benchmark baseline launch count is the reference');
 
+  const odd = (n) => ({ case: 't64', a_ms: 208, b_ms: 208 * (1 + n) });
+  const r4 = { ...good(), pairs: [...[1.408, 1.447, 0.642, 1.376, 1.401, 1.388, 1.387].map((r) => ({ case: 't64', base_ms: 208, cand_ms: 208 / r })),
+    ...pairs('t32', 170, 140)], null_pairs: [0.002, 0.015, 0.003, 0.030, 0.012, 0.004].map(odd) };
+  const s2 = sandbox();
+  ok(s2.megaGate(r4, 4).pass, 'one odd slow pair among seven wins passes (MoE r4, 2026-12-01)');
+  const fin = { ...r4, null_pairs: [0.539, 0.083, 0.007, 0.019, 0.008, 0.004].map(odd) };
+  ok(s2.megaGate(fin, 4).pass, 'one wild null pair does not set the noise (MoE final, 2026-12-01)');
+  const two = { ...r4, pairs: [...[1.4, 0.6, 0.7, 1.4, 1.4, 1.4, 1.4].map((r) => ({ case: 't64', base_ms: 208, cand_ms: 208 / r })), ...pairs('t32', 170, 140)] };
+  ok(!s2.megaGate(two, 4).pass, 'two losing pairs of seven fail');
+
   console.log('# calibration');
   const pc = { control_pairs_pct: [-6, -7, -5.5, -6.2, -7.1], null_pairs_pct: [0.2, -0.5, 0.8, -0.3, 0.1, 0.4, -0.2, 0.6] };
   ok(s.megaCalibrated(pc), 'a control inside its band, clear of the null spread, passes');

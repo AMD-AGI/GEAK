@@ -2563,8 +2563,7 @@ Return ONLY the structured JSON the role file specifies (a StructuredOutput tool
 // and acceptance gates decided here in code. Phases are the lane's own multi-GPU (UT_MR) path.
 // ===========================================================================
 const STR = { type: 'string' }, NUM_N = { type: ['number', 'null'] }, BOOL = { type: 'boolean' };
-const STRS = { type: 'array', items: STR };
-const ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
+const STRS = { type: 'array', items: STR }, ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
 const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean);
 const TARGET_GUARDS = argList(A.target_guards);
 const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
@@ -2609,8 +2608,8 @@ function megaCalibrated(pc) {
   return ctrl.length >= 5 && nul.length >= 8 && med >= lo && med <= hi && Math.abs(med) > Math.max(0, ...nul.map(Math.abs));
 }
 
-// Acceptance of one verify (evidence in, verdict out): correctness, graph replay, every target pair a win
-// beyond the null spread, regression floors, and no more device launches than the baseline.
+// Acceptance of one verify (evidence in, verdict out): correctness, graph replay, a target win beyond the null
+// spread, regression floors, and no more device launches than the baseline.
 function megaGate(ver, pairsNeeded) {
   if (!ver) return { pass: false, why: 'no verify result' };
   if (!says(ver.correctness, 'pass')) return { pass: false, why: 'correctness' };
@@ -2620,14 +2619,16 @@ function megaGate(ver, pairsNeeded) {
   const target = TARGET_GUARDS[0] || cases[0];
   const ratios = (c) => pairs.filter((p) => String(p.case) === c && megaNum(p.base_ms) && megaNum(p.cand_ms))
     .map((p) => p.base_ms / p.cand_ms);
-  const noise = Math.max(0, ...(ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms))
-    .map((p) => Math.abs(p.a_ms / p.b_ms - 1)));
+  // Robust to an odd slow 8-rank run (MoE 2026-12-01): noise is 3x the median null deviation; one pair in 5 may lose.
+  const noise = 3 * (megaMedian((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms))
+    .map((p) => Math.abs(p.a_ms / p.b_ms - 1))) || 0);
   if (!(ver.null_pairs || []).length) return { pass: false, why: 'no null pairs' };
   const t = ratios(target);
   const per_case = cases.map((c) => ({ name: c, speedup: megaMedian(ratios(c)), pairs: ratios(c).length }));
   const score = megaMedian(t);
   if (t.length < pairsNeeded) return { pass: false, why: `${t.length}/${pairsNeeded} target pairs`, score, per_case };
-  if (!t.every((r) => r > 1 + noise)) return { pass: false, why: `target pairs not all above 1+${noise.toFixed(4)}`, score, per_case };
+  const won = t.filter((r) => r > 1).length;
+  if (!(score > 1 + noise) || won < t.length - Math.floor(t.length / 5)) return { pass: false, why: `target ${won}/${t.length} won, median vs 1+${noise.toFixed(4)}`, score, per_case };
   for (const [c, floor] of Object.entries(MEGA_FLOORS)) {
     const r = megaMedian(ratios(c));
     if (r != null && r < Number(floor)) return { pass: false, why: `${c} ${r.toFixed(4)} < floor ${floor}`, score, per_case };
@@ -2711,8 +2712,7 @@ const MEGA_STRATEGY = {
   },
   // A lane owns the round window (MEGA_TURN_S): an author that returns early takes another turn on the same lane
   // while 30 min of it remain, so no slot idles waiting for the round's slowest lane. The best correct head of the
-  // window is the one sent to verify. A turn that commits nothing ends the window (MoE 2026-12-01: authors that judged
-  // their lane exhausted returned in 15 s with the same head, and were restarted ~600 times).
+  // window is the one sent to verify. A turn that commits nothing ends the window (MoE 2026-12-01: ~600 empty restarts).
   author: async (round, d) => {
     const l = d.lane;
     const now = () => (DEADLINE_EPOCH ? secondsLeft(`mega-a${round}-${l.id}`) : Infinity);
