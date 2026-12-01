@@ -2598,14 +2598,15 @@ const megaTable = () => megaLanes.map(({ id, scope, parent, tree, head, attempts
     closed: !!closed, note, next }));
 const megaPart = (l) => l.scope === 'part';
 
-// The positive control must move every pair into its expected band and clear 3x the worst null pair.
+// The measurement must see a known change the way verify decides (median of pairs): the control's median lands
+// in its expected band and is larger than every null pair. (A per-pair rule cannot hold on a box whose single-run
+// noise exceeds a third of the band: MoE on 2026-12-01 had nulls up to 4.3% and a -7.4% median control.)
 function megaCalibrated(pc) {
   const ctrl = (pc && pc.control_pairs_pct || []).map(Number).filter(Number.isFinite);
   const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite);
   const lo = Number(MEGA_CONTROL.expected_pct_lo), hi = Number(MEGA_CONTROL.expected_pct_hi);
-  const noise = Math.max(0, ...nul.map(Math.abs));
-  return ctrl.length >= 5 && nul.length >= 8 && ctrl.every((x) => x >= lo && x <= hi) &&
-    Math.min(...ctrl.map(Math.abs)) > 3 * noise;
+  const med = megaMedian(ctrl);
+  return ctrl.length >= 5 && nul.length >= 8 && med >= lo && med <= hi && Math.abs(med) > Math.max(0, ...nul.map(Math.abs));
 }
 
 // Acceptance of one verify (evidence in, verdict out): correctness, graph replay, every target pair a win

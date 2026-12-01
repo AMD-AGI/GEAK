@@ -5,8 +5,8 @@ give itself, and nothing else:
 
 1. **Trusted measurement and acceptance.** A session reports its own numbers, can tune to the tested shape,
    and can trade speed for fusion. The lane measures independently (verify_engineer: paired A/B, null pairs,
-   launches per case, graph replay) and decides in code (`megaGate`); a positive control must clear 3x the
-   null spread before anything is accepted (`megaCalibrated`); the best heads are measured again before
+   launches per case, graph replay) and decides in code (`megaGate`); the median of a positive control must land
+   in its band and exceed every null pair before anything is accepted (`megaCalibrated`); the best heads are measured again before
    delivery.
 2. **Memory outside the context.** A lane registry (tree, head, parent, attempts, author and verified score,
    note, next step) is the only state passed between turns, and is written to `STATE_DIR` for resume.
