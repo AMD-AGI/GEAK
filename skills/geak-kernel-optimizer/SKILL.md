@@ -54,9 +54,9 @@ Workflow({
 - `args` must be a JSON object, not a string. Use absolute paths.
   `workflow_dir` is required and must be the folder holding `scriptPath`.
 - Add `apply_to_original: "true"` only when the user asks to modify the source.
-- Run it in an interactive Claude Code session and keep that session open until
-  the workflow finishes. A `claude -p` session can end before background
-  work completes.
+- Keep the Claude Code session open until the workflow returns. Under
+  `claude -p`, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` first: otherwise
+  print mode kills the background workflow after 600 s and still exits 0.
 - Do not run the script with `node` or call `kernel_lane.js` directly.
 - Before relaunching, check whether a previous run is still alive.
 

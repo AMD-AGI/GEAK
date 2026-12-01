@@ -63,9 +63,10 @@ Workflow({
   them, the direct entry exits immediately.
 - For AgentX, replace `isl`/`osl` with `workload_kind: "agentx_trace_replay"`
   as the README shows. Do not swap in a synthetic benchmark.
-- Run it in an interactive Claude Code session and keep that session open until
-  the workflow finishes. A `claude -p` session can end before background
-  work completes. For a scripted or unattended run, use
+- Keep the Claude Code session open until the workflow returns. Under
+  `claude -p`, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` first: otherwise
+  print mode kills the background workflow after 600 s and still exits 0.
+  For a scripted run driven from Python, use
   `python "$GEAK_ROOT/interface/run_e2e.py" handoff.json result.json` (see
   `interface/run_e2e.md`). Note that `run_e2e.py` turns off ConfigSweep.
 - To continue a run, pass the previous return value as `state` along with
