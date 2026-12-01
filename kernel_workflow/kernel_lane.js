@@ -2581,7 +2581,7 @@ const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object
     expected_pct_hi: -4 };
 let stopReason = null;
 let megaLanes = [];      // {id, parent, parent_tree, parent_head, tree, head, attempts, author_score, score,
-let megaBest = null;     //  per_case, launches, note, next, closed, rewind_to, verified_head, idle_until}
+let megaBest = null;     //  per_case, launches, note, next, closed, rewind_to, cand_head, cand_score, verified_head, idle_until}
 let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
@@ -2697,36 +2697,51 @@ const MEGA_STRATEGY = {
     if (!picked.length) { stopReason = (reply && reply.reasoning) || 'no lane planned'; return { stop: true }; }
     return { directions: picked };
   },
+  // A lane owns the round window (MEGA_TURN_S): an author that returns early takes another turn on the same lane
+  // while 15 min of it remain, so no slot idles waiting for the round's slowest lane. The best correct head of the
+  // window is the one sent to verify.
   author: async (round, d) => {
     const l = d.lane;
-    l.attempts += 1;
-    const left = DEADLINE_EPOCH ? await secondsLeft(`mega-a${round}-${l.id}`) : Infinity;
-    const turnS = Math.round(Math.max(600, Math.min(MEGA_TURN_S, left - MEGA_RESERVE_S)));
-    const eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
-      LANE_ID: l.id, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
-      REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS,
-      BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
-      GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob), SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-      BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
-    }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
-      timeout_ms: (turnS + 900) * 1000, timeout_marker: true, max_retries: 1 });
-    if (!eng || eng.__agent_timed_out) {   // the agent may still be writing: the lane sits out next round
-      l.idle_until = round + 1;
-      log(`Mega r${round}: ${l.id} returned nothing; it sits out round ${round + 1}.`);
-      return { d, eng: null };
+    const now = () => (DEADLINE_EPOCH ? secondsLeft(`mega-a${round}-${l.id}`) : Infinity);
+    const left0 = await now();
+    let eng = null, best = null;
+    for (let left = left0; ; left = await now()) {
+      const windowS = Math.min(MEGA_TURN_S - (left0 - left), left - MEGA_RESERVE_S);
+      if (eng && !(Number.isFinite(left) && windowS > 900)) break;   // an unreadable clock means one turn
+      l.attempts += 1;
+      const turnS = Math.round(Math.max(600, Math.min(MEGA_TURN_S, windowS)));
+      eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
+        LANE_ID: l.id, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
+        REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS,
+        BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
+        GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob), SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
+        BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
+      }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
+        timeout_ms: (turnS + 900) * 1000, timeout_marker: true, max_retries: 1 });
+      if (!eng || eng.__agent_timed_out) {   // the agent may still be writing: the lane sits out next round
+        l.idle_until = round + 1;
+        log(`Mega r${round}: ${l.id} returned nothing; it sits out round ${round + 1}.`);
+        break;
+      }
+      l.rewind_to = '';
+      Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
+        launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
+      if (says(eng.correctness, 'pass') && l.author_score && (!best || l.author_score > best.score)) {
+        best = { eng, head: l.head, score: l.author_score };
+      }
+      if (!DEADLINE_EPOCH) break;
     }
-    Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
-      launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
-    return { d, eng };
+    Object.assign(l, { cand_head: best ? best.head : '', cand_score: best ? best.score : null });
+    return { d, eng: best ? best.eng : null };
   },
   // Independent measurement only for a head its author measured above the best; the gate decides.
   verify: async (round, prev) => {
     const l = prev.d.lane;
-    if (!prev.eng || !says(prev.eng.correctness, 'pass') || !(l.author_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
-    const ver = await megaVerify(l, l.head, `${EVAL_DIR}/round_${round}/${l.id}/verify`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
+    if (!prev.eng || !(l.cand_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
+    const ver = await megaVerify(l, l.cand_head, `${EVAL_DIR}/round_${round}/${l.id}/verify`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
     const g = megaGate(ver, MEGA_PAIRS);
-    log(`Mega r${round}: ${l.id} author ${l.author_score}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
-    if (g.pass) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: l.head });
+    log(`Mega r${round}: ${l.id} author ${l.cand_score}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
+    if (g.pass) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: l.cand_head });
     return { ...prev, ver, gate: g };
   },
   closeRound: (results) => ({ done: results.filter(Boolean), stopped: null }),

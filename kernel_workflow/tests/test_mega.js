@@ -25,7 +25,7 @@ function sandbox(opts = {}) {
   };
   const env = new Function('A', 'agentT', 'opts', `
     const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace';
-    const COMMANDMENT = '/e/COMMANDMENT.md', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = 0;
+    const COMMANDMENT = '/e/COMMANDMENT.md', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = opts.deadline || 0;
     const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_RESOURCE = { gpusPerJob: 2 };
     let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
     const history = { rounds: [] };
@@ -33,14 +33,14 @@ function sandbox(opts = {}) {
     const obj = (p, r) => ({ type: 'object', properties: p, required: r || [] });
     const cfg = (o) => JSON.stringify(o), expertSkillsBlock = () => '', multiGpuBlock = () => '';
     const log = (m) => opts.logs.push(m);
-    const secondsLeft = async () => Infinity;
+    const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
     ${block}
     return { MEGA_STRATEGY, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes,
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
   return { ...env(opts.args || { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 } }, agentT,
-    { logs }), calls, logs };
+    { logs, deadline: opts.deadline, clock: opts.clock }), calls, logs };
 }
 const pairs = (c, base, cand, n = 4) => Array.from({ length: n }, () => ({ case: c, base_ms: base, cand_ms: cand }));
 const good = () => ({ correctness: 'pass', graph_replay: 'pass',
@@ -101,14 +101,31 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
 
   console.log('# verify only above the best; the gate decides');
   const v = sandbox({ replies: { 'mega:verify': good() } });
-  const lane = { id: 'a', tree: '/e/lanes/a', head: 'h1', author_score: 1.003, attempts: 1 };
+  const lane = { id: 'a', tree: '/e/lanes/a', head: 'h1', cand_head: 'h1', cand_score: 1.003, attempts: 1 };
   await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
   ok(!v.calls.length, 'an author score within 0.5% of the best is not verified');
-  lane.author_score = 1.2;
+  lane.cand_score = 1.2;
   await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
   ok(v.calls.length === 1 && lane.score > 1.15 && lane.verified_head === 'h1', 'a head above the best is verified and recorded');
   ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(v.calls[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
+
+  console.log('# a lane keeps its slot for the whole round window');
+  const scores = [1.10, 1.25, 1.05];
+  const w = sandbox({ deadline: 1, clock: [20000, 18000, 16500, 15000],
+    replies: { 'mega:author': () => ({ lane_id: 'a', tree: '/e/lanes/a', head: `h${scores.length}`, correctness: 'pass',
+      author_score: scores.shift() }) } });
+  const wl = { id: 'a', tree: '/e/lanes/a', head: '', attempts: 0 };
+  const res = await w.MEGA_STRATEGY.author(1, { lane: wl, goal: 'g' });
+  ok(w.calls.length === 3 && wl.attempts === 3, 'an author that returns early takes more turns while 15 min of the window remain');
+  ok(wl.cand_score === 1.25 && wl.cand_head === 'h2' && res.eng.author_score === 1.25, 'the best correct head of the window goes to verify');
+  const lost = sandbox({ deadline: 1, clock: [20000],
+    replies: { 'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });
+  await lost.MEGA_STRATEGY.author(1, { lane: { id: 'a', attempts: 0 }, goal: 'g' });
+  ok(lost.calls.length === 1, 'an unreadable clock (Infinity) ends the window after one turn');
+  const one = sandbox({ replies: { 'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });
+  await one.MEGA_STRATEGY.author(1, { lane: { id: 'a', attempts: 0 }, goal: 'g' });
+  ok(one.calls.length === 1, 'without a deadline a lane takes one turn per round');
 
   console.log('# finalist and install');
   const f = sandbox({ replies: { 'mega:final a': { ...good(), pairs: [...pairs('t64', 208, 180, 8)] },
