@@ -203,7 +203,18 @@ resilience below), `result.json` reports the failure instead:
   "status": "timeout | error",
   "error_class": "timeout | llm_unreachable | agentx_client_unavailable | workflow_parse_error | cli_failed | sdk_import_failed | interrupted | normalize_failed | runner_error",
   "error": "no workflow return within the 32400s budget (furthest phase on disk: search)",
-  "phase_reached": "setup | search | finalize | validate"
+  "phase_reached": "setup | search | finalize | validate",
+  "recovered_lane_candidates": [
+    {
+      "lane_dir": ".../kernels/_exp/team_.../<task>",
+      "patch": ".../final_patch.diff",
+      "report": ".../tech_lead_report.md",
+      "kernel_file": "kernel_src/<file>.py",
+      "entry_point": "<callable>",
+      "seam": "<module>:<callable> (rebind)",
+      "validated": false
+    }
+  ]
 }
 ```
 
@@ -217,6 +228,14 @@ resilience below), `result.json` reports the failure instead:
   Setup's baseline summary exists, `search` until the final phase fences the
   GPUs (`.final_phase_fence`), then the fenced stage. It is absent when the eval
   dir does not exist.
+- `recovered_lane_candidates` lists the kernel lanes that finished before the run
+  was cut off, newest patch first. It is present only when at least one lane has
+  a `tech_lead_report.md` and a `final_patch.diff` with a hunk. `final_patch`
+  stays absent, because a lane patch is a diff against the lane's own
+  `kernel_src` workspace, not the deployed tree, and no Integrator or Validate
+  step has run on it. `validated` is always `false`. `kernel_file`, `entry_point`
+  and `seam` come from the lane's `analysis.json` and are `""` when it is
+  missing. A caller decides whether to integrate and measure a candidate.
 
 ## Handoff resilience
 
