@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "ir_rms_norm",
+  "identify": {
+    "layers": ["vllm.model_executor.layers.layernorm.RMSNorm", "vllm.model_executor.layers.layernorm.GemmaRMSNorm"],
+    "ir_ops": ["vllm.ir.ops.rms_norm", "vllm.ir.ops.fused_add_rms_norm"],
+    "note": "RMSNorm is not one kernel: the IR op dispatches to the first provider of its priority list whose supports_args holds (aiter, vllm_c or native), and the providers round at different points",
+    "per_head": "a norm module built with hidden_size = head_dim and applied to the [.., heads, head_dim] view of a q / k projection (q_norm / k_norm: RMSNorm(self.head_dim) on q.view(.., q.shape[-1] // head_dim, head_dim)) normalises every (token, head) over head_dim with the same IR op and providers; its stage ports are [w, heads, head_dim] and the template's per-head form takes them (deploy per_head)",
+    "fused_quant": "under compilation with pass_config.fuse_norm_quant the norm and the fp8 group QuantFP8 after it can be replaced by one fused op: that stage is fused_rms_norm_quant.json's, not this table's (deploy norm_quant_fused)"
+  },
+  "source": {"repo": "vllm", "commit": "f09d5e30c", "read_on": "2026-11-13"},
+  "ops": {
+    "rmsnorm": {
+      "template": "rmsnorm",
+      "native_sources": [
+        {"file": "vllm/model_executor/layers/layernorm.py", "symbol": "RMSNorm.forward_native / GemmaRMSNorm.forward_native",
+         "role": "which IR op, which weight tensor (Gemma passes w.float() + 1)"},
+        {"file": "vllm/ir/op.py", "symbol": "IrOp.dispatch", "role": "provider selection"},
+        {"file": "vllm/platforms/rocm.py", "symbol": "RocmPlatform.get_default_ir_op_priority", "role": "the default priority on ROCm"},
+        {"file": "vllm/ir/ops/layernorm.py", "symbol": "rms_norm, fused_add_rms_norm", "role": "the native provider's numerics"},
+        {"file": "vllm/kernels/vllm_c.py", "symbol": "rms_norm, fused_add_rms_norm", "role": "the vllm_c provider's guards and ROCm fallbacks"},
+        {"file": "csrc/layernorm_kernels.cu", "symbol": "rms_norm_kernel, fused_add_rms_norm_kernel", "role": "the vllm_c provider's numerics"},
+        {"file": "vllm/kernels/aiter_ops.py", "symbol": "rms_norm, fused_add_rms_norm", "role": "the aiter provider's guards (its kernel ships as a compiled module)"}
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch"},
+        "norm_class": {"how": "the layer's class name: RMSNorm or GemmaRMSNorm"},
+        "residual": {"how": "the call passes a residual (fused add + norm, returning the new residual)"},
+        "x_dtype": {"how": "the activation dtype as bf16 / fp16 / fp32"},
+        "param_dtype": {"how": "layer.weight.dtype as bf16 / fp32 (RMSNorm's dtype= argument, else the torch default dtype)"},
+        "eps": {"how": "layer.variance_epsilon"},
+        "var_override": {"how": "layer.variance_size_override is not None", "default": "False"},
+        "contiguous": {"how": "x and the residual are contiguous at the call", "default": "True"},
+        "batch_invariant": {"how": "envs.VLLM_BATCH_INVARIANT", "default": "False"},
+        "inductor": {"how": "for the process that produced the golden: compilation_config.backend == 'inductor' and compilation_config.mode != NONE (False for an eager -O0 capture)"},
+        "cudagraph": {"how": "for the process that produced the golden: compilation_config.cudagraph_mode != NONE"},
+        "use_aiter": {"how": "envs.VLLM_ROCM_USE_AITER (default False)", "default": "False"},
+        "use_aiter_rmsnorm": {"how": "envs.VLLM_ROCM_USE_AITER_RMSNORM (default True)", "default": "True"},
+        "priority": {"how": "the IR op's priority list as the process that produced the golden set it: layer_capture's framework_state.ir_op_priority['fused_add_rms_norm' if residual else 'rms_norm']. The capture server runs eager (-O0), so it is usually ['vllm_c', 'native'] even when the deployment compiles; replay that, do not re-derive it",
+                     "default": "(['aiter'] if cudagraph and use_aiter and use_aiter_rmsnorm and gfx != 'gfx90a' and gfx[:5] != 'gfx12' else []) + (['native'] if inductor else ['vllm_c', 'native'])"},
+        "per_head": {"how": "the norm module is applied to a [.., heads, head_dim] view (its hidden_size is the head_dim, e.g. q_norm / k_norm on q.view(.., heads, head_dim)): the stage's ports are [w, heads, head_dim]. False for a norm over the whole hidden row",
+                     "default": "False"},
+        "norm_quant_fused": {"how": "for the process that produced the golden: the compile pass (pass_config.fuse_norm_quant) replaced this norm and the fp8 QuantFP8 after it by a fused norm + quant op (fused_rms_norm_quant.json's input fused_op is not ''). An eager / -O0 capture never fuses (fuse_norm_quant is off at -O0); a compiled one has to be read off its graph",
+                             "default": "False if not inductor else None"}
+      },
+      "derived": {
+        "ir_weight_dtype": "'fp32' if norm_class == 'GemmaRMSNorm' else param_dtype",
+        "supports": "{'aiter': x_dtype in ['bf16', 'fp16'] and ir_weight_dtype == x_dtype and not var_override, 'vllm_c': ir_weight_dtype == x_dtype and not var_override, 'native': True}",
+        "provider": "first_supported(priority, supports)",
+        "numerics": "'native' if provider == 'native' or (provider == 'vllm_c' and residual and not contiguous) else provider"
+      },
+      "op_params": {
+        "eps": {"expr": "eps", "facts": []},
+        "unit_offset": {"expr": "norm_class == 'GemmaRMSNorm'", "facts": ["gemma_weight"]},
+        "weight_fmt": {"expr": "param_dtype", "facts": ["gemma_weight"]},
+        "sum_fmt": {"expr": "'bf16' if numerics == 'vllm_c' else ''", "facts": ["vllm_c_add_rounds_sum", "native_add_fp32", "dispatch"]},
+        "norm_fmt": {"expr": "'' if numerics == 'vllm_c' or ir_weight_dtype == 'fp32' else ir_weight_dtype",
+                     "facts": ["vllm_c_single_rounding", "native_rounds_before_weight", "dispatch"]}
+      },
+      "out_of_scope": [
+        {"when": "numerics == 'aiter'", "why": "the aiter provider is a compiled CK module whose rounding points are not in readable source; measure it against a capture before using this template"},
+        {"when": "batch_invariant", "why": "VLLM_BATCH_INVARIANT routes RMSNorm to rms_norm_batch_invariant, another kernel"},
+        {"when": "var_override", "why": "a variance over a prefix of the row (var_hidden_size) is not in the template"},
+        {"when": "x_dtype != 'bf16'", "why": "the template reads and writes bf16 rows"},
+        {"when": "param_dtype not in ['bf16', 'fp32']", "why": "the template takes a bf16 or fp32 weight"},
+        {"when": "numerics == 'native' and inductor", "why": "under inductor the native provider is traced and fused; its explicit casts should survive, but that is unverified, so check one capture first (remove this entry once checked)"},
+        {"when": "norm_quant_fused is None", "why": "a compiled golden: whether pass_config.fuse_norm_quant replaced this norm and the fp8 quant after it by a fused op is not recorded; read it off the compiled graph and supply norm_quant_fused"},
+        {"when": "norm_quant_fused", "why": "the compile pass fused this norm with the fp8 group quant after it: the stage returns fp8 + scales, which is backend fused_rms_norm_quant (op rmsnorm), not this table"},
+        {"when": "per_head and residual", "why": "a per-head (q / k) norm has no fused residual add in vLLM, and the template's per-head form has none"}
+      ],
+      "facts": [
+        {"id": "dispatch",
+         "claim": "the IR op runs the first provider in its priority list whose supports_args holds; an unset list means native",
+         "source": ["vllm/ir/op.py:321-359"], "status": "source_read", "checked": "read"},
+        {"id": "rocm_priority",
+         "claim": "ROCm's default priority is ['native'] under inductor, else ['vllm_c', 'native'], with 'aiter' first when CUDA graphs are on, VLLM_ROCM_USE_AITER (default False) and VLLM_ROCM_USE_AITER_RMSNORM (default True) are set, and the arch is not gfx90a / RDNA4",
+         "source": ["vllm/platforms/rocm.py:1405-1437", "vllm/envs.py:1271-1273", "vllm/envs.py:1330-1332"], "status": "one_model", "checked": "read; verified on DeepSeek-V3-5layer (real, aiter on and off), Qwen3-0.6B (real) and Qwen3-30B-A3B-Base (dummy) captures 2026-11-15: framework.ir_op_priority rms_norm / fused_add_rms_norm = ['vllm_c', 'native'] in eager -O0 with VLLM_ROCM_USE_AITER=1 (no aiter: CUDA graphs off) and with aiter off (P7/out/*.d/layer*/reference_io/rank0.pt); the inductor and CUDA-graph branches were not run"},
+        {"id": "provider_guards",
+         "claim": "vllm_c needs no variance override and weight dtype == x dtype; aiter additionally needs a 16-bit activation; on ROCm vllm_c's fused add on a non-contiguous x / residual runs the native implementation instead",
+         "source": ["vllm/kernels/vllm_c.py:17-20", "vllm/kernels/vllm_c.py:47-74", "vllm/kernels/aiter_ops.py:60-131"], "status": "source_read", "checked": "read"},
+        {"id": "native_add_fp32",
+         "claim": "native: x + residual in fp32; the new residual is that sum rounded to x's dtype, but the variance is taken over the unrounded fp32 sum",
+         "source": ["vllm/ir/ops/layernorm.py:43-62"], "status": "source_read", "checked": "read"},
+        {"id": "native_rounds_before_weight",
+         "claim": "native: x * rsqrt(mean(x^2) + eps) in fp32, then .to(weight.dtype) before the weight multiply (a bf16 weight rounds the normalised value to bf16 first; an fp32 weight does not), then .to(x dtype)",
+         "source": ["vllm/ir/ops/layernorm.py:9-21", "vllm/ir/ops/layernorm.py:57-62"], "status": "source_read", "checked": "read"},
+        {"id": "vllm_c_single_rounding",
+         "claim": "vllm_c: variance over the row in fp32, s = rsqrtf(var / hidden + eps), out = to_bf16(x * s * w) in fp32: one rounding",
+         "source": ["csrc/layernorm_kernels.cu:54-99", "csrc/layernorm_kernels.cu:150-173"], "status": "source_read", "checked": "read"},
+        {"id": "vllm_c_add_rounds_sum",
+         "claim": "vllm_c fused add: x + residual is a bf16x2 add stored back as bf16 (both the vectorised and the generic kernel), and the variance is taken over that rounded sum",
+         "source": ["csrc/layernorm_kernels.cu:133-140", "csrc/layernorm_kernels.cu:190-197", "csrc/type_convert.cuh:115-190"], "status": "source_read", "checked": "read"},
+        {"id": "gemma_weight",
+         "claim": "GemmaRMSNorm passes w.float() + 1.0 (fp32) as the weight, which fails vllm_c / aiter's dtype guard, so it always runs native; its parameter is stored in the default dtype",
+         "source": ["vllm/model_executor/layers/layernorm.py:143-181"], "status": "source_read", "checked": "read"},
+        {"id": "per_head_call",
+         "claim": "q / k norms are RMSNorm(head_dim) modules applied to the per-head view q.view(.., q.shape[-1] // head_dim, head_dim) of a (strided) slice of the packed qkv; the IR op reduces over the last dim (native: mean(dim=-1)), and the vllm_c provider on ROCm reshapes a >2-D or strided input to a contiguous [tokens * heads, head_dim] before the same kernel, so the numerics are the plain norm's per (token, head)",
+         "source": ["vllm/model_executor/models/qwen3.py:153-169", "vllm/ir/ops/layernorm.py:9-21", "vllm/kernels/vllm_c.py:23-44"],
+         "status": "one_model", "checked": "read, and ran _C.rms_norm on the [tokens * heads, head_dim] reshape of a strided per-head q view on MI300X (<dev>/template_dev_v2/V5/verify_backends.py, 2026-11-14): bit-equal to the rmsnorm bench's per-head native with norm_fmt '' (32 x 128 and 8 x 128 heads)"},
+        {"id": "norm_quant_fusion",
+         "claim": "with pass_config.fuse_norm_quant (off at -O0; on at -O1..-O3 when the rms_norm / quant_fp8 custom op is enabled or the rms_norm priority does not start with 'native') a vllm_ir rms_norm / fused_add_rms_norm feeding only a dynamic group fp8 QuantFP8 is replaced by aiter's or vLLM C's fused norm + quant op (fused_rms_norm_quant.json)",
+         "source": ["vllm/compilation/passes/pass_manager.py:178-186", "vllm/config/vllm.py:157-164", "vllm/config/vllm.py:254-330"],
+         "status": "source_read", "checked": "read"}
+      ]
+    }
+  }
+}

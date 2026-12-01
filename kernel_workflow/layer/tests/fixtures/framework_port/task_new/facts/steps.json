@@ -1,0 +1,363 @@
+{
+ "schema": "mk.facts/1",
+ "n_steps": 21,
+ "steps": [
+  {
+   "index": 0,
+   "seq_lens": [
+    1025
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 1,
+   "seq_lens": [
+    1026
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 2,
+   "seq_lens": [
+    1027
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 3,
+   "seq_lens": [
+    1028
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 4,
+   "seq_lens": [
+    1029
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 5,
+   "seq_lens": [
+    1030
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 6,
+   "seq_lens": [
+    1031
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 7,
+   "seq_lens": [
+    20481
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 8,
+   "seq_lens": [
+    20482
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 9,
+   "seq_lens": [
+    20483
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 10,
+   "seq_lens": [
+    20484
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 11,
+   "seq_lens": [
+    20485
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 12,
+   "seq_lens": [
+    20486
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 13,
+   "seq_lens": [
+    20487
+   ],
+   "width": 1,
+   "bucket": 20480,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 14,
+   "seq_lens": [
+    131073
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 15,
+   "seq_lens": [
+    131074
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 16,
+   "seq_lens": [
+    131075
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 17,
+   "seq_lens": [
+    131076
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 18,
+   "seq_lens": [
+    131077
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 19,
+   "seq_lens": [
+    131078
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  },
+  {
+   "index": 20,
+   "seq_lens": [
+    131079
+   ],
+   "width": 1,
+   "bucket": 131072,
+   "boundary_calls": {
+    "attn": 1,
+    "ffn": 1,
+    "attn_norm": 0,
+    "ffn_norm": 0,
+    "mhc_pre": 0,
+    "mhc_post": 0,
+    "mhc_fused_post_pre": 2
+   }
+  }
+ ]
+}

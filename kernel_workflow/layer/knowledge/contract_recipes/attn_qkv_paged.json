@@ -1,0 +1,259 @@
+{
+  "id": "attn_qkv_paged",
+  "about": "Standard multi-head / GQA attention with a fused QKV linear, RoPE, paged KV, and row-parallel o_proj. Standard cut (task book v2 5.3): the qkv projection keeps one packed output, the rope stage reads it packed, the attention stage writes the current token's K / V and attends; each cut is a native call boundary a template can cover.",
+  "match": {
+    "require_boundaries": ["self_attn"],
+    "require_weight_roles": ["self_attn.qkv_proj", "self_attn.o_proj"],
+    "forbid_weight_roles": ["self_attn.kv_a_proj", "self_attn.q_a_proj"]
+  },
+  "order": 10,
+  "stages": [
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "!input_norm_residual"],
+      "tp": 1,
+      "native_op": "RMSNorm on the layer input (no residual: the first layer)",
+      "inputs": [{"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "input_norm_residual", "!layer_input_owed"],
+      "tp": 1,
+      "native_op": "fused_add_rms_norm on the layer input and the residual stream",
+      "inputs": [
+        {"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual_in", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "input_ar",
+      "when": ["layer_input_owed"],
+      "tp": "$tp",
+      "native_op": "TP all-reduce of the previous layer's FFN partial owed to this layer (SGLang: attn_boundary.prepare completes it before the add + RMSNorm)",
+      "inputs": [{"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "per rank (partial sum)"}],
+      "outputs": [{"name": "hidden_ar", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": [],
+      "consumes": ["layer_in"],
+      "produces": ["layer_in_reduced"],
+      "allreduce": {"round": "$ar_round"},
+      "note": "no op template: the stage is the all-reduce alone (mk_runtime.device.allreduce_sum; in Fuse the skeleton sums the ranks).",
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref": "input_ar"
+    },
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "input_norm_residual", "layer_input_owed"],
+      "tp": 1,
+      "native_op": "add + RMSNorm of the reduced layer input and the residual stream",
+      "inputs": [
+        {"name": "hidden_ar", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual_in", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in_reduced"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "qkv_proj",
+      "tp": 1,
+      "native_op": "QKVParallelLinear (optionally fp8 block-scaled with dynamic act quant), one packed [q | k | v] output",
+      "inputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "qkv", "shape": "[w,$qkv_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["self_attn.qkv_proj.weight", "self_attn.qkv_proj.weight_scale_inv"],
+      "consumes": ["core_in"],
+      "produces": ["qkv"],
+      "template": {
+        "op": "linear",
+        "backend": "$qkv_backend_path",
+        "weight": "self_attn.qkv_proj"
+      },
+      "note": "one packed output: the split into q / k / v happens where the rope stage reads it (vLLM's qkv.split([q_size, kv_size, kv_size]) is a view, not a kernel).",
+      "native": {"backend": "$qkv_backend", "op": "linear"},
+      "ref_weights": {"weight": "self_attn.qkv_proj", "scale": "self_attn.qkv_proj|weight_scale_inv"},
+      "ref": "qkv_proj"
+    },
+    {
+      "id": "qk_rope",
+      "when": ["!is_nope", "!has_qk_norm_weights"],
+      "tp": 1,
+      "native_op": "qkv.split([q, k, v]) then RotaryEmbedding on q and k; v times the model's v multiplier (when it has one), else passed through",
+      "inputs": [
+        {"name": "qkv", "shape": "[w,$qkv_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "positions", "shape": "[w]", "dtype": "int64", "layout": "row", "rank": "all (replicated)", "draw": "keep"}
+      ],
+      "outputs": [
+        {"name": "q_rot", "shape": "[w,$nh,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_rot", "shape": "[w,$nkv,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$nkv,$vhd]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "weights": ["self_attn.rotary_emb.cos_sin_cache"],
+      "consumes": ["qkv"],
+      "produces": ["q_rot", "k_rot", "v"],
+      "template": {"op": "rope_kv", "backend": "$attn_backend_path"},
+      "note": "rope_kv on the packed qkv, rope only (kv_write none) with the v multiply (v_mul). The KV write is the attention stage's: vLLM rotates in the model forward and writes the cache inside the attention call.",
+      "native": {"backend": "$attn_backend", "op": "rope_kv"},
+      "ref_weights": {"cos_sin": "self_attn.rotary_emb.cos_sin_cache"},
+      "ref": "qk_rope",
+      "reference_templates": ["rope_kv"]
+    },
+    {
+      "id": "qk_rope",
+      "when": ["!is_nope", "has_qk_norm_weights"],
+      "tp": 1,
+      "native_op": "qkv.split([q, k, v]), the per-head q / k RMSNorm (q_norm / k_norm modules over head_dim on q.view(.., heads, head_dim)), then RotaryEmbedding on q and k; v times the model's v multiplier (when it has one), else passed through",
+      "inputs": [
+        {"name": "qkv", "shape": "[w,$qkv_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "positions", "shape": "[w]", "dtype": "int64", "layout": "row", "rank": "all (replicated)", "draw": "keep"}
+      ],
+      "outputs": [
+        {"name": "q_rot", "shape": "[w,$nh,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_rot", "shape": "[w,$nkv,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$nkv,$vhd]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "weights": ["self_attn.rotary_emb.cos_sin_cache", "self_attn.q_norm", "self_attn.k_norm"],
+      "consumes": ["qkv"],
+      "produces": ["q_rot", "k_rot", "v"],
+      "template": {"op": "rope_kv", "backend": "$attn_backend_path"},
+      "note": "qk-norm layers (task book v2 5.3): the q / k norm is cut into this stage, rope_kv's fused pre-norm (pre_norm 'rms_per_head', V6) reads the q_norm / k_norm weights from the stage's weights; rope only (kv_write none) with the v multiply (v_mul). The KV write is the attention stage's.",
+      "native": {"backend": "$attn_backend", "op": "rope_kv"},
+      "ref_weights": {"cos_sin": "self_attn.rotary_emb.cos_sin_cache", "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"},
+      "ref": "qk_rope",
+      "reference_templates": ["rope_kv"]
+    },
+    {
+      "id": "qk_rope",
+      "when": ["is_nope", "!has_qk_norm_weights"],
+      "tp": 1,
+      "native_op": "qkv.split([q, k, v]); the layer has no rotary module (NoPE: rotary_emb is None), so q and k pass through unrotated; v times the model's v multiplier (when it has one), else passed through",
+      "inputs": [
+        {"name": "qkv", "shape": "[w,$qkv_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [
+        {"name": "q_rot", "shape": "[w,$nh,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_rot", "shape": "[w,$nkv,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$nkv,$vhd]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "weights": [],
+      "consumes": ["qkv"],
+      "produces": ["q_rot", "k_rot", "v"],
+      "template": {"op": "rope_kv", "backend": "$attn_backend_path"},
+      "note": "NoPE layer (V6): rope_kv with rotary_dim 0 reads no positions and no cos / sin table, so the stage has neither; kv_write none and the v multiply as in the rope cut.",
+      "native": {"backend": "$attn_backend", "op": "rope_kv"},
+      "ref": "qk_rope",
+      "reference_templates": ["rope_kv"]
+    },
+    {
+      "id": "qk_rope",
+      "when": ["is_nope", "has_qk_norm_weights"],
+      "tp": 1,
+      "native_op": "qkv.split([q, k, v]) and the per-head q / k RMSNorm (q_norm / k_norm modules over head_dim); the layer has no rotary module (NoPE: rotary_emb is None), so q and k are not rotated; v times the model's v multiplier (when it has one), else passed through",
+      "inputs": [
+        {"name": "qkv", "shape": "[w,$qkv_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [
+        {"name": "q_rot", "shape": "[w,$nh,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_rot", "shape": "[w,$nkv,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$nkv,$vhd]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "weights": ["self_attn.q_norm", "self_attn.k_norm"],
+      "consumes": ["qkv"],
+      "produces": ["q_rot", "k_rot", "v"],
+      "template": {"op": "rope_kv", "backend": "$attn_backend_path"},
+      "note": "NoPE layer with a q / k norm (V6): rope_kv with rotary_dim 0 and pre_norm 'rms_per_head' (the q_norm / k_norm weights from the stage's weights); no positions, no cos / sin table; kv_write none.",
+      "native": {"backend": "$attn_backend", "op": "rope_kv"},
+      "ref": "qk_rope",
+      "reference_templates": ["rope_kv"]
+    },
+    {
+      "id": "attn",
+      "when": "has_sinks",
+      "tp": 1,
+      "native_op": "KV-cache write of the current token; paged decode attention with per-head sink logits",
+      "inputs": [
+        {"name": "q_rot", "shape": "[w,$nh,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_rot", "shape": "[w,$nkv,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$nkv,$vhd]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [{"name": "attn", "shape": "[w,$attn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["$sink_weight"],
+      "kv": true,
+      "consumes": ["q_rot", "k_rot", "v"],
+      "produces": ["attn_partial", "kv_written"],
+      "template": {"op": "decode_attention", "backend": "$attn_backend_path"},
+      "note": "decode_attention with kv_write fold: the current token's K / V written by one owner task per kv head, attended from registers; the sink tensor is the stage's weight (the template reads it at that path, in its dtype).",
+      "native": {"backend": "$attn_backend", "op": "decode_attention"},
+      "ref": "attn",
+      "reference_templates": ["decode_attention", "rope_kv"]
+    },
+    {
+      "id": "attn",
+      "when": "!has_sinks",
+      "tp": 1,
+      "native_op": "KV-cache write of the current token; paged decode attention",
+      "inputs": [
+        {"name": "q_rot", "shape": "[w,$nh,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_rot", "shape": "[w,$nkv,$hd]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$nkv,$vhd]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [{"name": "attn", "shape": "[w,$attn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": [],
+      "kv": true,
+      "consumes": ["q_rot", "k_rot", "v"],
+      "produces": ["attn_partial", "kv_written"],
+      "template": {"op": "decode_attention", "backend": "$attn_backend_path"},
+      "note": "decode_attention with kv_write fold: the current token's K / V written by one owner task per kv head, attended from registers.",
+      "native": {"backend": "$attn_backend", "op": "decode_attention"},
+      "ref": "attn",
+      "reference_templates": ["decode_attention", "rope_kv"]
+    },
+    {
+      "id": "o_proj_ar",
+      "tp": "$tp",
+      "native_op": "RowParallelLinear o_proj + tensor-parallel all-reduce",
+      "inputs": [{"name": "attn", "shape": "[w,$attn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "outputs": [{"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": ["self_attn.o_proj.weight"],
+      "consumes": ["attn_partial"],
+      "produces": ["core_out"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {
+        "op": "linear",
+        "backend": "$o_proj_backend_path",
+        "weight": "self_attn.o_proj"
+      },
+      "native": {"backend": "$o_proj_backend", "op": "linear"},
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref_weights": {"weight": "self_attn.o_proj", "scale": "self_attn.o_proj|weight_scale_inv"},
+      "ref": "o_proj_ar"
+    }
+  ],
+  "checks": [
+    {"name": "input_ar", "when": "layer_input_owed", "stages": ["input_ar"], "boundary": "input_layernorm"},
+    {"name": "input_layernorm", "when": "has_input_layernorm", "stages": ["input_norm"], "boundary": "input_layernorm"},
+    {"name": "self_attn", "stages": ["qkv_proj", "qk_rope", "attn", "o_proj_ar"], "boundary": "self_attn"}
+  ]
+}

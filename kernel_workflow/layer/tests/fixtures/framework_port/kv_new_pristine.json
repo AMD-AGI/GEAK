@@ -1,0 +1,208 @@
+{
+ "caches": [
+  {
+   "attn_module": "attn",
+   "block_size": 256,
+   "cls": "vllm.models.deepseek_v4.amd.rocm:DeepseekV4ROCMAiterMLAAttention",
+   "entries_per_block": 64,
+   "framework": null,
+   "key": "model.layers.4.attn",
+   "kv_block_dim": 0,
+   "kv_cache_dtype": "torch.uint8",
+   "layer_name": "model.layers.4.attn",
+   "legacy": false,
+   "metadata_cls": "DeepseekV4ROCMAiterMLASparseMetadata",
+   "page_dtype": "uint8",
+   "page_shape": [
+    64,
+    584
+   ],
+   "path": "attn",
+   "registered_by_prefix": false,
+   "scales": {},
+   "seq_lens_source": "model.layers.4.attn.indexer.k_cache",
+   "spec": {
+    "block_size": 256,
+    "cache_dtype_str": "fp8_ds_mla",
+    "cls": "MLAAttentionSpec",
+    "dtype": "torch.uint8",
+    "head_size": 512,
+    "num_kv_heads": 1,
+    "page_size_bytes": 37440,
+    "tokens_per_state": 4
+   },
+   "tokens_per_entry": 4,
+   "value_format": "bytes:fp8_ds_mla",
+   "window": null,
+   "window_source": "compressed_full_history"
+  },
+  {
+   "attn_module": "attn.indexer.k_cache",
+   "block_size": 256,
+   "cls": "vllm.models.deepseek_v4.attention:DeepseekV4IndexerCache",
+   "entries_per_block": 64,
+   "framework": null,
+   "key": "model.layers.4.attn.indexer.k_cache",
+   "kv_block_dim": 0,
+   "kv_cache_dtype": "torch.uint8",
+   "layer_name": "model.layers.4.attn.indexer.k_cache",
+   "legacy": false,
+   "metadata_cls": "DeepseekV32IndexerMetadata",
+   "page_dtype": "uint8",
+   "page_shape": [
+    64,
+    132
+   ],
+   "path": "attn.indexer.k_cache",
+   "registered_by_prefix": false,
+   "scales": {},
+   "seq_lens_source": "own",
+   "spec": {
+    "block_size": 256,
+    "cls": "MLAAttentionSpec",
+    "dtype": "torch.uint8",
+    "head_size": 132,
+    "num_kv_heads": 1,
+    "page_size_bytes": 8640,
+    "tokens_per_state": 4
+   },
+   "tokens_per_entry": 4,
+   "value_format": "fp8_e4m3fnuz",
+   "value_profile": {
+    "amax": 224.0,
+    "blocks": 16688,
+    "shape": [
+     64,
+     132
+    ]
+   },
+   "window": null,
+   "window_source": "compressed_full_history"
+  },
+  {
+   "attn_module": "attn.indexer.compressor.state_cache",
+   "block_size": 4,
+   "cls": "vllm.models.deepseek_v4.compressor:CompressorStateCache",
+   "entries_per_block": 4,
+   "framework": null,
+   "key": "model.layers.4.attn.indexer.compressor.state_cache",
+   "kv_block_dim": 0,
+   "kv_cache_dtype": "torch.float32",
+   "layer_name": "model.layers.4.attn.indexer.compressor.state_cache",
+   "legacy": false,
+   "metadata_cls": "CompressorMetadata",
+   "page_dtype": "float32",
+   "page_shape": [
+    4,
+    512
+   ],
+   "path": "attn.indexer.compressor.state_cache",
+   "registered_by_prefix": false,
+   "scales": {},
+   "seq_lens_source": "model.layers.4.attn.indexer.k_cache",
+   "spec": {
+    "block_size": 4,
+    "cls": "MLAAttentionSpec",
+    "dtype": "torch.float32",
+    "head_size": 512,
+    "num_kv_heads": 1,
+    "page_size_bytes": 8640,
+    "tokens_per_state": 1
+   },
+   "tokens_per_entry": 1,
+   "value_format": "fp32",
+   "value_profile": {
+    "amax": 5.18977,
+    "blocks": 156,
+    "shape": [
+     4,
+     512
+    ]
+   },
+   "window": 8,
+   "window_source": "module"
+  },
+  {
+   "attn_module": "attn.swa_cache_layer",
+   "block_size": 64,
+   "cls": "vllm.v1.attention.backends.mla.sparse_swa:DeepseekV4SWACache",
+   "entries_per_block": 64,
+   "framework": null,
+   "key": "model.layers.4.attn.swa_cache",
+   "kv_block_dim": 0,
+   "kv_cache_dtype": "torch.uint8",
+   "layer_name": "model.layers.4.attn.swa_cache",
+   "legacy": false,
+   "metadata_cls": "DeepseekV4ROCMAiterSparseSWAMetadata",
+   "page_dtype": "uint8",
+   "page_shape": [
+    64,
+    584
+   ],
+   "path": "attn.swa_cache_layer",
+   "registered_by_prefix": false,
+   "scales": {},
+   "seq_lens_source": "own",
+   "spec": {
+    "block_size": 64,
+    "cache_dtype_str": "fp8_ds_mla",
+    "cls": "MLAAttentionSpec",
+    "dtype": "torch.uint8",
+    "head_size": 512,
+    "num_kv_heads": 1,
+    "page_size_bytes": 37440,
+    "tokens_per_state": 1
+   },
+   "tokens_per_entry": 1,
+   "value_format": "bytes:fp8_ds_mla",
+   "window": 128,
+   "window_source": "module"
+  },
+  {
+   "attn_module": "attn.compressor.state_cache",
+   "block_size": 4,
+   "cls": "vllm.models.deepseek_v4.compressor:CompressorStateCache",
+   "entries_per_block": 4,
+   "framework": null,
+   "key": "model.layers.4.attn.compressor.state_cache",
+   "kv_block_dim": 0,
+   "kv_cache_dtype": "torch.float32",
+   "layer_name": "model.layers.4.attn.compressor.state_cache",
+   "legacy": false,
+   "metadata_cls": "CompressorMetadata",
+   "page_dtype": "float32",
+   "page_shape": [
+    4,
+    2048
+   ],
+   "path": "attn.compressor.state_cache",
+   "registered_by_prefix": false,
+   "scales": {},
+   "seq_lens_source": "model.layers.4.attn.indexer.k_cache",
+   "spec": {
+    "block_size": 4,
+    "cls": "MLAAttentionSpec",
+    "dtype": "torch.float32",
+    "head_size": 2048,
+    "num_kv_heads": 1,
+    "page_size_bytes": 32832,
+    "tokens_per_state": 1
+   },
+   "tokens_per_entry": 1,
+   "value_format": "fp32",
+   "value_profile": {
+    "amax": 4.35375,
+    "blocks": 156,
+    "shape": [
+     4,
+     2048
+    ]
+   },
+   "window": 8,
+   "window_source": "module"
+  }
+ ],
+ "multi_cache": true,
+ "schema": "mk.facts/1",
+ "seq_lens_source": "model.layers.4.attn.indexer.k_cache"
+}

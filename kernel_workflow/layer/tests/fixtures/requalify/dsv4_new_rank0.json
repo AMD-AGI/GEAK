@@ -1,0 +1,141 @@
+{
+ "_note": "minimal extract of the R1 DSv4 csa_moe layer_weights/rank0.json (fw_port D tests)",
+ "params": {
+  "hc_attn_fn": [
+   [
+    24,
+    16384
+   ],
+   "float32",
+   [
+    16384,
+    1
+   ]
+  ],
+  "attn.wo_b.weight_scale_inv": [
+   [
+    32,
+    16
+   ],
+   "float32",
+   [
+    16,
+    1
+   ]
+  ],
+  "ffn.gate.weight": [
+   [
+    256,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "ffn.experts.routed_experts.w13_weight": [
+   [
+    256,
+    2048,
+    1024
+   ],
+   "uint8",
+   [
+    2097152,
+    1,
+    2048
+   ]
+  ],
+  "ffn.experts.routed_experts.w2_weight": [
+   [
+    256,
+    256,
+    4096
+   ],
+   "uint8",
+   [
+    1048576,
+    1,
+    256
+   ]
+  ]
+ },
+ "buffers": {},
+ "attrs": {
+  "attn._wo_b_scale": [
+   [
+    32,
+    16
+   ],
+   "float32",
+   [
+    16,
+    1
+   ]
+  ]
+ },
+ "deep": {
+  "ffn.experts.routed_experts|quant_method.moe_quant_config._w1.scale.b_mx_scale.storage.data": [
+   [
+    256,
+    128,
+    1024
+   ],
+   "uint8",
+   [
+    131072,
+    1024,
+    1
+   ]
+  ],
+  "ffn.experts.routed_experts|quant_method.moe_quant_config._w2.scale.b_mx_scale.storage.data": [
+   [
+    256,
+    16,
+    4096
+   ],
+   "uint8",
+   [
+    65536,
+    4096,
+    1
+   ]
+  ],
+  "ffn.experts.routed_experts|w13_weight_triton.storage.data": [
+   [
+    256,
+    2048,
+    1024
+   ],
+   "uint8",
+   [
+    2097152,
+    1,
+    2048
+   ]
+  ],
+  "ffn.experts.routed_experts|w2_weight_triton.storage.data": [
+   [
+    256,
+    256,
+    4096
+   ],
+   "uint8",
+   [
+    1048576,
+    1,
+    256
+   ]
+  ]
+ },
+ "aliases": {},
+ "tensor_attrs": {
+  "is_shuffled": {
+   "attn.fused_wqa_wkv.weight": true,
+   "attn.wo_b.weight": true,
+   "ffn.shared_experts.gate_up_proj.weight": true
+  }
+ },
+ "layer_class": "vllm.models.deepseek_v4.amd.model:DeepseekV4DecoderLayer"
+}

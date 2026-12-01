@@ -21,7 +21,11 @@ optimizing them with the kernel layer, overlaying them back, and re-validating e
 
 Because the kernel layer is called as-is, single-kernel optimization effect cannot regress — and the
 workflow is **backward compatible**: pass `args.kernel_path` (no `model_path`) and it delegates
-straight to the kernel layer (single-kernel pass-through).
+straight to the kernel layer (single-kernel pass-through). For a whole decoder layer frozen by the kernel-ut skill
+(`<eval_dir>/layers/<task>`), pass `args.mode=layer` + `args.task_dir` + `args.gpu_ids` (a frozen TP group; optional
+`args.layer_mode` author|requalify): e2e calls `kernel_workflow/layer/layer_author.js` **directly** with `nested: true`
+(direct monokernel + up to 3 speed refines, no stages, no Optimize; via the dispatcher it would nest two levels) and returns
+`validation_status`, `speedup`, `direct_speed`, `guard`, `handback`, `adopted` / `fallback: "native"` (`kernel_workflow/layer/README.md` §5).
 
 ## Why a system layer at all (the doctrine)
 e2e throughput is **Amdahl-dominated**: only a speedup on a kernel that is a large share of GPU time,

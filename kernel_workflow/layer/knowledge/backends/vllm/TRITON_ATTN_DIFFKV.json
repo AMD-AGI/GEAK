@@ -1,0 +1,1136 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "TRITON_ATTN_DIFFKV",
+  "identify": {
+    "get_name": "TRITON_ATTN_DIFFKV",
+    "impl": "vllm.v1.attention.backends.triton_attn_diffkv.TritonAttentionDiffKVImpl"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-13"
+  },
+  "ops": {
+    "decode_attention": {
+      "template": "decode_attention",
+      "native_sources": [
+        {
+          "file": "vllm/v1/attention/backends/triton_attn_diffkv.py",
+          "symbol": "TritonAttentionDiffKVImpl.forward",
+          "role": "cache view, q / k / v descale selection, launcher arguments"
+        },
+        {
+          "file": "vllm/v1/attention/ops/triton_unified_attention_diffkv.py",
+          "symbol": "unified_attention_diffkv",
+          "role": "2D / 3D choice, TILE_SIZE, sliding-window value"
+        },
+        {
+          "file": "vllm/v1/attention/ops/triton_unified_attention_diffkv.py",
+          "symbol": "kernel_unified_attention_diffkv",
+          "role": "scales, K / V cast to the query dtype, P rounding, v_descale"
+        },
+        {
+          "file": "vllm/v1/attention/ops/triton_attention_helpers.py",
+          "symbol": "init_softmax_M, softmax_step",
+          "role": "sink seeding, online softmax"
+        },
+        {
+          "file": "vllm/v1/attention/backends/triton_attn.py",
+          "symbol": "TritonAttentionMetadataBuilder.__init__",
+          "role": "seq_threshold_3D, segment count"
+        },
+        {
+          "file": "vllm/model_executor/layers/attention/attention.py",
+          "symbol": "Attention.__init__ / forward",
+          "role": "whether the query reaches the kernel as fp8"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942 (rocminfo / torch.cuda.get_device_properties().gcnArchName)"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32"
+        },
+        "kv_cache_dtype": {
+          "how": "cache_config.cache_dtype: auto / bfloat16 / fp8 / fp8_e4m3"
+        },
+        "num_q_heads": {
+          "how": "query heads on this rank (layer.impl.num_heads)"
+        },
+        "num_kv_heads": {
+          "how": "kv heads on this rank (layer.impl.num_kv_heads)"
+        },
+        "head_size_qk": {
+          "how": "layer.impl.head_size"
+        },
+        "head_size_v": {
+          "how": "TritonAttentionDiffKVBackend.head_size_v"
+        },
+        "block_size": {
+          "how": "cache_config.block_size"
+        },
+        "width": {
+          "how": "decode rows per step as the kernel sees them: under a full CUDA graph this is the padded capture size, not the live request count"
+        },
+        "max_query_len": {
+          "how": "query tokens per request in the step; 1 for plain decode, > 1 for a speculative verify batch",
+          "default": "1"
+        },
+        "decode_cudagraph": {
+          "how": "compilation_config.cudagraph_mode is FULL, FULL_DECODE_ONLY or FULL_AND_PIECEWISE"
+        },
+        "capture_sizes": {
+          "how": "compilation_config.cudagraph_capture_sizes, in the order vLLM holds them (nearest() breaks ties by that order, as vLLM's min() does)",
+          "default": "[]"
+        },
+        "batch_invariant": {
+          "how": "envs.VLLM_BATCH_INVARIANT",
+          "default": "False"
+        },
+        "sliding_window": {
+          "how": "layer.impl.sliding_window[0] + 1 when it is a tuple with [0] >= 0, else 0 (the model's window w is passed as (w - 1, 0))",
+          "default": "0"
+        },
+        "has_sinks": {
+          "how": "layer.impl.sinks is not None",
+          "default": "False"
+        },
+        "softmax_scale": {
+          "how": "layer.impl.scale"
+        },
+        "q_scale": {
+          "how": "float(layer._q_scale)",
+          "default": "1.0"
+        },
+        "k_scale": {
+          "how": "float(layer._k_scale)",
+          "default": "1.0"
+        },
+        "v_scale": {
+          "how": "float(layer._v_scale)",
+          "default": "1.0"
+        },
+        "query_quant": {
+          "how": "layer.query_quant is not None on the live model (a model may null it after init); when not observed, the rule from Attention.__init__ stands",
+          "default": "kv_fp8 and not (gfx == 'gfx90a' or gfx[:5] == 'gfx11')"
+        },
+        "kv_cache_stride": {
+          "how": "kv_cache.stride() of the layer's cache tensor as forward() receives it (logical [blocks, kv_heads, block_size, qk + v], in cache elements). Read it from the tensor: the page can be padded (page_size_padded) and the physical order is the allocator's, so it is not a function of the shape"
+        },
+        "block_table_stride": {
+          "how": "attn_metadata.block_table.stride(0), int32 elements"
+        },
+        "alibi": {
+          "how": "layer.impl.alibi_slopes is not None",
+          "default": "False"
+        },
+        "softcap": {
+          "how": "layer.impl.logits_soft_cap (0 / None = off)",
+          "default": "0"
+        },
+        "chunk_lookback": {
+          "how": "layer.impl.chunk_lookback",
+          "default": "-1"
+        },
+        "v_scaled_by_model": {
+          "how": "the model multiplies v (or k) by a constant between the qkv projection and Attention.forward, inside what the Contract cuts as this stage",
+          "default": "False"
+        },
+        "o_gate_in_stage": {
+          "how": "the Contract's cut, read off the stage's native code (never the model's name): '' when the stage ends at Attention.forward's output (no output gate, or the gate multiply is in a later stage); 'sigmoid' when it also holds `attn * sigmoid(gate)` (Qwen3-Next attn_output_gate, qwen3_next.py:458-469; MuseSpark use_o_gate without use_o_norm, muse_spark/amd/model.py:682-692); 'rms_sigmoid' when it holds rms_norm_gated(attn, gate, None, None, 'sigmoid', eps) (MuseSpark use_o_norm and use_o_gate, amd/model.py:669-681)",
+          "default": "''"
+        },
+        "gate_compiled": {
+          "how": "Inductor compiles the model code holding the gate multiply: the golden capture's compilation state (compilation_config mode != NONE with the inductor backend) AND the model class is not decorated @ignore_torch_compile (muse_spark/amd/model.py:882-884 is, so its gate runs eagerly; qwen3_next.py:632 is @support_torch_compile). None = not recorded",
+          "default": "None"
+        },
+        "inductor_emulate_casts": {
+          "how": "torch._inductor.config.emulate_precision_casts (TORCHINDUCTOR_EMULATE_PRECISION_CASTS)",
+          "default": "False"
+        },
+        "o_norm_eps": {
+          "how": "with o_gate_in_stage 'rms_sigmoid': the gated norm's eps, the model config's rms_norm_eps (MuseSpark passes self.rms_norm_eps, amd/model.py:453, 679). None = not recorded",
+          "default": "None"
+        },
+        "sink_dtype": {
+          "how": "the element dtype of the per-head sink tensor the backend hands its kernel (layer.impl.sinks: the model's sink parameter as loaded, e.g. vLLM's make_attention_sink builds it in the default dtype, weight_utils.py:1584-1592), as 'bf16' / 'fp32' ('fp16' etc. as their names); '' when the layer has no sinks. A weight fact: read it off the stage's sink weight in the Freeze weight index, never assumed"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3']",
+        "q_fp8": "kv_fp8 and query_quant",
+        "threshold_raw": "128 // num_kv_heads",
+        "seq_threshold_3d": "nearest(capture_sizes, threshold_raw) if decode_cudagraph else threshold_raw",
+        "split_k": "max_query_len == 1 and width <= seq_threshold_3d and not batch_invariant",
+        "tile_size": "(32 if q_fp8 else 16) if split_k else 32"
+      },
+      "op_params": {
+        "n_kv_heads": {
+          "expr": "num_kv_heads",
+          "facts": []
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": [
+            "kv_fp8_view"
+          ]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": []
+        },
+        "bt_stride": {
+          "expr": "block_table_stride",
+          "facts": []
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'head': kv_cache_stride[1], 'pos': kv_cache_stride[2], 'v_offset': head_size_qk * kv_cache_stride[3]}",
+          "facts": [
+            "cache_layout",
+            "page_padding"
+          ]
+        },
+        "scale": {
+          "expr": "softmax_scale * (q_scale if q_fp8 else 1.0) * (k_scale if kv_fp8 else 1.0)",
+          "facts": [
+            "scale_folding",
+            "query_quant_rule"
+          ]
+        },
+        "tile": {
+          "expr": "tile_size",
+          "facts": [
+            "split_k_rule",
+            "seq_threshold",
+            "tile_rule"
+          ]
+        },
+        "segments": {
+          "expr": "16 if split_k else 1",
+          "facts": [
+            "split_k_rule",
+            "seq_threshold",
+            "segments_rule"
+          ]
+        },
+        "window": {
+          "expr": "sliding_window",
+          "facts": [
+            "window_convention",
+            "window_absolute_tiling"
+          ]
+        },
+        "q_fmt": {
+          "expr": "arch_fp8 if q_fp8 else ''",
+          "facts": [
+            "query_quant_rule"
+          ]
+        },
+        "p_fmt": {
+          "expr": "arch_fp8 if q_fp8 else model_dtype",
+          "facts": [
+            "kv_cast_to_q",
+            "p_rounding"
+          ]
+        },
+        "sinks": {
+          "expr": "has_sinks",
+          "facts": [
+            "sink_seed"
+          ]
+        },
+        "kv_write": {
+          "expr": "'fold'",
+          "facts": [
+            "kv_write_in_attention_call",
+            "slot_mapping_padding"
+          ]
+        },
+        "kv_scale": {
+          "expr": "'div' if kv_fp8 else ''",
+          "facts": [
+            "fold_cache_write_numerics"
+          ]
+        },
+        "o_gate": {
+          "expr": "'sigmoid' if o_gate_in_stage in ['sigmoid', 'rms_sigmoid'] else ''",
+          "facts": [
+            "o_gate_model_code",
+            "attn_output_dtype"
+          ]
+        },
+        "o_gate_fmt": {
+          "expr": "'' if o_gate_in_stage != 'sigmoid' else ('' if gate_compiled and not inductor_emulate_casts else 'bf16')",
+          "facts": [
+            "o_gate_eager_rounding",
+            "o_gate_inductor_fusion",
+            "rms_norm_gated_numerics",
+            "model_compile_scope"
+          ]
+        },
+        "o_norm": {
+          "expr": "'rms' if o_gate_in_stage == 'rms_sigmoid' else ''",
+          "facts": [
+            "o_gate_model_code",
+            "rms_norm_gated_numerics"
+          ]
+        },
+        "o_norm_eps": {
+          "expr": "o_norm_eps if o_gate_in_stage == 'rms_sigmoid' else 0.0",
+          "facts": [
+            "rms_norm_gated_numerics"
+          ]
+        },
+        "sink_fmt": {
+          "expr": "sink_dtype if has_sinks else ''",
+          "facts": [
+            "sink_dtype_load"
+          ]
+        }
+      },
+      "ref": {
+        "note": "O2-G (contract_ref_emit_gqa): the float64 reference's parameters of this op, each from the facts it cites",
+        "kv_dequant": {"value": "descale", "facts": ["kv_cast_to_q", "scale_folding"], "note": "an fp8 cache: K / V go to the query dtype unscaled; k_descale folds into the logit scale and v_descale multiplies the output"},
+        "q_q_op": {"value": "mul_recip", "facts": ["query_quant_op"], "note": "the fp8 query = clamp(q * fp32(1 / q_scale)) converted"}
+      },
+      "out_of_scope": [
+        {
+          "when": "v_scaled_by_model",
+          "why": "a model constant multiplied into v (or k) ahead of Attention.forward sits in the attention stage with kv_write fold; the template writes and attends v as it receives it, so that multiply has to move to the stage producing v"
+        },
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify batch runs several query tokens per request (and its own 3D tiling); the template computes one query token per row"
+        },
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for (CUDA SM120 would also switch to 64 segments)"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs only"
+        },
+        {
+          "when": "kv_fp8 and v_scale != 1.0",
+          "why": "the kernel multiplies the output by v_descale; the template has no V scale"
+        },
+        {
+          "when": "q_fp8 and q_scale != 1.0",
+          "why": "the query is quantized as q / q_scale; the template's Q_FMT rounds q itself, which only agrees at q_scale 1"
+        },
+        {
+          "when": "alibi or softcap or chunk_lookback > -1",
+          "why": "ALiBi, logit softcap and chunked lookback are not in the template"
+        },
+        {
+          "when": "sliding_window and sliding_window < tile_size",
+          "why": "a window shorter than one tile; params.derive rejects it too"
+        },
+        {
+          "when": "o_gate_in_stage not in ['', 'sigmoid', 'rms_sigmoid']",
+          "why": "o_gate_in_stage names a gate form the template does not have (only attn * sigmoid(gate), optionally behind the weightless per-head rms_norm_gated)"
+        },
+        {
+          "when": "o_gate_in_stage == 'sigmoid' and gate_compiled == None",
+          "why": "the stage holds the sigmoid output gate but whether Inductor compiles that model code is not recorded: eager rounds sigmoid(gate) to bf16 before the product, Inductor does not (o_gate_fmt)"
+        },
+        {
+          "when": "o_gate_in_stage == 'rms_sigmoid' and o_norm_eps == None",
+          "why": "the stage holds rms_norm_gated but the norm's eps (config rms_norm_eps) is not recorded"
+        },
+        {
+          "when": "has_sinks and sink_dtype not in ['bf16', 'fp32']",
+          "why": "the sink tensor is neither bf16 nor fp32: the template's kernel widens a bf16 or fp32 sink logit on load and converts nothing on the host"
+        }
+      ],
+      "facts": [
+        {
+          "id": "cache_layout",
+          "claim": "forward() receives the cache as logical [blocks, kv_heads, block_size, qk + v]; K is [..., :qk] and V is [..., qk:qk + v] of the same row (one tensor, V offset = qk elements)",
+          "source": [
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:165-193",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:10-13"
+          ],
+          "status": "one_model",
+          "checked": "the paged capture's pages read back as [blocks, kv_heads, block_size, qk + v] with K then V, and the reference matched the captured attention output"
+        },
+        {
+          "id": "page_padding",
+          "claim": "a page may be larger than kv_heads * block_size * (qk + v) (page_size_padded), so the page stride has to be read off the tensor",
+          "source": [
+            "vllm/v1/kv_cache_interface.py:586-600"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_fp8_view",
+          "claim": "an fp8 cache (fp8 / fp8_e4m3) is viewed as the platform fp8 dtype: FNUZ on gfx942, OCP e4m3 on gfx950; otherwise the cache is the model dtype",
+          "source": [
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:189-191",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:72-77"
+          ],
+          "status": "one_model",
+          "checked": "gfx942 capture decoded as float8_e4m3fnuz"
+        },
+        {
+          "id": "query_quant_op",
+          "claim": "the static per-tensor query quant multiplies by the fp32 reciprocal of q_scale and clamps to the fp8 range before the convert: QuantFP8.forward_native computes x.to(fp32) * scale.reciprocal() then clamp(fp8 min, fp8 max); on ROCm with aiter, forward_hip runs aiter static_per_tensor_quant, whose kernel takes inverted_scale = __builtin_amdgcn_rcpf(scale) (the hardware reciprocal) and multiplies; at q_scale 1 every path is the plain convert",
+          "source": [
+            "vllm/model_executor/layers/quantization/input_quant_fp8.py:136-160",
+            "vllm/model_executor/layers/quantization/input_quant_fp8.py:215-221",
+            "vllm/_aiter_ops.py:1385-1396"
+          ],
+          "external": [
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:761-768"
+          ],
+          "status": "source_read",
+          "checked": "read; the hardware reciprocal differs from fp32(1 / q_scale) by at most an ulp at a non-unit scale (unverified on a capture: the checked model has q_scale 1)"
+        },
+        {
+          "id": "query_quant_rule",
+          "claim": "with an fp8 cache the layer statically quantizes the query to fp8 (q times the reciprocal of q_scale, fact query_quant_op) before the kernel, unless the backend says it cannot (ROCm: gfx90a and gfx11 cannot) or the model nulls layer.query_quant; the kernel then gets q_descale",
+          "source": [
+            "vllm/model_executor/layers/attention/attention.py:470-488",
+            "vllm/model_executor/layers/attention/attention.py:511-526",
+            "vllm/v1/attention/backends/triton_attn.py:553-558",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:203-205"
+          ],
+          "status": "one_model",
+          "checked": "rounding the reference's query to fp8 was needed to match the capture; flipping it moved the error by percents"
+        },
+        {
+          "id": "scale_folding",
+          "claim": "the logit scale is softmax_scale * q_descale (fp8 query) * k_descale (fp8 cache), all in fp32; the output is multiplied by v_descale at the end",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:169-173",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:283-284",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:203-207"
+          ],
+          "status": "source_read",
+          "checked": "read; the one model checked had unit scales, so a non-unit scale is unverified"
+        },
+        {
+          "id": "seq_threshold",
+          "claim": "seq_threshold_3D = 128 // num_kv_heads, replaced by the nearest cudagraph capture size when decode CUDA graphs are on",
+          "source": [
+            "vllm/v1/attention/backends/triton_attn.py:58-59",
+            "vllm/v1/attention/backends/triton_attn.py:121-128",
+            "vllm/v1/attention/backends/triton_attn.py:136-149"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_k_rule",
+          "claim": "the 3D (split-K) kernel runs iff the batch is decode-only (max_query_len 1; spec-verify aside), num_seqs <= seq_threshold_3D, the softmax scratch exists and VLLM_BATCH_INVARIANT is off",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:465-480",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:47"
+          ],
+          "status": "one_model",
+          "checked": "width-1 decode on the checked model ran 3D: an unsplit model matched only contexts within one segment, a 16-segment emulation was bit-exact on fresh steps of every length; the 2D side (wide batches) is unverified"
+        },
+        {
+          "id": "segments_rule",
+          "claim": "3D runs 16 segments (NUM_PAR_SOFTMAX_SEGMENTS); 64 only on CUDA capability (12, 0); 2D is one segment",
+          "source": [
+            "vllm/v1/attention/backends/triton_attn.py:151-162",
+            "vllm/v1/attention/backends/triton_attn.py:181-182"
+          ],
+          "status": "one_model",
+          "checked": "as split_k_rule"
+        },
+        {
+          "id": "tile_rule",
+          "claim": "TILE_SIZE is 32 on the 2D path, and on the 3D path 16 for a 2-byte query and 32 for an fp8 query",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:496-500"
+          ],
+          "status": "one_model",
+          "checked": "fp8-query 3D (tile 32) reproduced the capture; the bf16-query tile 16 is unverified"
+        },
+        {
+          "id": "kv_cast_to_q",
+          "claim": "K and V tiles are cast to Q's dtype after the load, so the QK and PV dots run in the query's dtype (fp8 K / V go to bf16 exactly when the query is bf16)",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:228-240"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "p_rounding",
+          "claim": "the PV dot takes P.to(V.dtype), i.e. P rounded to the query's dtype (fp8 or bf16), while the running denominator L keeps fp32 P",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:270-280",
+            "vllm/v1/attention/ops/triton_attention_helpers.py:461-484"
+          ],
+          "status": "one_model",
+          "checked": "fp8 P reproduced the capture; the bf16 P case is unverified on a model"
+        },
+        {
+          "id": "window_convention",
+          "claim": "a window w is passed as window_size (w - 1, 0) and becomes SLIDING_WINDOW = w: the last w keys including the current one",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:456",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:273-279"
+          ],
+          "status": "one_model",
+          "checked": "window edges w - 1 / w / w + 1 compared against the capture; w was the one that fit"
+        },
+        {
+          "id": "window_absolute_tiling",
+          "claim": "with a window the tile loop starts at the tile holding the first allowed key, tiles stay on the absolute-position grid (a window starting mid-tile keeps that tile's grid) and segments split the full seq_len, not the window",
+          "source": [
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:191-205",
+            "vllm/v1/attention/ops/triton_attention_helpers.py:145-270"
+          ],
+          "status": "source_read",
+          "checked": "read; a reference tiling the truncated window from index 0 measured about 10x the full-attention layers on the checked model, which this explains, but the absolute-position reference has not been re-measured there"
+        },
+        {
+          "id": "sink_seed",
+          "claim": "sinks seed the running max M = sink with L = 1 (the sink's own exp(0)); in 3D only segment 0 loads them",
+          "source": [
+            "vllm/v1/attention/ops/triton_attention_helpers.py:113-142",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:176-180"
+          ],
+          "status": "one_model",
+          "checked": "dropping the sinks is a gross error on the checked model's windowed layers"
+        },
+        {
+          "id": "kv_write_in_attention_call",
+          "claim": "the current token's K / V are written by the attention layer call itself: Attention.forward runs unified_kv_cache_update (impl.do_kv_cache_update with the layer's slot_mapping from the forward context) right before unified_attention_with_output, because this backend inherits forward_includes_kv_cache_update = False and opts out of the fused rope + cache path; a stage cut at the attention call (q / k / v in) therefore holds the write: kv_write = 'fold'",
+          "source": [
+            "vllm/model_executor/layers/attention/attention.py:544-583",
+            "vllm/model_executor/layers/attention/attention.py:719-751",
+            "vllm/v1/attention/backends/triton_attn.py:348",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:128-150"
+          ],
+          "status": "source_read",
+          "checked": "read; the development model's Contract cuts its attention stages at this call and lists the cache write in their native_op"
+        },
+        {
+          "id": "slot_mapping_padding",
+          "claim": "the slot of each token is slot_mapping (int64, computed from the block table: block_table[pos // B] * B + pos % B); rows past the live batch under a full CUDA graph get slot -1 and seq_len 0, and the cache write skips a negative slot",
+          "source": [
+            "vllm/v1/worker/block_table.py:85-87",
+            "vllm/v1/worker/gpu_model_runner.py:2143-2152",
+            "vllm/v1/worker/gpu_model_runner.py:3864-3872",
+            "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py:508-518"
+          ],
+          "status": "source_read",
+          "checked": "read; the attention kernel leaves a seq_len-0 row's output unwritten (torch.empty), the template writes zeros there"
+        },
+        {
+          "id": "fold_cache_write_numerics",
+          "claim": "the write (reshape_and_cache_kernel_flash_diffkv) stores a bf16 k / v as is into a bf16 cache; into an fp8 cache it divides by the fp32 k_scale / v_scale tensors and tl.store casts to the cache's fp8 type; K at [..., :qk], V at [..., qk:qk + v] of the slot's row",
+          "source": [
+            "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py:486-560",
+            "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py:563-620"
+          ],
+          "status": "source_read",
+          "checked": "read; the rounding of the implicit fp32 -> fp8 cast (round to nearest even assumed, as the template's cvt_pk_fp8_f32) and its behaviour outside the format's range are unverified"
+        },
+        {
+          "id": "o_gate_model_code",
+          "claim": "the attention output gate is model code after Attention.forward: Qwen3-Next `attn_output * torch.sigmoid(gate)` with the gate the second half of each head of the q projection (q_gate.view(T, H, 2D) chunked); MuseSpark `og.sigmoid() * attn_output` with og the last q_size columns of the fused [q, k, v, o_gate] projection, or rms_norm_gated(attn, og, None, None, 'sigmoid', eps=rms_norm_eps) when the layer also has the o_norm (fuse_o_norm_gate)",
+          "source": [
+            "vllm/model_executor/models/qwen3_next.py:315-324",
+            "vllm/model_executor/models/qwen3_next.py:436-447",
+            "vllm/model_executor/models/qwen3_next.py:458-469",
+            "vllm/models/muse_spark/amd/model.py:451-453",
+            "vllm/models/muse_spark/amd/model.py:625-630",
+            "vllm/models/muse_spark/amd/model.py:653-695",
+            "vllm/models/muse_spark/common/layers.py:339-400"
+          ],
+          "status": "source_read",
+          "checked": "read the model forwards; no capture of a gated model was compared"
+        },
+        {
+          "id": "attn_output_dtype",
+          "claim": "Attention.forward allocates its output in the query's dtype (bf16 for a bf16 model), so the gate multiplies a bf16-rounded attention output",
+          "source": [
+            "vllm/model_executor/layers/attention/attention.py:499-539"
+          ],
+          "status": "source_read",
+          "checked": "read the source"
+        },
+        {
+          "id": "o_gate_eager_rounding",
+          "claim": "eager torch computes attn * sigmoid(gate) on bf16 tensors as bf16(fp32(attn) * fp32(bf16(sigmoid_fp32(gate)))): sigmoid is rounded to bf16, then the product once more (o_gate_fmt 'bf16')",
+          "source": [],
+          "external": [
+            "torch 2.13.0+rocm10.0.0:run in the development container on gfx942 (<dev>/template_dev_v2/V11/gate_real_op_check.py -> logs/V11_realop.json, 131072 bf16 elements): eager attn * torch.sigmoid(gate) and gate.sigmoid() * attn equal the two-rounding formula on every element (0 differ); the one-rounding formula differs on 32099 (1 ulp)"
+          ],
+          "status": "one_model",
+          "checked": "ran the real torch ops on GPU (and on CPU), not the source"
+        },
+        {
+          "id": "o_gate_inductor_fusion",
+          "claim": "under torch.compile (Inductor) the gate multiply is one fused fp32 expression rounded once at the store, unless emulate_precision_casts is set (o_gate_fmt '')",
+          "source": [],
+          "external": [
+            "torch 2.13.0:_inductor/config.py:2984-2999",
+            "torch 2.13.0+rocm10.0.0:run in the development container on gfx942 (<dev>/template_dev_v2/V11/gate_real_op_check.py -> logs/V11_realop.json, 131072 bf16 elements): torch.compile(attn * torch.sigmoid(gate)) equals the one-rounding formula on every element (0 differ)"
+          ],
+          "status": "one_model",
+          "checked": "ran the compiled expression on GPU; the vLLM piecewise graph around the attention custom op was not captured"
+        },
+        {
+          "id": "rms_norm_gated_numerics",
+          "claim": "rms_norm_gated(x, g, None, None, 'sigmoid', eps) loads x and g as fp32, y = x * (1 / sqrt(sum(x^2) / D + eps)) * sigmoid(g) per row of D = head_dim (one row per head; the gate read through its row stride), stored once in x's dtype: the sigmoid is not rounded (o_gate_fmt ''), whether or not the model is compiled",
+          "source": [
+            "vllm/third_party/flash_linear_attention/ops/kda.py:156-247",
+            "vllm/third_party/flash_linear_attention/ops/kda.py:317-405",
+            "vllm/third_party/flash_linear_attention/ops/kda.py:407-453"
+          ],
+          "external": [
+            "torch 2.13.0+rocm10.0.0:run in the development container on gfx942 (<dev>/template_dev_v2/V11/gate_real_op_check.py -> logs/V11_realop.json, 131072 bf16 elements): rms_norm_gated on [64, 16, 128] with the gate a strided view equals the fp32 one-rounding formula except 2-3 elements by 1 ulp (Triton's sqrt / sigmoid); 31915 differ from the two-rounding formula"
+          ],
+          "status": "one_model",
+          "checked": "ran the vLLM kernel on gfx942 against both formulas"
+        },
+        {
+          "id": "model_compile_scope",
+          "claim": "whether the gate runs eagerly is the model class's compile scope, not only the engine's compilation mode: MuseSpark's model is @ignore_torch_compile (eager under a compiling engine), Qwen3-Next's is @support_torch_compile",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:882-884",
+            "vllm/model_executor/models/qwen3_next.py:632-633"
+          ],
+          "status": "source_read",
+          "checked": "read the decorators"
+        },
+        {
+          "id": "sink_dtype_load",
+          "claim": "the per-head sink logits are the model's sink parameter as built and loaded (vLLM's make_attention_sink creates it in the default dtype -- bf16 for a bf16 model -- and the impl keeps the same tensor as self.sinks); the kernel loads one element per query head and widens it to fp32 (tl.load(sink_ptr + head).to(tl.float32)), exact for bf16 and fp32; nothing converts it on the host",
+          "source": [
+            "vllm/model_executor/model_loader/weight_utils.py:1584-1592",
+            "vllm/v1/attention/backends/triton_attn.py:544-546",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:108-112",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:214",
+            "vllm/v1/attention/ops/triton_attention_helpers.py:134-141",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:176-178"
+          ],
+          "status": "one_model",
+          "checked": "the checked model's Freeze weight index holds its sink parameter as bfloat16 [16 heads per rank]; its attention stage reading the bf16 sink and widening it in the kernel passes the stage gate against the captured backend (<dev>/template_dev_v2/e2e/mimo/l5_m2sw2/swa_moe.attn/gate.json); the bench shape sinkbf16_swa_fold_fp8_w2 checks the bf16 load against an fp32 widening"
+        }
+      ]
+    },
+    "rope_kv": {
+      "template": "rope_kv",
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/rotary_embedding/base.py",
+          "symbol": "RotaryEmbedding.forward_native / forward_cuda / forward_hip, _match_cos_sin_cache_dtype",
+          "role": "which rope runs, the cos | sin table's dtype"
+        },
+        {
+          "file": "csrc/pos_encoding_kernels.cu",
+          "symbol": "apply_token_rotary_embedding, rotary_embedding_kernel",
+          "role": "the C kernel's rope numerics"
+        },
+        {
+          "file": "vllm/model_executor/layers/rotary_embedding/common.py",
+          "symbol": "ApplyRotaryEmb.forward_static",
+          "role": "the torch-native rope"
+        },
+        {
+          "file": "vllm/model_executor/custom_op.py",
+          "symbol": "CustomOp.enabled / default_on",
+          "role": "C kernel vs native"
+        },
+        {
+          "file": "vllm/v1/attention/backends/triton_attn_diffkv.py",
+          "symbol": "TritonAttentionDiffKVImpl.do_kv_cache_update",
+          "role": "cache write entry, cache view"
+        },
+        {
+          "file": "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py",
+          "symbol": "reshape_and_cache_kernel_flash_diffkv, triton_reshape_and_cache_flash_diffkv",
+          "role": "the cache write's numerics and addressing"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32 (the dtype of q / k / v at the rope)"
+        },
+        "kv_cache_dtype": {
+          "how": "cache_config.cache_dtype: auto / bfloat16 / fp8 / fp8_e4m3"
+        },
+        "head_size_qk": {
+          "how": "layer.impl.head_size"
+        },
+        "block_size": {
+          "how": "cache_config.block_size"
+        },
+        "kv_cache_stride": {
+          "how": "kv_cache.stride() of the layer's cache tensor as forward() receives it (logical [blocks, kv_heads, block_size, qk + v], in cache elements); see the decode_attention op"
+        },
+        "rotary_dim": {
+          "how": "layer.rotary_emb.rotary_dim"
+        },
+        "is_neox_style": {
+          "how": "layer.rotary_emb.is_neox_style"
+        },
+        "rope_kind": {
+          "how": "'plain' when type(rotary_emb) keeps RotaryEmbedding's forward_native / forward_cuda / forward_hip (RotaryEmbedding and the scaling variants that only change cos_sin_cache: linear, NTK, YaRN, llama3, ...), else the class name (mrope, deepseek scaling, dual-chunk, ... override forward)"
+        },
+        "custom_ops": {
+          "how": "compilation_config.custom_ops after VllmConfig post-init (it holds exactly one of 'all' / 'none')"
+        },
+        "compiled": {
+          "how": "compilation_config.mode != NONE with the inductor backend (the native rope is then compiled by Inductor)"
+        },
+        "use_aiter": {
+          "how": "envs.VLLM_ROCM_USE_AITER",
+          "default": "False"
+        },
+        "aiter_triton_rope": {
+          "how": "envs.VLLM_ROCM_USE_AITER_TRITON_ROPE",
+          "default": "False"
+        },
+        "inductor_emulate_casts": {
+          "how": "torch._inductor.config.emulate_precision_casts (TORCHINDUCTOR_EMULATE_PRECISION_CASTS)",
+          "default": "False"
+        },
+        "v_multiplier": {
+          "how": "the constant the model multiplies v by between the qkv split and Attention.forward, when the rope stage's cut includes that multiply (MiMo-V2: MiMoV2Attention.v_scale = config.attention_value_scale, applied as v = v * self.v_scale); 1.0 when the model has none or another stage does it",
+          "default": "1.0"
+        },
+        "k_scaled_by_model": {
+          "how": "the model multiplies k (not v) by a constant between the qkv projection and Attention.forward",
+          "default": "False"
+        },
+        "qkv_chunk_rows": {
+          "how": "for a packed qkv input: the attention module's K|V checkpoint-chunk rows (MiMo-V2: self_attn.kv_chunk_rows, from _fused_qkv_kv_chunk_rows); 0 when the module has no such attribute, i.e. the plain [Q | K | V] split",
+          "default": "0"
+        },
+        "qk_norm": {
+          "how": "the attention module normalises q and k per head (RMSNorm over head_dim) between the qkv split and the rope, AND the Contract's cut puts that norm in this stage: the Freeze weight index has <layer>.self_attn.q_norm.weight / k_norm.weight (Qwen3: RMSNorm(head_dim) modules, qwen3.py:153-169), or the model source has a weightless q / k norm module; those weights then appear in the stage's op_spec.weights. False when the model has none or another stage does it (the template refuses an op_spec listing q / k norm weights with pre_norm '', so a missed True on a weighted norm is a rejection, not a silent drop)",
+          "default": "False"
+        },
+        "qk_norm_eps": {
+          "how": "with qk_norm: the norm module's variance_epsilon (Qwen3: config.rms_norm_eps, passed as RMSNorm(self.head_dim, eps=rms_norm_eps)); None when not given (qk_norm then goes out of scope, never guessed)",
+          "default": "None"
+        },
+        "qk_norm_weight": {
+          "how": "with qk_norm: the dtype of the q_norm / k_norm weight tensors in the Freeze weight index as bf16 / fp32 (RMSNorm's weight is created in the default dtype), '' for a weightless norm (has_weight False); None when not given",
+          "default": "None"
+        },
+        "qk_norm_priority": {
+          "how": "with qk_norm: the vLLM IR rms_norm priority list as the process that produced the golden set it (layer_capture's framework_state.ir_op_priority['rms_norm'], the same fact as ir_rms_norm's priority input; usually ['vllm_c', 'native'] for an eager capture). Replay it, do not re-derive it; None when not given",
+          "default": "None"
+        },
+        "qk_norm_rope_fusion": {
+          "how": "for the golden process: compilation_config.pass_config.enable_qk_norm_rope_fusion (off at every -O level)",
+          "default": "False"
+        },
+        "fuse_qk_norm_rope_kvcache": {
+          "how": "for the golden process: compilation_config.pass_config.fuse_qk_norm_rope_kvcache after VllmConfig post-init (on at -O2/-O3 only with AITER enabled and the rotary custom op on)",
+          "default": "False"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3']",
+        "rope_custom_op": "('+rotary_embedding' in custom_ops or ('all' in custom_ops and 'none' not in custom_ops)) and '-rotary_embedding' not in custom_ops",
+        "rope_impl": "('aiter_triton' if use_aiter and aiter_triton_rope else 'c_kernel') if rope_custom_op else ('inductor_native' if compiled else 'eager_native')",
+        "qk_norm_given": "qk_norm_eps is not None and qk_norm_weight is not None and qk_norm_priority is not None",
+        "qk_norm_provider": "first_supported(qk_norm_priority, {'aiter': qk_norm_weight in ['', model_dtype], 'vllm_c': qk_norm_weight in ['', model_dtype], 'native': True}) if qk_norm and qk_norm_given else ''"
+      },
+      "op_params": {
+        "rotary_dim": {
+          "expr": "rotary_dim",
+          "facts": [
+            "c_kernel_math"
+          ]
+        },
+        "rope_style": {
+          "expr": "'neox' if is_neox_style else 'gptj'",
+          "facts": [
+            "c_kernel_math",
+            "native_math"
+          ]
+        },
+        "cos_sin_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "cos_sin_dtype"
+          ]
+        },
+        "rope_math": {
+          "expr": "'bf16_ops' if rope_impl == 'eager_native' or (rope_impl == 'inductor_native' and inductor_emulate_casts) else 'fp32'",
+          "facts": [
+            "rope_dispatch",
+            "custom_op_default",
+            "c_kernel_math",
+            "native_math",
+            "inductor_fp32_fusion"
+          ]
+        },
+        "k_round": {
+          "expr": "model_dtype",
+          "facts": [
+            "separate_cache_write"
+          ]
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": [
+            "kv_fp8_view",
+            "cache_write_numerics"
+          ]
+        },
+        "kv_scale": {
+          "expr": "'div' if kv_fp8 else ''",
+          "facts": [
+            "cache_write_numerics"
+          ]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": []
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'head': kv_cache_stride[1], 'pos': kv_cache_stride[2], 'v_offset': head_size_qk * kv_cache_stride[3]}",
+          "facts": [
+            "cache_layout",
+            "page_padding",
+            "cache_write_addressing"
+          ]
+        },
+        "kv_write": {
+          "expr": "'none'",
+          "facts": [
+            "rope_in_model_forward",
+            "cache_write_in_attention"
+          ]
+        },
+        "v_mul": {
+          "expr": "float(v_multiplier)",
+          "facts": [
+            "model_v_multiply",
+            "torch_scalar_mul"
+          ]
+        },
+        "qkv_layout": {
+          "expr": "'q|k|v' if qkv_chunk_rows == 0 else 'kv_chunked'",
+          "facts": [
+            "qkv_split"
+          ]
+        },
+        "pre_norm": {
+          "expr": "'rms_per_head' if qk_norm else ''",
+          "facts": [
+            "qk_norm_module"
+          ]
+        },
+        "pre_norm_eps": {
+          "expr": "qk_norm_eps",
+          "facts": [
+            "qk_norm_module"
+          ]
+        },
+        "pre_norm_weight": {
+          "expr": "qk_norm_weight",
+          "facts": [
+            "qk_norm_module"
+          ]
+        },
+        "pre_norm_fmt": {
+          "expr": "qk_norm_weight if qk_norm_provider == 'native' and qk_norm_weight == 'bf16' else ''",
+          "facts": [
+            "qk_norm_dispatch",
+            "qk_norm_native_rounding",
+            "qk_norm_vllm_c_rounding"
+          ]
+        },
+        "pre_norm_round": {
+          "expr": "model_dtype if qk_norm else ''",
+          "facts": [
+            "qk_norm_module"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "rope_kind != 'plain'",
+          "why": "the rotary class overrides forward (multi-section mrope, a rotation offset, per-chunk tables): not the plain rope the template computes"
+        },
+        {
+          "when": "rope_impl == 'aiter_triton'",
+          "why": "the AITER Triton rope (VLLM_ROCM_USE_AITER_TRITON_ROPE) has its own numerics, not read here"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs only"
+        },
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for"
+        },
+        {
+          "when": "k_scaled_by_model",
+          "why": "a constant multiply of k between the projection and the attention call: the template multiplies only v (v_mul)"
+        },
+        {
+          "when": "qk_norm and not qk_norm_given",
+          "why": "the q / k norm is in this stage but its eps (qk_norm_eps), weight format (qk_norm_weight) or the golden process's rms_norm IR priority (qk_norm_priority) is not given: these decide the norm's numerics and are never guessed"
+        },
+        {
+          "when": "qk_norm and qk_norm_provider == 'aiter'",
+          "why": "the q / k norm runs on the aiter rms_norm provider, a compiled module whose rounding points are not in readable source (ir_rms_norm puts it out of scope too)"
+        },
+        {
+          "when": "qk_norm and qk_norm_provider == 'native' and compiled",
+          "why": "under Inductor the native rms_norm provider is traced and fused with the rope; its explicit casts should survive, but that is unverified (as in ir_rms_norm): check one capture first"
+        },
+        {
+          "when": "qk_norm and (qk_norm_rope_fusion or (fuse_qk_norm_rope_kvcache and use_aiter))",
+          "why": "a compile pass replaced the q / k norm and the rope (and the cache write) by one fused kernel (QKNormRoPEFusionPass / AITER QkNormRopeKvCacheFusionPass) whose numerics are not read here"
+        }
+      ],
+      "facts": [
+        {
+          "id": "rope_dispatch",
+          "claim": "RotaryEmbedding runs forward_hip on ROCm when its custom op is enabled: the AITER Triton rope if VLLM_ROCM_USE_AITER and VLLM_ROCM_USE_AITER_TRITON_ROPE, else forward_cuda's ops.rotary_embedding (the C kernel, in place, rope_dim_offset 0); with the custom op disabled it runs forward_native",
+          "source": [
+            "vllm/model_executor/layers/rotary_embedding/base.py:50-56",
+            "vllm/model_executor/layers/rotary_embedding/base.py:221-271",
+            "vllm/_aiter_ops.py:2611-2612",
+            "vllm/envs.py:1367-1369",
+            "vllm/_custom_ops.py:212-225"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "custom_op_default",
+          "claim": "a custom op is enabled iff ('all' base mode or '+name') and not '-name'; the base mode defaults to 'none' under VLLM_COMPILE with Inductor and to 'all' otherwise; ROCm's platform hook does not add '+rotary_embedding'",
+          "source": [
+            "vllm/model_executor/custom_op.py:268-307",
+            "vllm/config/vllm.py:1841-1848",
+            "vllm/platforms/rocm.py:1126-1166"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "c_kernel_math",
+          "claim": "the C kernel reads cos[i] / sin[i] from row positions[t] of the [max_pos, rot_dim] table (cos half then sin half), pairs (i, i + rot_dim/2) for neox and (2i, 2i+1) for gpt-j, computes x*cos - y*sin and y*cos + x*sin in fp32 and stores once in the tensor dtype; the dims past rot_dim are untouched",
+          "source": [
+            "csrc/pos_encoding_kernels.cu:8-33",
+            "csrc/pos_encoding_kernels.cu:49-73",
+            "csrc/pos_encoding_kernels.cu:91-93"
+          ],
+          "status": "source_read",
+          "checked": "read; the template bench's native implements it and the kernel matches it bit for bit"
+        },
+        {
+          "id": "native_math",
+          "claim": "forward_native gathers cos | sin rows with index_select, casts them to x's dtype and computes o1 = x1*cos - x2*sin, o2 = x2*cos + x1*sin as tensor ops on bf16 tensors (each op rounded to bf16 in eager), then concatenates the pass-through dims",
+          "source": [
+            "vllm/model_executor/layers/rotary_embedding/base.py:160-219",
+            "vllm/model_executor/layers/rotary_embedding/common.py:133-173"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "inductor_fp32_fusion",
+          "claim": "Inductor fuses the native rope's pointwise ops into one kernel that upcasts bf16 loads to fp32 and rounds only at the store, unless emulate_precision_casts is set",
+          "source": [],
+          "external": [
+            "torch 2.13.0:_inductor/config.py:2988-2998"
+          ],
+          "status": "source_read",
+          "checked": "read the config; the generated kernel was not inspected"
+        },
+        {
+          "id": "cos_sin_dtype",
+          "claim": "the cos | sin table is cast to the query's dtype (and device) on first use, so the rope reads it in the model dtype even when it was built in fp32",
+          "source": [
+            "vllm/model_executor/layers/rotary_embedding/base.py:58-63",
+            "vllm/model_executor/layers/rotary_embedding/base.py:105-131"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "separate_cache_write",
+          "claim": "this backend does not fuse rope and the cache write (fused_rope_kvcache_supported is False): the cache write receives the rope's stored k, i.e. k_rot already rounded to the model dtype",
+          "source": [
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:128-150",
+            "vllm/model_executor/layers/attention/attention.py:545-575"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_write_numerics",
+          "claim": "with an fp8 cache the write divides k and v by the fp32 k_scale / v_scale tensors and tl.store casts to the cache's fp8 dtype; with a bf16 cache it copies; a token whose slot is negative (padding) is skipped",
+          "source": [
+            "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py:508-560"
+          ],
+          "status": "source_read",
+          "checked": "read; the fp8 cast's behaviour outside the format's range is unverified"
+        },
+        {
+          "id": "cache_write_addressing",
+          "claim": "slot s goes to block s // block_size, position s % block_size, kv head h, K at [..., :qk] and V at [..., qk:qk + v] of the same row; the kernel gets the cache transposed to (blocks, block_size, heads, qk + v), which is the same memory as the logical (blocks, heads, block_size, qk + v) forward() receives; slot_mapping is int64",
+          "source": [
+            "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py:563-594",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:136-146",
+            "vllm/v1/worker/block_table.py:85-87"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_layout",
+          "claim": "forward() receives the cache as logical [blocks, kv_heads, block_size, qk + v]; K is [..., :qk] and V is [..., qk:qk + v] of the same row (one tensor, V offset = qk elements)",
+          "source": [
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:165-193",
+            "vllm/v1/attention/ops/triton_unified_attention_diffkv.py:10-13"
+          ],
+          "status": "one_model",
+          "checked": "as the decode_attention op of this table"
+        },
+        {
+          "id": "page_padding",
+          "claim": "a page may be larger than kv_heads * block_size * (qk + v) (page_size_padded), so the page stride has to be read off the tensor",
+          "source": [
+            "vllm/v1/kv_cache_interface.py:586-600"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_fp8_view",
+          "claim": "an fp8 cache (fp8 / fp8_e4m3) is the platform fp8 dtype: FNUZ on gfx942, OCP e4m3 on gfx950; the write views a uint8 cache as it before storing",
+          "source": [
+            "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py:584-593",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:189-191"
+          ],
+          "status": "one_model",
+          "checked": "as the decode_attention op of this table"
+        },
+        {
+          "id": "rope_in_model_forward",
+          "claim": "the model forward splits the packed qkv row with qkv.split([q_size, kv_size, kv_size]) (MiMo-V2: _split_qkv), rotates q and k with self.rotary_emb (and MiMo-V2 multiplies v by v_scale) and only then calls self.attn(q, k, v): the rope is not part of the attention call and does not touch the cache",
+          "source": [
+            "vllm/model_executor/models/mimo_v2.py:361-380",
+            "vllm/model_executor/models/llama.py:224-234"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_write_in_attention",
+          "claim": "the current token's K / V are written inside Attention.forward: TritonAttentionDiffKVBackend inherits forward_includes_kv_cache_update = False from TritonAttentionBackend, so Attention.forward calls unified_kv_cache_update -> impl.do_kv_cache_update (triton_reshape_and_cache_flash_diffkv) before unified_attention_with_output; a stage cut that ends at the rope therefore writes nothing (kv_write 'none') and the write belongs to the attention stage",
+          "source": [
+            "vllm/model_executor/layers/attention/attention.py:540-575",
+            "vllm/model_executor/layers/attention/attention.py:729-751",
+            "vllm/v1/attention/backends/triton_attn.py:348",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:68",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:128-146",
+            "vllm/v1/attention/backends/triton_attn_diffkv.py:152-193"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "model_v_multiply",
+          "claim": "MiMo-V2 attention stores config.attention_value_scale as self.v_scale and, when it is not None, computes v = v * self.v_scale after the rope and before self.attn: a bf16 tensor times a Python float",
+          "source": [
+            "vllm/model_executor/models/mimo_v2.py:259",
+            "vllm/model_executor/models/mimo_v2.py:372-374",
+            "vllm/model_executor/models/mimo_v2.py:402"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "torch_scalar_mul",
+          "claim": "a bf16 tensor times a Python float computes bf16(fp32(v) * fp32(c)): the scalar is rounded to fp32, one fp32 multiply, one rounding to bf16",
+          "source": [],
+          "external": [
+            "torch 2.13.0+rocm10.0.0:run in the development container (<dev>/template_dev_v2/V1/vmul_torch_check.py): every finite bf16 value and 4M randn values times 0.707 / 0.7071067811865476 / 1.37 / 1.5 / 0.3 / 3.1e-3, on CPU and on gfx942, bit-identical to the fp32 formula"
+          ],
+          "status": "one_model",
+          "checked": "ran the real torch op (CPU and GPU), not the source; Inductor-compiled code computes the same pointwise product in fp32 with one store rounding (inductor_fp32_fusion)"
+        },
+        {
+          "id": "qkv_split",
+          "claim": "a rank's packed qkv row is [Q | K | V] with each head contiguous (qkv.split([q_size, k_size, v_size])), unless MiMo-V2's kv_chunk_rows is non-zero (a rank owning several checkpoint chunks whose K and V share a scale block): then the K|V part is [K_1 V_1 pad | ... | K_g V_g pad], which the template does not read",
+          "source": [
+            "vllm/model_executor/models/mimo_v2.py:525-566",
+            "vllm/model_executor/models/llama.py:230"
+          ],
+          "status": "source_read",
+          "checked": "read; the development model's three rope stages have exactly q_size + k_size + v_size columns (no padding), consistent with kv_chunk_rows 0"
+        },
+        {
+          "id": "qk_norm_module",
+          "claim": "a q / k norm is an RMSNorm(head_dim, eps=rms_norm_eps) module per q and k, applied to the per-head views of the split q / k before self.rotary_emb(positions, q, k); the module returns a model-dtype tensor, so the rope reads the norm output rounded to the model dtype (pre_norm_round = model_dtype). RMSNorm.forward_native calls the IR op rms_norm with its weight (None when has_weight is False). The cos / sin table is the layer's own rotary buffer, so a per-layer theta needs nothing beyond the layer's table; a NoPE layer has no rotary_emb (rotary_dim 0)",
+          "source": [
+            "vllm/model_executor/models/qwen3.py:153-171",
+            "vllm/model_executor/layers/layernorm.py:48-91",
+            "vllm/model_executor/models/llama4.py:240-249"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "qk_norm_dispatch",
+          "claim": "the IR op runs the first provider of its priority list whose supports_args holds; vllm_c (and aiter) need no variance override and a weight that is None or of x's dtype, so an fp32 weight on bf16 activations runs native",
+          "source": [
+            "vllm/ir/op.py:321-359",
+            "vllm/kernels/vllm_c.py:17-44",
+            "vllm/kernels/aiter_ops.py:60-75"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "qk_norm_native_rounding",
+          "claim": "native rms_norm: x * rsqrt(mean(x^2) + eps) in fp32, then .to(weight.dtype) * weight, then .to(x dtype): a bf16 weight rounds the normalised value to bf16 before the weight multiply (pre_norm_fmt 'bf16'); a weightless norm or an fp32 weight rounds once at the output",
+          "source": [
+            "vllm/ir/ops/layernorm.py:9-21"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran (V6, <dev>/template_dev_v2/V6/verify_real_ops.py on gfx942): the native IR rms_norm with a bf16 weight followed by _C.rotary_embedding is bit-equal to the rope_kv bench native with pre_norm_fmt 'bf16' / pre_norm_round 'bf16' (packed GQA 16/4 x 128, 9 draws), and with an fp32 weight bit-equal to pre_norm_fmt ''"
+        },
+        {
+          "id": "qk_norm_vllm_c_rounding",
+          "claim": "vllm_c rms_norm: s = rsqrtf(variance / hidden + eps), out = scalar_t(x * s * w) in fp32 with one rounding (pre_norm_fmt ''); on ROCm a >2-D or strided per-head view is reshaped to a contiguous [tokens * heads, head_dim] first, so every (token, head) is normalised over head_dim",
+          "source": [
+            "csrc/layernorm_kernels.cu:54-99",
+            "vllm/kernels/vllm_c.py:23-44"
+          ],
+          "status": "one_model",
+          "checked": "read, and the V5 item ran _C.rms_norm on the per-head reshape of a strided q view on MI300X (<dev>/template_dev_v2/V5/verify_backends.py): bit-equal to the fp32 single-rounding per-head norm; V6 (<dev>/template_dev_v2/V6/verify_real_ops.py): the vllm_c norm (bf16 weight, and weightless) + _C.rotary_embedding bit-equal to the rope_kv bench native with pre_norm_fmt '' / pre_norm_round 'bf16'"
+        },
+        {
+          "id": "qk_norm_rope_fusion_off",
+          "claim": "enable_qk_norm_rope_fusion is False at every optimization level; fuse_qk_norm_rope_kvcache is on at -O2 / -O3 only when AITER is enabled and the rotary custom op is on; either replaces the q / k norm, the rope (and the cache write) by one fused kernel",
+          "source": [
+            "vllm/config/vllm.py:246-252",
+            "vllm/config/vllm.py:300-330",
+            "vllm/compilation/passes/pass_manager.py:196-218"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

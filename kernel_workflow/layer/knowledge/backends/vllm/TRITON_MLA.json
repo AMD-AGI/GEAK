@@ -1,0 +1,389 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "TRITON_MLA",
+  "identify": {
+    "get_name": "TRITON_MLA",
+    "impl": "vllm.v1.attention.backends.mla.triton_mla.TritonMLAImpl"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-14"
+  },
+  "ops": {
+    "mla_decode": {
+      "template": "mla_decode",
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/attention/mla_attention.py",
+          "symbol": "MLAAttention.forward / forward_impl",
+          "role": "the latent cache write before the attention, the W_UK_T bmm (absorbed query), the fp8 query decision, the W_UV bmm (_v_up_proj)"
+        },
+        {
+          "file": "vllm/model_executor/layers/attention/mla_attention.py",
+          "symbol": "split_kv_b_proj, MLAAttention.process_weights_after_loading",
+          "role": "W_UK_T = W_UK.permute(1, 2, 0) and W_UV.transpose(0, 1) as views of the dequantised kv_b_proj weight"
+        },
+        {
+          "file": "vllm/v1/attention/backends/mla/triton_mla.py",
+          "symbol": "TritonMLAImpl.forward_mqa, _compute_num_kv_splits",
+          "role": "split count, output dtype, page size, k_scale for both K and V"
+        },
+        {
+          "file": "vllm/v1/attention/ops/triton_decode_attention.py",
+          "symbol": "_fwd_grouped_kernel_stage1, _decode_grouped_att_m_fwd, _fwd_kernel_stage2",
+          "role": "tile (BLOCK_N), split boundaries, fp8 dequant to the query dtype, V = K latent, P rounding, split combine"
+        },
+        {
+          "file": "csrc/cache_kernels.cu",
+          "symbol": "concat_and_cache_mla_kernel",
+          "role": "the current token's latent + rope key written at its slot, x / scale for an fp8 cache"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942 (rocminfo / torch.cuda.get_device_properties().gcnArchName)"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32 (W_UK_T / W_UV and the query are this dtype)"
+        },
+        "kv_cache_dtype": {
+          "how": "cache_config.cache_dtype: auto / bfloat16 / fp8 / fp8_e4m3"
+        },
+        "num_heads": {
+          "how": "query heads on this rank (layer.impl.num_heads, the MLAAttention num_heads)"
+        },
+        "kv_lora_rank": {
+          "how": "layer.impl.kv_lora_rank (config kv_lora_rank)"
+        },
+        "num_cus": {
+          "how": "current_platform.num_compute_units() on the deployment device (304 on MI300X); the eager split cap is twice it"
+        },
+        "kv_cache_stride": {
+          "how": "kv_cache.stride() of the layer's MLA cache tensor as forward_impl receives it (logical [blocks, block_size, kv_lora_rank + qk_rope_head_dim], in cache elements); read it off the tensor, the allocator may pad pages"
+        },
+        "block_size": {
+          "how": "kv_cache.size(1) of that tensor (cache_config.block_size; TRITON_MLA requires a multiple of 16)"
+        },
+        "block_table_stride": {
+          "how": "attn_metadata.decode.block_table.stride(0), int32 elements"
+        },
+        "softmax_scale": {
+          "how": "layer.impl.scale (DeepSeek-style models fold the yarn mscale^2 in)"
+        },
+        "w_uk_t_stride": {
+          "how": "layer.W_UK_T.stride() after process_weights_after_loading ([heads, nope, kv_lora_rank]; on the bf16 bmm path a permuted view of the transposed kv_b_proj weight)"
+        },
+        "w_uv_stride": {
+          "how": "layer.W_UV.stride() after process_weights_after_loading ([heads, kv_lora_rank, v]); only read when the stage applies W_UV (an in_kernel output)",
+          "default": "[0, 0, 0]"
+        },
+        "decode_cudagraph": {
+          "how": "decode runs under a full CUDA graph: compilation_config.cudagraph_mode is FULL, FULL_DECODE_ONLY or FULL_AND_PIECEWISE (TritonMLAMetadataBuilder supports UNIFORM_BATCH graphs)"
+        },
+        "batch_invariant": {
+          "how": "envs.VLLM_BATCH_INVARIANT",
+          "default": "False"
+        },
+        "max_query_len": {
+          "how": "query tokens per request in the decode step (1 for plain decode, > 1 for a speculative verify block)",
+          "default": "1"
+        },
+        "dcp_world_size": {
+          "how": "decode context parallel size (layer.impl.dcp_world_size)",
+          "default": "1"
+        },
+        "aiter_bmm": {
+          "how": "rocm_aiter_ops.is_fp8bmm_enabled() or rocm_aiter_ops.is_fp4bmm_enabled() (VLLM_ROCM_USE_AITER with VLLM_ROCM_USE_AITER_FP8BMM / FP4BMM, both off by default)",
+          "default": "False"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3']",
+        "fixed_splits": "batch_invariant or decode_cudagraph"
+      },
+      "op_params": {
+        "kv_write": {
+          "expr": "'fold'",
+          "facts": ["cache_write_in_layer"]
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": ["kv_fp8_view"]
+        },
+        "kv_scale": {
+          "expr": "'div' if kv_fp8 else ''",
+          "facts": ["cache_write_scale", "kv_dequant"]
+        },
+        "kv_read_fmt": {
+          "expr": "model_dtype",
+          "facts": ["kv_dequant"]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": ["cache_layout"]
+        },
+        "bt_stride": {
+          "expr": "block_table_stride",
+          "facts": ["cache_layout"]
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'pos': kv_cache_stride[1], 'rope_offset': kv_lora_rank * kv_cache_stride[2]}",
+          "facts": ["cache_layout"]
+        },
+        "scale": {
+          "expr": "softmax_scale",
+          "facts": ["scale_applied"]
+        },
+        "tile": {
+          "expr": "16",
+          "facts": ["tile_rule"]
+        },
+        "splits_max": {
+          "expr": "1 if fixed_splits else 2 * num_cus",
+          "facts": ["split_rule", "split_capture"]
+        },
+        "split_work": {
+          "expr": "0 if fixed_splits else 512",
+          "facts": ["split_rule", "split_capture"]
+        },
+        "q_lat_fmt": {
+          "expr": "model_dtype",
+          "facts": ["absorb_bmm"]
+        },
+        "q_fmt": {
+          "expr": "''",
+          "facts": ["query_not_quantised"]
+        },
+        "p_fmt": {
+          "expr": "model_dtype",
+          "facts": ["p_rounding"]
+        },
+        "o_lat_fmt": {
+          "expr": "model_dtype",
+          "facts": ["latent_out_dtype"]
+        },
+        "w_fmt": {
+          "expr": "model_dtype",
+          "facts": ["weight_views"]
+        },
+        "w_uk_strides": {
+          "expr": "{'head': w_uk_t_stride[0], 'nope': w_uk_t_stride[1], 'lat': w_uk_t_stride[2]}",
+          "facts": ["weight_views"]
+        },
+        "w_uv_strides": {
+          "expr": "{'head': w_uv_stride[0], 'lat': w_uv_stride[1], 'v': w_uv_stride[2]}",
+          "facts": ["weight_views", "v_up_bmm"]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for; the Triton kernel's tile is 32 off ROCm"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs and reads bf16 W_UK_T / W_UV"
+        },
+        {
+          "when": "kv_cache_dtype not in ['auto', 'bfloat16', 'fp8', 'fp8_e4m3']",
+          "why": "a cache format the template has no decode for"
+        },
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify block flattens several query tokens per request into rows with per-row causal extents; the template attends one query token per row with the current token last"
+        },
+        {
+          "when": "dcp_world_size > 1",
+          "why": "decode context parallel gathers the query heads and merges partial outputs by LSE across ranks"
+        },
+        {
+          "when": "aiter_bmm",
+          "why": "the AITER fp8 / fp4 batched GEMMs re-quantise W_UK / W_UV online; the template multiplies the bf16 views"
+        },
+        {
+          "when": "num_heads == 1",
+          "why": "with one query head per rank decode_attention_fwd takes the MHA kernel (tile 8, V loaded apart from K), not the grouped MLA kernel modelled here"
+        }
+      ],
+      "facts": [
+        {
+          "id": "cache_write_in_layer",
+          "claim": "the MLA layer writes the current token's kv_c_normed and k_pe into the cache (update_kv_cache -> do_kv_cache_update -> concat_and_cache_mla) in the same forward, right before forward_impl's decode attention; a padding row (slot -1) writes nothing",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:829-898",
+            "vllm/model_executor/layers/attention/mla_attention.py:783-820",
+            "vllm/v1/attention/backend.py:1108-1129",
+            "csrc/cache_kernels.cu:423-467"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_layout",
+          "claim": "the MLA cache is one tensor [blocks, block_size, kv_lora_rank + qk_rope_head_dim] (num_kv_heads 1): the latent at [..., :kv_lora_rank], the rope key right after it; the write kernel and the Triton decode index it by stride(0) (page) and stride(1) (position); positions map through decode.block_table[row, pos // block_size]",
+          "source": [
+            "csrc/cache_kernels.cu:425-439",
+            "csrc/cache_kernels.cu:996-1003",
+            "vllm/v1/attention/backends/mla/triton_mla.py:291-297",
+            "vllm/v1/attention/ops/triton_decode_attention.py:368-380",
+            "vllm/model_executor/layers/attention/mla_attention.py:1687-1691"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_fp8_view",
+          "claim": "an fp8 cache (fp8 / fp8_e4m3) is viewed as the platform fp8 dtype (FNUZ on gfx942, OCP e4m3 on gfx950) for the decode, and the write converts with the same HIP fp8 type; otherwise the cache is the model dtype",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:974-979",
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:62-67",
+            "vllm/v1/attention/backends/mla/triton_mla.py:100-107"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_write_scale",
+          "claim": "an fp8 cache stores fp8(bf16_to_float(x) / k_scale) (scaled_convert divides; skip_scale when k_scale == 1 is the same value); a bf16 cache stores x",
+          "source": [
+            "csrc/cache_kernels.cu:449-463",
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:314-318",
+            "vllm/model_executor/layers/attention/mla_attention.py:811-820"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_dequant",
+          "claim": "the decode kernel reads an fp8 cache element as (float(k) * k_scale) cast to the query dtype (bf16), for the latent and the rope part alike, and uses the same rounded latent as V (v = tl.trans(k)); forward_mqa passes layer._k_scale as both k_scale and v_scale",
+          "source": [
+            "vllm/v1/attention/ops/triton_decode_attention.py:390-404",
+            "vllm/v1/attention/ops/triton_decode_attention.py:427-431",
+            "vllm/v1/attention/backends/mla/triton_mla.py:326-343"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "scale_applied",
+          "claim": "qk = dot(q_lat, c) + dot(q_pe, k_pe) in fp32, then qk *= sm_scale with sm_scale = layer.impl.scale (no descale folded: K is dequantised explicitly)",
+          "source": [
+            "vllm/v1/attention/ops/triton_decode_attention.py:393-405",
+            "vllm/v1/attention/backends/mla/triton_mla.py:338"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "tile_rule",
+          "claim": "the grouped (MLA) decode kernel walks positions in tiles of BLOCK_N = 16 on ROCm (32 elsewhere), from each split's own start; the running max is taken over the whole tile",
+          "source": [
+            "vllm/v1/attention/ops/triton_decode_attention.py:505-507",
+            "vllm/v1/attention/ops/triton_decode_attention.py:368-370",
+            "vllm/v1/attention/ops/triton_decode_attention.py:433-440"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_rule",
+          "claim": "num_kv_splits = 1 under VLLM_BATCH_INVARIANT, else min(next_power_of_2(max(1, max_seq_len // 512)), 2 * num_compute_units) with max_seq_len the step's metadata max; each row's positions are cut into splits of cdiv(seq_len, num_kv_splits) positions (position granularity), each split normalised by its own max / sum and merged by stage 2 through exp(lse - max)",
+          "source": [
+            "vllm/v1/attention/backends/mla/triton_mla.py:38-50",
+            "vllm/v1/attention/backends/mla/triton_mla.py:267-273",
+            "vllm/v1/attention/ops/triton_decode_attention.py:352-354",
+            "vllm/v1/attention/ops/triton_decode_attention.py:606-626"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_capture",
+          "claim": "num_kv_splits is a host int baked into the launch; a full decode CUDA graph is captured from _dummy_run, whose seq_lens are max_query_len (1 for decode), so the captured graph replays with one split whatever the live context (max_seq_len 1 -> next_pow2(max(1, 0)) = 1)",
+          "source": [
+            "vllm/v1/worker/gpu_model_runner.py:5636-5661",
+            "vllm/model_executor/layers/attention/mla_attention.py:2550-2555",
+            "vllm/v1/attention/backends/mla/triton_mla.py:74-79"
+          ],
+          "status": "source_read",
+          "checked": "read; a live capture was not inspected (no MLA model locally)"
+        },
+        {
+          "id": "absorb_bmm",
+          "claim": "the absorbed query is torch.bmm(q_nope (N, B, P), W_UK_T (N, P, L)) in the model dtype, so it is rounded to bf16 before the attention (fp32 accumulation inside the GEMM)",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:1085-1105"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "query_not_quantised",
+          "claim": "TritonMLAImpl sets supports_quant_query_input = False for an fp8 cache (fp8 KV with bf16 queries), so forward_impl hands it the bf16 (ql_nope, q_pe) and the kernel concatenates them",
+          "source": [
+            "vllm/v1/attention/backends/mla/triton_mla.py:225-229",
+            "vllm/model_executor/layers/attention/mla_attention.py:1107-1114",
+            "vllm/v1/attention/backends/mla/triton_mla.py:256-257"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "p_rounding",
+          "claim": "acc += tl.dot(p.to(v.dtype), v) with v the bf16 latent, while e_sum adds the fp32 p: the numerator is rounded to bf16, the denominator is not",
+          "source": [
+            "vllm/v1/attention/ops/triton_decode_attention.py:433-440"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "latent_out_dtype",
+          "claim": "forward_mqa allocates o [B, N, kv_lora_rank] in the query dtype (bf16): stage 2 stores the merged latent output rounded to bf16 before _v_up_proj",
+          "source": [
+            "vllm/v1/attention/backends/mla/triton_mla.py:260-265",
+            "vllm/v1/attention/ops/triton_decode_attention.py:626-633"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "weight_views",
+          "claim": "split_kv_b_proj dequantises kv_b_proj to the activation dtype, transposes it to [L, N * (P + V)] and views [L, N, P + V]; process_weights_after_loading keeps W_UK_T = W_UK.permute(1, 2, 0) [N, P, L] and W_UV = W_UV.transpose(0, 1) [N, L, V] as those (strided) views on the bf16 bmm path",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:408-424",
+            "vllm/model_executor/layers/attention/mla_attention.py:1270-1277",
+            "vllm/model_executor/layers/attention/mla_attention.py:1345-1349",
+            "vllm/model_executor/utils.py:71-100"
+          ],
+          "status": "one_model",
+          "checked": "read; the strides are deployment facts (read W_UK_T.stride() / W_UV.stride() off the live layer); verified on DeepSeek-V3-5layer capture 2026-11-15, real weights (aiter off; P7/out/dsv3_noaiter.json) (same in the aiter run): kv_b_proj [32768, 512] -> W_UK_T [128, 128, 512] stride (131072, 512, 1) offset 0, W_UV [128, 512, 128] stride (131072, 1, 512) storage_offset 65536, bf16 -- exactly the permute / transpose views of the [L, N, P+V] view; layers.3.tensors.params['self_attn.mla_attn.mla_attn.W_UK_T' / '.W_UV']"
+        },
+        {
+          "id": "v_up_bmm",
+          "claim": "_v_up_proj computes torch.bmm(o (N, B, L), W_UV (N, L, V)) in bf16 into the [B, N * V] output (fp32 accumulation inside the GEMM, one bf16 rounding)",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:1403-1438",
+            "vllm/model_executor/layers/attention/mla_attention.py:1164-1165"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "aiter_bmm_default_off",
+          "claim": "the AITER fp8 / fp4 batched GEMM paths for W_UK / W_UV are off unless VLLM_ROCM_USE_AITER_FP8BMM / FP4BMM are set (and AITER is enabled)",
+          "source": [
+            "vllm/envs.py:1370-1380",
+            "vllm/_aiter_ops.py:2578-2588",
+            "vllm/model_executor/layers/attention/mla_attention.py:716-728"
+          ],
+          "status": "one_model",
+          "checked": "read; verified on DeepSeek-V3-5layer capture 2026-11-15, real weights (aiter on and off; P7/out/dsv3_aiter.json + dsv3_noaiter.json): impl_attrs.is_aiter_triton_fp8_bmm_enabled = False with VLLM_ROCM_USE_AITER=1 and FP8BMM / FP4BMM unset, W_UK_T / W_UV bf16"
+        }
+      ]
+    }
+  }
+}

@@ -1,11 +1,12 @@
 export const meta = {
   name: 'kernel-workflow',
-  description: 'Single ENTRY POINT for kernel optimization on AMD GPUs: Instinct MI-series (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201) and the RDNA3 Radeon Pro W7900 (gfx1100). The worker validates on-box identity via structured rocminfo data; generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. Dispatches on args.mode: optimize/author -> delegate one unchanged single-language lane to the kernel_lane worker (backward compatible); bakeoff -> freeze the input kernel into ONE immutable oracle + frozen baseline, discover per-language existing impls + offline-tune env backends (aiter/CK), then run one worker lane per backend language (HIP/Triton/FlyDSL/CK/...) in parallel over the GPU pool and pick the fastest verified result across ALL candidates (author/optimize lanes AND the tuned env backend) — every one scored against the SAME frozen original baseline (anti-cheating). Wraps the unchanged kernel_lane worker (one workflow() nesting level; the dispatcher is the bake-off orchestrator).',
-  whenToUse: 'Optimize a kernel. Three modes, all via args.mode (there is NO natural-language mode detection — the caller picks): mode=optimize (DEFAULT) speeds up an EXISTING kernel and behaves exactly like the old single-language workflow; mode=author writes a fresh implementation from scratch, then optimizes it — use it when there is no source to edit yet, or to port the op to another language (pass args.target_language); mode=bakeoff tries several backend languages in parallel and keeps the fastest (pass args.backends, or leave empty to auto-discover). Bakeoff Freeze establishes structured product/ISA identity before Discover; optional expected_gfx/expected_target pins are validated against it. Anything else throws. Pass args.kernel_path (required), args.workflow_dir (required), args.mode, args.target_language, args.backends, args.budget, args.gpu_ids, args.gpu_mode (pool|pin, default pool), args.gpus_per_job / args.job_gpu_ids (optional: a task whose test runs on several GPUs is detected at Setup; pass these only to override; optimize/author only; gpu_ids must hold enough GPUs). args.config_aware="true" + args.family_spec (an operator family: one kernel_lane per config, in parallel over gpu_ids, then family_plan/results/report + an exact-signature implementation_catalog; kernel_path is not used on that path).',
+  description: 'Single ENTRY POINT for kernel optimization on AMD GPUs: Instinct MI-series (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201) and the RDNA3 Radeon Pro W7900 (gfx1100). The worker validates on-box identity via structured rocminfo data; generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. Dispatches on args.mode: optimize/author -> delegate one unchanged single-language lane to the kernel_lane worker (backward compatible); bakeoff -> freeze the input kernel into ONE immutable oracle + frozen baseline, discover per-language existing impls + offline-tune env backends (aiter/CK), then run one worker lane per backend language (HIP/Triton/FlyDSL/CK/...) in parallel over the GPU pool and pick the fastest verified result across ALL candidates (author/optimize lanes AND the tuned env backend) — every one scored against the SAME frozen original baseline (anti-cheating). Wraps the unchanged kernel_lane worker (one workflow() nesting level; the dispatcher is the bake-off orchestrator). mode=layer nests layer/layer_author.js (direct, no Optimize).',
+  whenToUse: 'Optimize a kernel, or author a decode monokernel for a frozen layer task. Four modes, all via args.mode (there is NO natural-language mode detection — the caller picks): mode=optimize (DEFAULT) speeds up an EXISTING kernel and behaves exactly like the old single-language workflow; mode=author writes a fresh implementation from scratch, then optimizes it — use it when there is no source to edit yet, or to port the op to another language (pass args.target_language); mode=bakeoff tries several backend languages in parallel and keeps the fastest (pass args.backends, or leave empty to auto-discover). mode=layer runs layer/layer_author.js nested (direct + speed refines, no Optimize) on a frozen layer task: args.task_dir, args.gpu_ids, optional args.layer_mode (author|requalify) + layer_author args; no kernel_path; lane args and budget>0 refused. Bakeoff Freeze establishes structured product/ISA identity before Discover; optional expected_gfx/expected_target pins are validated against it. Anything else throws. Pass args.kernel_path (required except for mode=layer and config_aware), args.workflow_dir (required), args.mode, args.target_language, args.backends, args.budget, args.gpu_ids, args.gpu_mode (pool|pin, default pool), args.gpus_per_job / args.job_gpu_ids (optional: a task whose test runs on several GPUs is detected at Setup; pass these only to override; optimize/author only; gpu_ids must hold enough GPUs). args.config_aware="true" + args.family_spec (an operator family: one kernel_lane per config, in parallel over gpu_ids, then family_plan/results/report + an exact-signature implementation_catalog; kernel_path is not used on that path).',
   phases: [
     { title: 'Freeze',   detail: 'oracle_freezer: freeze the input kernel -> immutable oracle + baseline_src/ (the ONE denominator) [bakeoff] | create the family eval dir [config_aware]' },
     { title: 'Discover', detail: 'op_benchmarker: per-language existing-impl probe + measure + OFFLINE env tune (aiter/CK, shapes from the frozen oracle) -> author_plan, best_known_ms [bakeoff] | operator_family_planner: groups + strategy hints [config_aware]' },
     { title: 'Bakeoff',  detail: 'one unchanged kernel_lane worker per language (optimize if an impl exists, else author), parallel over the GPU pool [bakeoff] | one kernel_lane per family config [config_aware]' },
+    { title: 'Layer',    detail: 'one nested layer_author.js (direct) [layer only]' },
     { title: 'Report',   detail: 'rank ALL candidates (lanes + tuned env backend) on the SAME frozen baseline; write the comparison table + winner (+ optional apply_to_original), then curate ONE distilled card into knowledge/learned/ on a measured win [bakeoff] | family results, report and catalog [config_aware]' },
   ],
 };
@@ -15,7 +16,9 @@ export const meta = {
 const A = args || {};
 const fail = (m) => { throw new Error(m); };
 const CONFIG_AWARE = ['true', 'on'].includes(String(A.config_aware != null ? A.config_aware : 'false').trim().toLowerCase());
-if (!CONFIG_AWARE && !A.kernel_path) fail('args.kernel_path is required (absolute path to the kernel/op dir)');
+const MODE = String(A.mode != null ? A.mode : 'optimize').trim().toLowerCase() || 'optimize';
+// mode=layer takes a frozen layer task (args.task_dir) and config_aware a family_spec, not a kernel dir.
+if (!CONFIG_AWARE && MODE !== 'layer' && !A.kernel_path) fail('args.kernel_path is required (absolute path to the kernel/op dir)');
 const WORKFLOW_DIR = String(A.workflow_dir || '').replace(/\/+$/, '');
 if (!WORKFLOW_DIR) {
   fail('args.workflow_dir is required: absolute path to the directory containing ' +
@@ -26,7 +29,6 @@ const OPTIMIZER = String(A.optimizer || '').trim().toLowerCase();
 if (OPTIMIZER && !['greedy', 'evo'].includes(OPTIMIZER)) fail('optimizer must be greedy or evo');
 if (OPTIMIZER === 'evo' && A.kernel_lane_script) fail('optimizer=evo cannot override kernel_lane_script');
 const WORKER = String(A.kernel_lane_script || `${WORKFLOW_DIR}/kernel_lane.js`);
-const MODE = String(A.mode != null ? A.mode : 'optimize').trim().toLowerCase() || 'optimize';
 if (OPTIMIZER === 'evo' && MODE === 'bakeoff') fail('optimizer=evo currently supports optimize and author lanes, not bakeoff');
 // Same default as kernel_lane.js, so the tracker runs without args.exp_root.
 const EXP_ROOT = String(A.exp_root || (WORKFLOW_DIR.replace(/\/[^/]*$/, '') + '/exp')).replace(/\/+$/, '');
@@ -74,21 +76,77 @@ const statsPrompt = (evalDir, timeline) => {
     `Then return {"written": true, "path": "${tlPath}", "ok": <true if the command exited 0 else false>}.`;
 };
 
+// Pass-through modes (optimize/author lane, mode=layer): render the run report (ledger + role tree) from the nested
+// run's llm_timeline + eval_dir. Raw agent(): agentT's constants are not defined yet. Best-effort: never fail a real
+// result over accounting. (Distinct from emitRunReport(EVAL_DIR) below, which reports bakeoff / config_aware.)
+async function nestedRunReport(r, phaseName) {
+  if (!(LLM_STATS && r && r.eval_dir && r.llm_timeline)) return;
+  try {
+    await agent(statsPrompt(r.eval_dir, { ...r.llm_timeline, instance: r.eval_dir }),
+      { phase: phaseName, label: 'file_writer:persist_llm_stats', schema: STATS_SCHEMA });
+    log(`LLM token+time+cost ledger + run report (HTML+MD) -> ${r.eval_dir}/reports/trace/ and ${r.eval_dir}/report/.`);
+  } catch (e) {
+    log(`LLM stats/report emit failed (NON-FATAL — the run is unaffected): ${String(e)}`);
+  }
+}
+
 // SINGLE-LANGUAGE PASS-THROUGH (optimize | author): forward EVERY arg to the worker unchanged.
 if (!CONFIG_AWARE && (MODE === 'optimize' || MODE === 'author')) {
   phase('Bakeoff');
   log(`mode=${MODE}: single-language pass-through -> ${WORKER}`);
   const r = await workflow({ scriptPath: WORKER }, { ...A, workflow_dir: WORKFLOW_DIR });
-  // Render the run report from the lane's own timeline (raw agent(): agentT's constants are not defined yet).
-  if (LLM_STATS && r && r.eval_dir && r.llm_timeline) {
-    try {
-      await agent(statsPrompt(r.eval_dir, { ...r.llm_timeline, instance: r.eval_dir }),
-        { phase: 'Bakeoff', label: 'file_writer:persist_llm_stats', schema: STATS_SCHEMA });
-      log(`LLM token+time+cost ledger + run report (HTML+MD) -> ${r.eval_dir}/reports/trace/ and ${r.eval_dir}/report/.`);
-    } catch (e) {
-      log(`LLM stats/report emit failed (NON-FATAL — the run is unaffected): ${String(e)}`);
-    }
+  // The top-level entry owns the run report (E2E nests kernel_lane.js directly and reports itself: no double-emit).
+  await nestedRunReport(r, 'Bakeoff');
+  return r;
+}
+
+// ===========================================================================
+// mode=layer: one nested layer_author.js; args from layerModeArgs (layer/layer_mode_args.js, inlined: no import)
+// ===========================================================================
+// <<LAYER-MODE-ARGS-START>>
+// layer_author.js args mode=layer forwards (all it reads but workflow_dir/mode/nested, set below); others stay.
+const LAYER_MODE_FORWARD = ['task_dir', 'gpu_ids', 'eval_dir', 'route', 'direct_minutes', 'direct_fixes',
+  'direct_speed_refines', 'direct_speed_target', 'direct_speed_minutes', 'direct_fallback', 'direct_resume',
+  'probe_steps', 'probe_repeats', 'contract_draft', 'fit_params', 'fit_params_hints', 'fit_params_ar_probe',
+  'reuse_refs', 'fresh_contract', 'stage_budget', 'stage_refines', 'stage_parallel', 'stage_ids', 'gate_lock_retries',
+  'fuse_gate_fixes', 'budget', 'optimize_walkback', 'candidate_floor', 'progress_delta', 'deep_cost',
+  'workload_spec_path', 'expected_gfx', 'use_learned_kb', 'llm_stats', 'agent_timeout_ms', 'agent_retries',
+  'agent_stall_ms', 'prune_cache', 'framework_src', 'start_from', 'stop_after', 'task', 'exp_root',
+  'old_kernel_src', 'old_task_dir', 'old_contract'];
+// kernel-lane args: mode=layer nests no kernel_lane
+const LAYER_MODE_REFUSED = ['optimizer', 'backends', 'gpus_per_job', 'job_gpu_ids', 'kernel_lane_script'];
+const LAYER_MODE_SPEED_DEFAULTS = { direct_speed_refines: 3, direct_speed_target: 1.0, direct_speed_minutes: 60 };
+const layerModeGiven = (v) => v != null && v !== '' && !(Array.isArray(v) && !v.length);
+// The args of workflow(<kernelWfDir>/layer/layer_author.js) for the caller's args `src`; throws on a conflict.
+function layerModeArgs(src, kernelWfDir) {
+  const a = src || {};
+  const kdir = String(kernelWfDir || '').replace(/\/+$/, '');
+  if (!kdir) throw new Error('mode=layer: the kernel_workflow dir is required');
+  const bad = LAYER_MODE_REFUSED.filter((k) => layerModeGiven(a[k]));
+  if (bad.length) throw new Error(`mode=layer does not take args.${bad.join(', args.')} (it nests no kernel_lane)`);
+  if (layerModeGiven(a.budget) && Number(a.budget) !== 0) {
+    throw new Error(`mode=layer runs no Optimize (args.budget must be 0 or absent, got '${a.budget}'): ` +
+      'the KF flow runs it later (top-level layer_author.js start_from=optimize)');
   }
+  if (!layerModeGiven(a.task_dir)) throw new Error('mode=layer needs args.task_dir (a frozen layer task)');
+  if (!layerModeGiven(a.gpu_ids)) throw new Error('mode=layer needs args.gpu_ids (frozen TP groups of the task)');
+  const lm = String(layerModeGiven(a.layer_mode) ? a.layer_mode : 'author').trim().toLowerCase();
+  if (lm !== 'author' && lm !== 'requalify') throw new Error(`args.layer_mode must be author or requalify, got '${a.layer_mode}'`);
+  const out = {};
+  for (const k of LAYER_MODE_FORWARD) if (layerModeGiven(a[k])) out[k] = a[k];
+  for (const [k, v] of Object.entries(LAYER_MODE_SPEED_DEFAULTS)) if (out[k] == null) out[k] = v;
+  if (out.route == null) out.route = 'direct';
+  if (out.direct_fallback == null) out.direct_fallback = 'none';
+  return Object.assign(out, { budget: 0, mode: lm, workflow_dir: kdir, nested: true });
+}
+// <<LAYER-MODE-ARGS-END>>
+if (MODE === 'layer') {
+  if (CONFIG_AWARE) fail('config_aware does not support mode=layer (mode=layer nests one layer_author.js, not a kernel_lane per config).');
+  const layerArgs = layerModeArgs(A, WORKFLOW_DIR);
+  phase('Layer');
+  log(`mode=layer: nested layer_author.js (${layerArgs.mode}) on ${layerArgs.task_dir}${A.kernel_path ? ' (kernel_path unused)' : ''}`);
+  const r = await workflow({ scriptPath: `${WORKFLOW_DIR}/layer/layer_author.js` }, layerArgs);
+  await nestedRunReport(r, 'Layer');
   return r;
 }
 
@@ -509,7 +567,7 @@ if (CONFIG_AWARE) {
 }
 
 // From here on: mode=bakeoff, the multi-language bake-off orchestrator.
-if (MODE !== 'bakeoff') fail(`unknown mode='${MODE}'. Use optimize | author | bakeoff.`);
+if (MODE !== 'bakeoff') fail(`unknown mode='${MODE}'. Use optimize | author | bakeoff | layer.`);
 if ((A.gpus_per_job != null && String(A.gpus_per_job).trim() !== '1') || String(A.job_gpu_ids || '').trim()) {
   fail('mode=bakeoff does not support gpus_per_job > 1 or job_gpu_ids; use mode=optimize or mode=author.');
 }

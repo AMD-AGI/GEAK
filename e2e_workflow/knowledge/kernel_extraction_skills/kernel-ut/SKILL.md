@@ -43,6 +43,9 @@ prefill and decode branches. Read [joint indexer UT](references/joint-indexer-ut
 For collectives read [multi-rank UT](references/collective-ut.md). Consult the
 [GLM example](references/glm-agentx-example.md) only for matching features;
 it supplies no default shapes, layer multipliers or kernel identities.
+A whole decoder layer (`level=L4`, one monokernel per layer) is one task built by
+[layer UT](references/layer-ut.md) (`kernel_workflow/layer/scripts/freeze_layer.py`), not by the
+per-kernel steps below; its author is the top-level `kernel_workflow/layer/layer_author.js`.
 
 Verify the live callable with `$SHARED_TOOLS/seam_trace.py` and
 `python3 "$SHARED_TOOLS/kernel_selection.py" --strict-launch` (`--help` for its inputs)

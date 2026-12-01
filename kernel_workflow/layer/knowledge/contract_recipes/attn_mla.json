@@ -1,0 +1,106 @@
+{
+  "id": "attn_mla",
+  "about": "Multi-Latent Attention (MLA): low-rank q/kv down/up projections instead of fused QKV. Stage cuts follow common DeepSeek-style module names; numerics and cache layout stay agent work.",
+  "match": {
+    "require_boundaries": ["self_attn"],
+    "require_one_of_weight_roles": [["self_attn.kv_a_proj", "self_attn.q_a_proj"]],
+    "require_weight_roles": ["self_attn.o_proj"]
+  },
+  "frameworks": ["vllm"],
+  "order": 11,
+  "stages": [
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "!input_norm_residual"],
+      "tp": 1,
+      "native_op": "RMSNorm on the layer input (no residual: the first layer)",
+      "inputs": [{"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "input_norm_residual"],
+      "tp": 1,
+      "native_op": "fused_add_rms_norm on the layer input and the residual stream",
+      "inputs": [
+        {"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual_in", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "mla_absorb",
+      "tp": 1,
+      "native_op": "MLA q/kv low-rank projections + RoPE on the peeled dims + latent KV cache write/read",
+      "inputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [
+        {"name": "q_pe", "shape": "[w,$nh,$rope_dim]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "q_nope", "shape": "[w,$nh,$nope_dim]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "kv_latent", "shape": "[w,$kv_lora]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_pe", "shape": "[w,$rope_dim]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "weights": ["self_attn.q_a_proj", "self_attn.q_b_proj", "self_attn.kv_a_proj", "self_attn.kv_b_proj"],
+      "consumes": ["core_in"],
+      "produces": ["mla_qkv"],
+      "template": null,
+      "note": "q_a_proj | kv_a_proj, the q_a / kv_a layernorms, q_b_proj and RoPE on q_pe and the current token's k_pe (rotated, the attn stage writes it with kv_latent into the latent cache): several ops in one stage, no single template; pending V3 (multi-output linear) for a finer cut. Agent fills shapes from config (kv_lora_rank, qk_rope_head_dim, qk_nope_head_dim).",
+      "ref": "mla_absorb",
+      "reference_templates": ["linear", "rope_kv"]
+    },
+    {
+      "id": "attn",
+      "tp": 1,
+      "native_op": "latent cache write of the current token (kv_latent | k_pe); q_nope absorbed through W_UK_T; MLA decode over the latent cache; o_lat projected through W_UV",
+      "inputs": [
+        {"name": "q_pe", "shape": "[w,$nh,$rope_dim]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "q_nope", "shape": "[w,$nh,$nope_dim]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "kv_latent", "shape": "[w,$kv_lora]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k_pe", "shape": "[w,$rope_dim]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [{"name": "attn", "shape": "[w,$attn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["self_attn.mla_attn.W_UK_T", "self_attn.mla_attn.W_UV"],
+      "kv": true,
+      "consumes": ["mla_qkv"],
+      "produces": ["attn_partial", "kv_written"],
+      "template": {"op": "mla_decode", "backend": "$mla_backend_path", "weight": "self_attn.mla_attn"},
+      "note": "mla_decode with kv_write fold and W_UV in the kernel (the [w, heads * v] output is the in_kernel cut); W_UK_T / W_UV are the views MLAAttention.process_weights_after_loading registers, the fp8 cache scale is <W_UK_T module>._k_scale. An MLA layer whose attention table is not an MLA one omits the template.",
+      "native": {"backend": "$mla_backend", "op": "mla_decode"},
+      "ref": "attn",
+      "reference_templates": ["mla_decode", "decode_attention"]
+    },
+    {
+      "id": "o_proj_ar",
+      "tp": "$tp",
+      "native_op": "RowParallelLinear o_proj + tensor-parallel all-reduce",
+      "inputs": [{"name": "attn", "shape": "[w,$attn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "outputs": [{"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": ["self_attn.o_proj.weight"],
+      "consumes": ["attn_partial"],
+      "produces": ["core_out"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "linear", "backend": "$o_proj_backend_path", "weight": "self_attn.o_proj"},
+      "native": {"backend": "$o_proj_backend", "op": "linear"},
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref": "o_proj_ar"
+    }
+  ],
+  "checks": [
+    {"name": "input_layernorm", "when": "has_input_layernorm", "stages": ["input_norm"], "boundary": "input_layernorm"},
+    {"name": "self_attn", "stages": ["mla_absorb", "attn", "o_proj_ar"], "boundary": "self_attn"}
+  ]
+}

@@ -1,0 +1,476 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "muse_fused_rmsnorm",
+  "identify": {
+    "layers": [
+      "vllm.models.muse_spark.common.layers.MuseSpark1xRMSNorm",
+      "vllm.models.muse_spark.common.layers.MuseSpark1xRMSNormWithInputScale",
+      "vllm.models.muse_spark.common.layers.MuseSpark1xNormPreservingResidualConnection",
+      "vllm.models.muse_spark.common.layers.MuseSpark1xResidualConnection"
+    ],
+    "calls": [
+      "norm.forward(x, out_dtype=...) -> fused_rmsnorm_fwd (no residual, supports_fused_kernel) else forward_native",
+      "norm_then_gated_residual(MuseSpark1xResidualStream) -> fused_rmsnorm_fwd(residual_stream, alpha, beta) else connection(branch=norm(branch), stream)",
+      "norm_residual_then_norm(stream, pre_norm) -> fused_norm_residual_norm_fwd (post-norm, blend, pre-norm) else norm_then_gated_residual + pre_norm(new_stream)"
+    ],
+    "note": "keyed on the norm / residual module classes and their constructor arguments (has_weight, zero_centered_gamma, the gain centre they computed, use_stream_gate, channel_wise), not on a model: any model built from these modules runs these Triton kernels. The stage's cut decides the call (deploy 'call'): 'norm' (one norm module), 'gated' (post-norm + gated residual: the new stream only), 'boundary' (post-norm + gated residual + the next pre-norm: normed + new stream)"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-14"
+  },
+  "ops": {
+    "rmsnorm": {
+      "template": "rmsnorm",
+      "native_sources": [
+        {
+          "file": "vllm/models/muse_spark/common/layers.py",
+          "symbol": "MuseSpark1xRMSNorm, MuseSpark1xRMSNormWithInputScale, MuseSpark1xNormPreservingResidualConnection, norm_then_gated_residual",
+          "role": "which kernel each call runs, the gain centre, the weight side, the gate coefficients and the unfused fallbacks"
+        },
+        {
+          "file": "vllm/models/muse_spark/common/ops/fused_rmsnorm.py",
+          "symbol": "_rmsnorm_fwd_kernel, _blend_and_store, fused_rmsnorm_fwd, _norm_residual_norm_fwd_kernel, fused_norm_residual_norm_fwd",
+          "role": "the fused numerics (fp32 math, one rounding at each store, the fp32 blend)"
+        },
+        {
+          "file": "vllm/models/muse_spark/amd/model.py",
+          "symbol": "norm_residual_then_norm, MuseSpark1xDecoderLayer, MuseSpark1xModel",
+          "role": "the ROCm call sites, the fp32 residual stream, the boundary kernel's dispatch"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch"
+        },
+        "call": {
+          "how": "the stage's cut: 'norm' (the stage is one norm module's forward), 'gated' (norm_then_gated_residual: the post-norm of the branch blended into the stream; returns the new stream), 'boundary' (norm_residual_then_norm: that plus the next pre-norm of the new stream; returns (normed, new stream))"
+        },
+        "norm_class": {
+          "how": "the class name of the norm (the post-norm for 'gated' / 'boundary'): MuseSpark1xRMSNorm or MuseSpark1xRMSNormWithInputScale"
+        },
+        "has_weight": {
+          "how": "norm.has_weight (its constructor argument)"
+        },
+        "zero_centered_gamma": {
+          "how": "norm.zero_centered_gamma"
+        },
+        "gain_center": {
+          "how": "norm.gain_center (the float the constructor computed with calculate_gain_center; 1.0 unless a post-norm / output norm with a gain-centre type)"
+        },
+        "eps": {
+          "how": "norm.variance_epsilon"
+        },
+        "param_dtype": {
+          "how": "norm.weight.dtype as bf16 / fp32; '' when has_weight is False"
+        },
+        "x_dtype": {
+          "how": "the dtype of the norm's input (the branch for 'gated' / 'boundary') as bf16 / fp32"
+        },
+        "residual_arg": {
+          "how": "'norm' only: the forward is called with a residual (forward_native's fused add)",
+          "default": "False"
+        },
+        "var_override": {
+          "how": "norm.variance_size_override is not None (var_hidden_size != hidden_size)",
+          "default": "False"
+        },
+        "contiguous": {
+          "how": "the norm's input (and the stream) are contiguous at the call",
+          "default": "True"
+        },
+        "connection_class": {
+          "how": "'gated' / 'boundary': the connection's class name (MuseSpark1xNormPreservingResidualConnection or MuseSpark1xResidualConnection)",
+          "default": "''"
+        },
+        "coefficients_ready": {
+          "how": "connection._coefficients_ready: materialize_residual_path_constants ran after load_weights (the ROCm model calls it in load_weights)",
+          "default": "True"
+        },
+        "use_stream_gate": {
+          "how": "connection.use_stream_gate: alpha is a materialised fp32 tensor (else the float 1.0)",
+          "default": "None"
+        },
+        "channel_wise": {
+          "how": "connection.gate.numel() == hidden (the constructor's channel_wise)",
+          "default": "None"
+        },
+        "stream_dtype": {
+          "how": "the residual stream's dtype as bf16 / fp32 (the model's residual_dtype)",
+          "default": "None"
+        },
+        "same_shape": {
+          "how": "stream.shape == branch.shape at the call",
+          "default": "True"
+        },
+        "hidden": {
+          "how": "the norm's hidden_size",
+          "default": "None"
+        },
+        "next_norm_class": {
+          "how": "'boundary': the pre-norm's class name",
+          "default": "None"
+        },
+        "next_has_weight": {
+          "how": "'boundary': pre_norm.has_weight",
+          "default": "None"
+        },
+        "next_zero_centered_gamma": {
+          "how": "'boundary': pre_norm.zero_centered_gamma",
+          "default": "None"
+        },
+        "next_gain_center": {
+          "how": "'boundary': pre_norm.gain_center",
+          "default": "None"
+        },
+        "next_eps": {
+          "how": "'boundary': pre_norm.variance_epsilon",
+          "default": "None"
+        },
+        "next_param_dtype": {
+          "how": "'boundary': pre_norm.weight.dtype as bf16 / fp32; '' without a weight",
+          "default": "None"
+        },
+        "next_var_override": {
+          "how": "'boundary': pre_norm.variance_size_override is not None",
+          "default": "False"
+        },
+        "flashinfer": {
+          "how": "flashinfer.norm.gated_residual_rmsnorm is importable in the serving process (never on ROCm: the container has no flashinfer)",
+          "default": "False"
+        }
+      },
+      "derived": {
+        "fused_norm": "not var_override and contiguous",
+        "gate_fused": "connection_class == 'MuseSpark1xNormPreservingResidualConnection' and coefficients_ready and contiguous and same_shape and fused_norm",
+        "boundary_fused": "call == 'boundary' and gate_fused and not next_var_override and stream_dtype == 'fp32' and hidden is not None and hidden <= 8192",
+        "gain": "gain_center if has_weight and zero_centered_gamma else 0.0",
+        "next_gain": "(next_gain_center if next_has_weight and next_zero_centered_gamma else 0.0) if call == 'boundary' else None",
+        "weight_first": "norm_class == 'MuseSpark1xRMSNormWithInputScale' and has_weight"
+      },
+      "op_params": {
+        "eps": {
+          "expr": "eps",
+          "facts": []
+        },
+        "sum_fmt": {
+          "expr": "''",
+          "facts": [
+            "forward_native_add"
+          ]
+        },
+        "norm_fmt": {
+          "expr": "''",
+          "facts": [
+            "fused_norm_numerics",
+            "forward_native_numerics"
+          ]
+        },
+        "weight_fmt": {
+          "expr": "param_dtype if has_weight else ''",
+          "facts": [
+            "weightless"
+          ]
+        },
+        "unit_offset": {
+          "expr": "False",
+          "facts": [
+            "gain_center"
+          ]
+        },
+        "residual_mode": {
+          "expr": "'add' if call == 'norm' else 'gated'",
+          "facts": [
+            "gated_fused_blend",
+            "boundary_kernel"
+          ]
+        },
+        "gain_center": {
+          "expr": "gain",
+          "facts": [
+            "gain_center"
+          ]
+        },
+        "input_scale": {
+          "expr": "weight_first",
+          "facts": [
+            "input_scale"
+          ]
+        },
+        "gate_alpha": {
+          "expr": "'buffer' if use_stream_gate else 1.0",
+          "facts": [
+            "gate_coefficients"
+          ]
+        },
+        "gate_shape": {
+          "expr": "'channel' if channel_wise else 'scalar'",
+          "facts": [
+            "gate_coefficients"
+          ]
+        },
+        "gate_y_fmt": {
+          "expr": "'' if (gate_fused or x_dtype == 'fp32') else x_dtype",
+          "facts": [
+            "gated_fused_blend",
+            "unfused_gated_fallback"
+          ]
+        },
+        "next_eps": {
+          "expr": "next_eps",
+          "facts": [
+            "boundary_kernel"
+          ]
+        },
+        "next_weight_fmt": {
+          "expr": "(next_param_dtype if next_has_weight else '') if call == 'boundary' else None",
+          "facts": [
+            "boundary_kernel",
+            "weightless"
+          ]
+        },
+        "next_gain_center": {
+          "expr": "next_gain",
+          "facts": [
+            "boundary_kernel",
+            "gain_center"
+          ]
+        },
+        "next_input_scale": {
+          "expr": "(next_norm_class == 'MuseSpark1xRMSNormWithInputScale' and bool(next_has_weight)) if call == 'boundary' else None",
+          "facts": [
+            "boundary_kernel",
+            "input_scale"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "call not in ['norm', 'gated', 'boundary']",
+          "why": "call is one of 'norm', 'gated', 'boundary' (the stage's cut)"
+        },
+        {
+          "when": "gfx not in ['gfx942', 'gfx950']",
+          "why": "only gfx942 / gfx950 are modelled"
+        },
+        {
+          "when": "norm_class not in ['MuseSpark1xRMSNorm', 'MuseSpark1xRMSNormWithInputScale']",
+          "why": "not one of this table's norm classes"
+        },
+        {
+          "when": "var_override or next_var_override",
+          "why": "a variance over a prefix of the row (var_hidden_size) runs forward_native's x[..., :n] statistic, which the template does not have"
+        },
+        {
+          "when": "x_dtype not in ['bf16', 'fp32']",
+          "why": "the template reads bf16 or fp32 rows"
+        },
+        {
+          "when": "has_weight and param_dtype not in ['bf16', 'fp32']",
+          "why": "the template takes a bf16 or fp32 weight"
+        },
+        {
+          "when": "call == 'norm' and norm_class == 'MuseSpark1xRMSNormWithInputScale' and (residual_arg or not fused_norm)",
+          "why": "MuseSpark1xRMSNormWithInputScale.forward_native normalises with F.rms_norm, whose rounding is not read here; measure it before using this template"
+        },
+        {
+          "when": "call == 'norm' and residual_arg and x_dtype != 'bf16'",
+          "why": "forward_native's fused add over fp32 rows: the template's fused add takes bf16 x and residual"
+        },
+        {
+          "when": "call != 'norm' and residual_arg",
+          "why": "residual_arg describes a 'norm' call"
+        },
+        {
+          "when": "call != 'norm' and connection_class != 'MuseSpark1xNormPreservingResidualConnection'",
+          "why": "a plain MuseSpark1xResidualConnection (stream + branch.to(stream dtype)) is not a gated blend: cut it as a norm stage and an add"
+        },
+        {
+          "when": "call != 'norm' and not coefficients_ready",
+          "why": "the gate's alpha / beta buffers are materialised by materialize_residual_path_constants; without them the connection recomputes them from the gate parameter every call, which the template does not read"
+        },
+        {
+          "when": "call != 'norm' and (use_stream_gate is None or channel_wise is None or stream_dtype is None or hidden is None)",
+          "why": "a gated call needs use_stream_gate, channel_wise, stream_dtype and hidden (read them off the connection and the stream)"
+        },
+        {
+          "when": "call != 'norm' and stream_dtype not in ['bf16', 'fp32', None]",
+          "why": "the template stores the stream as bf16 or fp32"
+        },
+        {
+          "when": "call != 'norm' and not same_shape",
+          "why": "stream and branch of different shapes take the connection's broadcasting fallback"
+        },
+        {
+          "when": "call != 'norm' and flashinfer",
+          "why": "with flashinfer's gated_residual_rmsnorm importable (CUDA) the D = 8192 fp32-stream case runs that kernel, whose numerics are not read here"
+        },
+        {
+          "when": "call == 'boundary' and (next_norm_class is None or next_has_weight is None or next_eps is None or next_param_dtype is None or next_zero_centered_gamma is None or next_gain_center is None)",
+          "why": "a boundary call needs the pre-norm's class, has_weight, zero_centered_gamma, gain_center, eps and weight dtype"
+        },
+        {
+          "when": "call == 'boundary' and bool(next_has_weight) and next_param_dtype not in ['bf16', 'fp32']",
+          "why": "the template takes a bf16 or fp32 next weight"
+        }
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "MuseSpark1xRMSNorm.forward runs the Triton fused_rmsnorm_fwd when no residual is passed and supports_fused_kernel holds (no variance override, contiguous x, last dim == hidden_size), passing gain_center = fused_gain_center, input_scale = applies_weight_before_norm and has_weight and use_kahan_summation=True; otherwise forward_native",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:137-163",
+            "vllm/models/muse_spark/common/layers.py:89-92"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran MuseSpark1xRMSNorm.forward (fp32 x with out_dtype bf16, bf16 x with out_dtype fp32, the per-head view) on the bench's v3 plain shapes: bit-equal to the rmsnorm bench native (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "fused_norm_numerics",
+          "claim": "_rmsnorm_fwd_kernel: x loaded and converted to fp32, (x * w' if INPUT_SCALE), sum of squares in fp32, rstd = rsqrt(sum * (1 / D) + eps), y = x * rstd (* w' after the norm unless INPUT_SCALE), stored once in the output dtype: no rounding before the weight (norm_fmt ''), and the output dtype is the call's out_dtype (else x's)",
+          "source": [
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:105-141",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:171-205",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:295-296"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran the real fused kernels on the 6 v3 bench shapes x 3 contexts: every bf16 output bit-equal to the bench native except 1 element of 7168 (the boundary's normed, ctx 1-2); fp32 outputs differ from the native in the last fp32 bits (summation order / FMA) at <= 0.011 of the stage tolerance; real vs ref64 <= 0.43 tol (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "kahan_order_only",
+          "claim": "use_kahan_summation only changes the cross-tile sum of squares (rows longer than one 8192-element tile: a Fast2Sum compensated fp32 sum instead of an fp64 accumulator); it is a summation order, not a rounding point, and below the template's sum-of-squares bound, so it is not a switch",
+          "source": [
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:20-25",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:142-169",
+            "vllm/models/muse_spark/common/layers.py:151-153"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "forward_native_numerics",
+          "claim": "MuseSpark1xRMSNorm.forward_native: fp32 x, variance = mean(x^2), x * rsqrt(var + eps), times weight.float() (+ gain_center with zero_centered_gamma) in fp32, then one cast to out_dtype -- the fused kernel's rounding points; MuseSpark1xRMSNormWithInputScale.forward_native instead calls F.rms_norm on x * w'",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:94-135",
+            "vllm/models/muse_spark/common/layers.py:171-194"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "forward_native_add",
+          "claim": "forward_native with a residual adds in fp32 (x.float() + residual.float()), returns the sum cast to x's dtype as the new residual and normalises the unrounded fp32 sum (sum_fmt '')",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:100-105"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "gain_center",
+          "claim": "the weight is stored centred: the kernels use w.float() + gain_center in fp32 (gain_center an fp32 kernel argument), and fused_gain_center is norm.gain_center when the norm has a weight and zero_centered_gamma, else 0.0; gain_center is 1.0 by default, calculate_gain_center(post_norm_gain_center_type, residual_id) for a post-norm and (output_norm_gain_center_type, -1) for the final norm (the ROCm model: 'one' -> 1.0 / 'zero' -> 0.0)",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:19-41",
+            "vllm/models/muse_spark/common/layers.py:78-92",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:28-31",
+            "vllm/models/muse_spark/amd/model.py:897-906"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran with gain 1.0 (fp32 x, the boundary's post- and pre-norm) and 0.25 (fp32 weight): bit-equal / within the fp32 bound as above (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "input_scale",
+          "claim": "MuseSpark1xRMSNormWithInputScale (applies_weight_before_norm) multiplies x by w' before the sum of squares and does not multiply after (rms_norm(x * w')); the fused kernels take it as INPUT_SCALE when the norm has a weight",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:166-169",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:112-123",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:405-410"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran MuseSpark1xRMSNormWithInputScale as the boundary's post-norm and as a weight-first pre-norm: as above (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "weightless",
+          "claim": "has_weight=False leaves weight None: the fused kernels skip every weight multiply (HAS_WEIGHT false) and assert gain_center 0 / no input scale; the ROCm model builds weight-less tok_embeddings_norm, q/k and o norms, and (post_norm_affine false) post_attn_norm",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:72-76",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:231-233",
+            "vllm/models/muse_spark/amd/model.py:784-793",
+            "vllm/models/muse_spark/amd/model.py:910-912"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran weight-less MuseSpark1xRMSNorm (rows to fp32, per head, the gated fallback's post-norm): bit-equal to the bench native (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "gate_coefficients",
+          "claim": "MuseSpark1xNormPreservingResidualConnection: w = gate.float() / temperature, beta = sigmoid(w), alpha = sqrt(max(eps, sigmoid(-w) * (1 + beta))) (use_stream_gate) else the float 1.0; materialize_coefficients stores them as fp32 buffers alpha / beta of dim (channel_wise) or 1 elements; the ROCm model materialises them in load_weights",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:224-274",
+            "vllm/models/muse_spark/common/layers.py:325-336",
+            "vllm/models/muse_spark/amd/model.py:1185"
+          ],
+          "status": "one_model",
+          "checked": "read, and materialised real MuseSpark1xNormPreservingResidualConnection modules from the bench's gate parameters: one-element coefficients bit-equal to the bench's, per-channel ones within float ulps (the module materialises on the GPU, the bench on the CPU: sigmoid / sqrt last bits); the stage reads the buffers as they are (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "gated_fused_blend",
+          "claim": "norm_then_gated_residual with materialised coefficients runs fused_rmsnorm_fwd(branch, residual_stream=stream, alpha, beta): the output is empty_like(stream) (the stream's dtype), and _blend_and_store computes alpha * stream + beta * y in fp32 with y the fp32 normalised value ('y stays fp32'), alpha / beta loaded per channel (beta.numel() == D) or as one element, alpha a tensor (GATE_STREAM) or the scalar 1.0; one rounding at the store",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:299-322",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:34-66",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:238-265",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:295-296"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran norm_then_gated_residual (fused) with per-channel and constant alpha on bf16 / fp32 streams: bf16 stream bit-equal to the native, fp32 stream within the last fp32 bits (<= 0.011 tol) (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "unfused_gated_fallback",
+          "claim": "otherwise norm_then_gated_residual returns connection(branch=norm(branch), stream): the norm's output is stored in the branch dtype (rounded), then branch.to(stream dtype), alpha * stream + beta * branch in fp32 (fp32 buffers promote) and one cast to the stream dtype (gate_y_fmt = the branch dtype)",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:276-286",
+            "vllm/models/muse_spark/common/layers.py:322"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran connection(branch=norm(branch), stream) with a weight-less norm and one-element alpha / beta on a bf16 stream: bit-equal to the bench native with gate_y_fmt bf16 (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "boundary_kernel",
+          "claim": "norm_residual_then_norm runs fused_norm_residual_norm_fwd when the connection is gated with materialised coefficients, both norms support the fused kernel and supports_norm_residual_norm holds (CUDA tensors of one shape, an fp32 contiguous stream, next_power_of_2(D) <= 8192): post-norm, the fp32 blend stored as the fp32 new stream, and the pre-norm of that same fp32 value (its own eps, gain centre, weight side) stored in out_dtype; otherwise norm_then_gated_residual then pre_norm(new_stream, out_dtype), i.e. the next norm reads the stored stream -- identical for an fp32 stream",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:101-137",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:354-430",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:433-446",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:465-474"
+          ],
+          "status": "one_model",
+          "checked": "read, and ran fused_norm_residual_norm_fwd and the two-kernel path (norm_then_gated_residual + pre_norm) of the same fp32-stream boundary: the two paths are bit-equal on both outputs (0 differing elements), and the bf16 normed output is bit-equal to the bench native but for 1 of 7168 elements (<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, 2026-11-14; result verify_muse.json))"
+        },
+        {
+          "id": "call_sites",
+          "claim": "the ROCm decoder layer keeps an fp32 residual stream (residual_dtype float32 unless a draft config says bf16), blends the attention branch with post_attn_norm / add_attn and the FFN branch with post_ffn_norm (MuseSpark1xRMSNormWithInputScale) / add_ffn through norm_residual_then_norm into the next pre-norm (fuse_across_layers with pp = 1; norm_then_gated_residual at the layer end otherwise); the first layer and the final norm read the fp32 stream directly",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:754-827",
+            "vllm/models/muse_spark/amd/model.py:829-863",
+            "vllm/models/muse_spark/amd/model.py:915-917",
+            "vllm/models/muse_spark/amd/model.py:960-990"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "flashinfer_cuda_only",
+          "claim": "fused_rmsnorm_fwd hands the D = 8192 fp32-stream gated case to flashinfer.norm.gated_residual_rmsnorm when that import succeeds; the ROCm container has no flashinfer, so the Triton kernel runs",
+          "source": [
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:10-17",
+            "vllm/models/muse_spark/common/ops/fused_rmsnorm.py:267-293"
+          ],
+          "status": "source_read",
+          "checked": "read; python3 -c 'import flashinfer' in mk-vllm-001: ModuleNotFoundError (2026-11-14)"
+        }
+      ]
+    }
+  }
+}

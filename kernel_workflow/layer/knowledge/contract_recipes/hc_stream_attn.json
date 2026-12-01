@@ -1,0 +1,45 @@
+{
+  "id": "hc_stream_attn",
+  "about": "Stream-mixing residual ahead of attention: the layer carries hc_mult parallel residual streams; one fused call applies the previous sub-block's post mix (stream' = comb^T stream + post * x), computes this sub-block's pre mix from the new streams (mixing projection hc_fn, bias hc_base, 3 scales hc_scale; sigmoid pre / post weights, Sinkhorn-normalised comb matrix) and the RMSNorm (folded attention-input norm) of the pre-mixed row. Matched when the captured fused boundary runs twice per layer step (once before attention, once before the MLP) and the layer holds both sub-blocks' mixing weights. The unfused path (separate pre / post / norm boundaries called) is not drafted.",
+  "match": {
+    "require_boundaries": ["hc_post_pre"],
+    "require_boundary_calls": {"hc_post_pre": 2},
+    "require_weight_roles": ["hc.attn_fn", "hc.attn_base", "hc.attn_scale"]
+  },
+  "frameworks": ["vllm"],
+  "order": 5,
+  "skip_report": "partial",
+  "stages": [
+    {
+      "id": "hc_attn",
+      "tp": 1,
+      "native_op": "fused stream mix: previous sub-block's hc post (streams' = comb^T streams + post_mix * x) + this sub-block's hc pre (mix projection, sigmoid pre / post, Sinkhorn comb) + the folded attention-input RMSNorm of the pre-mixed row",
+      "inputs": [
+        {"name": "x", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hc_mult,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "post_mix", "shape": "[w,$hc_mult,1]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "res_mix", "shape": "[w,$hc_mult,$hc_mult]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "residual1", "shape": "[w,$hc_mult,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "post_mix1", "shape": "[w,$hc_mult,1]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "res_mix1", "shape": "[w,$hc_mult,$hc_mult]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["hc.attn_fn", "hc.attn_base", "hc.attn_scale", "input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in", "stream"],
+      "template": {"op": "hc_stream", "backend": "vllm/aiter_mhc", "weight": "hc.attn_fn", "norm": "input_layernorm"},
+      "reference_templates": ["rmsnorm"],
+      "note": "outputs in the captured call's order (streams, post mix, comb, normed row). The call's scalars (rms eps, pre eps, Sinkhorn eps, post multiplier, Sinkhorn iterations) and the norm weight / eps are the captured boundary's args / kwargs.",
+      "native": {"backend": "aiter_mhc", "op": "hc_post_pre"},
+      "ref_helpers": ["L.hc_post", "L.hc_pre", "L.sinkhorn", "L.rmsnorm"],
+      "ref_note": "hc_post(x, residual, post_mix, res_mix) gives the new streams (bf16); hc_pre on them with hc_attn_fn / hc_attn_scale / hc_attn_base (Sinkhorn $hc_sinkhorn_iters iterations, eps $hc_eps) gives post_mix1, res_mix1 and the pre-mixed row, RMSNorm'd with the attention-input norm weight. On aiter's fused kernel (backend table aiter_mhc, fact residual_and_norm) every bf16 store truncates, the mixes come from the unrounded streams and the norm variance from the unrounded collapse: new = L.hc_post(x, residual, post_mix, res_mix, round_mode='trunc'); L.hc_pre(new, ..., norm_weight=w, norm_eps=EPS, round_mode='trunc', mix_stream=L.hc_post(x, residual, post_mix, res_mix, out_fmt=None), norm_var='exact').",
+      "ref_weights": {"fn": "hc.attn_fn", "base": "hc.attn_base", "scale": "hc.attn_scale", "norm_weight": "input_layernorm"},
+      "ref": "hc_attn"
+    }
+  ],
+  "checks": [
+    {"name": "hc_attn", "stages": ["hc_attn"], "boundary": "hc_post_pre", "call": 0}
+  ]
+}
