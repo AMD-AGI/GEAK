@@ -1,0 +1,28 @@
+name: skills-checks
+
+on:
+  pull_request:
+    paths:
+      - "skills/**"
+      - ".github/workflows/skills-checks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    uses: amd/skillscope/.github/workflows/skill-evals.yml@v0.1.2
+    # Uses the AMD gateway key stored in Actions secrets.
+    secrets: inherit
+    with:
+      skill_globs: skills/geak-*-optimizer
+      routing_room: geak-kernel-optimizer,geak-workload-optimizer
+      infra_paths: .github/workflows/skills-checks.yml
+      skill_files: skill-card.md
+      skill_sections: Description,Owner,License
+      api_key_secret: AMD_LLM_API_KEY
+      api_base_url: https://llm-api.amd.com/Unified
+      api_custom_headers: |
+        Ocp-Apim-Subscription-Key: $API_KEY
+        user: ${{ vars.AMD_LLM_USER || 'yueliu14' }}
