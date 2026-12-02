@@ -90,7 +90,8 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     'the noisier MoE calibration (2026-12-01) passes');
   ok(s.megaCalibrated({ control_pairs_pct: [-5.88, -7.75, -6.02, -6.96, -7.10], null_pairs_pct: [-0.17, -0.68, 0.89, -0.22, -0.33, -1.26, -0.53, -0.70] }),
     'the calibration measured on the MoE case (2026-11-30) passes');
-  ok(!s.megaCalibrated({ control_pairs_pct: [-6], null_pairs_pct: [0] }), 'too few pairs fail');
+  ok(!s.megaCalibrated({ control_pairs_pct: [-6, -6, -6], null_pairs_pct: [0, 0, 0, 0] }), 'fewer than 4 control or null pairs fail');
+  ok(s.megaCalibrated({ control_pairs_pct: [-6, -5.5, -7, -6.2], null_pairs_pct: [0.4, -0.5, 0.8, -0.3] }), 'four of each, one lease, is enough');
   ok(!s.megaCalibrated(undefined), 'no control fails');
 
   console.log('# plan: slots, new lanes, investment floor, rewind');

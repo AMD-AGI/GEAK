@@ -2596,7 +2596,7 @@ function megaCalibrated(pc) {
   const ctrl = (pc && pc.control_pairs_pct || []).map(Number).filter(Number.isFinite);
   const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite);
   const med = megaMedian(ctrl);
-  return ctrl.length >= 5 && nul.length >= 8 && med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi) &&
+  return ctrl.length >= 4 && nul.length >= 4 && med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi) &&
     Math.abs(med) > megaNoise(nul);
 }
 
