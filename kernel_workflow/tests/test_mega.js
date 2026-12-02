@@ -25,7 +25,7 @@ function sandbox(opts = {}) {
   };
   const env = new Function('A', 'agentT', 'opts', `
     const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace';
-    const COMMANDMENT = '/e/COMMANDMENT.md', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = opts.deadline || 0;
+    const COMMANDMENT = '/e/COMMANDMENT.md', TASK = 'task', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = opts.deadline || 0;
     const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_LIST = ['0', '1'], GPU_RESOURCE = { gpusPerJob: 2 };
     let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
     const history = { rounds: [] };
@@ -54,6 +54,8 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(g.pass && Math.abs(g.score - 208 / 180) < 1e-9, 'a correct, faster, fewer-launch head passes with the target score');
   ok(!s.megaGate({ ...good(), correctness: 'fail' }, 4).pass, 'failed correctness fails');
   ok(!s.megaGate({ ...good(), graph_replay: 'fail' }, 4).pass, 'a failed graph replay fails');
+  ok(/task rule/.test(s.megaGate({ ...good(), constraints: 'fail: int8 combine where the task forbids a lower-precision combine' }, 4).why),
+    'a broken task rule fails even when the UT passes (MoE v2.4 int8 combine)');
   ok(!s.megaGate(good(), 8).pass, 'fewer target pairs than required fails');
   ok(!s.megaGate({ ...good(), null_pairs: [] }, 4).pass, 'a verify without null pairs fails');
   const noisy = good(); noisy.null_pairs = [{ case: 't64', a_ms: 208, b_ms: 160 }];

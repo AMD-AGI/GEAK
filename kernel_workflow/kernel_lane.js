@@ -2612,7 +2612,7 @@ function megaCalibrated(pc) {
 // spread, regression floors, and no more device launches than the baseline.
 function megaGate(ver, pairsNeeded) {
   if (!ver) return { pass: false, why: 'no verify result' };
-  if (!says(ver.correctness, 'pass')) return { pass: false, why: 'correctness' };
+  if (!says(ver.correctness, 'pass') || says(ver.constraints, 'fail')) return { pass: false, why: says(ver.constraints, 'fail') ? 'task rule broken' : 'correctness' };
   if (says(ver.graph_replay, 'fail')) return { pass: false, why: 'graph replay' };
   const pairs = Array.isArray(ver.pairs) ? ver.pairs : [];
   const cases = [...new Set(pairs.map((p) => String(p.case)))];
@@ -2644,13 +2644,13 @@ const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR
   parent: STR, goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
-const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
+const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
   graph_replay: STR, notes: STR }, ['correctness', 'pairs']);
 const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches });
 
 function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
-    CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs, OUTPUT_DIR: outDir,
+    TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs, OUTPUT_DIR: outDir,
     TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
     SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
   }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 2 * MEGA_TURN_S * 1000, timeout_marker: true });

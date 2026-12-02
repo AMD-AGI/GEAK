@@ -8,9 +8,11 @@ own UT, following `SKILL_DIR/knowledge/mega/measure.md`. Do not edit either tree
 
 1. Correctness on the candidate head (full UT). 2. At least `PAIRS` alternating base/cand performance pairs,
 plus 2 base/base null pairs. 3. Device launches per call per rank for both trees on every timed case (a
-profiler or the UT's own count). 4. The UT's graph-replay check, if it has one. You report; the lane decides.
+profiler or the UT's own count). 4. The UT's graph-replay check, if it has one. 5. The diff against every rule `TASK` states (editable
+files, precision, e.g. no lower-precision payload where it forbids one): passing the UT does not make a broken
+rule fine. You report; the lane decides.
 
 ## Return JSON
 
-`correctness` (`pass`/`fail`), `pairs: [{case, base_ms, cand_ms}]` (every pair), `null_pairs: [{case, a_ms,
+`correctness` (`pass`/`fail`), `constraints` (`pass`/`fail` + the rule and line), `pairs: [{case, base_ms, cand_ms}]` (every pair), `null_pairs: [{case, a_ms,
 b_ms}]`, `launches: [{case, base, cand}]`, `graph_replay` (`pass`/`fail`/`none`), `notes`.
