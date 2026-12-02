@@ -17,10 +17,13 @@ precedence over shared defaults; another campaign's instructions cannot replace 
 On a shared-file conflict, preserve this task's explicit user scope and isolate/report
 the conflicting state; that file change is not a user stop.
 
-Keep `BRIEF.md` for objectives, quality/comparison criteria, allowed changes, resource
-permissions, budgets and the reference to preserve. Keep `STATE.md` as a compact index of
-open work, decisions, versions, invocation paths, running handles and next inspection/report
-times. Native receipts own measured results and credited time; resume from these records.
+Keep `BRIEF.md` for objectives, quality/comparison criteria, permitted changes and sources,
+resource permissions, budgets and the reference to preserve. For a holdout, start with fresh
+controller and worker contexts if earlier work exposed excluded evidence. Filter code,
+examples and derived notes by origin before retrieval or handoff.
+Keep `STATE.md` as a compact index of open work, decisions, versions, invocation paths,
+running handles and next inspection/report times. Resume from native receipts for measured
+results and credited time.
 State each budget's accounting basis (elapsed time, effective work or task credit) and
 remaining allowance; account for waits and parallel overlap under that basis. A renewable
 watch-call limit is not the campaign deadline.
@@ -45,7 +48,8 @@ preserve the inputs and evidence of in-flight calls.
    broader routes by expected serving gain or decision value, accounting for work in
    flight and the full cost of comparison.
    Start kernel optimization with sustained parallel searches on profiled hot kernels.
-   During profiling, note narrow steps that could benefit from a whole-layer monokernel.
+   At low offered concurrency or when Profile finds narrow steps, look up permitted
+   monokernel and scheduling experience. Check its conditions against the actual served shapes.
    Once representative kernel results show what remains on the critical path, compare
    another kernel round with a layer trial on the best verified serving path.
    Tapering local gains or costly intermediate writes and launches can favor the layer.
@@ -54,12 +58,14 @@ preserve the inputs and evidence of in-flight calls.
    dependencies. Productive kernel searches can continue on separate resources.
    When a permitted launch change such as admission or prefill scheduling could shift
    work into a whole-layer monokernel's supported widths, plan the two as one candidate.
-   Weight same-input layer savings by the expected number of critical-path calls at each
-   width and token count per worker under that policy. Account for lost batching efficiency
-   and queueing, keep the ordinary fallback, and distinguish target and draft coverage where
-   relevant. Probe uncertain costs or coverage. Keep the joint trial open if projected
-   savings could cover a policy-only loss. If the layer loses at the proposed widths,
-   revisit its implementation.
+   For requests driving the objective, weight same-input layer savings by the critical-path
+   calls expected at each width and token count per worker under that policy. Account
+   for queueing and lost batch efficiency. Keep the ordinary fallback and distinguish target
+   and draft coverage where relevant. Probe uncertain costs or coverage. Keep the joint trial
+   open if projected savings could cover a policy-only loss. For a first design, locate
+   avoidable work in the ordinary path. For a slower prototype, time its stages against
+   ordinary execution on the same inputs. Use the size and cause of the gap to choose
+   between tuning, changing how work is divided, or pursuing another bottleneck.
    Keep offered traffic fixed. Use [Apply back](../stages/applyback/README.md) to verify
    the effective policy and layer hits, and [Evaluate](../stages/evaluate/README.md) to
    compare the pair with the verified reference. For attribution, reuse or measure ordinary
@@ -72,11 +78,12 @@ preserve the inputs and evidence of in-flight calls.
    README states the inputs its call needs, and Brain writes them. Reuse qualified
    inputs; investigate missing prerequisites or observed defects within the affected call,
    rather than adding a separate readiness stage to every route.
-   Before a costly rewrite, search by mechanism in the installed stack and permitted
-   public repositories. Apply the brief's exclusions before reading code or sharing
-   examples, including copies of held-out solutions or results. Weigh direct reuse,
-   a port and new code by caller semantics, backend, license and delivery cost. Give the
-   implementer the pinned entry points, what transfers, and what must change.
+   Before a costly rewrite, look for the same bottleneck in the installed stack and
+   permitted external implementations, including other workloads. Record what the mechanism
+   saves, when it applies, and a local test that could rule it out. Weigh reuse, porting
+   and new code by caller semantics, backend, license and delivery cost. Give Optimize the
+   pinned source, necessary adaptations and test inputs. Use matched whole-layer timing to
+   decide whether to expand a layer trial.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation

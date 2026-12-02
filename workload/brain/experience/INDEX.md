@@ -9,13 +9,13 @@ Search tags describe mechanisms, not priorities. Cases hold outcomes and conditi
 | deepseek-v4-pro | cache/overlap/policy interactions | public/source | [offload sweep reversal](cases/deepseek-v4-pro/offload-sweep-reversal.md) |
 | deepseek-v4-pro | dispatch/forward modes | public/source | [mode boundary](cases/deepseek-v4-pro/mode-boundary.md) |
 | deepseek-v4-pro | fusion/dispatch eligibility | public/source | [fusion eligibility](cases/deepseek-v4-pro/fusion-eligibility.md) |
-| deepseek-v4-pro | persistent chains/fusion | local GPU pair | [pro1028-mono-single-pair-20261113](cases/deepseek-v4-pro/gpu-pro1028-mono-single-pair-20261113.md) |
+| deepseek-v4-pro | low concurrency / persistent chains / monokernel / served widths / tail regression | local GPU pair | [target-only mono at fixed admission](cases/deepseek-v4-pro/gpu-pro1028-mono-single-pair-20261113.md) |
 | deepseek-v4-pro | prefill/decode/resource placement | public/source | [role placement](cases/deepseek-v4-pro/role-placement.md) |
 | deepseek-v4-pro | representation/padding | public/source | [padding](cases/deepseek-v4-pro/padding.md) |
 | deepseek-v4-pro | speculation/implementation changes | public/source | [draft regression](cases/deepseek-v4-pro/draft-regression.md) |
 | deepseek-v41-flash | cache/replay correctness | public/source | [replay correctness](cases/deepseek-v41-flash/replay-correctness.md) |
 | deepseek-v41-flash | indexer/workspace/capacity | public/source | [indexer budget](cases/deepseek-v41-flash/indexer-budget.md) |
-| deepseek-v41-flash | persistent chains/speculation | local GPU pair | [deepseek-v41-flash-4fab-mono-single-pair-20261114](cases/deepseek-v41-flash/gpu-deepseek-v41-flash-4fab-mono-single-pair-20261114.md) |
+| deepseek-v41-flash | low concurrency / persistent chains / speculation / monokernel / launch policy | local GPU pair | [target and draft mono at fixed admission](cases/deepseek-v41-flash/gpu-deepseek-v41-flash-4fab-mono-single-pair-20261114.md) |
 | deepseek-v41-flash | representation/boundary fusion | public/source | [producer consumer layout](cases/deepseek-v41-flash/producer-consumer-layout.md) |
 | deepseek-v41-flash | runtime/effective configuration | public/source | [effective defaults](cases/deepseek-v41-flash/effective-defaults.md) |
 | deepseek-v41-flash | sampling/launch fusion | public/source | [sampler fusion count](cases/deepseek-v41-flash/sampler-fusion-count.md) |

@@ -2,6 +2,12 @@
 
 Origin: `deepseek-v4-pro`. Kind: one local MI355X same-image toggle pair.
 
+With this speculative width, one request produces seven verify rows and can take
+the target mono path. Two simultaneous requests would produce fourteen rows and fall back.
+The draft stays ordinary. This explains why external concurrency alone cannot predict coverage.
+The cause of the measured P90 loss remains unresolved.
+[Dispatch conditions](../../raw/collections/agentx-mi355x-20261113/reports/deepseek-v4-pro/SGLANG_ROUTE.md)
+
 **Intervention:** Same SGL1028 image; enable-amd-monokernel for target61layers,width7; draft remains normal
 
 **Fixed context from the original record:**

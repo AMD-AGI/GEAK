@@ -17,6 +17,11 @@ Retrieve by the suspected cause. Match hardware, layout, operator semantics and 
 in the requests driving each objective. A common shape can be rare among slow requests.
 A losing case can reveal a condition for transfer.
 
+For low-concurrency decode, look up monokernel dispatch and scheduling together.
+When only some served shapes run faster, a launch change may increase their share at
+the cost of queueing or batching efficiency. Test that tradeoff on the relevant requests.
+If extending shape support changes an existing execution path, remeasure that path too.
+
 Keep current hotspots without a historical match in the ranking. When matched local
 measurements contradict a case, revise or drop its hypothesis. Probe an uncertain
 assumption when the answer would change the plan. Ready work can proceed meanwhile.
@@ -36,9 +41,10 @@ Source changes, actual activation, bundled observations and local toggle pairs s
 Retrospective case summaries are not verified predecision reasoning. Preserve exact metric
 and protocol identities; native validation remains with its owner.
 
-Keep meaningful new observations with their campaign. Add a source-linked case or evidence
-version when reusable: **conditions → mechanism → observed result/cost → limits → next
-discriminator**. Preserve failures, negative results and unknowns. [Raw](raw/README.md)
-collections remain unchanged; revise derived notes instead. Compare planners from
+Keep meaningful new observations with their campaign. Start each reusable case with the
+source condition, trace or measured cost that prompted the change. Explain how the change
+could affect the objective. Link the evidence, name what varied together, and label
+unmeasured effects as hypotheses with a local test. Preserve negative results and unknowns.
+Keep [raw collections](raw/README.md) immutable and revise the derived notes. Compare planners from
 the same starting artifact, permitted knowledge and budget. Track time to a verified
 serving gain alongside the final result.
