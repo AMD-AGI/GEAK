@@ -2784,8 +2784,8 @@ const MEGA_STRATEGY = {
       const g = megaGate(await megaVerify(l, l.verified_head, `${EVAL_DIR}/final/${l.id}`, 2 * MEGA_PAIRS,
         `mega:final ${l.id}`), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} fails (${g.why}).`); continue; }
-      const r = await megaRun(`git -C ${CANONICAL} fetch -q ${l.tree} ${l.verified_head} && ` +
-        `git -C ${CANONICAL} merge -q --ff-only FETCH_HEAD && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);
+      const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${l.verified_head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
+        `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && git -C ${CANONICAL} merge -q --ff-only "$H" && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
       if (!r || !r.ok) { log(`Mega final: installing ${l.id} failed: ${r && r.out}`); continue; }
       cumulative = g.score;
       bestPerCase = g.per_case;

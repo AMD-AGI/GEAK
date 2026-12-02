@@ -176,7 +176,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     { id: 'a', tree: '/e/lanes/a', verified_head: 'ha', score: 1.2 });
   await f.MEGA_STRATEGY.afterLoop();
   ok(f.state().finalWinner && f.state().finalWinner.id === 'a', 'a finalist that fails its re-measure falls to the next');
-  ok(f.calls.some((c) => c.label === 'mega:install a' && /merge -q --ff-only FETCH_HEAD/.test(c.prompt) && /ha/.test(c.prompt)),
+  ok(f.calls.some((c) => c.label === 'mega:install a' && /rev-parse --verify ha\^{commit}/.test(c.prompt) && /merge -q --ff-only "\$H"/.test(c.prompt) && /ha/.test(c.prompt)),
     'the holding head is fast-forwarded into the workspace');
   const none = sandbox({ replies: { 'mega:final': null } });
   none.lanes().push({ id: 'b', tree: '/t', verified_head: 'h', score: 1.3 });
