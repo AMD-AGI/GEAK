@@ -1156,8 +1156,10 @@ def _run_main(monkeypatch, tmp_path, eval_dir, *, invoke, handoff_extra=None):
     monkeypatch.setattr(rx, "invoke_workflow", invoke)
     monkeypatch.setattr(rx, "apply_bench_client", lambda h: "native")
     monkeypatch.setattr(rx, "apply_bench_protocol", lambda h: {})
-    # main() marks the run in os.environ; scope that to the test.
-    monkeypatch.setenv(rx.RUN_MARK_ENV, "")
+    # main() writes these into os.environ; scope them to the test so a later test file does not
+    # inherit this run's eval dir.
+    for name in (rx.RUN_MARK_ENV, "GEAK_EVAL_DIR", "GEAK_PROTECTED_PGIDS", "BENCH_LAUNCHER", "BENCH_COLD_FINAL"):
+        monkeypatch.setenv(name, "")
     hp = tmp_path / "handoff.json"
     rp = tmp_path / "out" / "result.json"
     handoff = _handoff(eval_dir)
@@ -1898,9 +1900,6 @@ def test_config_that_was_never_moved_is_not_a_direction(tmp_path):
     assert rx._kb_direction(wf, ps) == ""
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
 
 LANE_PATCH = (
     "diff --git a/kernel_src/k.py b/kernel_src/k.py\n"
@@ -1990,3 +1989,7 @@ def test_a_recovered_workflow_return_does_not_carry_lane_candidates(monkeypatch,
     _make_lane(eval_dir, "team_a_1")
     _, rp = _run_main(monkeypatch, tmp_path, eval_dir, invoke=_no_return)
     assert "recovered_lane_candidates" not in json.loads(rp.read_text())
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
