@@ -13,6 +13,10 @@ lane (a git tree that persists across rounds) for up to `TURN_S` seconds. Read `
   against its own microbenchmark at the task's shapes, so it adds width without taking the whole lane's
   GPUs. Spend the other slots on the parts the whole lane is waiting on or that bound its time; close a part
   once it has been absorbed or has hit a measured bound.
+- Spend width by the `ledger` of the best lane: the stages with the largest `us - floor_us` get the slots; a part
+  whose stage is at its floor is done. When the best verified score did not move in the last round, open one lane
+  for a structurally different design of the largest gap (another algorithm, data layout or fusion boundary),
+  not another tuning pass.
 - Open a lane only for a structurally different idea, from the frozen baseline (`parent: ""`) or from a lane
   (`parent: <id>`). `rewind_to: <commit>` restarts a lane from an earlier commit of its own history.
 - `goal` is the outcome you want, not a procedure.

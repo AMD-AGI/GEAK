@@ -106,6 +106,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(/"GPU_ID":"pool:1:0,1"/.test(pp) && /"SCOPE":"part"/.test(pp) && /"WHOLE_GPU_ID":"group:0,1"/.test(pp),
     'a part lane leases one GPU and knows the whole lane GPUs');
   ok(/"PEERS":\[\{"lane_id":"op"/.test(pp), 'an author sees its peers');
+  const lg = sandbox({ replies: { 'mega:author': { lane_id: 'w', tree: '/t', head: 'h1', correctness: 'pass', author_score: 1.1,
+    ledger: [{ stage: 'gemm1', us: 64, floor_us: 38, floor_basis: 'W1 bytes / 3.7 TB/s' }] }, 'mega:plan': { lanes: [] } } });
+  await lg.MEGA_STRATEGY.author(1, { lane: { id: 'w', tree: '/t', head: 'h0', attempts: 0 }, goal: 'g' });
+  lg.lanes().push({ id: 'w', tree: '/t', head: 'h0', attempts: 0 });
+  await lg.MEGA_STRATEGY.author(1, { lane: lg.lanes()[0], goal: 'g' });
+  await lg.MEGA_STRATEGY.plan(2, 10, { left: Infinity });
+  ok(/"ledger":\[\{"stage":"gemm1","us":64,"floor_us":38/.test(lg.calls.find((c) => c.label.startsWith('mega:plan')).prompt),
+    'the author ledger (stage time vs floor) reaches the next plan');
   const nv = k3.calls.length;
   await k3.MEGA_STRATEGY.verify(1, { d: d3[1], eng: { correctness: 'pass' } });
   ok(k3.calls.length === nv, 'a part lane is never verified');

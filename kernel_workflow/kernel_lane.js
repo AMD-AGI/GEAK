@@ -2585,8 +2585,8 @@ const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
-const megaTable = () => megaLanes.map(({ id, scope, parent, tree, head, attempts, author_score, score, launches, closed, note, next }) =>
-  ({ lane_id: id, scope: scope || 'whole', parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
+const megaTable = () => megaLanes.map(({ id, scope, parent, tree, head, attempts, author_score, score, launches, ledger, closed, note, next }) =>
+  ({ lane_id: id, scope: scope || 'whole', parent, tree, head, attempts, author_score, verified_score: score, launches, ledger, closed: !!closed, note, next }));
 const megaPart = (l) => l.scope === 'part';
 
 // Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%) decides nothing.
@@ -2633,7 +2633,7 @@ function megaGate(ver, pairsNeeded) {
 const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, scope: STR,
   parent: STR, goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
-  per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
+  per_case: ROWS, launches: NUM_N, ledger: ROWS, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
   graph_replay: STR, notes: STR }, ['correctness', 'pairs']);
 const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches });
@@ -2746,7 +2746,7 @@ const MEGA_STRATEGY = {
       }
       l.rewind_to = '';
       Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
-        launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
+        launches: megaNum(eng.launches), ledger: Array.isArray(eng.ledger) ? eng.ledger.slice(0, 12) : l.ledger, note: String(eng.note || ''), next: String(eng.next || '') });
       if (says(eng.correctness, 'pass') && !megaPart(l) && l.head !== l.verified_head &&
           l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0) * 1.005) {
         l.sent = l.author_score;

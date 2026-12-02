@@ -24,6 +24,9 @@ what the whole lane needs next.
 - `BOARD` is shared by every agent of this run: read it first and again between experiments; append (never rewrite) whatever another lane
   could use: a measured number with its setup, a dead end and why, a bound, a bug. Entries start with
   `## <lane id> <title>`.
+- First turn on a lane: commit one measured, correct improvement early (the simplest real win), then go deep.
+- GPU time is shared and every lease waits for the others: build and compile outside the lease, and put the
+  arms you compare into one leased script, not one lease per run.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says how to get a
   number that survives it. Reference, open when useful: `knowledge/mega/distributed_fusion.md`,
   `knowledge/mega/crash_bisection.md`.
@@ -32,4 +35,6 @@ what the whole lane needs next.
 
 Return `lane_id`, `tree`, `head` (the commit you stand behind), `correctness` (`pass`/`fail` from the full UT
 on `head`), `author_score` (your base/candidate ratio on the target at `head`, null if unmeasured),
-`per_case`, `launches` (per call per rank, if counted), `note` (what `head` is, two sentences), `next`.
+`per_case`, `launches` (per call per rank, if counted), `ledger`: where the time of `head` goes on the target case,
+`[{stage, us, floor_us, floor_basis}]` (measured per stage; the floor from bytes / measured bandwidth, FLOPs /
+peak, or unavoidable cross-rank rounds), `note` (what `head` is, two sentences), `next`.
