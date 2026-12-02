@@ -14,7 +14,7 @@ working ROCm environment (plus a serving backend for E2E). For a first run, see
 
 ## Prerequisites
 
-GEAK 4.0.0 requires the following software and hardware.
+GEAK 4.3.0 requires the following software and hardware.
 
 | Requirement | Detail |
 |---|---|
