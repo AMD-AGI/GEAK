@@ -1,6 +1,7 @@
 // mode=mega end to end with scripted agents (no GPU, no LLM): a two-launch candidate is authored, scored by
 // Verify, re-tested as a finalist and delivered; a slower or uncalibrated run delivers nothing; a faster
-// unfused candidate is delivered unless the run requires fusion.
+// unfused candidate is delivered unless the run requires fusion; with the experience store on, a stored
+// implementation seeds a lane, cited cards are joined to their result, and the delivered win is written back.
 //   node kernel_workflow/tests/test_mega_flow.mjs
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -32,7 +33,10 @@ function scripted(opts) {
     artifact_hash_base: 'h0', artifact_hash_candidate: 'h1', touched_files: ['k.py'] };
   return [
     [/^director:setup$/, () => ({ eval_dir: E, workspace: `${E}/workspace`, baseline_dir: `${E}/baseline`, kernel_name: 'moe',
-      baseline_frozen: true, mega_workspace_from_original: true, workflow_revision: 'rev' })],
+      baseline_frozen: true, mega_workspace_from_original: true, workflow_revision: 'rev', device_gfx: 'gfx950' })],
+    [/^warm_start:resolve$/, () => ({ read_reason: 'read', slug: 'moe__mega__gfx950', canonical_id: 'geak:kernel:moe',
+      candidates: [{ rank: 1, slug: 'moe__mega__gfx950', speedup: 1.2, direction: 'xcd-local', patch_path: '/kb/p.diff',
+        exp_dir: '/kb/e1' }] })],
     [/^tech_lead:analyze$/, () => ({ kernel_type: 'moe', roadmap_summary: 'fuse', modifiable_files: ['k.py'],
       candidate_directions: [{ id: 'D1', title: 'two launches', prompt: 'fuse', launch_count: 2 }] })],
     [/^benchmark_engineer$/, () => ({ commandment_path: `${E}/COMMANDMENT.md`, baseline_geomean_ms: 1.4,
@@ -40,7 +44,8 @@ function scripted(opts) {
       positive_control: pc })],
     [/^mega recalibration/, () => ({ positive_control: pc })],
     [/^mega:plan r1$/, () => ({ stop: false, reasoning: 'r', directions: [{ id: 'd1', title: 'fuse', prompt: 'p',
-      candidate_id: 'fused', base_candidate_id: 'frozen_baseline', launch_count: n }] })],
+      candidate_id: 'fused', base_candidate_id: 'frozen_baseline', launch_count: n,
+      ...(opts.kb ? { kb_seed: 'kb_1', learned_refs: ['card-a'] } : {}) }] })],
     // A plan that names a new lane while 'fused' is unfinished still continues 'fused'.
     [/^mega:plan r2$/, () => (opts.failFirst ? { stop: false, reasoning: 'r', directions: [{ id: 'd2', title: 'fix',
       prompt: 'p', candidate_id: 'other', base_candidate_id: 'frozen_baseline', launch_count: 2 }] }
@@ -71,15 +76,18 @@ function scripted(opts) {
     [/^director:validate$/, () => ({ director_verified_speedup_geomean: speed, validation_status: 'accepted',
       correctness: 'pass', materialization_matches: true, final_patch_verified: true, selected_source_head: 'abc1234',
       selected_materialized_head: 'sel1234', per_case: perCase(speed) })],
-    [/^(storage:reclaim|update_experience|kb:)/, () => ({ ok: true })],
+    [/^kb:write$/, () => ({ written: true, slug: 'moe__mega__gfx950' })],
+    [/^(storage:reclaim|update_experience|kb:)/, () => ({ ok: true, filed: 1, card_path: 'c.md' })],
   ];
 }
 
 async function run(opts) {
   const answers = scripted(opts);
   const calls = [];
+  const prompts = {};
   const agent = async (prompt, o = {}) => {
     calls.push(o.label);
+    prompts[o.label] = String(prompt);
     for (const [re, f] of answers) if (re.test(String(o.label || ''))) return f(prompt);
     throw new Error(`unscripted agent ${o.label}`);
   };
@@ -100,7 +108,7 @@ async function run(opts) {
   const fn = new (Object.getPrototypeOf(async function () {}).constructor)(
     'agent', 'parallel', 'pipeline', 'phase', 'log', 'workflow', 'args', 'budget', src);
   const result = await fn(agent, parallel, pipeline, () => {}, () => {}, async () => null, args, {});
-  return { result, calls };
+  return { result, calls, prompts };
 }
 
 let failures = 0;
@@ -133,6 +141,16 @@ ok(unfused.result.mega_deliverable === true && Math.abs(unfused.result.final_spe
 const mustFuse = await run({ speed: 1.08, controlPct: -6, launches: 4, args: { mega_launch_gate: 'true' } });
 ok(mustFuse.result.mega_deliverable === false && !mustFuse.calls.includes('mega:search:fused'),
   'with mega_launch_gate=true an unfused direction is refused before authoring');
+
+const kb = await run({ speed: 1.12, controlPct: -6, kb: true,
+  args: { warm_start: 'on', use_learned_kb: 'true', update_experience: 'on' } });
+ok(kb.result.mega_deliverable === true && /KB_STARTING_POINTS/.test(kb.prompts['mega:plan r1']) &&
+  /KB_SEED_PATCH[\s\S]*\/kb\/p\.diff/.test(kb.prompts['mega:search:fused']),
+  'a stored implementation is offered to the planner and seeds the new lane');
+ok(kb.result.learned_citations.length === 1 && kb.result.learned_citations[0].became_winner === true &&
+  kb.calls.includes('kb:cite'), 'a cited card is joined to the measured result of its direction');
+ok(kb.calls.includes('update_experience') && /--parent "\/kb\/e1"/.test(kb.prompts['kb:write'] || ''),
+  'the delivered win is written back with the stored entry it descends from');
 
 console.log(failures ? `FAILED: ${failures}` : 'PASS: mode=mega flow');
 process.exit(failures ? 1 : 0);

@@ -267,7 +267,8 @@ const KERNEL_NAME_HINT = KERNEL_PATH_ORIG.replace(/\/+$/, '').split('/').pop();
 // sibling perf_knowledge/ so standalone runs use it too; empty if WORKFLOW_DIR is unset (no behavior change).
 const MODE = String(A.mode != null ? A.mode : 'optimize').trim() || 'optimize';
 const MEGA = MODE === 'mega';   // multi-rank candidate search: see the mode=mega backend section
-const TARGET_LANGUAGE = String(A.target_language != null ? A.target_language : 'triton').trim() || 'triton';
+const TARGET_LANGUAGE = String(A.target_language != null ? A.target_language
+  : (MODE === 'mega' ? 'mega' : 'triton')).trim() || 'triton';
 const OP_SPEC = A.op_spec || {};
 // When the op will run on the CUDA/HIP-graph-captured decode path (e2e sets op_spec.cuda_graph_safe=true),
 // the isolated oracle alone CANNOT catch a kernel that passes iso but host-syncs or lazily-compiles under
@@ -2732,6 +2733,8 @@ const MEGA_PLAN_SCHEMA = obj({
     candidate_id: STR, base_candidate_id: STR, launch_count: NUM,
     // Optional: freeze an unfinished candidate (resumable), or roll a candidate back to an earlier commit.
     park_candidate_id: STR, park_reason: STR, rewind_head: STR, rewind_reason: STR,
+    // Optional: the learned cards this direction draws on, and a KB starting point it begins from.
+    learned_refs: STRS, kb_seed: STR,
   }, ['id', 'title', 'prompt', 'candidate_id', 'base_candidate_id', 'launch_count']) },
 }, ['stop', 'reasoning', 'directions']);
 
@@ -2796,6 +2799,9 @@ let megaStall = 0;
 let megaLastBlocker = '';
 // A refused plan re-plans with the reason; three in a row stop.
 let megaRefusal = null;
+// Verified implementations of this operator from the experience store (WarmStart): starting points a
+// direction may begin from. Verify scores them like any candidate.
+let megaKbSeeds = [];
 let megaPcAttempts = 0;
 let megaCalibration = { ready: false, note: 'not measured' };
 let noEvidence = 0;
@@ -2871,6 +2877,8 @@ function normalizeMegaCandidate(raw) {
     attempts: Math.max(0, Number(c.attempts || 0)),
     verification_status: String(c.verification_status || ''), correctness: String(c.correctness || ''),
     next_blocker: String(c.next_blocker || ''), notes: String(c.notes || ''),
+    // The KB entry (its experience dir) this lineage started from, if any.
+    seed: String(c.seed || ''),
   };
   for (const f of MEGA_PASS_FLAGS) out[f] = c[f] === true;
   return out;
@@ -3117,7 +3125,8 @@ function megaPlanPrompt(currentRound, remaining) {
     MEGA_STALL: { rounds: megaStall, limit: MEGA_STALL_LIMIT },
     MAX_DIRECTIONS: MEGA_DIRECTIONS, CANDIDATE_TIMEOUT_S: MEGA_CANDIDATE_TIMEOUT_S,
     ...(megaRefusal ? { PREVIOUS_PLAN_REFUSED: megaRefusal.reason } : {}),
-    ...MEGA_CONTRACT, ...MEGA_GUIDES, SKILL_DIR: WORKFLOW_DIR, ...KB_INPUTS,
+    ...(megaKbSeeds.length ? { KB_STARTING_POINTS: megaKbSeeds } : {}),
+    ...MEGA_CONTRACT, ...MEGA_GUIDES, ...megaLearnedInputs(), SKILL_DIR: WORKFLOW_DIR, ...KB_INPUTS,
   });
 }
 // A planned direction -> a lane assignment (parking, WIP binding, child id, base), or a refusal reason.
@@ -3150,7 +3159,10 @@ function megaLane(currentRound, p, bindWip) {
   } else if (MEGA_LAUNCH_GATE && !ALLOW_PARTIAL_FUSION && launches > LAUNCH_TARGET) {
     refused = `partial fusion is off: the direction declares ${launches} launches, the target is <= ${LAUNCH_TARGET}`;
   }
-  return { refused, d: { ...d, id: d.id || id, candidate_id: id, base_candidate_id: baseId,
+  // A KB starting point opens a new lane from the frozen baseline.
+  const seed = !megaCandidateById(id) && baseId === 'frozen_baseline'
+    ? megaKbSeeds.find((k) => k.id === String(d.kb_seed || '')) || null : null;
+  return { refused, d: { ...d, id: d.id || id, candidate_id: id, base_candidate_id: baseId, seed,
     specialty: d.specialty || MEGA_DEFAULT_SPECIALTY, tree: megaLaneTree(id), launch_count: launches } };
 }
 function megaPlanStep(currentRound, remaining, plan) {
@@ -3228,7 +3240,10 @@ function megaEngineerTurn(currentRound, d) {
       baseline_per_case: BASELINE_PER_CASE, codebase_context: `${EVAL_DIR}/codebase_context.md`,
       ...(MEGA_STALL_LIMIT && megaStall >= MEGA_STALL_LIMIT ? { MEASURE_FIRST: String(megaStall) } : {}),
       ...(/^[0-9a-f]{7,40}$/.test(String(d.rewind_head || '')) ? { REWIND_TO: d.rewind_head, REWIND_REASON: String(d.rewind_reason || '') } : {}),
-      ...MEGA_CONTRACT, ...MEGA_GUIDES,
+      ...(d.seed ? { KB_SEED_PATCH: d.seed.patch, KB_SEED_REMAP: `python3 ${EXPERIENCE_STORE} remap --patch ` +
+        `${JSON.stringify(d.seed.patch)} --out ${JSON.stringify(`${outDir}/kb_seed.diff`)} --editable ` +
+        `${JSON.stringify(((analysis && analysis.modifiable_files) || []).join(','))} --workspace ${JSON.stringify(tree)}` } : {}),
+      ...MEGA_CONTRACT, ...MEGA_GUIDES, ...megaLearnedInputs(),
     }) + '\n\nFollow "Candidate lane procedure" in the mode=mega engineer fragment.',
     opts: { phase: 'Optimize', label: `mega:search:${id}`, schema: MEGA_CANDIDATE_SCHEMA,
       timeout_ms: engineerBudgetS * 1000, timeout_marker: true, max_retries: 1 },
@@ -3260,6 +3275,7 @@ function megaEngineerTurn(currentRound, d) {
         claim_complete: false, attempt_id: (eng && eng.attempt_id) || attemptId,
         launches: eng && eng.launch_count, attempts,
         next_blocker: (eng && eng.next_blocker) || '', notes: (eng && eng.notes) || '',
+        seed: (existing && existing.seed) || (d.seed && d.seed.exp_dir) || (base && base.seed) || '',
       });
       megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, meta);
       if (writerLive) {
@@ -3387,6 +3403,14 @@ const MEGA_STRATEGY = {
         candidate_id: record.id, status: ver ? ver.status : engStatus, verified: record.absolute_score,
         candidate_status: record.status })),
       winner: selected ? { source: selected.id, geomean: selected.absolute_score } : null, improved, cumulative });
+    // What each cited card's direction then measured: the citation ledger filed at the end of the run.
+    for (const { direction: d, ver } of turns.done) {
+      for (const card of d.learned_refs || []) {
+        citations.push({ card, round: currentRound, direction: d.id, specialty: d.specialty,
+          cited_then_verified: ver && Number.isFinite(ver.verified_geomean) ? ver.verified_geomean : null,
+          became_winner: !!(selected && selected.id === d.candidate_id && improved) });
+      }
+    }
     const saved = await megaPersistState(currentRound);
     if (turns.stopped) return turns.stopped.reason;
     return saved ? '' : `candidate state for round ${currentRound} could not be persisted`;
@@ -3572,9 +3596,13 @@ async function megaAfterSetup() {
     setup.prior_state[field] = values;
   }
 }
+// Learned cards (knowledge/learned/INDEX.md, mega_moe / mega_attention and the rest) are advisory priors.
+function megaLearnedInputs() {
+  return { LEARNED_KB: USE_LEARNED_READ ? 'on' : 'off', ...(USE_LEARNED_READ ? { LEARNED_DIR } : {}) };
+}
 function megaAnalyzeInputs() {
   return { WORKSPACE: CANONICAL, EVAL_DIR, TASK, SKILL_DIR: WORKFLOW_DIR, GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
-    ...MEGA_CONTRACT, ...MEGA_GUIDES };
+    ...MEGA_CONTRACT, ...MEGA_GUIDES, ...megaLearnedInputs() };
 }
 async function megaAfterAnalyze() {
   if (analysis && analysis.__agent_timed_out) return { exit: megaStopped('agent_timeout', 'Analyze timed out') };
@@ -3667,6 +3695,13 @@ async function megaFinish() {
     finalWinner = null;
   }
   if (!(await megaPersistState(round, true))) { deliverable = false; finalWinner = null; }
+  // The write-back records the KB entry the delivered lineage started from.
+  const delivered = deliverable ? megaCandidateById(finalWinner.id) : null;
+  if (delivered && delivered.seed) {
+    const k = megaKbSeeds.find((x) => x.exp_dir === delivered.seed);
+    warm_start.exp_dir = delivered.seed;
+    warm_start.direction = k ? k.direction : '';
+  }
   const note = deliverable ? `mega: delivered ${finalWinner.id} at ${cumulative.toFixed(3)}x vs the frozen baseline`
     : 'mega: no candidate cleared the final re-test and validation; candidate trees are kept, nothing is shipped';
   log(note);
@@ -4127,7 +4162,7 @@ if (MEGA) {
 }
 let warm_start = { adopted: false, read_reason: WARM_START_ON ? 'read' : 'disabled', candidates: [] };
 let skipLoop = false;
-if (!MEGA && WARM_START_ON && !setup.resumed && KB_ROOT_OK) {
+if (WARM_START_ON && !setup.resumed && KB_ROOT_OK) {
   phase('WarmStart');
   if (!GFX) {
     warm_start.read_reason = 'missing_arch';
@@ -4240,8 +4275,12 @@ ${resolveScript}
       log(`[kb] NOTE: no ${TARGET_LANGUAGE} page, but the store holds ${otherLangs.join(', ')} — ` +
         `check the target_language this lane was invoked with.`);
     }
+    // mode=mega: the stored implementations become starting points for the planner (megaKbSeeds).
+    if (MEGA) {
+      megaKbSeeds = cands.filter((c) => c.patch_path).map((c) => ({ id: `kb_${c.rank}`, patch: c.patch_path,
+        speedup: c.speedup, direction: c.direction || '', slug: c.slug || '', exp_dir: c.exp_dir || '' }));
     // reference-only: prose is already mirrored to EVAL_DIR/kb_references by the resolver; do not apply.
-    if (!WARM_START_REF_ONLY) {
+    } else if (!WARM_START_REF_ONLY) {
       const editableCsv = ((analysis && analysis.modifiable_files) || []).join(',');
       for (const c of cands) {                              // already rank-ordered (fastest first)
         const rec = warm_start.candidates.find(x => x.rank === c.rank);
@@ -5316,8 +5355,10 @@ const finalGeomean = validation ? validation.director_verified_speedup_geomean :
 // PRIMARY headline: the time-weighted speedup when workload-aligned, else the geomean (unchanged).
 const finalWeighted = validation && validation.director_verified_speedup_weighted != null
   ? validation.director_verified_speedup_weighted : null;
-if (MEGA) return await megaFinish();
-const finalPrimary = HAS_WORKLOAD && Number.isFinite(finalWeighted) ? finalWeighted : finalGeomean;
+const megaResult = MEGA ? await megaFinish() : null;
+// mode=mega: only a delivered candidate is a win the experience write-back may record.
+const finalPrimary = MEGA ? (megaResult.mega_deliverable ? megaResult.final_speedup : null)
+  : HAS_WORKLOAD && Number.isFinite(finalWeighted) ? finalWeighted : finalGeomean;
 log(`COMPLETE. ${KERNEL_NAME}: verified ${HAS_WORKLOAD ? 'time-weighted' : 'geomean'} ${finalPrimary ? finalPrimary.toFixed(2) : '?'}x` +
     `${HAS_WORKLOAD && Number.isFinite(finalGeomean) ? ` (unweighted geomean ${finalGeomean.toFixed(2)}x)` : ''}` +
     ` (status ${validation ? validation.validation_status : '?'}). Results in ${EVAL_DIR}`);
@@ -5351,7 +5392,7 @@ if (!kbGate && UPDATE_EXPERIENCE_ON && kbAccepted && Number.isFinite(finalPrimar
       roleAgent('update_experience', 'Validate',
         'Curate one distilled learned card from this lane\'s verified win (ADD-only, measured evidence, ' +
         'ratios not wall-clock; record the pitfalls hit; total-then-per-direction for a stacked win).', {
-          SCOPE: 'lane', LEARNED_DIR, SKILL_DIR: WORKFLOW_DIR, EVAL_DIR,
+          SCOPE: MEGA ? 'mega' : 'lane', LEARNED_DIR, SKILL_DIR: WORKFLOW_DIR, EVAL_DIR,
           PERF_KNOWLEDGE_DIR: KERNEL_KNOWLEDGE_DIR,
           CURATION_ISOLATE: GPU_FAMILY.isolate ? 'true' : 'false',
           REQUIRED_PLATFORMS: GPU_FAMILY.isolate ? [GFX] : [],
@@ -5372,6 +5413,7 @@ if (!kbGate && UPDATE_EXPERIENCE_ON && kbAccepted && Number.isFinite(finalPrimar
           CITATIONS: citations,
           PROFILE: profileSummary,
           REPORT_PATH: report && report.report_path ? report.report_path : `${EVAL_DIR}/tech_lead_report.md`,
+          ...(MEGA ? { MEGA_CANDIDATE_REGISTRY: megaRegistryView(), MEGA_SELECTION: megaSelection } : {}),
         }),
       { phase: 'Validate', label: 'update_experience', schema: UPDATE_EXPERIENCE_SCHEMA });
     if (learned_card && learned_card.card_path) {
@@ -5488,6 +5530,8 @@ ${warm_start.exp_dir ? ` \\\n  --parent ${JSON.stringify(warm_start.exp_dir)}` :
         `${kb_written.reproduced || kb_written.dir}`
       : `[kb] experience not written: ${kb_written ? kb_written.reason : 'writer returned nothing'}`);
 }
+
+if (MEGA) return { ...megaResult, learned_card, kb_written, learned_citations: citations };
 
 // finalPrimary is the total vs the pristine baseline; when a warm-start patch was adopted, split out
 // the delta ABOVE it so a KB-derived gain is never reported as this run's own work.

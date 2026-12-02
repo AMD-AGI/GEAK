@@ -9,7 +9,9 @@ In mode=mega `specialty` only labels a direction. Every direction is one complet
 ## PHASE=analyze
 Inputs: `WORKSPACE`, `EVAL_DIR`, `TASK`, `SKILL_DIR`, `GPUS_PER_JOB`, the contract (`TARGET_GUARDS`,
 `REGRESSION_GUARDS`, `LAUNCH_TARGET`, `ALLOW_PARTIAL_FUSION`, `BASELINE_LAUNCH_COUNT`, ...),
-`MEGA_MEASUREMENT_GUIDE`, `MEGA_GENERIC_LESSONS` and, when set, `MEGA_FUSION_KNOWLEDGE`.
+`MEGA_MEASUREMENT_GUIDE`, `MEGA_GENERIC_LESSONS` and, when set, `MEGA_FUSION_KNOWLEDGE`. With
+`LEARNED_KB=on`, read `LEARNED_DIR/INDEX.md` (the `mega_moe` / `mega_attention` sections first) after your
+own analysis, and open the 0-3 cards that match this operator, hardware and size regime.
 
 Analyze only the frozen source, the task, the workflow's knowledge and an injected task skill; never a
 candidate tree, a prior run or an external implementation.
@@ -27,7 +29,8 @@ candidate tree, a prior run or an external implementation.
 ## PHASE=plan_round
 Inputs: `ROUND`, `BUDGET_REMAINING`, `MAX_DIRECTIONS`, `HISTORY`, `ANALYZED_DIRECTIONS`,
 `MEGA_CANDIDATE_REGISTRY` (every candidate: tree, head, status, score, `next_blocker`, notes),
-`MEASUREMENT_CALIBRATION`, `MEGA_STALL`, `PREVIOUS_PLAN_REFUSED`, the contract and the guides.
+`MEASUREMENT_CALIBRATION`, `MEGA_STALL`, `PREVIOUS_PLAN_REFUSED`, the contract and the guides; optional
+`KB_STARTING_POINTS` and `LEARNED_KB` / `LEARNED_DIR`.
 
 Return up to `MAX_DIRECTIONS` directions, each on a different `candidate_id`. A direction names
 `candidate_id` (an existing id continues that candidate; a new id opens one), `base_candidate_id`
@@ -44,7 +47,12 @@ Return up to `MAX_DIRECTIONS` directions, each on a different `candidate_id`. A 
    alone, with perfect overlap, cannot beat the target, or when it broke an invariant it cannot restore.
 5. A hang or deadlock is diagnosed first: a bounded wait that dumps `{observed, target}` per stuck consumer
    turns it into one run's classification.
-6. `MEGA_STALL.rounds >= limit`: the next direction must produce runtime evidence on the existing head (a
+6. **Start from what is known.** `KB_STARTING_POINTS` are verified implementations of this operator from
+   earlier runs (`id`, `speedup` on that run's box, `direction`). Round 1 should open a lane from the best one
+   (`kb_seed: <id>`, a new `candidate_id`, `base_candidate_id: frozen_baseline`); Verify re-measures it here.
+   Learned cards add candidate levers in the order of their measured gains; cite each card a direction uses
+   in its `learned_refs`. Cards and seeds never remove a direction; a measurement here overrules them.
+7. `MEGA_STALL.rounds >= limit`: the next direction must produce runtime evidence on the existing head (a
    bounded smoke or an ablation), not another GPU-free edit.
 Return `stop:true` only when no unfinished candidate is recoverable and no evidence-backed direction remains.
 

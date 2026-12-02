@@ -14,7 +14,9 @@ other sections add a mode=mega procedure. Everything else in `engineer.md` appli
   `ALLOW_PARTIAL_FUSION`, `BASELINE_LAUNCH_COUNT`, `ACCURACY_METRIC`/`ACCURACY_THRESHOLD`,
   `CANDIDATE_IMPORT_MODULES`, and `baseline_per_case` (the frozen latencies every number is divided by).
 - `MEGA_MEASUREMENT_GUIDE`, `MEGA_GENERIC_LESSONS` (read before your first edit), optional `MEGA_AB_TOOL`.
-- Optional: `MEASURE_FIRST`, `REWIND_TO` + `REWIND_REASON`, `TASK NOTES` (the operator's conventions).
+- Optional: `MEASURE_FIRST`, `REWIND_TO` + `REWIND_REASON`, `TASK NOTES` (the operator's conventions),
+  `KB_SEED_PATCH` + `KB_SEED_REMAP` (a stored, verified implementation this new lane starts from), and
+  `LEARNED_KB` / `LEARNED_DIR` (advisory cards; open the ones `DIRECTION.learned_refs` names).
 
 ## Candidate lane procedure (mode=mega, PHASE=optimize)
 1. **Lock.** `mkdir -p "$(dirname "$LANE_LOCK")"; exec 9>"$LANE_LOCK"; flock -n 9` before any edit; hold fd 9
@@ -24,6 +26,10 @@ other sections add a mode=mega procedure. Everything else in `engineer.md` appli
    `git init`, put `.rocprofv3/` and build/JIT file patterns in `.git/info/exclude` (patterns, never a source
    directory), commit `candidate base <BASE_CANDIDATE_ID>`. An existing tree continues from its HEAD.
    `REWIND_TO`: tag HEAD `parked_r<round>`, then `git reset --hard REWIND_TO`.
+   `KB_SEED_PATCH` on a new tree: run `KB_SEED_REMAP` (it prints one JSON line), apply the remapped patch
+   (`reason:"no_change_needed"`: the original) with `git apply` or `git apply --3way`, and commit `kb seed`
+   before your own edits. A patch that touches files outside the tree's modifiable set is not applied: say so
+   in `next_blocker` and author the direction from the baseline.
 3. **Imports.** Before every Python/torchrun command: `export PYTHONPATH="$CANDIDATE_TREE${PYTHONPATH:+:$PYTHONPATH}"`
    and check that every module in `CANDIDATE_IMPORT_MODULES` resolves under `CANDIDATE_TREE` (repeat inside
    the lease). A module resolving elsewhere voids that run's evidence.

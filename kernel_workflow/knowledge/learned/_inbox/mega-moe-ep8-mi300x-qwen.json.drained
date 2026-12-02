@@ -1,0 +1,101 @@
+{
+  "run_id": "mega-moe-ep8-mi300x-qwen",
+  "date": "2026-11-02",
+  "kernel_names": [
+    "_k2_persistent",
+    "EpDispatch",
+    "EpCombine"
+  ],
+  "validation_status": "accepted",
+  "box_quiet": true,
+  "held_out": false,
+  "citations": [],
+  "cards": [
+    {
+      "lifecycle": "active",
+      "layer": "learned",
+      "type": "lever",
+      "confidence": "★★",
+      "confirms_cited": 0,
+      "confirms_blind": 0,
+      "losses": 0,
+      "last_seen": "2026-12-02",
+      "name": "fp8-ep-moe-per-expert-fan-in-instead-of-grid-barrier-mega-moe-gfx942",
+      "description": "EP8 fp8 MoE on MI300X fused from 10 launches to one persistent kernel: per-expert GEMM1-done fan-in, tile-contiguous weights: 1.12-1.28x",
+      "keywords": [
+        "mega",
+        "moe",
+        "expert-parallel",
+        "persistent-kernel",
+        "fan-in",
+        "fp8",
+        "weight-streaming",
+        "triton"
+      ],
+      "kernels": [
+        "_k2_persistent"
+      ],
+      "platforms": [
+        "gfx942"
+      ],
+      "kernel_class": "mega_moe",
+      "regime": "small-batch",
+      "key": "Qwen3-235B-class EP8 MoE, fp8 block-scaled, on 8x MI300X; a 10-launch scratch chain fused into one persistent kernel",
+      "cost": "L3",
+      "attempts": 12,
+      "verified_on": "2026-11-02",
+      "effect": "paired vs the frozen 10-launch baseline: 1.25x at 64 tokens/rank, 1.12x at 32, 1.28x at 128 per-case; graph replay and accuracy pass",
+      "stack": "total 1.2456x at 64 tokens/rank (verified, incremental in landing order)\n  - 1. fused topology with reset-free epoch flags - 1.075x\n  - 2. per-expert GEMM1-done fan-in replacing the whole-grid barrier, expert-major single-ticket claim - 1.100x\n  - 3. tile-contiguous weight streams and per-size buckets, fused at every size - 1.204x\n  - 4. register and config retuning - 1.245x; folding the front into the persistent kernel added under 1.5%",
+      "title": "Replace the GEMM1-to-GEMM2 grid barrier with per-expert fan-in",
+      "lever": "Let each expert's GEMM2 start when that expert's GEMM1 tiles are done (one counter per expert, agent scope) instead of after a whole-grid barrier, then lay the weights out tile-contiguously per size bucket.",
+      "apply": "System scope only on peer edges; epoch-monotone flags so the graph can replay without resets.",
+      "verify": "Graph replay x256 per case, paired A/B with a null arm, launches per call counted from a trace.",
+      "pitfall": "Whole-grid barrier with system-scope tickets measured 0.84x -> every block paid the slowest producer -> per-expert fan-in.\nTwo instances with different modes in one process faulted -> they shared counter buffers -> one counter set per instance.",
+      "caution": "Also verify finer or weighted tail units and 2 waves/SIMD: both were slower here, but the result depends on the tile shape.",
+      "source": "GEAK mode=mega run from a scratch baseline, 8x MI300X, 2026-11-02"
+    },
+    {
+      "lifecycle": "active",
+      "layer": "learned",
+      "type": "lever",
+      "confidence": "★★",
+      "confirms_cited": 0,
+      "confirms_blind": 0,
+      "losses": 0,
+      "last_seen": "2026-12-02",
+      "name": "fp8-ep-moe-hip-mfma-core-and-lpt-pool-two-launch-mega-moe-gfx942",
+      "description": "EP8 fp8 MoE on MI300X aiter path, 8 to 2 launches: a HIP fp8-MFMA persistent core, LPT work pool, once-per-destination publish: 1.05-1.12x",
+      "keywords": [
+        "mega",
+        "moe",
+        "expert-parallel",
+        "persistent-kernel",
+        "lpt-scheduling",
+        "fp8",
+        "hip",
+        "tail-latency"
+      ],
+      "kernels": [
+        "EpDispatch",
+        "EpCombine"
+      ],
+      "platforms": [
+        "gfx942"
+      ],
+      "kernel_class": "mega_moe",
+      "regime": "small-batch",
+      "key": "Qwen3-235B-class EP8 MoE, fp8 block-scaled, on 8x MI300X starting from the aiter/mori 8-launch path",
+      "cost": "L3",
+      "attempts": 12,
+      "verified_on": "2026-10-28",
+      "effect": "paired median 1.054x at 64 tokens/rank (8/8 pairs), 1.12x at the 128 case; the 32 case keeps the baseline path; median latency only",
+      "title": "Move the persistent expert core to fp8 MFMA before balancing it",
+      "lever": "Write the persistent expert core with fp8 MFMA (a Triton core reached only a small fraction of HBM bandwidth), then feed it from a unified work pool ordered longest-processing-time first and publish arrivals once per destination.",
+      "apply": "Front kernel: route, quant and P2P dispatch push; second kernel: dispatch wait, unified GEMM1/GEMM2 pool, combine push and reduce.",
+      "verify": "Median and p99 per call from a long replay, not the median alone.",
+      "pitfall": "Median improved while the per-call p99 got heavier than the baseline's -> not attributed (no spin timeouts recorded) -> report the win as median-only and measure the tail.",
+      "caution": "Also verify the tail latency with a per-call replay before claiming a serving gain.",
+      "source": "GEAK mode=mega run on the aiter path, 8x MI300X, 2026-10-28"
+    }
+  ]
+}

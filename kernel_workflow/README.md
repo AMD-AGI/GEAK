@@ -222,6 +222,12 @@ Every role also gets `perf_knowledge/optimization/multi_gpu_fusion/` (method car
 fusion pays, dependency graph and CU partition, synchronization, debugging, measurement) unless the run
 withholds `perf_knowledge`.
 
+mega uses the lane's experience store like `optimize` does, so a similar task starts from what earlier runs
+found. The planner reads the learned cards (`knowledge/learned/`, sections `mega_moe` / `mega_attention`)
+and cites the ones a direction uses; WarmStart offers stored, verified implementations of this operator as
+starting points that open a lane (Verify re-measures them here); a delivered win is written back as a card
+and a stored implementation. `use_learned_kb=false` and `warm_start=off` turn this off (a cold run).
+
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
   mode: "mega", kernel_path: "<op task dir>", workflow_dir: "<WF_DIR>",
