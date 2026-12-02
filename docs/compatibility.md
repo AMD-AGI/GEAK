@@ -7,7 +7,7 @@ myst:
 
 # GEAK compatibility matrix
 
-Verified hardware, software, runtime, and backend combinations for GEAK 4.0.0 (a Claude Code +
+Verified hardware, software, runtime, and backend combinations for GEAK 4.3.0 (a Claude Code +
 JS-Workflow GPU optimizer; no pip package, no CLI). Only tested configurations are listed.
 
 Use the following matrix to view the compatibility and system requirements:
