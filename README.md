@@ -195,54 +195,22 @@ Spawn one agent per kernel with isolated GPU assignments; GPU access is serializ
 
 ## GEAK-EVO — opt-in evolutionary search
 
-GEAK-EVO gives a kernel lane a local archive of every candidate source and lets the TechLead choose a
-parent, and optional donor sources, from it for each new direction. It is **off by default**: without the
-option GEAK runs exactly as before. One argument turns it on:
+GEAK-EVO lets a kernel lane start a new direction from any earlier candidate, not only from its current best.
+It is **off by default**; without the option GEAK runs exactly as before.
+
+- **Archive:** every candidate source of the lane is kept in a local archive, with its engineer and verifier
+  reports.
+- **Parent and donors:** for each new direction the TechLead chooses a parent, and optional donor sources, from
+  that archive.
+- **Same checks:** verification, the promotion gate and final validation are unchanged.
+
+One argument turns it on, for a single kernel or for a whole-model (e2e) run:
 
 ```json
 { "optimizer": "evo" }
 ```
 
-**Single kernel, natural language (Claude Code)** — say it in the request; it is passed as `args.optimizer`:
-
-```
-use path_to_GEAK/kernel_workflow to optimize /path/to/kernel, optimizer evo
-```
-
-**Single kernel, command line** (codex CLI or any registered agent):
-
-```bash
-node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.js --agent codex \
-  --args '{"kernel_path":"/abs/kernel","workflow_dir":"'"$PWD"'/kernel_workflow","budget":6,"optimizer":"evo"}'
-```
-
-**Whole model (e2e)** — add the field to the run spec; every kernel lane of that run then uses EVO:
-
-```json
-{ "schema_version": 2,
-  "model_path": "/models/Qwen3.5-27B-FP8",
-  "framework": "sglang", "tp": 1, "gpu_ids": "0",
-  "workload": { "isl": 1024, "osl": 1024, "conc": 64 },
-  "exp_root": "/abs/work/geak",
-  "optimizer": "evo" }
-```
-
-Good to know:
-
-- Values are `"evo"`, or `"greedy"` / omitted for the default search. Anything else is rejected at start.
-- To see that it is on: the lane writes `<eval_dir>/evolution_archive/`, its result JSON has an `evolution`
-  block (archive path, errors), and the LLM timeline shows `evo:*` helper steps.
-- `"evolution_source_paths": ["new_file.py"]` (optional) adds files to the archive on top of the ones Analyze
-  marks as modifiable. Paths are relative to the task workspace.
-- Not available with EVO yet: `mode: "bakeoff"`, a custom `kernel_lane_script`, and `config_aware`.
-- If EVO cannot start in a lane (no source file to track, or the archive cannot be created), the lane logs the
-  reason, records it in `evolution.errors` and continues as an ordinary lane.
-- It needs Python 3 and Git on the box (`evo/archive.py`); nothing to install or build. Verification, the
-  promotion gate and final validation are unchanged. The `evo:*` steps cost extra time and tokens, so count
-  them when you compare against a default run.
-
-More: [`evo/README.md`](evo/README.md) (behaviour and limits), [`evo/DESIGN.md`](evo/DESIGN.md) (diagrams).
-Tests: `python3 -m pytest -q evo/tests`.
+Usage examples, options, limits and tests: [`evo/README.md`](evo/README.md).
 
 ---
 
