@@ -48,16 +48,23 @@ preserve the inputs and evidence of in-flight calls.
    During profiling, note narrow steps that could benefit from a whole-layer monokernel.
    Once representative kernel results show what remains on the critical path, compare
    another kernel round with a layer trial on the best verified serving path.
-   Tapering local gains or costly intermediate writes and
-   launches across kernels can favor the layer. Weigh its cost against the time it could
-   save for each serving objective at the observed batch widths and token rows per worker.
+   Tapering local gains or costly intermediate writes and launches can favor the layer.
    For a selected layer, plan a layer UT or scoped [Optimize](../stages/optimize/README.md)
    trial from its real entry through its outputs, including cache state and cross-rank
    dependencies. Productive kernel searches can continue on separate resources.
-   Keep the ordinary path at unsupported widths. If server admission could increase
-   fast-path coverage, weigh the additional hits against queueing and lost batch efficiency
-   at fixed offered traffic. Compare target and draft coverage separately when relevant.
-   Missing evidence can justify a bounded probe, not a claim that the opportunity is absent.
+   When a permitted launch change such as admission or prefill scheduling could shift
+   work into a whole-layer monokernel's supported widths, plan the two as one candidate.
+   Weight same-input layer savings by the expected number of critical-path calls at each
+   width and token count per worker under that policy. Account for lost batching efficiency
+   and queueing, keep the ordinary fallback, and distinguish target and draft coverage where
+   relevant. Probe uncertain costs or coverage. Keep the joint trial open if projected
+   savings could cover a policy-only loss. If the layer loses at the proposed widths,
+   revisit its implementation.
+   Keep offered traffic fixed. Use [Apply back](../stages/applyback/README.md) to verify
+   the effective policy and layer hits, and [Evaluate](../stages/evaluate/README.md) to
+   compare the pair with the verified reference. For attribution, reuse or measure ordinary
+   execution under the same policy. Compare throughput, interactivity and time to first
+   token under the brief's quality requirements.
    Keep user/native requirements and their owners distinct from optional investigations;
    a generated plan does not make diagnostic completeness an acceptance requirement.
    Additional validation must address a concrete correctness or measurement risk.
