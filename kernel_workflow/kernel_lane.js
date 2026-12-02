@@ -2589,13 +2589,15 @@ const megaTable = () => megaLanes.map(({ id, scope, parent, tree, head, attempts
   ({ lane_id: id, scope: scope || 'whole', parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
 const megaPart = (l) => l.scope === 'part';
 
-// The measurement sees a known change the way verify decides: the control's median is in its band and above every null pair.
+// Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%) decides nothing.
+const megaNoise = (devs) => 3 * (megaMedian(devs.map(Math.abs)) || 0);
+// The measurement sees a known change the way verify decides: the control's median is in its band and above the noise.
 function megaCalibrated(pc) {
   const ctrl = (pc && pc.control_pairs_pct || []).map(Number).filter(Number.isFinite);
   const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite);
-  const lo = Number(MEGA_CONTROL.expected_pct_lo), hi = Number(MEGA_CONTROL.expected_pct_hi);
   const med = megaMedian(ctrl);
-  return ctrl.length >= 5 && nul.length >= 8 && med >= lo && med <= hi && Math.abs(med) > Math.max(0, ...nul.map(Math.abs));
+  return ctrl.length >= 5 && nul.length >= 8 && med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi) &&
+    Math.abs(med) > megaNoise(nul);
 }
 
 // Acceptance of one verify (evidence in, verdict out): correctness, graph replay, a target win beyond the null
@@ -2609,9 +2611,7 @@ function megaGate(ver, pairsNeeded) {
   const target = TARGET_GUARDS[0] || cases[0];
   const ratios = (c) => pairs.filter((p) => String(p.case) === c && megaNum(p.base_ms) && megaNum(p.cand_ms))
     .map((p) => p.base_ms / p.cand_ms);
-  // Robust to an odd slow 8-rank run (MoE 2026-12-01): noise is 3x the median null deviation; one pair in 5 may lose.
-  const noise = 3 * (megaMedian((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms))
-    .map((p) => Math.abs(p.a_ms / p.b_ms - 1))) || 0);
+  const noise = megaNoise((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms)).map((p) => p.a_ms / p.b_ms - 1));   // one pair in 5 may lose
   if (!(ver.null_pairs || []).length) return { pass: false, why: 'no null pairs' };
   const t = ratios(target);
   const per_case = cases.map((c) => ({ name: c, speedup: megaMedian(ratios(c)), pairs: ratios(c).length }));

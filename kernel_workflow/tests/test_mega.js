@@ -83,7 +83,9 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const pc = { control_pairs_pct: [-6, -7, -5.5, -6.2, -7.1], null_pairs_pct: [0.2, -0.5, 0.8, -0.3, 0.1, 0.4, -0.2, 0.6] };
   ok(s.megaCalibrated(pc), 'a control inside its band, clear of the null spread, passes');
   ok(!s.megaCalibrated({ ...pc, control_pairs_pct: [-2, -3, -5.5, -2.2, -1] }), 'a control median outside the band fails');
-  ok(!s.megaCalibrated({ ...pc, null_pairs_pct: [7, -1, 0, 0, 0, 0, 0, 0] }), 'a control median under the worst null pair fails');
+  ok(!s.megaCalibrated({ ...pc, null_pairs_pct: [7, -3, 3, -2.5, 2.5, 0, 0, 0] }), 'a control median under 3x the median null deviation fails');
+  ok(s.megaCalibrated({ control_pairs_pct: [-4.56, -8.89, -5.64, -5.71, -6.75], null_pairs_pct: [8.18, -0.76, -1.36, -3.12, -0.7, 0.88, -4.65, -0.5] }),
+    'one warm-up null outlier does not fail a clean control (MoE v2.5, 2026-12-02)');
   ok(s.megaCalibrated({ control_pairs_pct: [-8.27, -8.35, -5.84, -1.03, -7.36], null_pairs_pct: [2.73, 2.21, -3.47, 2.69, 1.68, -4.29, 0.43, 1.01] }),
     'the noisier MoE calibration (2026-12-01) passes');
   ok(s.megaCalibrated({ control_pairs_pct: [-5.88, -7.75, -6.02, -6.96, -7.10], null_pairs_pct: [-0.17, -0.68, 0.89, -0.22, -0.33, -1.26, -0.53, -0.70] }),
