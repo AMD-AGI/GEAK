@@ -146,7 +146,11 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     replies: { 'mega:author': () => ({ lane_id: 'a', tree: '/e/lanes/a', head: 'abc1234', correctness: 'pass', author_score: 1.1 }) } });
   const il = { id: 'a', tree: '/e/lanes/a', head: 'abc1234def', attempts: 0 };
   await nocommit.MEGA_STRATEGY.author(1, { lane: il, goal: 'g' });
-  ok(nocommit.calls.filter((c) => c.label.startsWith('mega:author')).length === 1, 'an unchanged head (short or full sha) ends the window after one turn');
+  ok(nocommit.calls.filter((c) => c.label.startsWith('mega:author')).length === 1, 'a quick turn with an unchanged head (short or full sha) ends the window');
+  const longEmpty = sandbox({ deadline: 1, clock: [20000, 18000, 17900], args: { target_guards: 't64', mega_turn_s: 10800 },
+    replies: { 'mega:author': () => ({ lane_id: 'a', tree: '/e/lanes/a', head: 'abc1234', correctness: 'pass', author_score: 1.1 }) } });
+  await longEmpty.MEGA_STRATEGY.author(1, { lane: { id: 'a', tree: '/e/lanes/a', head: 'abc1234', attempts: 0 }, goal: 'g' });
+  ok(longEmpty.calls.filter((c) => c.label.startsWith('mega:author')).length === 2, 'a long turn without a commit (measuring) keeps the window');
 
   console.log('# a lane keeps its slot for the whole round window');
   const scores = [1.10, 1.25, 1.05];

@@ -2712,18 +2712,18 @@ const MEGA_STRATEGY = {
   },
   // A lane owns the round window (MEGA_TURN_S): an author that returns early takes another turn on the same lane
   // while 30 min of it remain, so no slot idles waiting for the round's slowest lane. The best correct head of the
-  // window is the one sent to verify. A turn that commits nothing ends the window (MoE 2026-12-01: ~600 empty restarts).
+  // window is the one sent to verify. A quick turn (<10 min) that commits nothing ends it (MoE 12-01: ~600 empty restarts).
   author: async (round, d) => {
     const l = d.lane;
     const now = () => (DEADLINE_EPOCH ? secondsLeft(`mega-a${round}-${l.id}`) : Infinity);
     const left0 = await now();
-    let eng = null, best = null;
+    let eng = null, best = null, turnLeft = left0, empty = false;
     for (let left = left0; ; left = await now()) {
       const windowS = Math.min(MEGA_TURN_S - (left0 - left), left - MEGA_RESERVE_S);
-      if (eng && !(Number.isFinite(left) && windowS > 1800)) break;   // an unreadable clock means one turn
+      if (eng && (!(Number.isFinite(left) && windowS > 1800) || (empty && turnLeft - left < 600))) break;   // see above
+      turnLeft = left; const head0 = l.head;
       l.attempts += 1;
       const turnS = Math.round(Math.max(600, Math.min(MEGA_TURN_S, windowS)));
-      const head0 = l.head;
       const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance ${l.scope || 'whole'} lane ${l.id} only.`, {
         LANE_ID: l.id, SCOPE: l.scope || 'whole', PEERS: peers, WHOLE_GPU_ID: megaGpus(), LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
@@ -2744,8 +2744,8 @@ const MEGA_STRATEGY = {
       if (says(eng.correctness, 'pass') && l.author_score && (!best || l.author_score > best.score)) {
         best = { eng, head: l.head, score: l.author_score };
       }
-      const same = (x, y) => !!x && !!y && (x.startsWith(y) || y.startsWith(x));
-      if (!DEADLINE_EPOCH || same(l.head, head0) || (!head0 && !l.head)) break;   // no new commit: the lane is done for this round
+      empty = (!!l.head && !!head0 && (l.head.startsWith(head0) || head0.startsWith(l.head))) || (!head0 && !l.head);
+      if (!DEADLINE_EPOCH) break;
     }
     Object.assign(l, { cand_head: best ? best.head : '', cand_score: best ? best.score : null });
     return { d, eng: best ? best.eng : null };
