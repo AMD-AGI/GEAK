@@ -198,9 +198,10 @@ phases. Design and evidence: `docs/mega/LEAN.md`.
   single GPU and the whole lane pulls their results in. The tech_lead plans; a whole lane cannot be closed
   before `mega_lane_min_attempts` (default 6).
 - **Board.** Every agent reads and appends to `EVAL_DIR/board.md`.
-- **Gates in code.** A head its author measured above the best is measured by verify_engineer (paired A/B,
-  null pairs, launches per case, graph replay); `megaGate` decides. Benchmark first proves the median of a positive
-  control lands in its band and exceeds every null pair (`megaCalibrated`), or the run stops. The best heads are measured again with twice
+- **Gates in code.** A head its author measured above the best is measured by verify_engineer at once, beside the
+  author's next turn (paired A/B, null pairs, launches per case, graph replay, the task's stated rules); `megaGate`
+  decides. A positive control runs beside round 1 and must land in its band above every null pair
+  (`megaCalibrated`) before anything is accepted. The best heads are measured again with twice
   the pairs before the winner is fast-forwarded into the workspace.
 - **State.** With `state_dir` the lane registry is written every round; `mega_resume_state=true` continues it.
 - Roles read their normal file plus a short `roles/_fragments/<role>_mega.md`; knowledge under

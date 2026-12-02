@@ -5,9 +5,10 @@ give itself, and nothing else:
 
 1. **Trusted measurement and acceptance.** A session reports its own numbers, can tune to the tested shape,
    and can trade speed for fusion. The lane measures independently (verify_engineer: paired A/B, null pairs,
-   launches per case, graph replay) and decides in code (`megaGate`); the median of a positive control must land
-   in its band and exceed every null pair before anything is accepted (`megaCalibrated`); the best heads are measured again before
-   delivery.
+   launches per case, graph replay) and decides in code (`megaGate`); a positive control, run beside the first
+   authors, must land in its band above every null pair before anything is accepted (`megaCalibrated`); a head
+   is verified as soon as its author measures it above the best, beside the next turn; the best heads are
+   measured again before delivery.
 2. **Memory outside the context.** A lane registry (tree, head, parent, attempts, author and verified score,
    note, next step) is the only state passed between turns, and is written to `STATE_DIR` for resume.
 3. **Environment.** Frozen baseline, multi-GPU leases, the UT (the lane's own Setup/Benchmark, UT_MR).
@@ -51,5 +52,9 @@ steps in at checkpoints. Knowledge under `knowledge/mega/` is reference, not a r
 
 ## Proving it
 
-Same cases and budget as the bare sessions: at least the bare score in at most ~1.2x its time. Then switch
-each mechanism off in turn and drop the ones that do not pay.
+Same cases and budget as the bare sessions, two measures: the time to reach the bare session's score (at most
+~1.2x its time) and the score at fixed times (2.7 h, 5 h, 9 h, the budget). Then switch each mechanism off in
+turn and drop the ones that do not pay.
+
+MoE EP8 (t64, same-session rescore): old mode=mega 1.17x in 13.9 h; v2.3 1.40x in 12.6 h; v2.4 1.58x in 12.7 h
+(bare session 1.43-1.48x in 9 h). v2.4 reached 1.4x at ~6 h against the bare session's 2.7 h.

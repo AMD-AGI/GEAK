@@ -129,19 +129,27 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const r3b = await idle.MEGA_STRATEGY.plan(3, 10, { left: Infinity });
   ok(r3b.directions.map((d) => d.lane.id).join() === 'y', 'the idle lane is not dispatched while another can run');
 
-  console.log('# verify only above the best; the gate decides');
-  const v = sandbox({ replies: { 'mega:verify': good() } });
-  const lane = { id: 'a', tree: '/e/lanes/a', head: 'h1', cand_head: 'h1', cand_score: 1.003, attempts: 1 };
-  await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
-  ok(!v.calls.length, 'an author score within 0.5% of the best is not verified');
-  lane.cand_score = 1.2;
-  await v.MEGA_STRATEGY.verify(1, { d: { lane }, eng: { correctness: 'pass' } });
-  ok(v.calls.length === 1 && lane.score > 1.15 && lane.verified_head === 'h1', 'a head above the best is verified and recorded');
-  lane.cand_score = 1.3;
-  await v.MEGA_STRATEGY.verify(2, { d: { lane }, eng: { correctness: 'pass' } });
-  ok(v.calls.length === 1, 'a head that was already verified is not verified again');
-  ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(v.calls[0].prompt),
+  console.log('# calibration beside round 1; verify inside the window, only above the best');
+  const CAL = { positive_control: pc };
+  const auth = (scores) => () => { const x = scores.shift(); return { lane_id: 'a', tree: '/e/lanes/a', head: x[0], correctness: 'pass', author_score: x[1] }; };
+  const v = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000],
+    args: { target_guards: 't64', mega_turn_s: 7000 },
+    replies: { 'mega:calibrate': CAL, 'mega:verify': good(), 'mega:author': auth([['h1', 1.003], ['h2', 1.2], ['h2', 1.2]]) } });
+  await v.MEGA_STRATEGY.beforeRound(1);
+  ok(v.calls.some((c) => c.label === 'mega:calibrate'), 'the positive control starts with round 1, not before the first author');
+  const lane = { id: 'a', tree: '/e/lanes/a', head: 'h0', attempts: 0 };
+  await v.MEGA_STRATEGY.author(1, { lane, goal: 'g' });
+  const vc = v.calls.filter((c) => c.label.startsWith('mega:verify'));
+  ok(vc.length === 1 && lane.score > 1.15 && lane.verified_head === 'h2', 'only the head above the best is verified, once, and recorded');
+  ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(vc[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
+  const bad = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 9999], args: { target_guards: 't64', mega_turn_s: 5000 },
+    replies: { 'mega:calibrate': { positive_control: { control_pairs_pct: [-1], null_pairs_pct: [0] } }, 'mega:verify': good(),
+      'mega:author': auth([['h1', 1.3], ['h1', 1.3]]) } });
+  await bad.MEGA_STRATEGY.beforeRound(1);
+  await bad.MEGA_STRATEGY.author(1, { lane: { id: 'a', tree: '/t', head: 'h0', attempts: 0 }, goal: 'g' });
+  ok(!bad.calls.some((c) => c.label.startsWith('mega:verify')), 'a failed control accepts nothing');
+  ok((await bad.MEGA_STRATEGY.beforeRound(2)).stop === true, 'a failed control stops the run at the next round');
 
   console.log('# a turn that commits nothing ends the window');
   const nocommit = sandbox({ deadline: 1, clock: [20000, 19900, 19800, 19700], args: { target_guards: 't64', mega_turn_s: 5400 },
@@ -160,9 +168,8 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     replies: { 'mega:author': () => ({ lane_id: 'a', tree: '/e/lanes/a', head: `h${scores.length}`, correctness: 'pass',
       author_score: scores.shift() }) } });
   const wl = { id: 'a', tree: '/e/lanes/a', head: '', attempts: 0 };
-  const res = await w.MEGA_STRATEGY.author(1, { lane: wl, goal: 'g' });
+  await w.MEGA_STRATEGY.author(1, { lane: wl, goal: 'g' });
   ok(w.calls.length === 3 && wl.attempts === 3, 'an author that returns early takes more turns while 30 min of the window remain');
-  ok(wl.cand_score === 1.25 && wl.cand_head === 'h2' && res.eng.author_score === 1.25, 'the best correct head of the window goes to verify');
   const lost = sandbox({ deadline: 1, clock: [20000],
     replies: { 'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });
   await lost.MEGA_STRATEGY.author(1, { lane: { id: 'a', attempts: 0 }, goal: 'g' });
@@ -172,16 +179,18 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(one.calls.length === 1, 'without a deadline a lane takes one turn per round');
 
   console.log('# finalist and install');
-  const f = sandbox({ replies: { 'mega:final a': { ...good(), pairs: [...pairs('t64', 208, 180, 8)] },
+  const f = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final a': { ...good(), pairs: [...pairs('t64', 208, 180, 8)] },
     'mega:final b': null, 'mega:install': { ok: true, out: 'deadbeef' } } });
   f.lanes().push({ id: 'b', tree: '/e/lanes/b', verified_head: 'hb', score: 1.3 },
     { id: 'a', tree: '/e/lanes/a', verified_head: 'ha', score: 1.2 });
+  await f.MEGA_STRATEGY.beforeRound(1);
   await f.MEGA_STRATEGY.afterLoop();
   ok(f.state().finalWinner && f.state().finalWinner.id === 'a', 'a finalist that fails its re-measure falls to the next');
   ok(f.calls.some((c) => c.label === 'mega:install a' && /rev-parse --verify ha\^{commit}/.test(c.prompt) && /merge -q --ff-only "\$H"/.test(c.prompt) && /ha/.test(c.prompt)),
     'the holding head is fast-forwarded into the workspace');
-  const none = sandbox({ replies: { 'mega:final': null } });
+  const none = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final': null } });
   none.lanes().push({ id: 'b', tree: '/t', verified_head: 'h', score: 1.3 });
+  await none.MEGA_STRATEGY.beforeRound(1);
   await none.MEGA_STRATEGY.afterLoop();
   ok(none.state().cumulative === 1 && none.state().finalWinner === null, 'no holding lane leaves the baseline');
 

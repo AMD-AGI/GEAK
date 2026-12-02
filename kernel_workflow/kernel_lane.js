@@ -2566,26 +2566,19 @@ const STR = { type: 'string' }, NUM_N = { type: ['number', 'null'] }, BOOL = { t
 const STRS = { type: 'array', items: STR }, ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
 const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean);
 const TARGET_GUARDS = argList(A.target_guards);
-const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
-  ? A.regression_floor_by_guard : {};
-// Depth plus width. A whole lane owns the operator and every full multi-GPU UT run; part lanes work on one
-// component at a time on a single GPU (its own microbenchmark at the task's shapes) and hand results over
-// through their trees and the board. On MoE two whole lanes split the GPUs and the goal (1.10x at 2.9 h vs
-// 1.40x for one bare session); parts add width without taking the whole lane's GPUs.
+const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object' ? A.regression_floor_by_guard : {};
+// Depth plus width: one whole lane owns the operator and its full multi-GPU UT; part lanes work on one component on a
+// single GPU and hand results over by tree and board (two whole lanes split the GPUs and the goal on MoE).
 const MEGA_K = Math.max(1, parseInt(A.mega_directions || 3, 10) || 1);               // lane turns per round
 const megaPartGpus = () => (GPU_JOB ? `pool:1:${GPU_LIST.join(',')}` : GPU_SINGLE);
-// Investment floor. Fixed, not a share of the budget: authors return early and often (29-67 min turns
-// against a 2 h allowance on MoE), so a deadline_epoch run should pass a large budget and let time end it.
+// Investment floor for a whole lane; a deadline_epoch run passes a large budget and lets time end it.
 const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
 const MEGA_TURN_S = Math.max(600, Number(A.mega_turn_s || 10800));                    // round window: one long session
 const MEGA_RESERVE_S = Math.max(600, Number(A.mega_final_reserve_s || 2700));
 const MEGA_PAIRS = Math.max(4, parseInt(A.mega_pairs || 4, 10) || 4);
 const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control
-  : { how: 'a calibrated device-side delay inside the measured span on every rank', expected_pct_lo: -9,
-    expected_pct_hi: -4 };
-let stopReason = null;
-let megaLanes = [];      // {id, parent, parent_tree, parent_head, tree, head, attempts, author_score, score,
-let megaBest = null;     //  per_case, launches, note, next, closed, rewind_to, cand_head, cand_score, verified_head, idle_until}
+  : { how: 'a calibrated device-side delay inside the measured span on every rank', expected_pct_lo: -9, expected_pct_hi: -4 };
+let stopReason = null, megaLanes = [], megaBest = null;   // lane: {id, scope, parent*, tree, head, attempts, author_score, sent, score, verified_head, note, next, closed, ...}
 let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
@@ -2593,13 +2586,10 @@ const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) 
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
 const megaTable = () => megaLanes.map(({ id, scope, parent, tree, head, attempts, author_score, score, launches, closed, note, next }) =>
-  ({ lane_id: id, scope: scope || 'whole', parent, tree, head, attempts, author_score, verified_score: score, launches,
-    closed: !!closed, note, next }));
+  ({ lane_id: id, scope: scope || 'whole', parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
 const megaPart = (l) => l.scope === 'part';
 
-// The measurement must see a known change the way verify decides (median of pairs): the control's median lands
-// in its expected band and is larger than every null pair. (A per-pair rule cannot hold on a box whose single-run
-// noise exceeds a third of the band: MoE on 2026-12-01 had nulls up to 4.3% and a -7.4% median control.)
+// The measurement sees a known change the way verify decides: the control's median is in its band and above every null pair.
 function megaCalibrated(pc) {
   const ctrl = (pc && pc.control_pairs_pct || []).map(Number).filter(Number.isFinite);
   const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite);
@@ -2647,7 +2637,17 @@ const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
   graph_replay: STR, notes: STR }, ['correctness', 'pairs']);
 const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches });
+// The positive control runs beside round 1 (25 of 34 min before the first author on MoE); a failed one accepts nothing.
+let megaCal = null; const megaCalOk = async () => !!megaCal && megaCalibrated(((await megaCal) || {}).positive_control);
 
+// Independent measurement of one head; the gate decides. A later, lower result never replaces a higher one.
+async function megaCheck(l, head, round) {
+  if (!(await megaCalOk())) return;
+  const ver = await megaVerify(l, head, `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
+  const g = megaGate(ver, MEGA_PAIRS);
+  log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
+  if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head });
+}
 function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
     TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs, OUTPUT_DIR: outDir,
@@ -2670,6 +2670,10 @@ const MEGA_STRATEGY = {
         megaBest = megaLanes.find((l) => l.id === s.best) || null; log(`Mega: resumed ${megaLanes.length} lane(s).`);
       } catch (e) { log('Mega: no state to resume.'); }
     }
+    megaCal = megaCal || agentT(roleAgent('benchmark_engineer', 'calibrate', 'Prove the measurement sees a known change.', {
+      WORKSPACE: `${EVAL_DIR}/baseline`, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: megaGpus(), POSITIVE_CONTROL: MEGA_CONTROL, TARGET_GUARDS, COMMANDMENT,
+    }), { phase: 'Benchmark', label: 'mega:calibrate', schema: obj({ positive_control: { type: 'object' } }, ['positive_control']) });
+    if (round > 1 && !(await megaCalOk())) { stopReason = 'the positive control did not separate from the null arm'; return { stop: true }; }
     const left = DEADLINE_EPOCH ? await secondsLeft(`mega-r${round}`) : Infinity;
     if (left < MEGA_RESERVE_S + 600) { stopReason = `${Math.round(left / 60)} min left, kept for the final verify`; return { stop: true }; }
     return { left };
@@ -2712,12 +2716,14 @@ const MEGA_STRATEGY = {
   },
   // A lane owns the round window (MEGA_TURN_S): an author that returns early takes another turn on the same lane
   // while 30 min of it remain, so no slot idles waiting for the round's slowest lane. The best correct head of the
-  // window is the one sent to verify. A quick turn (<10 min) that commits nothing ends it (MoE 12-01: ~600 empty restarts).
+  // A quick turn (<10 min) that commits nothing ends it (MoE 12-01: ~600 empty restarts). A whole-lane head its author
+  // measured above the best is verified at once, beside the author's next turn; the window waits only for the last one.
   author: async (round, d) => {
     const l = d.lane;
     const now = () => (DEADLINE_EPOCH ? secondsLeft(`mega-a${round}-${l.id}`) : Infinity);
     const left0 = await now();
-    let eng = null, best = null, turnLeft = left0, empty = false;
+    let eng = null, turnLeft = left0, empty = false;
+    const checks = [];
     for (let left = left0; ; left = await now()) {
       const windowS = Math.min(MEGA_TURN_S - (left0 - left), left - MEGA_RESERVE_S);
       if (eng && (!(Number.isFinite(left) && windowS > 1800) || (empty && turnLeft - left < 600))) break;   // see above
@@ -2741,25 +2747,18 @@ const MEGA_STRATEGY = {
       l.rewind_to = '';
       Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
         launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
-      if (says(eng.correctness, 'pass') && l.author_score && (!best || l.author_score > best.score)) {
-        best = { eng, head: l.head, score: l.author_score };
+      if (says(eng.correctness, 'pass') && !megaPart(l) && l.head !== l.verified_head &&
+          l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0) * 1.005) {
+        l.sent = l.author_score;
+        checks.push(megaCheck(l, l.head, round));
       }
       empty = (!!l.head && !!head0 && (l.head.startsWith(head0) || head0.startsWith(l.head))) || (!head0 && !l.head);
       if (!DEADLINE_EPOCH) break;
     }
-    Object.assign(l, { cand_head: best ? best.head : '', cand_score: best ? best.score : null });
-    return { d, eng: best ? best.eng : null };
+    await Promise.all(checks);
+    return { d, eng };
   },
-  // Independent measurement only for a head its author measured above the best; the gate decides.
-  verify: async (round, prev) => {
-    const l = prev.d.lane;
-    if (!prev.eng || megaPart(l) || l.cand_head === l.verified_head || !(l.cand_score > (megaBest ? megaBest.score : 1) * 1.005)) return prev;
-    const ver = await megaVerify(l, l.cand_head, `${EVAL_DIR}/round_${round}/${l.id}/verify`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
-    const g = megaGate(ver, MEGA_PAIRS);
-    log(`Mega r${round}: ${l.id} author ${l.cand_score}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
-    if (g.pass) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: l.cand_head });
-    return { ...prev, ver, gate: g };
-  },
+  verify: async (round, prev) => prev,   // done inside the window (megaCheck)
   closeRound: (results) => ({ done: results.filter(Boolean), stopped: null }),
   select: () => megaLanes.filter((l) => l.score).sort((a, b) => b.score - a.score)[0] || null,
   winnerOf: (l) => ({ id: l.id, source: `lane ${l.id}`, geomean: l.score, per_case: l.per_case || [] }),
@@ -2780,6 +2779,7 @@ const MEGA_STRATEGY = {
   // Finalist: the best verified heads are measured again with twice the pairs; the first that passes the
   // same gate is fast-forwarded into CANONICAL, and the lane's own Report and Validate run on it.
   afterLoop: async () => {
+    if (!(await megaCalOk())) { cumulative = 1.0; finalWinner = null; log('Mega final: calibration failed; nothing installed.'); return null; }
     for (const l of megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score).slice(0, 2)) {
       const g = megaGate(await megaVerify(l, l.verified_head, `${EVAL_DIR}/final/${l.id}`, 2 * MEGA_PAIRS,
         `mega:final ${l.id}`), 2 * MEGA_PAIRS);
@@ -3030,15 +3030,9 @@ let bench = await agentT(
     ...(WORKLOAD_SPEC_PATH ? { WORKLOAD_SPEC_PATH } : {}),
     ...(WORKLOAD_SPEC ? { WORKLOAD_SPEC } : {}),
     ...MR_INPUTS,
-    ...(MEGA ? { POSITIVE_CONTROL: MEGA_CONTROL, TARGET_GUARDS } : {}),
+    ...(MEGA ? { TARGET_GUARDS } : {}),
   }),
   { phase: 'Benchmark', label: 'benchmark_engineer', schema: UT_MR ? BENCH_SCHEMA_MR : BENCH_SCHEMA });
-// mode=mega cannot accept anything until the measurement has seen a known change.
-if (MEGA && bench && !megaCalibrated(bench.positive_control)) {
-  log(`Mega: positive control failed ${JSON.stringify(bench.positive_control || null)}; stopping before any candidate.`);
-  return { mode: MODE, eval_dir: EVAL_DIR, final_speedup: 0, validation_status: 'calibration_failed',
-    reason: 'positive control did not separate from the null arm' };
-}
 if (MEGA && bench) for (const r of bench.baseline_launches || []) megaBaseLaunches[r.case] = r.launches;
 if (!bench || !bench.baseline_per_case) {
   await stopLaneWork(EVAL_DIR, 'benchmark_engineer returned no baseline', 'Benchmark');
