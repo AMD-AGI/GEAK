@@ -2584,8 +2584,8 @@ const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
-const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, verified_launches, closed, note, next }) =>
-  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, verified_launches, closed: !!closed, note, next }));
+const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, verified_launches, fused, closed, note, next }) =>
+  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, verified_launches, fused, closed: !!closed, note, next }));
 
 // Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%) decides nothing.
 const megaNoise = (devs) => 3 * (megaMedian(devs.map(Math.abs)) || 0);
@@ -2645,7 +2645,9 @@ async function megaCheck(l, head, round) {
   const g = megaGate(ver, MEGA_PAIRS);
   log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
   const n = Math.max(0, ...(ver && ver.launches || []).map((x) => megaNum(x.cand) || 0)) || null;   // launches per call per rank
-  if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head, verified_launches: n });
+  if (!g.pass) return;
+  if (!(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head, verified_launches: n });
+  if (n && (!l.fused || n < l.fused.launches || (n === l.fused.launches && g.score > l.fused.score))) l.fused = { head, score: g.score, launches: n, per_case: g.per_case };
 }
 function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
@@ -2741,8 +2743,10 @@ const MEGA_STRATEGY = {
       l.rewind_to = '';
       Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
         launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
-      if (says(eng.correctness, 'pass') && l.head !== l.verified_head &&
-          l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0) * 1.005) {
+      const fewest = Math.min(Infinity, ...megaLanes.map((x) => (x.fused ? x.fused.launches : Infinity)));   // or more fused than any verified head
+      if (says(eng.correctness, 'pass') && l.head !== l.verified_head && (l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0,
+          l.sent || 0) * 1.005 || (l.launches && l.launches < fewest && l.author_score > 1.005 && l.launches !== l.sent_launches))) {
+        l.sent_launches = l.launches;
         l.sent = l.author_score;
         checks.push(megaCheck(l, l.head, round));
       }
@@ -2774,23 +2778,22 @@ const MEGA_STRATEGY = {
   // same gate is fast-forwarded into CANONICAL, and the lane's own Report and Validate run on it.
   afterLoop: async () => {
     if (!(await megaCalOk())) { cumulative = 1.0; finalWinner = null; log('Mega final: calibration failed; nothing installed.'); return null; }
-    for (const l of megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score).slice(0, 2)) {
-      const g = megaGate(await megaVerify(l, l.verified_head, `${EVAL_DIR}/final/${l.id}`, 2 * MEGA_PAIRS,
+    const order = (a, b) => (Math.abs(a.score - b.score) <= 0.02 * Math.max(a.score, b.score) ? a.launches - b.launches : 0) || b.score - a.score;
+    const cands = megaLanes.flatMap((x) => [x.score && { l: x, head: x.verified_head, score: x.score, launches: x.verified_launches || 99 },
+      x.fused && x.fused.head !== x.verified_head && { l: x, ...x.fused }]).filter(Boolean).sort(order);   // within 2%, the more fused first
+    for (const { l, head } of cands.slice(0, 2)) {
+      const g = megaGate(await megaVerify(l, head, `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`, 2 * MEGA_PAIRS,
         `mega:final ${l.id}`), 2 * MEGA_PAIRS);
-      if (!g.pass) { log(`Mega final: ${l.id} fails (${g.why}).`); continue; }
-      const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${l.verified_head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
+      if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
+      const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
         `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && git -C ${CANONICAL} merge -q --ff-only "$H" && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
       if (!r || !r.ok) { log(`Mega final: installing ${l.id} failed: ${r && r.out}`); continue; }
-      cumulative = g.score;
-      bestPerCase = g.per_case;
-      finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
-      const f = megaLanes.filter((x) => x.score && x.verified_launches).sort((a, b) => a.verified_launches - b.verified_launches || b.score - a.score)[0];
-      log(`Mega final: ${l.id} holds at ${g.score.toFixed(4)}x; installed.` + (f ? ` Most fused verified: ${f.id} ${f.verified_launches} launch(es) at ${f.score.toFixed(4)}x.` : ''));
+      cumulative = g.score; bestPerCase = g.per_case; finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
+      const f = megaLanes.filter((x) => x.fused).sort((a, b) => a.fused.launches - b.fused.launches || b.fused.score - a.fused.score)[0];
+      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed.` + (f ? ` Most fused verified: ${f.id} ${f.fused.launches} launch(es) at ${f.fused.score.toFixed(4)}x.` : ''));
       return null;
     }
-    cumulative = 1.0;
-    finalWinner = null;
-    log('Mega final: no lane holds against the frozen baseline.');
+    cumulative = 1.0; finalWinner = null; log('Mega final: no lane holds against the frozen baseline.');
     return null;
   },
 };

@@ -11,7 +11,7 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   score did not move last round, point one lane (new, from `parent: <lane>` or the baseline `""`, or `rewind_to`
   an earlier commit) at a structurally different design.
 - The fastest verified head is delivered, whatever its launch count; the task's fusion target still stands: while no
-  lane holds a verified head at the target launch count (`LANES[].verified_launches`), keep one lane aimed at it.
+  lane holds a verified head at the target launch count (`LANES[].fused`), keep one lane aimed at it.
 - `goal` is the outcome you want, not a procedure.
 
 Return `lanes: [{lane_id, parent, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,

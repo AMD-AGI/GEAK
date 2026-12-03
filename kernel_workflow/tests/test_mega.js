@@ -137,6 +137,16 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const vc = v.calls.filter((c) => c.label.startsWith('mega:verify'));
   ok(vc.length === 1 && lane.score > 1.15 && lane.verified_head === 'h2', 'only the head above the best is verified, once, and recorded');
   ok(lane.verified_launches === 3, 'the verified launch count is kept beside the score (the fusion target stays visible)');
+  const fz = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
+    replies: { 'mega:calibrate': CAL, 'mega:verify': (prompt) => (/"CAND_HEAD":"f1"/.test(prompt)
+      ? { ...good(), pairs: [...pairs('t64', 208, 186), ...pairs('t32', 170, 150)], launches: [{ case: 't64', base: 8, cand: 1 }] } : good()),
+    'mega:author': (() => { const q = [['h2', 1.2, 3], ['f1', 1.12, 1], ['f1', 1.12, 1]];
+      return () => { const x = q.shift(); return { lane_id: 'a', tree: '/t', head: x[0], correctness: 'pass', author_score: x[1], launches: x[2] }; }; })() } });
+  await fz.MEGA_STRATEGY.beforeRound(1);
+  const fl = { id: 'a', tree: '/t', head: 'h0', attempts: 0 };
+  await fz.MEGA_STRATEGY.author(1, { lane: fl, goal: 'g' });
+  ok(fl.verified_head === 'h2' && fl.score > 1.15 && fl.fused && fl.fused.head === 'f1' && fl.fused.launches === 1,
+    'a slower but more fused head is verified and kept apart; the fastest head stays');
   ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(vc[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
   const bad = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 9999], args: { target_guards: 't64', mega_turn_s: 5000 },
@@ -189,6 +199,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await none.MEGA_STRATEGY.beforeRound(1);
   await none.MEGA_STRATEGY.afterLoop();
   ok(none.state().cumulative === 1 && none.state().finalWinner === null, 'no holding lane leaves the baseline');
+
+  const tie = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final': (prompt) => ({ ...good(), pairs: [...pairs('t64', 208, 180, 8)] }),
+    'mega:install': { ok: true, out: 'x' } } });
+  tie.lanes().push({ id: 'a', tree: '/t', verified_head: 'fast', score: 1.30, verified_launches: 3, fused: { head: 'one', score: 1.28, launches: 1 } });
+  await tie.MEGA_STRATEGY.beforeRound(1);
+  await tie.MEGA_STRATEGY.afterLoop();
+  ok(tie.calls.some((c) => c.label === 'mega:final a' && /"CAND_HEAD":"one"/.test(c.prompt)) &&
+    !tie.calls.some((c) => c.label === 'mega:final a' && /"CAND_HEAD":"fast"/.test(c.prompt)), 'within 2%, the more fused head is delivered');
 
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
