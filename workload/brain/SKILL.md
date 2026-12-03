@@ -94,11 +94,15 @@ preserve the inputs and evidence of in-flight calls.
    Pass detailed contracts and evidence by reference; leave campaign transcripts and
    unrelated diagnoses out of the child prompt. Preserve relevant user steering.
 4. Read native receipts and `REPORT.md`, including partial reports. State what they answer
-   or leave unresolved in the plan's question. Reconcile input versions, observed costs and
-   remaining opportunities; record the next bounded action or justified wait/stop in
-   `STATE.md`, then write `PLAN.md` for a chosen call. Preserve failed and superseded calls;
-   stale evidence cannot qualify a replacement. When a repair grows costly without answering
-   the question, reconsider its method, scope or place in the plan before adding time.
+   or leave unresolved in the plan's question. Reconcile input versions and observed costs.
+   When a serving result changes the tradeoff between feasible operating conditions, revisit that
+   choice before committing scarce resources. Compare the proposed policy and implementation
+   with the strongest credible alternative operating condition within the brief. Carry a
+   deferred alternative in `STATE.md` with its reason and the evidence that would reopen it.
+   Record the next bounded action or justified wait/stop, then write `PLAN.md` for a chosen
+   call. Preserve failed and superseded calls and qualify a replacement from current evidence.
+   When a repair grows costly without answering the question, reconsider its method, scope or
+   place in the plan before adding time.
    Scope a negative result to the implementation, phases and widths actually tested.
    Before extending a route, estimate how much of the gap to the objective it can close
    over the verified serving path on the requests that set the metric. Distinguish recurring
