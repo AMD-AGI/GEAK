@@ -2582,8 +2582,7 @@ let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
-const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1;
-  return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
+const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, verified_launches, fused, closed, note, next }) =>
   ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, verified_launches, fused, closed: !!closed, note, next }));
 
@@ -2598,11 +2597,9 @@ function megaCalibrated(pc) {
     Math.abs(med) > megaNoise(nul);
 }
 
-// Acceptance of one verify (evidence in, verdict out): correctness, graph replay, a target win beyond the null
-// spread, regression floors, and no more device launches than the baseline.
+// Acceptance (evidence in, verdict out): correctness, rules, graph replay, a target win beyond the noise, floors, launches.
 function megaGate(ver, pairsNeeded) {
-  if (!ver) return { pass: false, why: 'no verify result' };
-  if (!says(ver.correctness, 'pass') || says(ver.constraints, 'fail')) return { pass: false, why: says(ver.constraints, 'fail') ? 'task rule broken' : 'correctness' };
+  if (!ver || !says(ver.correctness, 'pass') || says(ver.constraints, 'fail')) return { pass: false, why: !ver ? 'no verify result' : says(ver.constraints, 'fail') ? 'task rule broken' : 'correctness' };
   if (says(ver.graph_replay, 'fail')) return { pass: false, why: 'graph replay' };
   const pairs = Array.isArray(ver.pairs) ? ver.pairs : [];
   const cases = [...new Set(pairs.map((p) => String(p.case)))];
@@ -2617,13 +2614,9 @@ function megaGate(ver, pairsNeeded) {
   if (t.length < pairsNeeded) return { pass: false, why: `${t.length}/${pairsNeeded} target pairs`, score, per_case };
   const won = t.filter((r) => r > 1).length;
   if (!(score > 1 + noise) || won < t.length - Math.floor(t.length / 5)) return { pass: false, why: `target ${won}/${t.length} won, median vs 1+${noise.toFixed(4)}`, score, per_case };
-  for (const [c, floor] of Object.entries(MEGA_FLOORS)) {
-    const r = megaMedian(ratios(c));
-    if (r != null && r < Number(floor)) return { pass: false, why: `${c} ${r.toFixed(4)} < floor ${floor}`, score, per_case };
-  }
+  for (const [c, f] of Object.entries(MEGA_FLOORS)) if ((megaMedian(ratios(c)) ?? Infinity) < Number(f)) return { pass: false, why: `${c} below floor ${f}`, score, per_case };
   for (const l of ver.launches || []) {
-    const base = megaNum(megaBaseLaunches[l.case]) || megaNum(l.base);
-    if (base && megaNum(l.cand) > base) return { pass: false, why: `${l.case}: ${l.cand} launches > ${base}`, score, per_case };
+    if ((megaNum(megaBaseLaunches[l.case]) || megaNum(l.base) || Infinity) < megaNum(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches`, score, per_case };
   }
   return { pass: true, why: '', score, per_case, noise };
 }
@@ -2657,6 +2650,16 @@ function megaVerify(lane, head, outDir, pairs, label) {
   }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 2 * MEGA_TURN_S * 1000, timeout_marker: true });
 }
 
+// The finalist's numbers come from a fixed script running the task's own UT in one lease (scripts/mega_ab.py), not an
+// agent's report; a checksum guards the transcription; rules and launches passed at verify. No plain commands: verify.
+const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
+async function megaFinal(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
+  if (!(bench && bench.ab_perf_cmd)) return megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`);
+  const r = await megaRun(`cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/` +
+    `scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} --correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab`, `mega:final ${l.id}`);
+  const [j, s] = String(r && r.out || '').trim().split('\n').slice(-2);
+  return j && Number(String(s).split(' ')[1]) === [...j].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0) ? { ...JSON.parse(j), constraints: 'pass' } : null;
+}
 // One small agent turn that does exactly one command (state file I/O, installing the winner).
 const megaRun = (cmd, label) => agentT(`Run EXACTLY this and nothing else:\n\`\`\`bash\n${cmd}\n\`\`\`\n` +
   'Return {"ok": true, "out": "<stdout>"} if it exits 0, else {"ok": false, "out": "<output>"}.',
@@ -2782,8 +2785,7 @@ const MEGA_STRATEGY = {
     const cands = megaLanes.flatMap((x) => [x.score && { l: x, head: x.verified_head, score: x.score, launches: x.verified_launches || 99 },
       x.fused && x.fused.head !== x.verified_head && { l: x, ...x.fused }]).filter(Boolean).sort(order);   // within 2%, the more fused first
     for (const { l, head } of cands.slice(0, 2)) {
-      const g = megaGate(await megaVerify(l, head, `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`, 2 * MEGA_PAIRS,
-        `mega:final ${l.id}`), 2 * MEGA_PAIRS);
+      const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
         `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && git -C ${CANONICAL} merge -q --ff-only "$H" && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas

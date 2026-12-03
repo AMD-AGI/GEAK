@@ -1,7 +1,10 @@
 ### 6. mode=mega launches
 
 After the baseline, count device launches per call per rank of the baseline on every timed case, and add
-`baseline_launches: [{case, launches}]` to the return. The positive control runs separately (PHASE=calibrate).
+`baseline_launches: [{case, launches}]` to the return, plus `ab_perf_cmd` and `ab_correct_cmd`: the UT's own
+performance and correctness commands as they run from a workspace root with no lock wrapper and no placeholder
+(the finalist is measured by a fixed script with them; performance prints the UT's `Perf: <ms> ms (<case>)` lines,
+correctness exits 0 on pass). The positive control runs separately (PHASE=calibrate).
 
 ## PHASE=calibrate
 

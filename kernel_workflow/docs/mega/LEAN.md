@@ -31,7 +31,9 @@ verified beside the next turn) -> registry + state  ->  finalist re-measure -> i
 - **Gate** (`megaGate`, code): correctness, the task's stated rules (a precision rule holds when end-to-end error is
   no worse than the baseline's), graph replay, paired A/B against the frozen baseline beyond 3x the median null
   deviation with at most one losing pair in five, regression floors, launches. `megaCalibrated`: a positive control
-  inside its band and above the same noise. Finalists are re-measured with twice the pairs.
+  inside its band and above the same noise. Verify is an agent (it reads the task's rules and the diff); the finalist
+  is re-measured with twice the pairs by a fixed script (`scripts/mega_ab.py`: the task's own UT commands, one lease,
+  ABBA pairs and null pairs parsed from the UT's output, a checksum on the result), so no agent's report decides delivery.
 - **Lead** (tech_lead): keeps lanes different and worth their GPU time; no procedure. The fastest verified head is
   delivered whatever its launch count, unless a more fused verified head is within 2% of it; a head with fewer
   launches than any verified one is verified even when slower, and kept apart from the lane's fastest; while no

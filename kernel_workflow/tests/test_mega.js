@@ -34,13 +34,14 @@ function sandbox(opts = {}) {
     const cfg = (o) => JSON.stringify(o), expertSkillsBlock = () => '', multiGpuBlock = () => '';
     const log = (m) => opts.logs.push(m);
     const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
+    const bench = opts.bench || null;
     ${block}
     return { MEGA_STRATEGY, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes,
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
   return { ...env(opts.args || { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 } }, agentT,
-    { logs, deadline: opts.deadline, clock: opts.clock }), calls, logs };
+    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench }), calls, logs };
 }
 const pairs = (c, base, cand, n = 4) => Array.from({ length: n }, () => ({ case: c, base_ms: base, cand_ms: cand }));
 const good = () => ({ correctness: 'pass', graph_replay: 'pass',
@@ -207,6 +208,25 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await tie.MEGA_STRATEGY.afterLoop();
   ok(tie.calls.some((c) => c.label === 'mega:final a' && /"CAND_HEAD":"one"/.test(c.prompt)) &&
     !tie.calls.some((c) => c.label === 'mega:final a' && /"CAND_HEAD":"fast"/.test(c.prompt)), 'within 2%, the more fused head is delivered');
+
+  const abj = JSON.stringify({ correctness: 'pass', pairs: pairs('t64', 208, 150, 8).concat(pairs('t32', 170, 130, 8)),
+    null_pairs: [{ case: 't64', a_ms: 208, b_ms: 207 }, { case: 't64', a_ms: 207, b_ms: 208 }], launches: [], graph_replay: 'none' });
+  const sum = [...abj].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0);
+  const ab = sandbox({ bench: { ab_perf_cmd: "python3 scripts/task_runner.py performance", ab_correct_cmd: 'python3 scripts/task_runner.py correctness' },
+    replies: { 'mega:calibrate': CAL, 'mega:final': { ok: true, out: `${abj}\nSUM ${sum}` }, 'mega:install': { ok: true, out: 'x' } } });
+  ab.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
+  await ab.MEGA_STRATEGY.beforeRound(1);
+  await ab.MEGA_STRATEGY.afterLoop();
+  const fc = ab.calls.find((c) => c.label === 'mega:final a');
+  ok(/scripts\/mega_ab\.py --cand-tree \/t --cand-head h1abcdef --perf 'python3 scripts\/task_runner\.py performance'/.test(fc.prompt) &&
+    !ab.calls.some((c) => c.label.startsWith('mega:verify')) && ab.state().finalWinner && Math.abs(ab.state().cumulative - 208 / 150) < 1e-9,
+    'the finalist is measured by the fixed script, not an agent report');
+  const badsum = sandbox({ bench: { ab_perf_cmd: 'p' }, replies: { 'mega:calibrate': CAL, 'mega:final': { ok: true, out: `${abj}\nSUM ${sum + 1}` },
+    'mega:install': { ok: true, out: 'x' } } });
+  badsum.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
+  await badsum.MEGA_STRATEGY.beforeRound(1);
+  await badsum.MEGA_STRATEGY.afterLoop();
+  ok(badsum.state().finalWinner === null, 'a transcription that fails the checksum installs nothing');
 
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
