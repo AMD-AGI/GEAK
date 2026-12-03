@@ -19,7 +19,8 @@ changes while the workflow evolves internally.
 Run the external orchestrator entry point as follows.
 
 ```bash
-python interface/run_e2e.py <handoff.json> <result.json> [--dry-run]
+python interface/run_e2e.py <handoff.json> <result.json> [--timeout-s N] [--dry-run] \
+    [--kernel-fusion | --no-kernel-fusion]
 ```
 
 - Exit code `0`: `result.json.status` is `ok`, `no_gain` or `timeout`.
@@ -27,6 +28,7 @@ python interface/run_e2e.py <handoff.json> <result.json> [--dry-run]
 - Exit code `2`: bad usage or unreadable handoff.
 - `--dry-run`: print the mapped `e2e_workflow.js` args and the prompt and
   exit `0` (no GPU work). Use this to validate the mapping in CI.
+- `--kernel-fusion` / `--no-kernel-fusion`: see [KernelFusion](#kernelfusion).
 
 Discovery: the installer should export `GEAK_E2E_RUNNER` pointing at this
 file (`$GEAK_ROOT/interface/run_e2e.py`) so the caller has a single
@@ -110,6 +112,35 @@ The mapping is owned by `run_e2e.py:map_args`.
 | — | `config_tune="false"` | Caller already did config search; not repeated |
 | — | `apply_to_original="true"` | `final/final_launch.sh` and overlay are emitted for sweep reuse |
 
+### KernelFusion
+
+KernelFusion (KF) is off by default and adds no phase: after the baseline Profile it ranks fusion regions of the
+same trace, routes the ones expected to beat single-kernel work as kernel candidates (`fusion_id`), and builds,
+A/B-tests (gsm8k accuracy gate, then throughput) and banks each like any kernel. Details:
+`e2e_workflow/knowledge/kernel_fusion_integration.md`.
+
+Switch, highest precedence first: `--kernel-fusion` / `--no-kernel-fusion`, `GEAK_KERNEL_FUSION=1|0`, handoff
+`"kernel_fusion": true` (defaults) or a settings object (on unless `"enabled": false`) with the keys below.
+`run_e2e.py` forwards `kernel_fusion: "true"` plus the `kf_*` args (`interface/kernel_fusion_args.py`); off, nothing.
+A knob it cannot use (missing path, `topk.json` without candidates) is recorded as `status: error` and the run goes
+on without KF. Fast and deep mode skip KF (`status: skipped`).
+
+| handoff key | env | workflow arg | default | meaning |
+|---|---|---|---|---|
+| `strategy` | `GEAK_KF_STRATEGY` | first of `kf_prompt` | `e2e_workflow/knowledge/kernel_fusion_skills/fusion-analysis/SKILL.md` | analysis method; another file replaces it, `false` drops it |
+| `prompt` | `GEAK_KF_PROMPT` | `kf_prompt` | — | run-specific prompt(s), comma-separated, read after the strategy |
+| `trace_dir` | `GEAK_KF_TRACE_DIR` | `kf_trace_dir` | the run's Profile trace | existing traces (any depth; one dir per sampling point) |
+| `workload_summary` | `GEAK_KF_WORKLOAD_SUMMARY` | `kf_workload_summary` | the profiled workload | per-point weights for the analysis and region UTs |
+| `topk_json` | `GEAK_KF_TOPK_JSON` | `kf_topk_json` | — | a finished `topk.json`; the analysis is not re-run |
+| `source_dirs` | `GEAK_KF_SOURCE_DIRS` | `kf_source_dirs` | installed packages | framework / op-library source for the analyst |
+| `implementable_levels` | `GEAK_KF_IMPLEMENTABLE_LEVELS` | `kf_implementable_levels` | `L1,L2,L3` | levels that may be recommended and routed (all are ranked) |
+| `unsupported_patterns` | `GEAK_KF_UNSUPPORTED_PATTERNS` | `kf_unsupported_patterns` | `L4 (whole-layer MonoKernel)` | ranked but never recommended or routed |
+| `task` | `GEAK_KF_TASK` | `kf_task` | — | operator constraints appended to every KF prompt |
+| `mega_skill` | `GEAK_KF_MEGA_SKILL` | `kf_mega_skill` | `.../co-optimization/MEGA_SKILL_LINK.md` (placeholder) | file (resolved) or address a lane reads first for an L3 MegaKernel |
+| `mega_mode` | `GEAK_KF_MEGA_MODE` | `kf_mega_mode` | `false` | an L3 MegaKernel lane is `kernel_lane.js` mode=mega on its region UT (`region_ut`) instead of following `mega_skill` |
+| `mega_args` | `GEAK_KF_MEGA_ARGS` | `kf_mega_args` | `{}` | JSON object of mode=mega args (only `mega_*` keys pass, e.g. `mega_candidate_timeout_s`); `mega_time_budget_s` is capped to the AgentX search window minus one A/B |
+| `single_speedup_prior` | `GEAK_KF_SINGLE_SPEEDUP_PRIOR` | `kf_single_speedup_prior` | `1.2` | assumed speedup of an unestimated single kernel (Amdahl ceiling of its share), so heads and regions order in one unit |
+
 ### TraceLens prior autodiscovery
 
 Owned by `run_e2e.py:resolve_tracelens_report`. An upstream orchestrator might have
@@ -178,13 +209,33 @@ The workflow writes the following fields to the result file.
   },
   "report_path": ".../final_report.md",
   "kernel_journey_path": ".../kernel_journey.json",
-  "recovered_from_disk": true
+  "recovered_from_disk": true,
+  "kernel_fusion": {                     // present only when kernel_fusion was switched on
+    "status": "accepted | profiled | skipped | error | not_run",
+    "reason": "...",                     // when skipped or error
+    "trace_dir": ".../profile/round_0/profile",
+    "topk_json": ".../kernel_fusion/analysis/topk.json",
+    "candidates": [ /* the fusion profile's regions */ ],
+    "recommended": ["c2", "c1"],
+    "single_kernel_route": ["c5"],       // regions the analysis left to single-kernel work (never routed)
+    "hotspots": [{"kernel": "gemm_kernel", "pct_gpu_time": 12, "single_kernel_gain_pct_expected": 1.2, "basis": "..."}],
+    "schedule": [{"slot": "h_gemm", "candidates": [{"short_name": "kf_c4", "kind": "fusion", "est_gain_pct": 3, "basis": "..."}]}],
+    "handbacks": [{"short_name": "kf_c2", "handback": ".../kernel_fusion/handback/kf_c2", "ok": true, "warnings": []}],
+    "routed": ["kf_c2"],                 // regions the architect sent to the kernel track
+    "unprepared": [ /* recommended regions without a region UT, with the reason (e.g. "mega_needs_8_gpus") */ ],
+    "accepted": [{"short_name": "kf_c2", "fusion_id": "c2", "isolated_speedup": 1.3, "e2e_delta_pct": 1.8}],
+    "outcomes": [{"short_name": "kf_c2", "verdict": "confirmed", "e2e_delta_pct": 1.8}],
+    "soft_parity": true                  // a region is banked: later A/Bs and Validate carry the accuracy gate
+  }
 }
 ```
 
 Schema v2 renames `baseline_divergence_pct` to
 `raw_session_baseline_divergence_pct`. The raw-session metric is audit-only
 because it includes accepted upstream configuration gains.
+
+A banked fusion region is in `accepted_kernels` (`kind: "patch"`, `op_kind: "fusion"`, `fusion_id`) or, when it won
+a head's slot, in `accepted_heads` under the head's `short_name`; in `outcomes` it is `<head>:<region>`.
 
 `current_best_same_config_divergence_pct` is the primary cross-harness
 alignment metric. `measurement_divergence_pct` remains an exact compatibility

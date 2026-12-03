@@ -51,6 +51,12 @@ ConfigSweep(flags/env/backends, FIRST) → Re-profile →
 LOOP milestone[ plan → per kernel: Extract → recursive kernel_workflow.js → Overlay+e2e gate → ] → Re-profile → grow playbook →
 Finalize(overlay+patch+launch bundle) → Architect Report → Director Validation
 ```
+Optional **KernelFusion** (off by default; `kernel_fusion: "true"`) adds no phase: Profile also ranks fusion
+regions of the same trace, Strategize routes them as kernel candidates, and HeadKernel / the milestone loop
+extract, optimize and A/B each like any kernel (accuracy-gated, overlay checked on disk before banking). Off, it
+injects nothing. See `knowledge/kernel_fusion_integration.md`; switch and `kf_*` knobs:
+`docs/reference/run-e2e-contract.md`.
+
 Setup runs a **preflight** (see `knowledge/preflight.md`) — a judgment-guided env self-check (not a
 rigid script): it confirms the chosen `backend` stack, the model, GPU visibility; verifies the
 caller-established structured product/ISA/CU identity, detects trace
@@ -153,6 +159,7 @@ Workflow({
                           //   No op budget: the tuning loop is uncapped (tuning ops are cheap and their
                           //   value is cumulative). See "Tuning skillset" below +
                           //   knowledge/tuning_skillset_integration.md.
+    kernel_fusion: "false", // KernelFusion on/off (default OFF); knobs kf_*: docs/reference/run-e2e-contract.md.
     analysis_skill: "roofline", // profile-analysis skill (default "roofline"; "none" disables).
                           //   Enriches the Top-N with % of the hardware roofline -> attainable speedup ->
                           //   expected e2e gain, so budget goes to the kernel with HEADROOM, not merely
@@ -528,20 +535,25 @@ Everything lands under `<exp_root>/e2e_<model>_<timestamp>/`:
 - `kernels/_exp/…` — the recursive single-kernel runs (each with its own verified result)
 - `overlay/…` — candidate + accepted reversible overlays
 - `tuning/{tuning_report.md, env_audit.txt, claims_report.json, bench_pre/, bench_post/, <op>/}` — the standalone tuning phase + its attributable pre/post A/B
+- `kernel_fusion/analysis/{topk.json, REPORT.md}` — the opt-in fusion profile (only when KernelFusion is switched on)
 - `final/{overlay, final_patch.diff, final_launch.sh}` — the deliverable bundle
 - `architect_report.md`, `director_e2e_validation.json` — the official verified throughput result
 
 ## Files
 ```
 e2e_workflow.js   orchestration (deterministic; recursively calls ../kernel_workflow/kernel_workflow.js)
-roles/                 director, system_architect, profiler, config_tuner, tuning_specialist, kernel_extractor, op_benchmarker, e2e_integrator
+roles/                 director, system_architect, profiler, config_tuner, tuning_specialist, kernel_extractor, op_benchmarker, e2e_integrator, fusion_analyst
+roles/_fragments/      shared prompt fragments; fusion_strategy.md + fusion_ut_contract.md route and test a fusion region
 knowledge/             e2e_optimization, profile_parse, preflight (env self-check), backend_playbook + gemm_attention_backends (persistent), sglang_internals, shape_capture
 knowledge/analysis_skills/  pluggable profile-analysis skills (INDEX.md + one dir per skill; `roofline` ships by default)
 knowledge/tuning_skillset_integration.md  how the VENDORED ../tuning_skillset/ is wired in (+ its manifest)
+knowledge/kernel_fusion_skills/  fusion-analysis, co-optimization, fusion-kernel (opt-in KernelFusion)
+knowledge/kernel_fusion_integration.md  how opt-in KernelFusion is wired into the stages
 scripts/               bench_e2e.sh (backend-agnostic dispatcher), adapters/{sglang,vllm,atom,hip_ep}.sh, parse_profile.py (Top-N), op_bench.py, capture_shapes.py, overlay_setup.py
 scripts/adapters/clients/  pluggable BENCH CLIENTS (the timed load): agentx.sh (AgentX trace replay via aiperf) + map_aiperf.py vendored beside it so a standalone run needs no InferenceX checkout
 scripts/agentx_smoke.sh  AgentX readiness check: run it BEFORE a trace-replay run (never launches a server). See "Standalone AgentX" above.
 scripts/tuning_skillset_sync.py  integrity gate on the vendored skillset (--verify / --update / --sync)
+scripts/fusion_overlay_check.py  the on-disk check of an accepted fusion region's overlay before it is banked
 scripts/server_teardown.sh  the shared server-kill contract (identity verified at LAUNCH: pid, pgid, /proc start time). Every script that launches a server, including role-authored capture scripts, must source it instead of hand-rolling a kill.
 ```
 

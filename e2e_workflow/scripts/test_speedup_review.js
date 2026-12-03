@@ -33,10 +33,10 @@ const coverage = (rows = [7.18, 3.47, 1.37]) => ({
 });
 
 function harness(original = candidate(), fresh = candidate({ measurement_evidence: measurement('confirmation') }), closed = false,
-  short = () => false) {
+  short = () => false, clock = {}) {
   const calls = [], checkpoints = [], windows = [];
-  const safeAgent = async (request, opts, tries) => {
-    calls.push({ ...request, opts, tries });
+  const safeAgent = async (request, opts, tries, timeoutFor) => {
+    calls.push({ ...request, opts, tries, timeoutMs: timeoutFor ? timeoutFor() : null });
     return structuredClone(request.inputs.FORCE_FRESH_AB ? fresh : original);
   };
   const abWindowShort = (legs, what, passes = 1) => {
@@ -47,9 +47,16 @@ function harness(original = candidate(), fresh = candidate({ measurement_evidenc
     const A = {}, ACCURACY_GATE = 'gsm8k', FIXABLE_REJECT_RX = /no_engagement|signature_mismatch/;
     const SEARCH_REPLICAS = 1, ACCURACY_INPUTS = {}, MEASUREMENT_MODE = 'warm_server';
     const EVAL_DIR = '/eval', WORKLOAD = {}, INTEGRATE_SCHEMA = {}, profile = {profile_topN_json:'/profile/h0.json'};
-    const AB_FINISH_RETRIES = 3, log = () => {}, tuningIntegrateInputs = () => ({});
+    const AB_FINISH_RETRIES = 3, log = () => {}, tuningIntegrateInputs = () => ({}), KF_ON = false;
     const roleAgent = (role, phase, intro, inputs) => ({role, phase, intro, inputs});
     const adoptAbandonedVerdict = async r => r;
+    const IS_AGENTX = ${!!clock.agentx}, AGENT_TIMEOUT_MS = ${clock.agentTimeoutMs || 7200000};
+    const TIME_BUDGET_MS = ${clock.remainingMs == null ? 'null' : 1}, FINAL_PHASE_STARTED = false;
+    const FINAL_RESERVE_MS = ${clock.reserveMs || 0}, remainingMs = () => ${clock.remainingMs || 0};
+    const agentTimeoutFor = () => TIME_BUDGET_MS == null ? AGENT_TIMEOUT_MS
+      : Math.max(120000, Math.min(AGENT_TIMEOUT_MS, remainingMs() - FINAL_RESERVE_MS));
+    const agentxLegS = (w) => w + 1200, AGENTX_AB_OVERHEAD_S = 600;
+    const agentxAbMs = (legs, passes = 1) => 1000 * (legs * passes * agentxLegS(900) + AGENTX_AB_OVERHEAD_S);
     ${core}\n${abDone}\n${abLegs}\n${wrapper}
     return { speedupEstimate, speedupNeedsReview, confirmedSpeedup, integAccepted, gateRejectReason,
       rejectClass, reviewSpeedup, runIntegrateBothLegs };
@@ -298,4 +305,48 @@ test('ordinary and byte-exact wins retain their acceptance behavior', async () =
   assert.equal(h.rejectClass('speedup_review_inconclusive: configuration mismatch'), '');
   assert.equal(h.rejectClass('signature_mismatch'), 'integration');
   assert.equal(h.rejectClass('accuracy_regression'), 'correctness');
+});
+
+test('a trace-replay review gets the time its two-replica A/B needs, not the 2h per-agent cap', async () => {
+  const needMs = 1000 * (2 * 2 * (900 + 1200) + 600);
+  const big = candidate({ e2e_delta_pct: 30, cand_med: 435.7, e2e_throughput_tok_s: 435.7 });
+  const confirm = { ...big, measurement_evidence: measurement('confirmation') };
+  const h = harness(big, confirm, false, () => false, { agentx: true, remainingMs: 20 * 3600000, reserveMs: 3 * 3600000 });
+  await h.reviewSpeedup(big, inputs, 'h1', 'HeadKernel');
+  const review = h.calls.find((c) => c.inputs.FORCE_FRESH_AB);
+  assert.ok(review, 'the review ran');
+  assert.ok(review.timeoutMs >= needMs, `review timeout ${review.timeoutMs} < ${needMs}`);
+  assert.ok(review.timeoutMs > 7200000);
+  const tight = harness(big, confirm, false, () => false, { agentx: true, remainingMs: 4 * 3600000, reserveMs: 2 * 3600000 });
+  await tight.reviewSpeedup(big, inputs, 'h1', 'HeadKernel');
+  assert.equal(tight.calls.find((c) => c.inputs.FORCE_FRESH_AB).timeoutMs, 2 * 3600000);
+  const plain = harness(big, confirm, false, () => false, { agentx: false });
+  await plain.reviewSpeedup(big, inputs, 'h1', 'HeadKernel');
+  assert.equal(plain.calls.find((c) => c.inputs.FORCE_FRESH_AB).timeoutMs, 7200000);
+});
+
+test('a checkpoint is named by a real measurement digest, never by placeholder text', async () => {
+  const placeholder = 'computed as sha256(ref_summary path+content, cand_summary path+content) - see integrate_result.json';
+  const h = harness(candidate({ parity_kind: 'byte_exact', measurement_evidence: measurement(placeholder) }));
+  await h.runIntegrateBothLegs('test', { ...inputs, CAND_TAG: 'c1_kf_region' }, 'h1', 'HeadKernel');
+  assert.match(h.checkpoints[0].path, /overlay\/candidate_blockscale_c1_kf_region\/e2e_validation\.json$/);
+  const hex = 'a'.repeat(64);
+  const g = harness(candidate({ parity_kind: 'byte_exact', measurement_evidence: measurement(hex) }));
+  await g.runIntegrateBothLegs('test', inputs, 'h1', 'HeadKernel');
+  assert.match(g.checkpoints[0].path, new RegExp(`candidate_blockscale_${hex}/`));
+});
+
+test("the analysis' serving-layer upper bound raises the review threshold; without it the device-time estimate stands", async () => {
+  const c = candidate();
+  const h = harness(c);
+  assert.equal(h.speedupNeedsReview(7.18, 1.4596, c), true);
+  assert.equal(h.speedupNeedsReview(7.18, 1.4596, c, 9), false);
+  assert.equal(h.speedupNeedsReview(7.18, 1.4596, c, 1), true);
+  assert.equal(h.integAccepted(c, 7.18, 1.4596, 9), true);
+  assert.equal(h.integAccepted(c, 7.18, 1.4596), false);
+  const g = harness(c);
+  const res = await g.reviewSpeedup(c, { ...inputs, KERNEL_RESULT: { ...inputs.KERNEL_RESULT, est_gain_pct_upper: 9 } },
+    'h1', 'HeadKernel');
+  assert.equal(g.calls.length, 0);
+  assert.equal(res.gate, 'accepted');
 });

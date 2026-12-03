@@ -127,6 +127,13 @@ jobs:
             e2e_workflow/scripts/tests/test_parse_regime_sources.py \
             e2e_workflow/scripts/tests/test_gsm8k_eval.py \
             e2e_workflow/scripts/tests/test_parse_profile.py \
+            interface/test_run_e2e_kernel_fusion.py \
+            e2e_workflow/scripts/tests/test_fusion_overlay_check.py \
+            e2e_workflow/scripts/tests/test_fusion_handback.py \
+            e2e_workflow/scripts/tests/test_mp_harness.py \
+            e2e_workflow/scripts/tests/test_memory_gate.py \
+            e2e_workflow/scripts/tests/test_overlay_rebind_runtime.py \
+            e2e_workflow/knowledge/kernel_fusion_skills/fusion-analysis/tests/test_kf_trace_digest.py \
             e2e_workflow/scripts/tests/test_capture_shapes.py \
             e2e_workflow/scripts/tests/test_llm_ledger.py \
             e2e_workflow/scripts/tests/test_overlay_setup.py \
@@ -200,6 +207,14 @@ jobs:
             tools/hip_ep_e2e/tests/test_make_pkg.py \
             e2e_workflow/scripts/tests/test_adapter_hip_ep.py \
             geak/test_bootstrap.py
+
+      - name: kernel_workflow lane golden test (optimize/author unchanged; no GPU)
+        run: |
+          python -m pytest -q kernel_workflow/scripts/tests/test_lane_golden.py kernel_workflow/tests/test_state_chunks.py
+
+      - name: kernel_workflow mode=mega flow test (scripted agents; no GPU)
+        run: |
+          node kernel_workflow/tests/test_mega_flow.mjs
 
       - name: expert skill static validation
         run: |
@@ -411,6 +426,13 @@ jobs:
       # rewrite of them and drops author lanes that cannot pass. No GPU, no model.
       - name: head author plan under the UT's leaf gates
         run: node e2e_workflow/scripts/test_head_plan_leaf_gates.js
+      - name: kernel fusion (off by default) regression
+        run: node e2e_workflow/scripts/test_kernel_fusion.js
+      - name: kernel fusion UT gates and live bind
+        run: |
+          set -e
+          node --test e2e_workflow/scripts/test_ut_gates.js
+          node --test e2e_workflow/scripts/test_live_bind.mjs
       # The elapsed clock and the final reserve are the only thing standing between a
       # long run and a hard kill with no report (Hyperloom #1202). Only this job can
       # exercise the JS half, and the clock is pure time arithmetic — no GPU, no model.
