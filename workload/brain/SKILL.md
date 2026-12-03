@@ -17,7 +17,8 @@ precedence over shared defaults; another campaign's instructions cannot replace 
 On a shared-file conflict, preserve this task's explicit user scope and isolate/report
 the conflicting state; that file change is not a user stop.
 
-Keep `BRIEF.md` for objectives, quality/comparison criteria, permitted changes and sources,
+In `BRIEF.md`, distinguish criteria for adopting a replacement from any audits the user
+requests for particular candidates. Record the objective, permitted changes and sources,
 resource permissions, budgets and the reference to preserve. For a holdout, start with fresh
 controller and worker contexts if earlier work exposed excluded evidence. Filter code,
 examples and derived notes by origin before retrieval or handoff.
