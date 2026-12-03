@@ -193,6 +193,27 @@ Spawn one agent per kernel with isolated GPU assignments; GPU access is serializ
 
 ---
 
+## GEAK-EVO — opt-in evolutionary search
+
+GEAK-EVO lets a kernel lane start a new direction from any earlier candidate, not only from its current best.
+It is **off by default**; without the option GEAK runs exactly as before.
+
+- **Archive:** every candidate source of the lane is kept in a local archive, with its engineer and verifier
+  reports.
+- **Parent and donors:** for each new direction the TechLead chooses a parent, and optional donor sources, from
+  that archive.
+- **Same checks:** verification, the promotion gate and final validation are unchanged.
+
+One argument turns it on, for a single kernel or for a whole-model (e2e) run:
+
+```json
+{ "optimizer": "evo" }
+```
+
+Usage examples, options, limits and tests: [`evo/README.md`](evo/README.md).
+
+---
+
 ## Why Workflows
 
 Control flow — the budget loop, fan-out, verification, and stop conditions — is **deterministic JS** in
