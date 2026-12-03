@@ -3567,7 +3567,7 @@ const LAYER_MODE_FORWARD = ['task_dir', 'gpu_ids', 'eval_dir', 'route', 'direct_
   'reuse_refs', 'fresh_contract', 'stage_budget', 'stage_refines', 'stage_parallel', 'stage_ids', 'gate_lock_retries',
   'fuse_gate_fixes', 'budget', 'optimize_walkback', 'candidate_floor', 'progress_delta', 'deep_cost',
   'workload_spec_path', 'expected_gfx', 'use_learned_kb', 'llm_stats', 'agent_timeout_ms', 'agent_retries',
-  'agent_stall_ms', 'prune_cache', 'framework_src', 'start_from', 'stop_after', 'task', 'exp_root',
+  'agent_stall_ms', 'prune_cache', 'exec_wrap', 'run_tag', 'framework_src', 'start_from', 'stop_after', 'task', 'exp_root',
   'old_kernel_src', 'old_task_dir', 'old_contract'];
 // kernel-lane args: mode=layer nests no kernel_lane
 const LAYER_MODE_REFUSED = ['optimizer', 'backends', 'gpus_per_job', 'job_gpu_ids', 'kernel_lane_script'];

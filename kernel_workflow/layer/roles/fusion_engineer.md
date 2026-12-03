@@ -256,6 +256,15 @@ unchanged; what differs is the starting point, the stage boundary convention, th
   (the fastest kernel that passed the gate so far: the workspace holds it), `LAST_SPEED_ROUND` (what the
   previous speed round got, when there was one) and `DIRECT_MINUTES` (this round's budget).
 
+**A layer that returns its own top-k (`op_spec.topk_out`, `meta.compare.topk_out`; GLM-5.3 `moe_full`).** The
+adapter (and the monokernel behind it) must return `(hidden_states, topk_indices)` exactly as the native layer:
+`topk_indices` int32 `[w, index_topk]`, the physical KV locations of each row's own sequence (`req_to_token` of that
+row, below its seq_len), rows in canonical order (non-negative ascending, -1 padding last), a fresh tensor of this
+call. The next shared layers read it as `prev_topk_indices`. The UT judges it per row as a set against the native one
+(the -1 count included) and checks the order; a wrong set, a foreign location, a duplicate, an unsorted row or a missing
+top-k is a CORRECTNESS FAIL (err >= 1), whatever the branch. A fused indexer must sort its top-k itself (the native
+hook that canonicalises the indexer's output does not reach a kernel that bypasses the `indexer` module).
+
 ### The stage boundary convention (from the first line you write)
 - **One `stage_<id>` device function per stage** of `STAGES_JSON` (ids after splits), defined exactly once
   in `kernel_src/` and called by the layer kernel. Keep it in its own `stage_<id>.py` (a filled template

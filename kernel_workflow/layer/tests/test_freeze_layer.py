@@ -9,7 +9,9 @@ import contextlib
 import io
 import tempfile
 import textwrap
+import types
 import unittest
+import unittest.mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
@@ -440,6 +442,159 @@ class CollectTest(unittest.TestCase):
         r = FL.collect(self.ev, ["dense"])
         self.assertEqual(r["smoke"], "fail")
         self.assertIn("no device identity", r["notes"])
+
+
+
+class TopkOutFreezeTest(unittest.TestCase):
+    """U3: the freeze of an SGLang layer that returns its own top-k (cases_sglang_topk harness)."""
+
+    SPEC = {"kind": "moe_full", "target": "sglang.srt.models.deepseek_v2:DeepseekV2DecoderLayer",
+            "prefix": "model.layers.6", "contexts": [1024, 8192], "widths": [1, 4]}
+
+    def test_render_cases_with_the_topk_harness(self):
+        src = FL.render_cases(self.SPEC, cases_module="cases_sglang_topk")
+        self.assertIn('"cases_sglang_topk.py"', src)
+        compile(src, "cases.py", "exec")
+        task = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(task, "cases.py"), "w") as fh:
+                fh.write(src)
+            rep = VF.Report()
+            VF.check_cases_source(task, os.path.dirname(task), rep, graph=True)
+            self.assertEqual(rep.errors, [])
+            self.assertIsNone(FL.unchecked_topk(os.path.join(task, "cases.py"), True))
+            with open(os.path.join(task, "cases.py"), "w") as fh:
+                fh.write(FL.render_cases(self.SPEC, cases_module="cases_sglang"))
+            self.assertIn("unchecked", FL.unchecked_topk(os.path.join(task, "cases.py"), True))
+            self.assertIsNone(FL.unchecked_topk(os.path.join(task, "cases.py"), False))
+        finally:
+            shutil.rmtree(task)
+
+    def test_metas_without_the_key_render_byte_identically(self):
+        frozen = "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/mk/glm53/layers/glm53_moe_shared_tp8_task"
+        spec = dict(self.SPEC, kind="moe_shared", prefix="model.layers.3")
+        drv = FL.Driver.__new__(FL.Driver)
+        drv.task, drv.fw = tempfile.mkdtemp(), FL._frameworks().get("sglang")
+        try:
+            self.assertIsNone(drv._layer_harness())
+            self.assertEqual(drv._cases_module({}), "cases_sglang")
+            self.assertEqual(FL.render_cases(spec, cases_module=drv._cases_module({})),
+                             FL.render_cases(spec, cases_module="cases_sglang"))
+            if os.path.isfile(os.path.join(frozen, "cases.py")):
+                self.assertEqual(FL.render_cases(spec, cases_module=drv._cases_module({})),
+                                 open(os.path.join(frozen, "cases.py")).read())
+            for f in ("topk_out.py", "cases_sglang_topk.py"):
+                open(os.path.join(drv.task, f), "w").close()
+            self.assertEqual(drv._layer_harness(), "cases_sglang_topk")
+            self.assertEqual(drv._cases_module({}), "cases_sglang_topk")
+        finally:
+            shutil.rmtree(drv.task)
+
+    def test_takes_prev_topk(self):
+        class Shared:
+            def forward(self, positions, hidden_states, forward_batch, zero_allocator=None, prev_topk_indices=None):
+                pass
+
+        class Wrapper(Shared):
+            def forward(self, *args, **kwargs):
+                pass
+
+        class Plain:
+            def forward(self, positions, hidden_states, forward_batch):
+                pass
+        self.assertTrue(FL.takes_prev_topk(Shared))
+        self.assertTrue(FL.takes_prev_topk(Wrapper))
+        self.assertFalse(FL.takes_prev_topk(Plain))
+
+    @unittest.skipUnless(HAVE_TORCH, "torch")
+    def test_add_topk_out_declares_and_refuses_the_unchecked_case(self):
+        pos = torch.tensor([[0, 1, -1]], dtype=torch.int32)
+        own = {"steps": [{"extra": {"topk_out": {"kind": "own", "positions": pos, "shape": [1, 3],
+                                                 "dtype": "int32"}}}] * 2}
+        cmp = {"form": "decoder_residual"}
+        with unittest.mock.patch.object(FL, "topk_consumers", lambda cfg, idx: [7, 8, 9]):
+            self.assertTrue(FL.add_topk_out(cmp, own, {}, [6]))
+            with self.assertRaisesRegex(RuntimeError, "unchecked"):
+                FL.add_topk_out(None, own, {}, [6])
+        d = cmp["topk_out"]
+        self.assertEqual((d["form"], d["rule"], d["width"], d["consumer"]),
+                         ("sequence_positions", "sorted_rows_negative_last", 3,
+                          {"arg": "prev_topk_indices", "layers": [7, 8, 9]}))
+        cmp2 = {"form": "decoder_residual"}
+        self.assertFalse(FL.add_topk_out(cmp2, {"steps": [{"extra": {"topk_out": "passthrough"}}]}, {}, [3]))
+        self.assertNotIn("topk_out", cmp2)
+        with self.assertRaisesRegex(RuntimeError, "mix"):
+            FL.add_topk_out({"form": "x"}, {"steps": own["steps"][:1] + [{"extra": {}}]}, {}, [6])
+
+    def test_topk_consumers_from_the_model_config(self):
+        mod = types.ModuleType("sglang.srt.configs.model_config")
+        mod.dsa_layer_skips_topk = lambda cfg, j: cfg.indexer_types[j] == "shared"
+        mods = {n: types.ModuleType(n) for n in ("sglang", "sglang.srt", "sglang.srt.configs")}
+        mods[mod.__name__] = mod
+        cfg = {"num_hidden_layers": 12, "indexer_types": ["full"] * 3 + (["shared"] * 3 + ["full"]) * 2}
+        with unittest.mock.patch.dict(sys.modules, mods):
+            self.assertEqual(FL.topk_consumers(cfg, [6]), [7, 8, 9])
+            self.assertEqual(FL.topk_consumers(cfg, [2, 6]), [3, 4, 5, 7, 8, 9])
+        with unittest.mock.patch.dict(sys.modules, {"sglang.srt.configs.model_config": None}):
+            # no SGLang: the config's explicit indexer_types decide; no explicit list: unresolved (None)
+            self.assertEqual(FL.topk_consumers(cfg, [6]), [7, 8, 9])
+            self.assertIsNone(FL.topk_consumers({"num_hidden_layers": 12}, [6]))
+
+    def test_topk_controls_are_generated_and_hand_written_kept(self):
+        task = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(task, "controls"))
+            FL._write_json(os.path.join(task, "controls", "controls.json"), {"skip_all_reduce": {"checks": ["eager"]}})
+            os.makedirs(os.path.join(task, "controls", "drop_topk_out"))
+            with open(os.path.join(task, "controls", "drop_topk_out", "mk_adapter.py"), "w") as fh:
+                fh.write('"""hand-written"""\n')
+            w, k = FL.write_topk_controls(task, self.SPEC["target"], "mk_adapter", graph=True)
+            self.assertEqual((w, k), (["corrupt_topk_out", "unsort_topk_out"], ["drop_topk_out"]))
+            specs = json.load(open(os.path.join(task, "controls", "controls.json")))
+            self.assertEqual(sorted(specs), ["corrupt_topk_out", "skip_all_reduce", "unsort_topk_out"])
+            self.assertEqual(specs["corrupt_topk_out"]["checks"], ["eager", "random", "sequence", "graph_replay"])
+            rep = VF.Report()
+            meta = {"candidate_bind": {"impl_module": "mk_adapter"}}
+            FL._write_json(os.path.join(task, "controls", "controls.json"),
+                           dict(specs, drop_topk_out={"checks": ["eager"], "bug": "hand"},
+                                skip_all_reduce={"checks": ["eager"], "bug": "x"}))
+            os.makedirs(os.path.join(task, "controls", "skip_all_reduce"))
+            open(os.path.join(task, "controls", "skip_all_reduce", "mk_adapter.py"), "w").close()
+            VF.check_task_controls(task, meta, rep, graph=True)
+            self.assertEqual(rep.errors, [])
+        finally:
+            shutil.rmtree(task)
+
+    def _kind(self, root, name, indices, meta_extra=None, call_names=None):
+        task = os.path.join(root, name)
+        os.makedirs(os.path.join(task, "facts"))
+        meta = dict({"layer_indices": indices}, **(meta_extra or {}))
+        FL._write_json(os.path.join(task, "meta.json"), meta)
+        FL._write_json(os.path.join(task, "facts", "layer.json"), {"call_names": call_names or
+                                                                   ["positions", "hidden_states", "residual"]})
+        return task, meta
+
+    def test_topk_handoff_problems(self):
+        root = tempfile.mkdtemp()
+        try:
+            prev = ["positions", "hidden_states", "residual", "prev_topk_indices"]
+            dense = self._kind(root, "dense", [1])
+            shared = self._kind(root, "moe_shared", [3, 4, 5, 7, 8, 9], call_names=prev)
+            full_ok = self._kind(root, "moe_full", [6], {"compare": {"topk_out": {"form": "sequence_positions"}},
+                                                        "topk_io": {"prev_topk_in": True, "topk_out": "own"}})
+            full_bad = self._kind(root, "moe_full_bad", [6], {"topk_io": {"prev_topk_in": True, "topk_out": "own"}})
+            p, n = FL.topk_handoff_problems({"dense": dense, "moe_shared": shared})
+            self.assertEqual(p, [])
+            self.assertTrue(any("produced by layer 2" in x for x in n) and any("produced by layer 6" in x for x in n))
+            p, n = FL.topk_handoff_problems({"dense": dense, "moe_shared": shared, "moe_full": full_ok})
+            self.assertEqual(p, [])
+            self.assertFalse(any("produced by layer 6" in x for x in n))
+            p, _ = FL.topk_handoff_problems({"moe_shared": shared, "moe_full": full_bad})
+            self.assertTrue(p and all("not judged" in x for x in p), p)
+            p, _ = FL.topk_handoff_problems({"moe_shared": shared, "dense6": self._kind(root, "dense6", [6])})
+            self.assertTrue(p and "kind None" in p[0], p)
+        finally:
+            shutil.rmtree(root)
 
 
 if __name__ == "__main__":

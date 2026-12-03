@@ -92,12 +92,30 @@ SGLANG_READS = {
                                                      "compute_position",
                                                      "ForwardBatch._init_num_token_non_padded"],
     "sglang.srt.model_executor.model_runner": ["ModelRunner._forward_raw", "ModelRunner.init_cuda_graphs"],
-    "sglang.srt.mem_cache.kv.alloc.runner_ids": ["RunnerIds.own_plan"],
-    "sglang.srt.mem_cache.kv.alloc.iteration_ids": ["IterationIds.bind"],
+    # the runner's KV index owner (fw_sglang.kv_index_owner): RunnerIds (newer SGLang) or, before it,
+    # ModelRunner.kv_index_translator (KVIndexTranslator.own_plan -> KVLocPlan.bind, as ForwardBatch.init_new binds)
+    "sglang.srt.mem_cache.kv.alloc.runner_ids": [("RunnerIds.own_plan",
+                                                  "sglang.srt.mem_cache.kv_index_translator:KVIndexTranslator.own_plan")],
+    "sglang.srt.mem_cache.kv.alloc.iteration_ids": [("IterationIds.bind",
+                                                     "sglang.srt.mem_cache.kv_loc_plan:KVLocPlan.bind")],
     "sglang.srt.mem_cache.allocator.swa": ["SWATokenToKVPoolAllocator.alloc", "SWATokenToKVPoolAllocator.free"],
     "sglang.srt.runtime_context": ["get_schedule"],
     "sglang.srt.layers.moe.moe_runner.aiter": ["AiterRunnerCore.run", "AiterRunnerOutput", "AiterRunnerInput"],
 }
+
+# Optional ForwardBatch fields the generator passes only where they exist (an optional probe: never missing).
+SGLANG_READS_PROBE_FB = {
+    "sglang.srt.model_executor.forward_batch_info": [("ForwardBatch.extend_is_final_cpu", None)],
+}
+
+
+def _fb_has_field(cls, name):
+    """Whether ``ForwardBatch`` (a dataclass) declares field ``name`` (capability probe, never a version check)."""
+    import dataclasses
+    if dataclasses.is_dataclass(cls):
+        return name in {f.name for f in dataclasses.fields(cls)}
+    return hasattr(cls, name)
+
 
 _MODS = {}
 
@@ -422,6 +440,9 @@ class Generator:
         # constructor-supplied integer [rows, k] buffers); layer L's are off while the recorder (which canonicalises
         # them itself and records the evidence) is installed
         self._iset, self._iset_specs = {}, {}
+        # DSA indexers' returned top-k in canonical order in every layer 0..L (the same rule on every leg:
+        # layer_capture_sglang.canonical_indexer_hooks)
+        self._ind_hooks = [h for i in range(self.L + 1) for h in env.lcs.canonical_indexer_hooks(layers[i])]
         for i in range(self.L + 1):
             rec = self.lc._CTOR.get(id(layers[i])) or {}
             bufs = {k: v for k, v in (rec.get("tensors") or {}).items() if self.lc.is_index_buffer(v)}
@@ -453,6 +474,9 @@ class Generator:
         for h in self._where:
             h.remove()
         self._where = []
+        for h in getattr(self, "_ind_hooks", []):
+            h.remove()
+        self._ind_hooks = []
         if self._stop is not None:
             self._stop.remove()
             self._stop = None
@@ -460,8 +484,9 @@ class Generator:
     # -- batches ------------------------------------------------------------------------------------
 
     def _bind(self, fb):
-        runner_ids = self.mr.runner_ids
-        runner_ids.own_plan(fb).bind(fb, runner_ids)          # ForwardBatch.init_new's binding
+        import fw_sglang
+        owner = fw_sglang.kv_index_owner(self.mr)             # RunnerIds, or the older KVIndexTranslator
+        owner.own_plan(fb).bind(fb, owner)                    # ForwardBatch.init_new's binding
         fb._init_num_token_non_padded(device=self.env.device, is_draft_worker=False)
         return fb
 
@@ -473,6 +498,9 @@ class Generator:
         dev, n = self.env.device, len(rows)
         seq = [int(start) + int(q)] * n
         sl = torch.tensor(seq, dtype=torch.int64, device=dev)
+        # extend_is_final_cpu (newer SGLang: per-request "this chunk is the request's last"); an older ForwardBatch has
+        # no such field and reads finality from contains_last_prefill_chunk alone (declared probe, SGLANG_READS_PROBE_FB)
+        final = {"extend_is_final_cpu": [True] * n} if _fb_has_field(ForwardBatch, "extend_is_final_cpu") else {}
         fb = ForwardBatch(
             forward_mode=ForwardMode.EXTEND, batch_size=n,
             input_ids=torch.cat([t[start:start + q] for t in toks]).to(dev, torch.int64),
@@ -481,8 +509,8 @@ class Generator:
             seq_lens=sl, seq_lens_cpu=sl.cpu(), orig_seq_lens=sl.to(torch.int32),
             out_cache_loc=torch.cat([x[start:start + q] for x in ids]).to(dev, torch.int64),
             seq_lens_sum=int(sum(seq)), return_logprob=False, is_extend_in_batch=True,
-            contains_last_prefill_chunk=True, extend_is_final_cpu=[True] * n,
-            spec_algorithm=self.mr.spec_algorithm, global_forward_mode=ForwardMode.EXTEND)
+            contains_last_prefill_chunk=True,
+            spec_algorithm=self.mr.spec_algorithm, global_forward_mode=ForwardMode.EXTEND, **final)
         self._bind(fb)
         fb.extend_seq_lens = torch.tensor([int(q)] * n, dtype=torch.int32, device=dev)
         fb.extend_prefix_lens = torch.tensor([int(start)] * n, dtype=torch.int32, device=dev)
@@ -568,6 +596,8 @@ class Generator:
             raise PrefixError(f"KV record errors on steps {bad[:6]}: {(ref['steps'][bad[0]].get('extra') or {}).get('_error')}")
         ref["_prefix"] = {"timing": timing, "tokens": src, "version": VERSION, "chunk": chunk, "prefix_moe": moe_mode,
                           "prefix_moe_calls": self.moe_calls, "canonicalised_layers": self.canonicalised_layers}
+        if getattr(self, "_ind_hooks", None):
+            ref["_prefix"]["indexer_topk_rule"] = self.lc.INDEX_SET_RULE
         if prefill != PREFIX_MOE_PREFILL_LEGACY:
             # only when the manifest sets the field: a pre-W7 manifest's facts keep their keys
             ref["_prefix"]["prefix_moe_prefill"] = prefill

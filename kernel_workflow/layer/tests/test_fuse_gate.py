@@ -1400,5 +1400,706 @@ class DecodeOnlyTest(unittest.TestCase):
                 self.assertIsNone(r["speedup"])
 
 
+# -- census harness subtraction (torch-free) ------------------------------------------------------------------
+
+def hleg(per_replay, n=5, captured=True, ranks=2, sigs=("w1",), error=None):
+    """One harness leg of census.json (``harness.legs[leg]``)."""
+    if error:
+        return [{"rank": r, "error": error, "log": "x"} for r in range(ranks)]
+    return [{"rank": r, "harness": {"ok": True}, "cases": [
+        {"sig": s, "phase": "harness", "captured": captured, "replays": n if captured else 0,
+         "kernels": list(per_replay) * n if captured else []} for s in sigs]} for r in range(ranks)]
+
+
+def with_harness(c, h_native, h_candidate=None):
+    return dict(c, harness={"schema": 1, "subtract": "native",
+                            "legs": {"native": h_native, "candidate": h_native if h_candidate is None else h_candidate}})
+
+
+class CensusHarnessTest(unittest.TestCase):
+    H = ["fill", "copy", "copy"]
+
+    def census(self, cand, native=("gemm", "rms"), **kw):
+        c = {"replays": 5, "legs": {"native": leg(self.H + list(native)), "candidate": leg(cand, **kw)}}
+        return with_harness(c, hleg(self.H))
+
+    def problems(self, c, names=()):
+        return " | ".join(G.judge_census(c, names)[0])
+
+    def test_correct_candidate_with_harness_ops_passes(self):
+        d = {}
+        p, w, n, nn = G.judge_census(self.census(self.H + ["mk_layer_0"]), ["mk_layer"], d)
+        self.assertEqual((p, w, n, nn), ([], [], 1, 2))
+        self.assertEqual(d["mode"], "harness")
+        g = d["cases"]["w1"]
+        self.assertEqual(len(g), 1)
+        self.assertEqual(g[0]["ranks"], [0, 1])
+        self.assertEqual(g[0]["harness"], {"copy": 2, "fill": 1})
+        self.assertEqual(g[0]["candidate_remainder"], {"mk_layer_0": 1})
+        self.assertEqual((g[0]["native_remainder_n"], g[0]["raw_native_per_replay"], g[0]["raw_candidate_per_replay"]),
+                         (2, 5, 4))
+        s = G.census_summary(d, "/x/census_judged.json")
+        self.assertEqual(s["cases"]["w1"], [{"ranks": [0, 1], "harness_per_replay": 3,
+                                             "candidate_remainder": {"mk_layer_0": 1},
+                                             "native_remainder_per_replay": 2}])
+        # the legacy rule on the same windows: the harness ops count as the candidate's
+        legacy = {k: v for k, v in self.census(self.H + ["mk_layer_0"]).items() if k != "harness"}
+        self.assertIn("4 kernels per replay, expected exactly 1", self.problems(legacy))
+
+    def test_extra_harness_named_kernel_fails(self):
+        p = self.problems(self.census(self.H + ["mk_layer_0", "copy"]))
+        self.assertIn("2 kernels per replay, expected exactly 1", p)
+        self.assertIn("after the harness's own 3 op(s) per replay", p)
+        self.assertIn("named like the harness's own", p)
+        # the fused kernel dropped, one more harness op in its place: still one launch, but a harness op
+        p = self.problems(self.census(self.H + ["fill"]))
+        self.assertNotIn("kernels per replay", p)
+        self.assertIn("named like the harness's own beyond the harness's count: fill", p)
+        # a harness op launched twice more
+        self.assertIn("3 kernels per replay", self.problems(self.census(self.H + ["mk_layer_0", "fill", "fill"])))
+
+    def test_candidate_missing_harness_ops_fails(self):
+        p = self.problems(self.census(["fill", "copy", "mk_layer_0"]))
+        self.assertIn("lacks the harness's own op(s) copy x1", p)
+        # it does its own work in place of the missing one: the count is right, the multiset is not
+        p = self.problems(self.census(["fill", "mk_layer_0", "mk_layer_0b"]))
+        self.assertIn("lacks the harness's own op(s) copy x2", p)
+
+    def test_native_shared_kernel_in_remainder_fails(self):
+        self.assertIn("launches the native leg's kernels: rms", self.problems(self.census(self.H + ["rms"])))
+        self.assertIn("launches the native leg's kernels: rms",
+                      self.problems(self.census(self.H + ["mk_layer_0", "rms"])))
+        # a name only the harness launches in the native leg is not "native" any more ...
+        p = self.problems(self.census(self.H + ["mk_layer_0"], native=("gemm", "copy")))
+        self.assertEqual(p, "")
+        # ... but a native kernel of the same name as a harness op, launched once more by the candidate, is
+        c = self.census(self.H + ["copy"], native=("gemm", "copy"))
+        self.assertIn("launches the native leg's kernels: copy", self.problems(c))
+
+    def test_harness_leg_failures_fail_closed(self):
+        ok = self.H + ["mk_layer_0"]
+        for name, hl, hc, want in (
+                ("native harness rank error", hleg(self.H, error="native rank 0: exited 1"), None,
+                 "harness (native) rank 0: native rank 0: exited 1"),
+                ("candidate harness rank error", hleg(self.H), hleg(self.H, error="harness phase failed: x"),
+                 "harness (candidate) rank 0: harness phase failed: x"),
+                ("not captured", hleg(self.H, captured=False), None, "the harness step was not captured"),
+                ("sig missing", hleg(self.H, sigs=("w4",)), None, "no harness window for this case"),
+                ("no ranks", [], [], "no harness windows recorded"),
+                ("legs differ", hleg(self.H), hleg(self.H + ["copy"]), "the harness's own ops differ between the legs")):
+            with self.subTest(name):
+                base = {"replays": 5, "legs": {"native": leg(self.H + ["gemm"]), "candidate": leg(ok)}}
+                c = with_harness(base, hl, hc)
+                p = self.problems(c)
+                self.assertIn(want, p)
+        # counts that are not a whole number per replay
+        hl = hleg(self.H)
+        for r in hl:
+            r["cases"][0]["kernels"] = r["cases"][0]["kernels"][:-1]
+        p = self.problems(with_harness({"replays": 5, "legs": {"native": leg(self.H + ["gemm"]),
+                                                              "candidate": leg(ok)}}, hl))
+        self.assertIn("not a whole number per replay", p)
+        # the native leg must contain the harness's ops
+        p = self.problems(with_harness({"replays": 5, "legs": {"native": leg(["gemm"]), "candidate": leg(ok)}},
+                                       hleg(self.H)))
+        self.assertIn("not all in the native leg", p)
+        # the old failures are still there
+        err = with_harness({"replays": 5, "legs": {"native": [{"rank": 0, "error": "timed out", "log": "x"}],
+                                                  "candidate": leg(ok, ranks=1)}}, hleg(self.H, ranks=1))
+        self.assertIn("native rank 0: timed out", self.problems(err))
+        unc = self.census([], captured=False)
+        self.assertIn("not captured into a CUDA graph", self.problems(unc))
+
+    def test_empty_harness_is_the_legacy_verdict(self):
+        """No harness ops (a vLLM layer env): the same problems / warnings / counts as before."""
+        native = leg(["gemm", "rms", "ar"])
+        fixtures = {"ok": leg(["mk_layer_0"]), "two": leg(["mk_layer_0", "fill"]), "nat": leg(["rms"]),
+                    "unc": leg([], captured=False), "short": leg(["mk"], n=5, total=3),
+                    "err": [{"rank": 0, "error": "timed out", "log": "x"}, {"rank": 1, "cases": leg(["mk"])[1]["cases"]}],
+                    "none": leg([])}
+        for name, cand in fixtures.items():
+            for names in ((), ["mk_layer"]):
+                with self.subTest(name, names=names):
+                    legacy = {"replays": 5, "legs": {"native": native, "candidate": cand}}
+                    new = with_harness(legacy, hleg([]))
+                    self.assertEqual(G.judge_census(new, names), G.judge_census(legacy, names))
+        # an empty graph window (census_rank skips its replays) is an empty harness too
+        hl = hleg([])
+        for r in hl:
+            r["cases"][0]["empty_graph"] = True
+        c = with_harness({"replays": 5, "legs": {"native": native, "candidate": leg(["mk_layer_0"])}}, hl)
+        self.assertEqual(G.judge_census(c), ([], [], 1, 3))
+
+    def test_absent_harness_env_is_the_legacy_verdict(self):
+        """No harness env on any rank (a hand-written cases.py): nothing subtracted, the verdicts as before."""
+        def absent(ranks=2, kernels=()):
+            return [{"rank": r, "harness": {"ok": True, "absent": "hand-written"},
+                     "cases": [{"sig": "w1", "phase": "harness", "captured": False, "replays": 0, "absent": True,
+                                "kernels": list(kernels)}]} for r in range(ranks)]
+        native = leg(["gemm", "rms"])
+        for name, cand in {"ok": leg(["mk_layer_0"]), "two": leg(["mk_layer_0", "fill"]),
+                           "nat": leg(["rms"])}.items():
+            with self.subTest(name):
+                legacy = {"replays": 5, "legs": {"native": native, "candidate": cand}}
+                d = {}
+                self.assertEqual(G.judge_census(with_harness(legacy, absent()), (), d), G.judge_census(legacy))
+                self.assertTrue(d["cases"]["w1"][0]["harness_absent"])
+        legacy = {"replays": 5, "legs": {"native": native, "candidate": leg(["mk_layer_0"])}}
+        self.assertIn("in a window without a harness step",
+                      self.problems(with_harness(legacy, absent(kernels=["fill"]))))
+        # absent in one leg only: the legs' harness ops differ
+        self.assertIn("differ between the legs", self.problems(
+            with_harness({"replays": 5, "legs": {"native": leg(self.H + ["gemm"]),
+                                                 "candidate": leg(self.H + ["mk_layer_0"])}},
+                         hleg(self.H), absent())))
+
+    def test_layer_window_replay_error_is_a_problem(self):
+        c = self.census(self.H + ["mk_layer_0"])
+        c["legs"]["candidate"][1]["cases"][0]["error"] = "replay: RuntimeError: x"
+        self.assertIn("census: candidate rank 1 w1: replay: RuntimeError: x", self.problems(c))
+        c = self.census(self.H + ["mk_layer_0"])
+        c["legs"]["native"][0]["cases"][0]["error"] = "replay: RuntimeError: y"
+        self.assertIn("census: native rank 0 w1: replay: RuntimeError: y", self.problems(c))
+
+    def test_surface_and_output_guard(self):
+        ok = self.H + ["mk_layer_0"]
+        c = self.census(ok)
+        c["harness"]["legs"]["candidate"] = hleg(self.H)
+        for r in c["harness"]["legs"]["candidate"]:
+            r["surface_diff"] = []
+        self.assertEqual(G.judge_census(c)[0], [])
+        c["harness"]["legs"]["candidate"][1]["surface_diff"] = ["Tensor.__mul__ (changed at run time)"]
+        self.assertIn("census: rank 1: the candidate leg rebinds what the harness's ops resolve through: "
+                      "Tensor.__mul__", self.problems(c))
+        c["harness"]["legs"]["candidate"][1]["surface_diff"] = None
+        self.assertIn("no torch / harness surface record", self.problems(c))
+        # a tensor subclass / a pushed mode in the candidate's output (not in the native one's)
+        for key, val, want in (("subclass", ["Sneaky"], "tensor subclass(es) Sneaky"),
+                               ("modes", 1, "1 torch function / dispatch mode(s) pushed")):
+            with self.subTest(key):
+                c = self.census(ok)
+                c["harness"]["legs"]["candidate"] = hleg(self.H)
+                for r in c["harness"]["legs"]["native"]:
+                    r["cases"][0]["stub"] = {"subclass": [], "modes": 0}
+                c["harness"]["legs"]["candidate"][0]["cases"][0]["stub"] = {"subclass": [], "modes": 0, key: val}
+                self.assertIn(want, self.problems(c))
+                c["harness"]["legs"]["native"][0]["cases"][0]["stub"][key] = val     # the native layer's too: ok
+                self.assertEqual(G.judge_census(c)[0], [])
+
+    def test_surface_diff(self):
+        nat = {"ready": {"Tensor.__mul__": "a", "torch.add": "b", "harness:cases_sglang.positions_to_topk": "c"},
+               "end": {"torch.lazy": "z"}}
+        same = json.loads(json.dumps(nat))
+        self.assertEqual(G.surface_diff(nat, same), [])
+        self.assertIsNone(G.surface_diff(nat, None))
+        self.assertIsNone(G.surface_diff({}, same))
+        for name, cand, want in (
+                ("ready harness fn", {"ready": dict(nat["ready"], **{"harness:cases_sglang.positions_to_topk": "x"})},
+                 ["harness:cases_sglang.positions_to_topk"]),
+                ("ready torch fn differs (import-time framework variance): not judged",
+                 {"ready": dict(nat["ready"], **{"torch.add": "x"})}, []),
+                ("run-time rebind", dict(same, end={"torch.lazy": "z", "torch.add": "x"}),
+                 ["torch.add (changed at run time)"]),
+                ("run-time added Tensor method", dict(same, end={"torch.lazy": "z", "Tensor.__rmul__": "x"}),
+                 ["Tensor.__rmul__ (changed at run time)"]),
+                ("run-time added torch fn: not judged", dict(same, end={"torch.lazy": "z", "torch.other": "x"}), []),
+                ("run-time change the native leg made too", dict(same), [])):
+            with self.subTest(name):
+                self.assertEqual(G.surface_diff(nat, cand), want)
+        hl = {"native": [{"rank": 0, "harness": {"surface": nat}}],
+              "candidate": [{"rank": 0, "harness": {"surface": dict(same, end={"torch.add": "x"})}},
+                            {"rank": 1, "error": "x", "harness": None}]}
+        G._census_surfaces(hl)
+        self.assertEqual(hl["candidate"][0]["surface_diff"], ["torch.add (changed at run time)"])
+        self.assertNotIn("surface_diff", hl["candidate"][1])
+        self.assertEqual(hl["candidate"][0]["harness"]["surface"], {"ready_n": 3, "end_changed": ["torch.add"]})
+        self.assertEqual(hl["native"][0]["harness"]["surface"], {"ready_n": 3, "end_changed": ["torch.lazy"]})
+
+    def test_legacy_census_is_judged_as_before(self):
+        d = {}
+        c = {"replays": 5, "legs": {"native": leg(["gemm"]), "candidate": leg(["mk_layer_0"])}}
+        self.assertEqual(G.judge_census(c, (), d), ([], [], 1, 1))
+        self.assertEqual(d["mode"], "legacy")
+        self.assertEqual(G.census_summary(d), {"mode": "legacy", "judged": None})
+
+    def test_glm53_moe_shared_evidence(self):
+        """The real per-replay multisets of the GLM-5.3 moe_shared gate (all 8 ranks were identical): H is what
+        cases_sglang.LayerEnv.forward launches around the layer (here: the candidate's minus its mk_ kernel)."""
+        fx = json.load(open(os.path.join(_HERE, "fixtures", "census_glm53_moe_shared.json")))
+        reps = fx["replays"]
+
+        def windows(per, sig, phase=None):
+            ks = [k for k, v in sorted(per.items()) for _ in range(v)] * reps
+            return dict({"sig": sig, "captured": True, "replays": reps, "kernels": ks}, **({"phase": phase} if phase
+                                                                                           else {}))
+
+        def census(extra=None):
+            c = {"replays": reps, "legs": {"native": [], "candidate": []},
+                 "harness": {"schema": 1, "subtract": "native", "legs": {"native": [], "candidate": []}}}
+            for r in range(8):
+                for leg_ in ("native", "candidate"):
+                    c["legs"][leg_].append({"rank": r, "cases": []})
+                    c["harness"]["legs"][leg_].append({"rank": r, "harness": {"ok": True}, "cases": []})
+                for sig, v in fx["cases"].items():
+                    h = {k: n for k, n in v["candidate"].items() if not k.startswith("mk_")}
+                    cand = dict(v["candidate"])
+                    for k, n in (extra or {}).items():
+                        cand[k] = cand.get(k, 0) + n
+                    c["legs"]["native"][r]["cases"].append(windows(v["native"], sig))
+                    c["legs"]["candidate"][r]["cases"].append(windows(cand, sig))
+                    for leg_ in ("native", "candidate"):
+                        c["harness"]["legs"][leg_][r]["cases"].append(windows(h, sig, "harness"))
+            return c
+
+        legacy = {k: v for k, v in census().items() if k != "harness"}
+        p = self.problems(legacy, ["mk_moe_shared"])
+        self.assertIn("w1_ctx1024: 18 kernels per replay", p)
+        self.assertIn("w4_ctx8192: 42 kernels per replay", p)
+        d = {}
+        p, w, n, nn = G.judge_census(census(), ["mk_moe_shared"], d)
+        self.assertEqual((p, w, n), ([], [], 1))
+        # native 51 (w1) / 77 (w4) per replay, 17 / 41 of them the harness's: 34 / 36 (the median as before: upper)
+        self.assertEqual(nn, 36)
+        for sig, grs in d["cases"].items():
+            self.assertEqual([(g["ranks"], g["candidate_remainder"]) for g in grs],
+                             [(list(range(8)), {"mk_moe_shared_layer_0": 1})], sig)
+        cmp = next(k for k in fx["cases"]["w1_ctx1024"]["candidate"] if "compare_scalar" in k)
+        p = self.problems(census({cmp: 1}), ["mk_moe_shared"])
+        self.assertIn("2 kernels per replay", p)
+        self.assertIn("named like the harness's own", p)
+
+
+class _FakeCuda:
+    def __init__(self, log):
+        self.log = log
+
+    def synchronize(self):
+        pass
+
+    def _sleep(self, n):
+        self.log.append("S")
+
+
+class _FakeGraph:
+    def __init__(self, log):
+        self.log = log
+
+    def replay(self):
+        self.log.append("R")
+
+
+class _Owed:
+    """An SGLang OwedOutput stand-in (lcs.owed_partial reads ``contribution.value``)."""
+
+    def __init__(self, value):
+        self.contribution = type("C", (), {"value": value, "owed": None, "update": None})()
+
+
+class _FakeEnv:
+    """cases_sglang.LayerEnv.forward's contract on plain objects: the layer called once; a passthrough layer must
+    return its prev_topk_indices input itself."""
+
+    def __init__(self, log, fail_learn=False):
+        self.log, self.capturing, self.fail_learn = log, False, fail_learn
+        self.layer = self.real = self._real
+        self.real_calls = {"eager": 0, "capture": 0}
+
+    def _real(self, positions, hidden, fb, prev_topk_indices=None):
+        self.real_calls["capture" if self.capturing else "eager"] += 1
+        if self.fail_learn and self.layer is not self.real:
+            raise ValueError("boom")
+        return _Owed(["branch", hidden]), prev_topk_indices
+
+    def forward(self, positions, hidden, prev):
+        self.log.append("H")                      # one harness op before the layer
+        fb = type("FB", (), {})()
+        out = self.layer(positions, hidden, fb, prev_topk_indices=prev)
+        main, topk = out
+        if topk is not prev:
+            raise RuntimeError("cases_sglang: the layer must hand its prev_topk_indices input on unchanged")
+        self.log.append("H")                      # one after it
+        return main.contribution.value
+
+
+class CensusRankHarnessTest(unittest.TestCase):
+    def run_rank(self, env_kind="ok", empty=False, n_cases=2, agree=bool, graph=None):
+        log = []
+        env = _FakeEnv(log, fail_learn=(env_kind == "fail"))
+        cases = type("Cases", (), {})()
+        if env_kind != "none":
+            cases._C = type("CC", (), {"env": env})()
+        cases.timing_cases = lambda h, meta: [{"sig": f"w{i}", "args": (f"p{i}", f"x{i}", object())}
+                                              for i in range(n_cases)]
+        cases.call = lambda args: env.forward(*args)
+        torch = type("T", (), {"cuda": _FakeCuda(log)})()
+        ctl = type("Ctl", (), {"agree": staticmethod(agree), "barrier": staticmethod(lambda: None)})()
+        rk = type("Rk", (), {"torch": torch, "ctl": ctl, "cases": cases, "h": None, "meta": {}, "settle_s": 0,
+                             "rank": 0, "close": lambda self: None})()
+
+        def capture_agreed(torch_, ctl_, call, cases=None, settle_s=None):
+            import warnings
+            for _ in range(3):
+                call()
+            env.capturing = True
+            n0 = len(log)
+            try:
+                call()
+            finally:
+                env.capturing = False
+            if empty:
+                warnings.warn("The CUDA Graph is empty. This usually means that the graph was attempted to be "
+                              "captured on wrong device or stream.")
+            del log[n0:]                          # the capture itself launches nothing
+            return (graph or _FakeGraph)(log)
+
+        mp = type("Mp", (), {"_Rank": staticmethod(lambda task: rk), "capture_agreed": staticmethod(capture_agreed)})
+        out = os.path.join(tempfile.mkdtemp(prefix="census_rank_"), "rank.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(out), ignore_errors=True)
+        with mock.patch.object(G, "_load_mp", lambda task: mp):
+            G.census_rank("/task", out)
+        return json.load(open(out)), log, env
+
+    def test_rows_and_stub(self):
+        doc, log, env = self.run_rank()
+        rows = doc["cases"]
+        self.assertEqual([(r["phase"], r["sig"]) for r in rows],
+                         [("layer", "w0"), ("layer", "w1"), ("harness", "w0"), ("harness", "w1")])
+        self.assertTrue(all(r["captured"] and r["replays"] == G.CENSUS_REPLAYS for r in rows), rows)
+        sf = doc["harness"].pop("surface")
+        self.assertEqual(doc["harness"], {"schema": 1, "ok": True, "swap": G.HARNESS_SWAP, "env": "cases._C.env"})
+        self.assertEqual(set(sf), {"ready", "end"})
+        self.assertEqual(sf["end"], {})                   # nothing rebound while the windows ran
+        self.assertTrue(any(k.startswith("env:_FakeEnv.") for k in sf["ready"]), sorted(sf["ready"])[:5])
+        h = rows[2]
+        self.assertEqual(h["stub"]["calls"], {"learn": 1, "stub": 4, "real": 1})
+        self.assertEqual(h["stub"]["passthrough"], [["kw", "prev_topk_indices"]])
+        self.assertEqual(h["stub"]["tuple_len"], 2)
+        self.assertNotIn("error", h)
+        # the real layer: 4 calls per case in the layer phase (3 warm-ups + capture), 1 per case to learn,
+        # never inside a harness capture
+        self.assertEqual(env.real_calls, {"eager": 3 * 2 + 2, "capture": 2})
+        self.assertIs(env.layer, env.real)
+        self.assertEqual(log.count("S"), 2 * len(rows))
+        # every window: sentinel, replays, sentinel (warm-up replays before it)
+        self.assertEqual(log.count("R"), len(rows) * (G.CENSUS_WARMUP + G.CENSUS_REPLAYS))
+
+    def test_learning_failure_restores_the_layer_and_keeps_the_windows(self):
+        doc, log, env = self.run_rank("fail")
+        h = [r for r in doc["cases"] if r["phase"] == "harness"]
+        self.assertEqual(len(h), 2)
+        self.assertTrue(all(not r["captured"] and r["replays"] == 0 and "ValueError: boom" in r["error"] for r in h))
+        self.assertFalse(doc["harness"]["ok"])
+        self.assertIs(env.layer, env.real)
+        self.assertEqual(log.count("S"), 2 * len(doc["cases"]))
+
+    def test_no_harness_env(self):
+        """No rank has a harness env (a hand-written cases.py): empty windows marked absent, the phase ok."""
+        doc, log, env = self.run_rank("none")
+        h = [r for r in doc["cases"] if r["phase"] == "harness"]
+        self.assertTrue(all(not r["captured"] and r["absent"] and "error" not in r for r in h), h)
+        self.assertTrue(doc["harness"]["ok"])
+        self.assertIn("hand-written cases.py", doc["harness"]["absent"])
+        self.assertNotIn("error", doc["harness"])
+        self.assertEqual(log.count("S"), 2 * len(doc["cases"]))
+        self.assertEqual(log.count("R"), 2 * (G.CENSUS_WARMUP + G.CENSUS_REPLAYS))   # the layer windows only
+
+    def test_harness_env_on_some_ranks_only_fails(self):
+        # this rank has none, another one has one: agree(has env) and agree(has none) are both False
+        doc, log, env = self.run_rank("none", agree=lambda ok: False)
+        self.assertFalse(doc["harness"]["ok"])
+        self.assertIn("hand-written cases.py", doc["harness"]["error"])
+        self.assertNotIn("absent", doc["harness"])
+        h = [r for r in doc["cases"] if r["phase"] == "harness"]
+        self.assertTrue(all(r["error"] == "no harness env" and "absent" not in r for r in h), h)
+
+    def test_empty_graph_on_some_ranks_only_is_replayed(self):
+        seen = []
+
+        def agree(ok):
+            seen.append(ok)
+            return bool(ok) and len(seen) != 3        # the first harness case's empty flag: another rank disagrees
+        doc, log, env = self.run_rank(empty=True, agree=agree)
+        h = [r for r in doc["cases"] if r["phase"] == "harness"]
+        self.assertEqual([bool(r.get("empty_graph")) for r in h], [False, True])
+        self.assertEqual(log.count("R"), 3 * (G.CENSUS_WARMUP + G.CENSUS_REPLAYS))
+
+    def test_replay_error_is_recorded_and_windows_stay_lined_up(self):
+        class Bad(_FakeGraph):
+            def replay(self):
+                raise RuntimeError("hipErrorInvalidValue")
+        doc, log, env = self.run_rank(graph=Bad)
+        self.assertEqual(log.count("S"), 2 * len(doc["cases"]))
+        self.assertTrue(all("replay: RuntimeError: hipErrorInvalidValue" in r["error"] for r in doc["cases"]),
+                        doc["cases"])
+        self.assertFalse(doc["harness"]["ok"])
+
+    def test_empty_graph_is_not_replayed(self):
+        doc, log, env = self.run_rank(empty=True)
+        h = [r for r in doc["cases"] if r["phase"] == "harness"]
+        self.assertTrue(all(r["empty_graph"] and r["captured"] for r in h), h)
+        # the layer windows' graphs are "empty" in this fake too: only the harness ones skip their replays
+        self.assertEqual(log.count("R"), 2 * (G.CENSUS_WARMUP + G.CENSUS_REPLAYS))
+
+    def test_stub_identity_and_residual(self):
+        a, b, prev = object(), object(), object()
+        tmpl = (_Owed("v"), prev)
+        stub = G._HarnessStub(lambda *args, **kw: (tmpl[0], kw["prev_topk_indices"]))
+        with self.assertRaises(RuntimeError):
+            stub.arm()
+        out = stub(a, b, prev_topk_indices=prev)
+        stub.arm()
+        prev2 = object()
+        out2 = stub(a, b, prev_topk_indices=prev2)
+        self.assertIs(out2[0], out[0])
+        self.assertIs(out2[1], prev2)
+        self.assertIsInstance(out2, tuple)
+        # a first layer's stream gets the residual the layer wrote (a Python attribute, no device work)
+        st = type("St", (), {"residual": None})()
+        fb = type("FB", (), {"residual_stream": st})()
+        res = object()
+
+        def layer(pos, hidden, fb_):
+            fb_.residual_stream.residual = res
+            return hidden
+        stub = G._HarnessStub(layer)
+        self.assertIs(stub(1, a, fb), a)
+        stub.arm()
+        st2 = type("St", (), {"residual": None})()
+        fb2 = type("FB", (), {"residual_stream": st2})()
+        self.assertIs(stub(1, b, fb2), b)
+        self.assertIs(st2.residual, res)
+        st3 = type("St", (), {"residual": a})()
+        stub(1, b, type("FB", (), {"residual_stream": st3})())
+        self.assertIs(st3.residual, a)                  # a stream that has one is left alone
+        self.assertEqual(stub.calls, {"learn": 1, "stub": 2, "real": 1})
+        # a namedtuple output keeps its type (its fields are positional)
+        import collections
+        NT = collections.namedtuple("NT", "hidden topk")
+        stub = G._HarnessStub(lambda x, prev_topk_indices=None: NT(x, prev_topk_indices))
+        stub(a, prev_topk_indices=prev)
+        stub.arm()
+        out = stub(b, prev_topk_indices=prev2)
+        self.assertIsInstance(out, NT)
+        self.assertIs(out.hidden, b)                    # an input handed back: this call's
+        self.assertIs(out.topk, prev2)
+
+    def test_windows_keep_the_phase(self):
+        trace = [{"Kernel_Name": n, "Start_Timestamp": str(i)}
+                 for i, n in enumerate([G.SENTINEL, "mk", G.SENTINEL, G.SENTINEL, "fill", G.SENTINEL])]
+        w = G.windows(trace, [{"sig": "w1", "captured": True, "replays": 1, "phase": "layer"},
+                              {"sig": "w1", "captured": True, "replays": 1, "phase": "harness", "stub": {"x": 1}}])
+        self.assertEqual([(x["phase"], x["kernels"], x.get("stub")) for x in w],
+                         [("layer", ["mk"], None), ("harness", ["fill"], {"x": 1})])
+
+
+@unittest.skipUnless(T.HAVE_TORCH, "torch")
+class StubLaunchesNothingTest(unittest.TestCase):
+    def test_stub_mode_dispatches_no_aten_op(self):
+        """CPU: in stub mode the call dispatches no tensor op at all (on a GPU: launches no kernel)."""
+        import torch
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        class Rec(TorchDispatchMode):
+            def __init__(self):
+                super().__init__()
+                self.ops = []
+
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                self.ops.append(str(func))
+                return func(*args, **(kwargs or {}))
+
+        def layer(pos, hidden, fb, prev_topk_indices=None):
+            return _Owed((hidden * 2).contiguous()), prev_topk_indices
+
+        stub = G._HarnessStub(layer)
+        x, prev = torch.ones(4, 8, dtype=torch.bfloat16), torch.zeros(4, 2, dtype=torch.int32)
+        with Rec() as rec:
+            stub(torch.arange(4), x, None, prev_topk_indices=prev)
+        self.assertTrue(rec.ops)                          # the learning call runs the real layer
+        stub.arm()
+        prev2, pos = prev.clone(), torch.arange(4)
+        with Rec() as rec:
+            out = stub(pos, x, None, prev_topk_indices=prev2)
+        self.assertEqual(rec.ops, [])
+        self.assertIs(out[1], prev2)
+        self.assertEqual(stub.describe()["out"], [{"type": "_Owed", "value": {"dtype": "torch.bfloat16",
+                                                                              "shape": [4, 8], "stride": [8, 1]}},
+                                                  {"dtype": "torch.int32", "shape": [4, 2], "stride": [2, 1]}])
+
+
+@unittest.skipUnless(T.HAVE_TORCH, "torch")
+class SurfaceTest(unittest.TestCase):
+    def test_a_rebound_torch_method_changes_the_surface(self):
+        import functools
+        import torch
+        s0 = G._surface()
+        self.assertIn("Tensor.__torch_function__", s0)
+        self.assertIn("F.linear", s0)
+        self.assertEqual(G._surface(), s0)
+        orig = torch.Tensor.__dict__.get("__mul__")
+
+        @functools.wraps(torch.Tensor.__mul__)
+        def mul(self, other):
+            return orig(self, other) if orig else torch.mul(self, other)
+        torch.Tensor.__mul__ = mul
+        try:
+            s1 = G._surface()
+        finally:
+            if orig is None:
+                del torch.Tensor.__mul__
+            else:
+                torch.Tensor.__mul__ = orig
+        self.assertNotEqual(s1["Tensor.__mul__"], s0.get("Tensor.__mul__"))
+        self.assertEqual(G.surface_diff({"ready": s0, "end": {}},
+                                        {"ready": s0, "end": {k: v for k, v in s1.items() if s0.get(k) != v}}),
+                         ["Tensor.__mul__ (changed at run time)"])
+        self.assertEqual(G._surface(), s0)
+
+    def test_output_guard(self):
+        import torch
+
+        class Sneaky(torch.Tensor):
+            pass
+        x = torch.ones(2)
+        g = G._output_guard([_Owed(x.as_subclass(Sneaky)), x, torch.nn.Parameter(x), None])
+        self.assertEqual(g, {"subclass": ["SurfaceTest.test_output_guard.<locals>.Sneaky"], "modes": 0})
+        from torch.overrides import TorchFunctionMode
+        with TorchFunctionMode():
+            self.assertEqual(G._output_guard([x])["modes"], 1)
+
+
+STUB_PHASES = _STUB_HEAD + """
+r = int(os.path.basename(d)[4:])
+leg = os.path.basename(os.path.dirname(d))
+layer = ["mk_layer_0"] if leg == "candidate" else ["gemm", "fill", "rms"]
+harness = ["fill"]
+rows, names = [], []
+for sig in ("w1", "w4"):
+    rows.append({"sig": sig, "phase": "layer", "captured": True, "replays": 2})
+    names += ["spin_kernel"] + (harness + layer) * 2 + ["spin_kernel"]
+if True:
+    for sig in ("w1", "w4"):
+        rows.append({"sig": sig, "phase": "harness", "captured": True, "replays": 2, "stub": {"calls": {"stub": 4}}})
+        names += ["spin_kernel"] + harness * 2 + ["spin_kernel"]
+os.makedirs(os.path.join(d, "t"), exist_ok=True)
+with open(os.path.join(d, "t", "x_kernel_trace.csv"), "w") as fh:
+    fh.write("Kernel_Name,Start_Timestamp\\n" + "".join(f"{n},{i}\\n" for i, n in enumerate(names)))
+json.dump({"rank": r, "cases": rows, "harness": {"schema": 1, "ok": True, "env": "cases._C.env",
+                                               "surface": {"ready": {"Tensor.x": "a"}, "end": {}}}},
+          open(os.path.join(d, "rank.json"), "w"))
+"""
+
+
+class CensusRanksHarnessTest(unittest.TestCase):
+    setUp = CensusRanksLabelTest.setUp
+    run_census = CensusRanksLabelTest.run_census
+
+    def test_harness_windows_are_split_and_subtracted(self):
+        c, _ = self.run_census({(lg, r): STUB_PHASES for lg in ("native", "candidate") for r in (0, 1)})
+        self.assertEqual(c["harness"]["subtract"], "native")
+        for lg in ("native", "candidate"):
+            for r in (0, 1):
+                self.assertEqual([x["sig"] for x in c["legs"][lg][r]["cases"]], ["w1", "w4"])
+                hr = c["harness"]["legs"][lg][r]
+                self.assertNotIn("error", hr)
+                self.assertEqual([(x["sig"], x["phase"], x["kernels"]) for x in hr["cases"]],
+                                 [("w1", "harness", ["fill", "fill"]), ("w4", "harness", ["fill", "fill"])])
+        d = {}
+        self.assertEqual(G.judge_census(c, ["mk_layer"], d), ([], [], 1, 3))   # native: its own fill + gemm, rms
+        self.assertEqual(d["cases"]["w4"][0]["candidate_remainder"], {"mk_layer_0": 1})
+        # judged the old way the harness op is the candidate's second kernel and "native"
+        p = " | ".join(G.judge_census({k: v for k, v in c.items() if k != "harness"})[0])
+        self.assertIn("2 kernels per replay", p)
+        self.assertIn("launches the native leg's kernels: fill", p)
+
+    def test_no_harness_windows_is_a_problem(self):
+        stub = STUB_PHASES.replace("if True:", "if False:")
+        c, _ = self.run_census({("native", 0): stub, ("native", 1): STUB_PHASES,
+                                ("candidate", 0): STUB_PHASES, ("candidate", 1): STUB_PHASES})
+        self.assertIn("no harness windows", c["harness"]["legs"]["native"][0]["error"])
+        p = " | ".join(G.judge_census(c)[0])
+        self.assertIn("census: harness (native) rank 0: no harness windows", p)
+
+    def test_rank_failure_is_mirrored(self):
+        c, _ = self.run_census({("native", 0): STUB_FAIL, ("native", 1): STUB_PHASES,
+                                ("candidate", 0): STUB_PHASES, ("candidate", 1): STUB_PHASES})
+        self.assertTrue(c["harness"]["legs"]["native"][0]["error"].startswith("native rank 0: exited 1"))
+        self.assertNotIn("\n", c["harness"]["legs"]["native"][0]["error"])
+        self.assertTrue(G.judge_census(c)[0])
+
+
+@unittest.skipUnless(T.HAVE_TORCH, "torch")
+class StubThroughCasesSglangTest(unittest.TestCase):
+    """The pinned cases_sglang.LayerEnv.forward (unbound, on CPU tensors) around the stub: the stub dispatches no
+    tensor op, the harness's own ops are exactly those it runs around the real layer, and a passthrough top-k
+    passes the harness's ``topk is prev`` rule. (``stream_in`` is a stand-in: SGLang's layer_boundary needs a GPU
+    to import.)"""
+
+    def test_harness_ops_around_the_stub_are_those_around_the_layer(self):
+        import contextlib
+        import importlib.util
+        import types
+        import torch
+        from torch.utils._python_dispatch import TorchDispatchMode
+        spec = importlib.util.spec_from_file_location("_cs_census_test",
+                                                      os.path.join(os.path.dirname(G.THIS), "cases_sglang.py"))
+        cs = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(cs)
+        except Exception as e:  # noqa: BLE001
+            self.skipTest(f"cases_sglang does not import here: {type(e).__name__}")
+        flag = {"in": False}
+
+        class Rec(TorchDispatchMode):
+            def __init__(self):
+                super().__init__()
+                self.out, self.inside = [], []
+
+            def __torch_dispatch__(self, func, types_, args=(), kwargs=None):
+                (self.inside if flag["in"] else self.out).append(str(func))
+                return func(*args, **(kwargs or {}))
+
+        def real(positions, hidden, fb, zero_allocator=None, prev_topk_indices=None):
+            return _Owed((hidden.float() * 2).to(torch.bfloat16)), prev_topk_indices
+
+        def wrap(layer):
+            def f(*a, **k):
+                flag["in"] = True
+                try:
+                    return layer(*a, **k)
+                finally:
+                    flag["in"] = False
+            return f
+
+        def stream_in(kv, partial_in, residual_in):
+            st = types.SimpleNamespace(residual=residual_in)
+            kv.fb.residual_stream = st
+            return partial_in, st
+
+        env = types.SimpleNamespace(_fwd_extra={"zero_allocator": lambda: torch.zeros(8)}, topk_passthrough=True,
+                                    index=3, context=lambda kv: contextlib.nullcontext(), stream_in=stream_in)
+        w = 2
+        kv = types.SimpleNamespace(token_ids=[torch.arange(10, 30, dtype=torch.int32) for _ in range(w)],
+                                   fb=types.SimpleNamespace(seq_lens_cpu=torch.tensor([20] * w)))
+        args = (kv, torch.arange(w), torch.randn(w, 16, dtype=torch.bfloat16),
+                torch.randn(w, 16, dtype=torch.bfloat16), torch.randint(0, 20, (w, 4), dtype=torch.int32))
+        with mock.patch.object(torch.cuda, "is_current_stream_capturing", lambda: False):
+            env.layer = wrap(real)
+            with Rec() as r0:
+                b0, _ = cs.LayerEnv.forward(env, *args)
+            stub = G._HarnessStub(real)
+            env.layer = wrap(stub)
+            cs.LayerEnv.forward(env, *args)
+            stub.arm()
+            with Rec() as r1:
+                b1, _ = cs.LayerEnv.forward(env, *args)
+        self.assertTrue(r0.inside)
+        self.assertEqual(r1.inside, [])
+        self.assertTrue(r1.out)
+        self.assertEqual(r1.out, r0.out)
+        self.assertEqual(b1.dtype, b0.dtype)
+        self.assertEqual(stub.calls, {"learn": 1, "stub": 1, "real": 1})
+
+
 if __name__ == "__main__":
     unittest.main()

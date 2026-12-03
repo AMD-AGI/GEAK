@@ -279,22 +279,42 @@ def sglang_deployed_regime(serve_flags, env, model, tp, engine_kwargs=None, deco
     return reg
 
 
+# Methods a model class overrides to build its own decoder stack while inheriting ``__init__`` (sglang_layer_class).
+MODEL_BUILD_HOOKS = ("__init__", "_init_model", "_build_model", "init_model", "build_model")
+
+
 def sglang_layer_class(architecture):
     """(``module:Class`` or None, candidates) of the SGLang decoder layer of an architecture: the
-    ``*DecoderLayer`` nn.Module classes defined in the module of the registered model class."""
+    ``*DecoderLayer`` nn.Module classes defined in the module that builds the model.
+
+    The model is built by the first class of the registered model class's MRO that defines ``__init__`` or
+    overrides a model-building hook (``MODEL_BUILD_HOOKS``; e.g. ``ministral3.Ministral3ForCausalLM(LlamaForCausalLM)``
+    only overrides ``_init_model`` and builds ``Ministral3DecoderLayer``) -- its *home* module. A registered class may only subclass a model of another module and inherit its
+    ``__init__`` (SGLang ``glm4_moe.GlmMoeDsaForCausalLM(DeepseekV2ForCausalLM)`` builds
+    ``deepseek_v2.DeepseekV2DecoderLayer`` layers, while ``glm4_moe`` defines its own, unused here,
+    ``Glm4MoeDecoderLayer``). When the home module differs from the registered class's module, only the
+    home module's candidates can be the layer: a unique one there is returned, else None (the plan agent
+    then picks by hand from every candidate listed)."""
     import torch
     from sglang.srt.models.registry import ModelRegistry
     try:
         model_cls, _ = ModelRegistry.resolve_model_cls([architecture])
     except Exception:
         return None, []
-    mod_name = model_cls.__module__
-    mod = importlib.import_module(mod_name)
-    cands = sorted(n for n, c in vars(mod).items()
-                   if isinstance(c, type) and issubclass(c, torch.nn.Module) and c.__module__ == mod_name
-                   and n.endswith("DecoderLayer"))
-    cands = [f"{mod_name}:{n}" for n in cands]
-    return (cands[0] if len(cands) == 1 else None), cands
+    home = next((k for k in model_cls.__mro__ if any(h in vars(k) for h in MODEL_BUILD_HOOKS)), model_cls).__module__
+    by_mod = {}
+    for mod_name in dict.fromkeys([home, model_cls.__module__]):
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        by_mod[mod_name] = [f"{mod_name}:{n}" for n in sorted(
+            n for n, c in vars(mod).items()
+            if isinstance(c, type) and issubclass(c, torch.nn.Module) and c.__module__ == mod_name
+            and n.endswith("DecoderLayer"))]
+    cands = [c for cs in by_mod.values() for c in cs]
+    own = by_mod.get(home, [])
+    return (own[0] if len(own) == 1 else None), cands
 
 
 def sglang_serve_command(model_dir, tp, port, serve_args, max_len, python="python3", eager_flags=None,
@@ -348,6 +368,39 @@ SKIP_ALL_REDUCE = '''    from sglang.srt.distributed import parallel_state as ps
                 del g.all_reduce
 '''
 
+SKIP_ALL_REDUCE_FUSED = '''    from sglang.srt.distributed import parallel_state as ps
+    groups = [ps.get_tp_group()]
+    for name in ("get_attn_tp_group", "get_moe_tp_group"):
+        fn = getattr(ps, name, None)
+        try:
+            g2 = fn() if fn is not None else None
+        except Exception:
+            g2 = None
+        if g2 is not None and all(g2 is not g for g in groups):
+            groups.append(g2)
+    saved = []
+    # the plain all-reduce returns its input; the fused all-reduce + RMSNorm entry points (a deployment with the
+    # custom all-reduce fusion reduces through them, not through all_reduce) return None, which SGLang documents as
+    # "backend cannot service the request" and answers with its unfused fallback -- through the patched all_reduce
+    patch = {"all_reduce": lambda x, *a, **k: x}
+    for name in ("fused_allreduce_rmsnorm", "fused_allreduce_rmsnorm_quant_per_group"):
+        patch[name] = lambda *a, **k: None
+    for g in groups:
+        for name, fn in patch.items():
+            if name != "all_reduce" and not hasattr(g, name):
+                continue
+            saved.append((g, name, name in g.__dict__, g.__dict__.get(name)))
+            setattr(g, name, fn)
+    try:
+        yield
+    finally:
+        for g, name, had, orig in saved:
+            if had:
+                setattr(g, name, orig)
+            else:
+                delattr(g, name)
+'''
+
 KV_SCALE = '''    attn = _get(layer, PATH)
     t = attn.v_scale.data if torch.is_tensor(getattr(attn, "v_scale", None)) else None
     saved = t.clone() if t is not None else None
@@ -366,6 +419,37 @@ KV_SCALE = '''    attn = _get(layer, PATH)
 '''
 
 CONTROL_BODIES = {"skip_all_reduce": SKIP_ALL_REDUCE, "kv_scale": KV_SCALE}
+# Additional control kinds (freeze_layer generate, SGLang): ``skip_all_reduce_fused`` = SKIP_ALL_REDUCE plus the fused
+# all-reduce + RMSNorm entry points answering "cannot service" (None), so a deployment that reduces through them (the
+# custom all-reduce fusion) falls back through the patched all_reduce. A superset: without those entry points it is
+# SKIP_ALL_REDUCE.
+# ``kv_read_scale`` (freeze_layer generate, an fp8 MLA latent cache whose V is a view of K): the layer's cache as the
+# attention READS it (``token_to_kv_pool.get_key_buffer(<this layer>)``) scaled by FACTOR -- what a wrong fp8 KV dequant
+# scale does on any backend, whether it multiplies by ``k_scale`` (aiter mla_decode), ``v_scale`` or by nothing (the
+# Triton DSA decode reads the fp8 latent unscaled). Replaces ``wrong_v_scale`` there: V has no scale of its own.
+KV_READ_SCALE = '''    from sglang.srt.model_executor import forward_context as _fc
+    attn = _get(layer, PATH)
+    pool = _fc.get_token_to_kv_pool()
+    lid = int(attn.layer_id)
+    orig = pool.get_key_buffer
+    had = "get_key_buffer" in vars(pool)
+
+    def _scaled(layer_id, *a, **k):
+        buf = orig(layer_id, *a, **k)
+        if int(layer_id) != lid:
+            return buf
+        return (buf.to(torch.float32) * FACTOR).to(buf.dtype)
+    pool.get_key_buffer = _scaled
+    try:
+        yield
+    finally:
+        if had:
+            pool.get_key_buffer = orig
+        else:
+            del pool.get_key_buffer
+'''
+
+EXTRA_CONTROL_BODIES = {"skip_all_reduce_fused": SKIP_ALL_REDUCE_FUSED, "kv_read_scale": KV_READ_SCALE}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -435,6 +519,9 @@ SGLANG_READS_RUNTIME = {
     "sglang.srt.managers.tp_worker": ["TpModelWorker.alloc_memory_pool", "TpModelWorker.init_attention_backends"],
     "sglang.srt.model_executor.model_runner": ["ModelRunner.account_preloaded_weights"],
     "sglang.srt.model_executor.forward_batch_info": ["ForwardBatch", "ForwardMode.DECODE"],
+    # kv_index_owner: RunnerIds (newer SGLang) or the older KVIndexTranslator, newest first
+    "sglang.srt.mem_cache.kv.alloc.runner_ids": [("RunnerIds.bind_runner_slots",
+                                                  "sglang.srt.mem_cache.kv_index_translator:KVIndexTranslator.bind_runner_slots")],
 }
 
 
@@ -513,6 +600,20 @@ def graph_capture_context():
     return graph_capture()
 
 
+def kv_index_owner(runner):
+    """The model runner's KV index owner, which binds a batch's KV locations: ``runner.runner_ids`` (``RunnerIds``,
+    newer SGLang) or, on a build without it, ``runner.kv_index_translator`` (``KVIndexTranslator``). Both offer
+    ``own_plan(fb)`` (whose plan ``.bind(fb, owner)``) and ``bind_runner_slots(fb)``. A capability probe (declared in
+    ``SGLANG_READS_RUNTIME``), never a version check."""
+    owner = getattr(runner, "runner_ids", None)
+    if owner is None:
+        owner = getattr(runner, "kv_index_translator", None)
+    if owner is None:
+        raise RuntimeError("SGLang ModelRunner has neither runner_ids nor kv_index_translator: cannot bind the "
+                           "batch's KV locations (fw_sglang.kv_index_owner)")
+    return owner
+
+
 def decode_forward_batch(runner, req_rows, seq_lens, out_full, device):
     """A decode ``ForwardBatch`` as SGLang's decode graph runner builds it (one token per row: ``req_rows`` request
     rows, ``seq_lens`` lengths after this step, ``out_full`` the rows the step writes), its runner slots bound."""
@@ -528,7 +629,7 @@ def decode_forward_batch(runner, req_rows, seq_lens, out_full, device):
         out_cache_loc=out_full.to(torch.int64), seq_lens_sum=int(sum(int(s) for s in seq_lens)),
         return_logprob=False, positions=(sl - 1).clamp(min=0),
         spec_algorithm=runner.spec_algorithm, global_forward_mode=ForwardMode.DECODE)
-    runner.runner_ids.bind_runner_slots(fb)
+    kv_index_owner(runner).bind_runner_slots(fb)
     return fb
 
 
@@ -558,10 +659,23 @@ def give_req_rows(free_rows, r2t, rows):
 
 
 def alloc_tokens(alloc, n, device):
-    """``n`` token rows from the worker's token-to-KV allocator (int64 on ``device``)."""
-    ids = alloc.alloc(int(n))
+    """``n`` token rows from the worker's token-to-KV allocator (int64 on ``device``).
+
+    A paged allocator (``page_size`` > 1, e.g. SGLang's DSA pool at 64) hands out whole pages and floors the request
+    (``num_pages = need_size // page_size``), so ``n`` is rounded up to whole pages and the first ``n`` rows are
+    returned; its ``free`` releases every page an index touches, so freeing these ``n`` rows frees the padding too."""
+    n = int(n)
+    ps = getattr(alloc, "page_size", 1)
+    ps = ps if isinstance(ps, int) and ps > 0 else 1      # an allocator without an int page size: token-granular
+    want = -(-n // ps) * ps
+    ids = alloc.alloc(want)
     if ids is None:
-        raise RuntimeError(f"cases_sglang: the KV pool has no {n} free tokens (max_total_tokens)")
+        raise RuntimeError(f"cases_sglang: the KV pool has no {want} free tokens (max_total_tokens)")
+    if want != n:
+        if ids.numel() < n:
+            raise RuntimeError(f"cases_sglang: the KV allocator returned {ids.numel()} rows for {want} requested "
+                               f"(page_size {ps})")
+        ids = ids[:n]
     return ids.to(device=device, dtype=__import__("torch").int64)
 
 

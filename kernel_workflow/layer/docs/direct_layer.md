@@ -213,9 +213,15 @@ the values at every stage boundary and compares them with the float64 references
   harness's split addressing (`stage_cases.kv_slot_offsets_split`, `POISON`), both pools are snapshotted, the window's rows are recorded as
   the vLLM-shaped pages `[n, H, 1, qk + v]` the SGLang capture records (so `gather_paged_kv`-based references read them unchanged), with
   compact slots, the page layout (`page_layout`, used by the judge to decode / write rows) and the batch's own `num_kv_splits` (the
-  SGLang attention reference's segment grid; the captured step's value would be wrong on the empty-cache steps). Bytes changed outside
+  SGLang attention reference's segment grid; the captured step's value would be wrong on the empty-cache steps), and the per-window
+  caches the capture records next to the pages, read from the live layer before the call (`kv["window_fields"]`, merged into each
+  `kv_window[i]` by the judge; today a DSA indexer's own index-K cache: `index_k_pages` of positions 0..seq_len-1, which the attention
+  reference's top-k selection reads above the indexer's top-k; the captured step's pages describe another sequence and are dropped). Bytes changed outside
   the current rows are counted on the pool rows. The verdict rules are the same code for both frameworks. Sliding-window layers go through
-  the same path (their rows are the SWA pool's); validated on CPU only.
+  the same path (their rows are the SWA pool's); validated on CPU only. The probe runs the task's vendored `cases_sglang.py`,
+  whose `decode_kv` lays a row out on ascending fresh locations; only handback's GPU variants run
+  `scripts/variant_harness/cases_sglang.py`, which keeps a DSA layer's capture page order (handback.md section 6,
+  "Variant-only harness fixes").
 - **Command**: `stage_probe.py run --task LAYER --workspace WS --out PROBE.json [--contract C] [--cases N] [--steps S]
   [--blocks B,...] [--repeats R] [--timeout SEC]` (there is also `judge --records DIR`: re-judges recorded calls on CPU only),
   run under the TP group lock:
@@ -297,7 +303,7 @@ Add `direct` to `PHASES`. Differences from `fuse`:
 | static (stage_gate rules) | yes | yes |
 | L1 full unittest | yes | yes |
 | hollow (hollowed-out kernel must FAIL) | yes | yes |
-| census (exactly one kernel per replay, no native kernels) | yes | yes |
+| census (exactly one kernel per replay after the harness's own per-call ops, no native kernels; see below) | yes | yes |
 | L0 (each stage task re-run with the fused source) | required | not done (no per-stage entry point) |
 | probe local reference, single-step + multi-step (5.2, 5.3) | — | required; the first stage exceeding tol and the category go into problems |
 | probe with different block counts and re-runs (5.4) | — | required; handoff / race failures go into problems |
@@ -316,6 +322,40 @@ Implementation details: execution order oracle → shape → static (CPU; stop i
 VGPR 512, LDS 64 KiB, scratch 0; `--quick` / `--static-only` skip the resource check) → if L1 fails, run only the probe to localize, then stop → hollow →
 census → probe. `category` is the first that matches: oracle, compile (shape / static), the probe's category, on L1 failure
 error_accumulation / handoff_race ("appears only in the production build" when the probe passes everything), resources, census, hollow.
+
+Census and the harness's own ops: the pinned harness (`cases_sglang.LayerEnv.forward`) launches kernels of its own
+inside every captured call, around the layer: the per-forward `zero_allocator` fill, the `prev_topk_indices` position
+mapping (`lcs.positions_to_topk`), its snapshot and the shared-top-k-unchanged check (`branch * (1 + changed)`). For
+GLM-5.3 moe_shared that is 17 kernels per replay at width 1 and 41 at width 4, so the raw count could never be 1. Each
+census rank therefore runs, after its layer windows, a harness phase: per timing case the same `cases.call` with
+`cases._C.env.layer` swapped (at run time, by fuse_gate; no task file changes) for `fuse_gate._HarnessStub`, which
+learns the layer's output once (eager) and then returns it without any tensor work (a passthrough top-k as this call's
+own input object), captured and replayed between two more sentinels. Its window is exactly the harness's own per-call
+multiset H. `judge_census` subtracts, per rank and case, the native leg's H (exact names and counts; the candidate
+leg's must be equal) from both legs: the candidate's remainder must be exactly one kernel, not named like an op of H
+and not in the native leg's remainder. A candidate lacking a harness op (different forward signature or output dtype /
+layout), a missing, failed or uncaptured harness phase, a window whose replay raised, or counts that are not whole per
+replay are problems. A layer env without harness ops (vLLM) has H empty and gets the old verdicts; so does a task whose
+`cases.py` has no `_C.env` / `env` on any rank (a hand-written `cases.py`): its harness windows are marked `absent`, H
+is taken as empty (nothing subtracted: the rule without the harness phase, the stricter one; gate.json `census`
+`harness_absent`); an env on some ranks only is a problem. H comes from the native leg (no candidate code runs there);
+requiring the candidate leg's H to be equal also catches a candidate that patches harness code to drop a harness op X
+(for good) and launches its own X. The cost: the harness's ops read the layer's output, and PyTorch picks elementwise
+kernel variants by dtype / stride / alignment, so a candidate whose output has another layout than the native layer's
+(e.g. a strided view into a workspace) fails ("differ between the legs" / "lacks the harness's own op") even with one
+kernel: return the native output's dtype and a contiguous layout. Tamper checks (each a problem): the candidate leg
+rebinding what the harness's ops resolve through -- a fingerprint (module, qualname, code location and bytes) of every
+callable of `torch.Tensor` / `TensorBase` / `torch` / `torch.nn.functional`, of the vendored harness modules (the env's
+module and the modules beside it: `lcs.positions_to_topk`, ...) and of the env class, taken after setup and after the
+census, compared with the native rank's (`surface_diff`: harness modules / env class / Tensor methods at setup, any
+run-time rebind); a layer output that is a tensor subclass, or torch function / dispatch modes left pushed when the
+layer returns, where the native layer has none. Not detectable (residual hole): a patch that the candidate's forward
+installs and that removes itself again before the census ends (a one-shot operator override that skips harness op X
+during the real forward only and launches its own X): the stub never arms it and both snapshots see the original.
+`stage_gate`'s static rules do not close it either (they forbid `import cases` / `mp_harness` / `layer_capture` /
+`importlib` / `torch._C`, not a `setattr` on `torch.Tensor` or `sys.modules["cases_sglang"]`); attributing kernels
+to the layer by in-graph markers would be the fix. census.json `harness` holds the harness windows (each candidate
+rank's `surface_diff`); `census_out/census_judged.json` the multisets; gate.json `census` a summary.
 
 ### 6.1 Speed refines (user decision 2026-11-26)
 
@@ -385,7 +425,7 @@ GATE_FEEDBACK gives the category first, then the evidence, then the suggested fi
 | handoff / race | Wrong only with multiple blocks, or re-runs differ and exceed tol, or wrong only in the production build (5.4; re-runs that differ but all stay within tol are recorded as a `nondeterministic` warning) | Results for each block count and each re-run | Check the waits on this stage's input ports and the upstream publish order |
 | state write | In multi-step, local exceeds tol from some step on, or a state-write port differs from the reference (5.3) | Failing step, stage, slot | Check where and when the state is written |
 | error accumulation | Local all within tol, chain grows step by step, L1 exceeds layer_tol (5.3) | Per-step chain error, the stage contributing most | Change the numerics convention to the deployed path per the backend tables; not something the agent can close on its own, report to the user |
-| census | Launch count is not 1, or a native kernel is called | rocprof counts | Remove intermediate multi-launch (section 12) |
+| census | Launch count is not 1 after subtracting the harness's own per-call ops, a native kernel is called, or the harness phase is missing / differs between the legs | rocprof counts; gate.json `census` (per case: harness ops, candidate remainder), `census_out/census_judged.json` | Remove intermediate multi-launch (section 12); keep the native forward signature and output dtype / layout |
 | hollow | Still passes after hollowing out | Hollowed-out location | The tests do not cover this part; report to the user, do not change the tests |
 | oracle (added during implementation) | A pinned file was modified, or there is an extra .py outside kernel_src | The differing files | Restore pinned files; only change kernel_src |
 | probe_ports (added during implementation) | The probe build did not export some port, or did not run with / report `MK_PROBE_BLOCKS` | Missing ports, actual block count | Export per section 5.1 (`probe.put` / `probe.note(blocks=)`) |

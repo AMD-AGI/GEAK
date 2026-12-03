@@ -355,6 +355,41 @@ To test Contract alone: use a frozen layer task as `task_dir`, and set `start_fr
    it never takes the native rows directly as the selection. The stub `ref_stages.py` states this in the docstring of the stage that owns the writer, and provides
    `INDEX_SETS`.
 
+   **A layer's returned top-k (`op_spec.topk_out`, `meta.compare.topk_out`; U3).** An SGLang DSA layer with index-top-k sharing
+   that runs its own indexer (GLM-5.3 `moe_full`) returns `(hidden_states, topk_indices)`; that top-k (int32 `[w, index_topk]`,
+   physical KV locations of the row's own sequence, -1 padding) is `prev_topk_indices` of the following shared layers
+   (`consumer.layers`), so it is an output of the layer. Freeze records it as sequence positions (`topk_out.own_record`,
+   `facts/topk_out.json`) and the layer UT judges it on every check (eager, random, graph replay, sequence) besides
+   (branch, residual) (`scripts/topk_out.py`, harness `cases_sglang_topk.py`):
+   - **Format / order**: the returned KV-location row must be in the canonical order `sorted_rows_negative_last` (the
+     rule of `canonical_indexer_hooks` and of `INDEX_SETS`; a row that is not becomes `ORDER`), every entry a location of
+     that row's sequence below its seq_len (else `FOREIGN`). Membership is compared in position space after
+     re-canonicalising (the location -> position map is not monotone).
+   - **Verdict**: per row, multiset equality with the native row (the -1 count included: same set, no duplicate).
+     No bad row: the (branch, residual) verdict unchanged. Otherwise the case fails with
+     `err = max(branch/residual err, 1 + bad_rows / rows)` -- in (1, 2], above every tol and finite, so a control's
+     `min_failing_err` sees it. A missing top-k leaf is a structural failure (inf).
+   - **Ties**: no band. Random / graph-replay draws whose native indexer top-k had a boundary tie are redrawn
+     (`indexer_topk_tie`); captured eager / sequence / fresh cases are strict.
+   - **Controls**: `corrupt_topk_out` (required), `drop_topk_out`, `unsort_topk_out`: the returned top-k changed after the
+     layer ran (branch / residual exact); each must fail every check.
+   - **Contract**: `stages.json` `handoff.topk_out` and the `LAYER` draft's `(0, "topk_out", ref positions, captured)` record
+     the obligation, and `contract_stage.run_layer` (check-refs, finish, contract_fit) judges that item against the
+     captured `extra.topk_out.positions` by the same per-row rule (`topk_out.set_mismatch`): a bad row fails the step at
+     every tol (`output: "layer topk_out"`, `err = max(branch/residual err, 1 + bad_rows / rows)`); a missing item, a
+     None / non-integer reference, a reference sharing the captured tensor's storage, or a step without a captured own
+     top-k is an error. The result carries `topk_out: {judged, bad_steps, first_bad}`. Without `meta.compare.topk_out`
+     run_layer is unchanged. (Changing contract_stage.py makes existing stage builds stale by that one pin; the
+     workflow's `stage_refresh` rebuilds and smokes them.) A consuming shared layer's draft notes that its
+     `prev_topk_indices` is that output.
+   - **Consumers**: `consumer.layers` comes from the model config (`freeze_layer.skips_topk`: SGLang's
+     `dsa_layer_skips_topk` when it imports, else the config's explicit `indexer_types` / `index_topk_pattern`, SGLang's
+     own first rules); unresolved stays None, which verify_freeze refuses and the contract draft reports as a problem.
+   - **Which tasks**: scaffold picks `cases_sglang_topk` only when the forward declares `prev_topk_indices` AND the
+     config says the task's layers return their own top-k (`returns_own_topk`: not `skip_topk` and the next layer
+     `skip_topk`; unresolved: the harness). A passthrough (`moe_shared`) or top-k-less (`dense`, layer 1) layer of the
+     same class keeps the framework's harness, so a re-freeze reproduces its pre-U3 artefacts.
+
 8. **Multi-cache attention has no kv_write declaration (T6c).** Layers with multiple residual streams (mHC) and sparse latent attention
    (recipe `hc_stream_attn` / `attn_sparse_latent` / `hc_stream_ffn` + `moe_routed`) write
    1–5 caches per attention call: packed fp8_ds_mla records, a compressed cache with one entry per compress_ratio tokens, fp32 compressor

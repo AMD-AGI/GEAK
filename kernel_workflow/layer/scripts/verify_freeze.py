@@ -76,14 +76,26 @@ def _frameworks():
     return frameworks
 
 
+def _topk_out():
+    """scripts/topk_out.py (U3: a layer's own returned top-k)."""
+    m = sys.modules.get("_vf_topk_out")
+    if m is None:
+        spec = importlib.util.spec_from_file_location("_vf_topk_out", os.path.join(_HERE, "topk_out.py"))
+        m = importlib.util.module_from_spec(spec)
+        sys.modules["_vf_topk_out"] = m
+        spec.loader.exec_module(m)
+    return m
+
+
 def canonical(meta=None):
     """The vendored harness files of a task and their canonical sources, by the task's framework
     (``meta.framework.name``; a meta without one is a vLLM task): vLLM is ``CANONICAL``; SGLang adds its
-    own layer harness (``frameworks.SGLANG.own_files``); both add the lite generator (``frameworks.lite_files``)."""
+    own layer harness (``frameworks.SGLANG.own_files``); both add the lite generator (``frameworks.lite_files``);
+    a task whose meta names the top-k harness or declares a returned top-k (U3) adds ``topk_out.FILES``."""
     F = _frameworks()
     fw = F.of(meta or {})
     out = dict(CANONICAL)
-    for name in tuple(fw.own_files) + tuple(F.lite_files(meta or {})):
+    for name in tuple(fw.own_files) + tuple(F.lite_files(meta or {})) + tuple(_topk_out().files_for(meta or {})):
         out.setdefault(name, os.path.join(_HERE, name))
     return out
 
@@ -158,7 +170,10 @@ class Report:
 # ---------------------------------------------------------------------------
 
 def check_harness(task, rep, meta=None):
-    for name, src in canonical(meta).items():
+    names = dict(canonical(meta))
+    for name in _topk_out().files_for(meta or {}, task):     # present in the task: byte-checked too (U3)
+        names.setdefault(name, os.path.join(_HERE, name))
+    for name, src in names.items():
         p = os.path.join(task, name)
         if not os.path.isfile(p):
             rep.err(f"vendored {name} missing")
@@ -627,6 +642,12 @@ def check_lite_gpu(task, meta, rep, need_kv=True, repro=True):
                     + "): the reference is not a function of the seeds")
     check_reference_io(task, meta, rep, need_kv=need_kv, load=lambda r: sr.cached(task, meta, r),
                        what="live reference")
+    T = _topk_out()
+    if T.declared(meta) or T.files_for(meta, task):
+        # U3: the live reference's returned top-k against the declaration (both directions), every rank
+        for r in range(int(meta.get("tp") or 1)):
+            for p in T.reference_problems(sr.cached(task, meta, r), T.declared(meta)):
+                rep.err(f"live reference rank {r}: returned top-k: {p}")
     # input_source prefix: the inputs and the KV history are the model's own activations on the manifest's
     # tokens; there are no deployment statistics to hold them to (facts/act_stats.json is derived from this
     # reference itself); see design §13.
@@ -644,6 +665,64 @@ def run_static(task, meta, rep, graph, need_kv=True, framework_src="", check_fw=
     check_cases_source(task, eval_dir, rep, graph)
     check_lite_static(task, meta, rep, need_kv=need_kv)   # the live reference is checked on the GPU
     check_task_controls(task, meta, rep, graph)
+    check_topk_out(task, meta, rep)
+
+
+def check_topk_out(task, meta, rep):
+    """U3, a layer whose own returned top-k is judged (``meta.compare.topk_out``) or a task with the top-k harness
+    (``topk_out.files_for``); nothing for any other task. Harness: cases.py loads it, the manifest names its bytes.
+    Declared: the declared form / rule and the required ``corrupt_topk_out`` control listed; facts/topk_out.json
+    present, agreeing with the declaration, every rank's reference positions int [w, k] in [0, seq_len) or -1,
+    canonical and set-like (``topk_out.reference_problems``) is ``facts.check``'s (run by check_lite_static); the
+    consumer layers named (``consumer.layers`` a list, not None: the handoff to the next layers' prev_topk_indices
+    is part of the contract); the live reference itself is checked on the GPU (check_lite_gpu). Only adds errors."""
+    T = _topk_out()
+    files = T.files_for(meta, task)
+    decl = T.declared(meta)
+    if not files and not decl:
+        return
+    try:
+        with open(os.path.join(task, "cases.py")) as fh:
+            src = fh.read()
+    except OSError:
+        src = ""
+    if T.HARNESS not in src:
+        rep.err(f"top-k harness: cases.py does not load {T.HARNESS} (the layer's returned top-k would go unchecked)")
+    man = _json_file(os.path.join(task, "ut_manifest.json")) or {}
+    want = ((man.get("generator") or {}).get("sglang_topk"))
+    if want is not None:
+        for f in T.FILES:
+            p = os.path.join(task, f)
+            if not os.path.isfile(p) or want.get(f) != _sha(p):
+                rep.err(f"top-k harness: ut_manifest.json generator.sglang_topk[{f}] does not match the vendored {f}")
+    elif files:
+        rep.err("top-k harness: ut_manifest.json has no generator.sglang_topk (the reference cache key must name the "
+                "recorder's files)")
+    if not decl:
+        return
+    if decl.get("form") != T.FORM or decl.get("rule") != T.RULE:
+        rep.err(f"meta.compare.topk_out form/rule {decl.get('form')!r}/{decl.get('rule')!r} != {T.FORM!r}/{T.RULE!r}")
+    fact = _json_file(os.path.join(task, "facts", f"{T.FACT}.json"))
+    _, warns = T.facts_problems(fact, decl)     # its errors are facts.check's (check_lite_static: "UT-lite facts")
+    for w in warns:
+        rep.warn(f"returned top-k: {w}")
+    if not isinstance((decl.get("consumer") or {}).get("layers"), list):
+        rep.err("meta.compare.topk_out.consumer.layers is unresolved: the layers that read this top-k as "
+                f"{T.CONSUMER_ARG} must be named (freeze_layer.topk_consumers on the model config; re-run generate)")
+    specs = _json_file(os.path.join(task, TASK_CONTROLS_DIR, "controls.json")) or {}
+    if T.REQUIRED_CONTROL not in specs:
+        rep.err(f"returned top-k: controls/controls.json lacks {T.REQUIRED_CONTROL} (a corrupted returned top-k must be "
+                "shown to fail)")
+    rep.info["topk_out"] = {"width": decl.get("width"), "consumers": (decl.get("consumer") or {}).get("layers"),
+                            "facts": bool(fact)}
+
+
+def _json_file(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 def check_task_controls(task, meta, rep, graph):
@@ -1014,8 +1093,17 @@ def _fb(args, kwargs):
     return args[2] if len(args) > 2 else kwargs.get("forward_batch")
 
 
+def _main(out):
+    """The hidden output of a layer that returns (hidden, top-k) (an SGLang DSA layer), else the output itself."""
+    if isinstance(out, tuple) and len(out) == 2 and not isinstance(out[0], tuple) and (
+            getattr(out[0], "contribution", None) is not None or out[1] is None or not out[1].is_floating_point()):
+        return out[0], out[1:]
+    return out, None
+
+
 def _get_out(out, fb):
     """(branch, residual) tensors of the layer's output state."""
+    out, _ = _main(out)
     c = getattr(out, "contribution", None)
     branch = c.value if c is not None else out
     st = getattr(fb, "residual_stream", None)
@@ -1023,6 +1111,7 @@ def _get_out(out, fb):
 
 
 def _set_out(out, fb, branch, residual):
+    out, rest = _main(out)
     c = getattr(out, "contribution", None)
     if c is not None:
         c.value = branch
@@ -1031,7 +1120,7 @@ def _set_out(out, fb, branch, residual):
     st = getattr(fb, "residual_stream", None)
     if st is not None and residual is not None:
         st.residual = residual
-    return out
+    return out if rest is None else (out,) + rest
 
 
 def _kv_rows(layer, fb):

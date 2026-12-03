@@ -755,9 +755,10 @@ class GpuPartTest(HandbackBase):
         self.assertEqual((r["fallback"]["width"], r["fallback"]["ctx"]), (4, 1024))   # frozen, not supported
         self.assertEqual((r["boundary"]["widths"], r["boundary"]["ctxs"]), ([1, 2], [1024, 2048]))
         fm = _r(os.path.join(seen["fallback"], "meta.json"))
-        self.assertEqual((fm["widths"], fm["context_buckets"], fm["tol"]), ([4], [1024], HB.FALLBACK_TOL))
+        self.assertEqual(r["fallback"]["ctxs"], [1024, 2048])                                  # both extreme buckets
+        self.assertEqual((fm["widths"], fm["context_buckets"], fm["tol"]), ([4], [1024, 2048], HB.FALLBACK_TOL))
         self.assertEqual([c["sig"] for c in _r(os.path.join(seen["fallback"], "ut_manifest.json"))["layer_cases"]],
-                         ["w4_ctx1024"])
+                         ["w4_ctx1024", "w4_ctx2048"])
         bm = _r(os.path.join(seen["boundary"], "ut_manifest.json"))
         self.assertEqual([c["sig"] for c in bm["layer_cases"]], ["w1_ctx1024", "w1_ctx2048", "w2_ctx1024", "w2_ctx2048"])
         self.assertEqual(_r(os.path.join(seen["boundary"], "meta.json"))["tol"], 0.02)
@@ -874,6 +875,100 @@ class GpuPartTest(HandbackBase):
         r, _ = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
         self.assertIn("could not build the variant tasks", " ".join(r["problems"]))
 
+    def test_variant_takes_this_trees_replay_fixes(self):
+        """A variant whose vendored cases_sglang.py is the base copy (the frozen tasks' = this tree's vendored copy)
+        takes variant_harness/cases_sglang.py, the variant-only replay fix (handback GLM-5.3 dense width-5 fallback:
+        the frozen cases_sglang.py replayed a DSA row on another physical layout than its live reference); the
+        manifest's generator identity follows; the frozen task and this tree's vendored copy are never written."""
+        base, fix = os.path.join(_SCRIPTS, "cases_sglang.py"), os.path.join(HB.VARIANT_HARNESS, "cases_sglang.py")
+        base_sha = HB._sha(base)
+        shutil.copy2(base, os.path.join(self.task, "cases_sglang.py"))
+        man = _r(os.path.join(self.task, "ut_manifest.json"))
+        man["generator"] = {"sglang": {"script": "prefix_live_sglang.py", "version": "1",
+                                       "files": {"cases_sglang.py": HB._sha(os.path.join(self.task, "cases_sglang.py")),
+                                                 "layer_capture_sglang.py": "l" * 64}}}
+        _w(os.path.join(self.task, "ut_manifest.json"), man)
+        before = {rel: HB._sha(os.path.join(self.task, rel)) for rel in HB._files(self.task)}
+        r, seen = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
+        self.assertEqual(r["problems"], [])
+        for leg in ("fallback", "boundary"):
+            with self.subTest(leg=leg):
+                d = seen[leg]
+                self.assertEqual(HB._sha(os.path.join(d, "cases_sglang.py")), HB._sha(fix))
+                files = _r(os.path.join(d, "ut_manifest.json"))["generator"]["sglang"]["files"]
+                self.assertEqual(files, {"cases_sglang.py": HB._sha(fix), "layer_capture_sglang.py": "l" * 64})
+                self.assertIn(f"variant {leg}: harness cases_sglang.py from this tree's variant_harness/",
+                              " ".join(r["warnings"]))
+        self.assertEqual(before, {rel: HB._sha(os.path.join(self.task, rel)) for rel in HB._files(self.task)})
+        self.assertEqual(HB._sha(base), base_sha)
+
+    def test_the_fix_is_derived_from_the_vendored_copy(self):
+        """The vendored cases_sglang.py (what task_scaffold vendors, verify_freeze / stage_scaffold / prefix_live_sglang
+        pin) is the base the variant-only fix was derived from (VARIANT_FIXES), and the fix is not vendored: a change
+        of either without the other fails here, not silently in a variant."""
+        for n, base in HB.VARIANT_FIXES.items():
+            with self.subTest(n=n):
+                self.assertEqual(HB._sha(os.path.join(_SCRIPTS, n)), base)
+                self.assertNotEqual(HB._sha(os.path.join(HB.VARIANT_HARNESS, n)), base)
+                self.assertEqual(os.path.realpath(HB._vendored_sources()[n]), os.path.realpath(os.path.join(_SCRIPTS, n)))
+        self.assertEqual(HB.VARIANT_REFRESH, tuple(HB.VARIANT_FIXES))
+
+    # The variant-only fixed files' bytes as GPU-validated (handback check --gpu on glm53 dense, fallback exact at
+    # 1e-12): 'git show 303a010a:kernel_workflow/layer/scripts/cases_sglang.py'. Editing a fixed file without
+    # re-validating it on GPU fails here instead of silently running unvalidated bytes in every variant.
+    _VALIDATED_FIXES = {"cases_sglang.py": "6cb44aa138c6c18afd4fbfe89f72232550d799baac3e9ffe780520262a3fdb3b"}
+
+    def test_the_fixed_files_are_the_gpu_validated_bytes(self):
+        self.assertEqual(set(self._VALIDATED_FIXES), set(HB.VARIANT_FIXES))
+        for n, sha in self._VALIDATED_FIXES.items():
+            with self.subTest(n=n):
+                self.assertEqual(HB._sha(os.path.join(HB.VARIANT_HARNESS, n)), sha)
+
+    def test_variant_keeps_a_frozen_harness_that_is_not_this_trees(self):
+        """Never a mix: when another vendored harness file differs from this tree's, the variant keeps the frozen
+        copies (and says so)."""
+        shutil.copy2(os.path.join(_SCRIPTS, "cases_sglang.py"), os.path.join(self.task, "cases_sglang.py"))
+        _w(os.path.join(self.task, "fw_sglang.py"), "# another older copy\n")
+        r, seen = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
+        self.assertEqual(r["problems"], [])
+        self.assertEqual(HB._sha(os.path.join(seen["fallback"], "cases_sglang.py")),
+                         HB._sha(os.path.join(_SCRIPTS, "cases_sglang.py")))
+        self.assertIn("keeps the frozen task's cases_sglang.py", " ".join(r["warnings"]))
+        self.assertIn("fw_sglang.py", " ".join(r["warnings"]))
+
+    def test_variant_keeps_a_cases_sglang_the_fix_was_not_derived_from(self):
+        """A frozen cases_sglang.py other than the base (an older or newer vendoring): the fixed file may not apply to
+        it, so the variant keeps it (and says so)."""
+        _w(os.path.join(self.task, "cases_sglang.py"), "# the frozen task's older copy\n")
+        r, seen = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
+        self.assertEqual(r["problems"], [])
+        self.assertEqual(open(os.path.join(seen["fallback"], "cases_sglang.py")).read(),
+                         "# the frozen task's older copy\n")
+        self.assertIn("cases_sglang.py is not the base copy variant_harness/cases_sglang.py was derived from",
+                      " ".join(r["warnings"]))
+
+    def test_variant_keeps_the_base_when_this_trees_copy_moved_on(self):
+        """This tree's vendored cases_sglang.py is no longer the fix's base (edited without re-deriving the fix): a
+        task still on the old base keeps it rather than take a fix of another file."""
+        _w(os.path.join(self.task, "cases_sglang.py"), "# the old base\n")
+        old = HB._sha(os.path.join(self.task, "cases_sglang.py"))
+        with mock.patch.dict(HB.VARIANT_FIXES, {"cases_sglang.py": old}):
+            r, seen = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
+        self.assertEqual(r["problems"], [])
+        self.assertEqual(HB._sha(os.path.join(seen["fallback"], "cases_sglang.py")), old)
+        self.assertIn("this tree's cases_sglang.py is no longer the base copy", " ".join(r["warnings"]))
+
+    def test_variant_of_a_fixed_harness_is_unchanged(self):
+        shutil.copy2(os.path.join(HB.VARIANT_HARNESS, "cases_sglang.py"), os.path.join(self.task, "cases_sglang.py"))
+        r, seen = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
+        self.assertNotIn("harness", " ".join(r["warnings"]))
+        self.assertEqual(HB.refresh_harness(seen["fallback"]), ([], None))
+
+    def test_variant_of_a_task_without_cases_sglang_is_unchanged(self):
+        r, seen = self.run_gpu({"correctness": "PASS"}, {"ok": True, "launches_per_layer": 1})
+        self.assertNotIn("harness", " ".join(r["warnings"]))
+        self.assertFalse(os.path.exists(os.path.join(seen["fallback"], "cases_sglang.py")))
+
     def test_fallback_not_native(self):
         r, _ = self.run_gpu({"correctness": "FAIL"}, {"ok": True, "launches_per_layer": 1})
         self.assertIn("is not native byte for byte", " ".join(r["problems"]))
@@ -949,7 +1044,17 @@ class GpuPartTest(HandbackBase):
     def test_out_of_range_width_beyond_the_frozen_ones(self):
         meta = dict(_r(os.path.join(self.task, "meta.json")), widths=[1, 2])
         (w, c), _ = HB.gpu_cases(meta, {"widths": [1, 2], "max_context": 2048})
-        self.assertEqual((w, c), (3, 1024))
+        self.assertEqual((w, c), (3, [1024, 2048]))
+
+    def test_fallback_runs_the_extreme_buckets(self):
+        # a DSA index-K layer only has sequence checks above the indexer's top-k (2048): the fallback must reach the
+        # largest supported bucket, not only the smallest
+        meta = dict(_r(os.path.join(self.task, "meta.json")), widths=[1, 4], context_buckets=[1024, 8192])
+        (w, c), (bw, bc) = HB.gpu_cases(meta, {"widths": [1, 4], "max_context": 8199})
+        self.assertEqual((w, c), (5, [1024, 8192]))
+        self.assertEqual((bw, bc), ([1, 4], [1024, 8192]))
+        (w, c), _ = HB.gpu_cases(meta, {"widths": [1, 4], "max_context": 4096})
+        self.assertEqual(c, [1024])               # buckets above max_context are never used
 
 
 if __name__ == "__main__":

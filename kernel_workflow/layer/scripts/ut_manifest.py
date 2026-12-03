@@ -150,6 +150,20 @@ def compress_cases(contexts, widths, ratios, steps, seed0):
     return out
 
 
+TOPK_FILES = ("topk_out.py", "cases_sglang_topk.py")      # topk_out.FILES (tests assert it)
+
+
+def topk_files(task):
+    """{file: sha256} of the returned-top-k harness vendored in ``task`` (U3); {} when it holds none of them."""
+    out = {}
+    for f in TOPK_FILES:
+        p = os.path.join(task, f)
+        if os.path.isfile(p):
+            with open(p, "rb") as fh:
+                out[f] = hashlib.sha256(fh.read()).hexdigest()
+    return out
+
+
 def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="checkpoint",
                     compress_ratios=None):
     """The manifest of an ``input_source: prefix`` task (U10): contexts x widths, freeze_spec steps - 1 per run,
@@ -199,6 +213,11 @@ def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="
             gen["sglang"] = PLS.identity(src)
         except Exception as exc:  # noqa: BLE001
             gen["sglang"] = {"_error": repr(exc)}
+        # U3: a task with the returned-top-k harness (its recorder makes the reference): the bytes of its files, so a
+        # change of them changes synth_ref's cache key; absent for every other task (its manifest unchanged)
+        topk = topk_files(task)
+        if topk:
+            gen["sglang_topk"] = topk
     if tokens == "random_ids":
         tok = {"kind": "random_ids", "lo": 1000, "hi": 30000}
     else:

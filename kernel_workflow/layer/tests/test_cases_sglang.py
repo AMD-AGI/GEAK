@@ -4,7 +4,9 @@ No SGLang import: the SGLang objects a decoder layer sees (OwedOutput, ForwardBa
 token pool) are faked with the attributes the code reads. The GPU path is exercised by the frozen task's
 smoke / verify_freeze runs."""
 
+import importlib.util
 import os
+import shutil
 import sys
 import tempfile
 import types
@@ -268,6 +270,152 @@ class DecoderCasesTest(unittest.TestCase):
     def test_vllm_helpers_reused(self):
         self.assertIs(CS.steps_near, CS.cv.steps_near)
         self.assertTrue(issubclass(CS.DecoderCases, CS.cv.DecoderCases))
+
+
+_SCRIPTS = os.path.join(os.path.dirname(_HERE), "scripts")
+VCS = None      # variant_harness/cases_sglang.py (ReplayLayoutTest.setUpClass)
+
+
+def _load_variant(d):
+    """``scripts/variant_harness/cases_sglang.py`` -- handback's variant-only replay fix (``handback.VARIANT_FIXES``;
+    the vendored ``scripts/cases_sglang.py`` stays the frozen tasks' copy) -- loaded the way a handback variant task
+    holds it: in a flat dir beside the other harness files it loads by path (``d``: links to this tree's)."""
+    for f in os.listdir(_SCRIPTS):
+        if f.endswith(".py") and f != "cases_sglang.py":
+            os.symlink(os.path.join(_SCRIPTS, f), os.path.join(d, f))
+    shutil.copy2(os.path.join(_SCRIPTS, "variant_harness", "cases_sglang.py"), os.path.join(d, "cases_sglang.py"))
+    spec = importlib.util.spec_from_file_location("_variant_cases_sglang", os.path.join(d, "cases_sglang.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _layout_env(index_k=True, ps=4):
+    """A LayerEnv with only what decode_kv / _layout_ids read: an allocator handing out ascending whole pages,
+    request rows, and recorders for the seeding calls."""
+    env = VCS.LayerEnv.__new__(VCS.LayerEnv)
+    env.index_k = (None, ps, 1) if index_k else None
+    nxt = {"tok": 100 * ps, "row": 1}
+
+    def alloc(n):                     # fw_sglang.alloc_tokens: whole pages, the first n rows returned
+        want = -(-int(n) // ps) * ps
+        out = torch.arange(nxt["tok"], nxt["tok"] + want, dtype=torch.int64)
+        nxt["tok"] += want
+        return out[:int(n)]
+
+    def row():
+        nxt["row"] += 1
+        return nxt["row"] - 1
+    env._alloc_tokens, env._req_row = alloc, row
+    env.r2t = types.SimpleNamespace(req_to_token=torch.zeros(8, 256, dtype=torch.int64))
+    env.seeded, env.seeded_index = [], []
+    env._layer_rows = lambda ids: ids
+    env._seed = lambda rows, pages: env.seeded.append(rows.clone())
+    env._seed_index_k = lambda ids, kw: env.seeded_index.append(LCS.index_k_pages_of(ids, ps))
+    env._kv = lambda token_ids, req_rows, lens: types.SimpleNamespace(token_ids=token_ids, req_rows=req_rows,
+                                                                      lens=lens)
+    return env
+
+
+def _recycled(ps=4):
+    """Captured locations of one 23-token row on recycled pages (the live reference's layout of handback's width-5
+    row 0 at ctx 8192, scaled down): positions 0..11 on pages 9..11, 12..19 on pages 2..3, 20..22 on page 20."""
+    return torch.cat([torch.arange(9 * ps, 12 * ps), torch.arange(2 * ps, 4 * ps), torch.arange(20 * ps, 20 * ps + 3)])
+
+
+@unittest.skipIf(torch is None, "needs torch")
+class ReplayLayoutTest(unittest.TestCase):
+    """A DSA layer's replay KV in the capture's physical order: the indexer's canonical top-k sorts physical slots, so
+    the sparse attention sums in the layout's order (handback GLM-5.3 dense width-5 fallback, ctx 8192: row 0 sat on
+    recycled pages and its replay on ascending fresh pages was ~0.5 % off; the capture's layout replayed exactly).
+    The fix is variant-only (handback's variants; the frozen tasks' vendored copy, scripts/cases_sglang.py, is not
+    changed): it is tested from scripts/variant_harness/cases_sglang.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        global VCS
+        cls._d = tempfile.mkdtemp(prefix="variant_harness_")
+        VCS = _load_variant(cls._d)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls._d, ignore_errors=True)
+
+    def test_the_vendored_copy_is_the_base(self):
+        self.assertFalse(hasattr(CS.LayerEnv, "_layout_ids"))
+        self.assertTrue(hasattr(VCS.LayerEnv, "_layout_ids"))
+
+    def assert_same_order(self, ids, cap):
+        n = int(cap.shape[0])
+        a, b = ids[:n], cap
+        self.assertTrue(torch.equal(a.unsqueeze(0) < a.unsqueeze(1), b.unsqueeze(0) < b.unsqueeze(1)))
+
+    def test_layout_follows_the_captured_page_order(self):
+        env, cap = _layout_env(), _recycled()
+        ids = env._layout_ids(cap, 23)
+        self.assertEqual(ids.shape[0], 23)
+        self.assertEqual(LCS.index_k_pages_of(ids, 4).shape[0], 6)          # page aligned, one page per 4 positions
+        self.assertEqual(len(set(ids.tolist())), 23)
+        self.assert_same_order(ids, cap)
+        self.assertTrue(bool((ids[:23] % 4 == cap % 4).all()))
+        self.assertFalse(torch.equal(torch.argsort(ids), torch.arange(23)))     # not the old ascending layout
+
+    def test_spare_positions_follow_the_last_captured_page(self):
+        env, cap = _layout_env(), _recycled()
+        ids = env._layout_ids(cap, 27)                 # 23 captured + 4 spare (a sequence run past the window)
+        self.assert_same_order(ids, cap)
+        self.assertEqual(int(ids[23]) // 4, int(ids[22]) // 4)                  # position 23 shares position 22's page
+        self.assertTrue(bool((ids[24:] > ids[:24].max()).all()))                 # a new page, after every captured one
+        LCS.index_k_pages_of(ids, 4)
+
+    def test_decode_kv_lays_out_a_dsa_row_from_its_block_ids(self):
+        env, cap = _layout_env(), _recycled()
+        win = {"seq_len": 23, "first_block": 0, "pages": torch.zeros(23, 1, 1, 2), "block_ids": cap}
+        kv = env.decode_kv([win, dict(win, block_ids=torch.arange(4 * 40, 4 * 40 + 23))])
+        self.assert_same_order(kv.token_ids[0], cap)
+        self.assertTrue(torch.equal(torch.argsort(kv.token_ids[1]), torch.arange(23)))
+        self.assertEqual([int(x) for x in env.r2t.req_to_token[kv.req_rows[0], :23]], kv.token_ids[0].tolist())
+        self.assertTrue(torch.equal(env.seeded[0], kv.token_ids[0]))
+        # spare: the layout of a later step of the same rows (its block_ids cover the spare positions)
+        later = torch.cat([cap, torch.tensor([cap[-1] + 1, 21 * 4, 21 * 4 + 1])])
+        kv = env.decode_kv([win], spare=3, layouts=[later])
+        self.assertEqual(kv.token_ids[0].shape[0], 26)
+        self.assert_same_order(kv.token_ids[0], later)
+
+    def test_without_index_k_or_block_ids_the_layout_is_the_allocators(self):
+        cap = _recycled()
+        win = {"seq_len": 23, "first_block": 0, "pages": torch.zeros(23, 1, 1, 2), "block_ids": cap}
+        for env, w in ((_layout_env(index_k=False), win), (_layout_env(), {k: v for k, v in win.items()
+                                                                           if k != "block_ids"})):
+            kv = env.decode_kv([w], spare=2)
+            ids = kv.token_ids[0]
+            self.assertEqual(ids.tolist(), list(range(int(ids[0]), int(ids[0]) + 25)))
+
+    def test_sequence_run_lays_out_from_the_last_step(self):
+        cap = _recycled()
+        seen = {}
+
+        def step(L):
+            return {"extra": {"kv_window": [{"seq_len": L, "first_block": 0, "block_ids": cap[:L]}]}}
+
+        class Env:
+            ref = {"steps": [step(19), step(20), step(21), step(22)]}
+
+            def decode_kv(self, kws, spare=0, layouts=None):
+                seen.update(kws=kws, spare=spare, layouts=layouts)
+                return "kv0"
+
+            def advance(self, kv, k):
+                return f"kv{k}"
+        dc = VCS.DecoderCases.__new__(VCS.DecoderCases)
+        dc.env, dc.seq_steps, dc.min_seq_steps = Env(), 4, 3
+        dc.sigs = lambda: [("w1_ctx16", 1, 16, [0, 1, 2, 3])]
+        dc.args = lambda s, kv: kv
+        dc.ref_out = lambda s: None
+        out = dc._seq_run(dc.sigs())
+        self.assertEqual([c["args"] for c in out], ["kv0", "kv1", "kv2", "kv3"])
+        self.assertEqual(seen["spare"], 3)
+        self.assertTrue(torch.equal(seen["layouts"][0], cap[:22]))
 
 
 if __name__ == "__main__":

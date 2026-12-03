@@ -73,6 +73,9 @@ SGLANG_READS = {
     "sglang.srt.layers.layer_boundary.residual.stream": ["ResidualStream.from_handoff"],
     "sglang.srt.layers.layer_boundary.output": ["UnreducedOutput"],
     "sglang.srt.layers.layer_boundary.residual.add_norm": ["PLAIN_ADD"],
+    # the per-forward scratch a DSA decoder layer takes (DeepseekV2Model.forward builds it; optional probe: a layer
+    # whose forward has no zero_allocator parameter never needs it)
+    "sglang.srt.utils.common": [("BumpAllocator", None)],
     "sglang.srt.layers.layer_boundary.factories": ["layer_stack", "_handed_off"],
     "sglang.srt.model_loader.loader": ["_modules_with_quant_method"],
     "sglang.srt.layers.attention.triton_backend": ["TritonAttnBackend.init_forward_metadata",
@@ -205,12 +208,41 @@ def alloc_memory_pool(worker, torch):
     return _fs.alloc_memory_pool(worker, torch)
 
 
+# SGLang's own indexer top-k ops for the tie screen (cases_vllm.TopkTieWatch; layouts in cases_vllm._topk_args). The DSA
+# decode top-k (SGLANG_OPT_USE_TOPK_V2) is called by name inside DSATopKBackend.topk_transform: the module attribute is
+# the hook point.
+SGL_TOPK_OPS = (("sglang.srt.layers.attention.dsa.dsa_topk_backend", "_topk_transform_v2_paged", "sgl_paged_v2"),)
+
+# The layout of SGL_TOPK_OPS, read by cases_vllm.TopkTieWatch through cases_vllm._topk_args: installed here as a
+# wrapper of the vendored (pinned, unchanged) cases_vllm function, every other layout delegated to it.
+_CV_TOPK_ARGS = cv._topk_args
+
+
+def _sgl_topk_args(layout, args, kwargs):
+    """``sgl_paged_v2``: (logits, lengths, topk, attn_metadata), a fused top-k + page-table transform: row r selects
+    among logits[r, :lengths[r]]; its output holds physical KV slots (page-table transformed), not columns, so it is
+    not returned for the selection check, and the kernel's tie break is not documented as index-stable."""
+    if layout != "sgl_paged_v2":
+        return _CV_TOPK_ARGS(layout, args, kwargs)
+    a = list(args)
+
+    def get(i, name, default=None):
+        return a[i] if i < len(a) else kwargs.get(name, default)
+    return get(0, "logits"), None, get(1, "lengths"), None, int(get(2, "topk", 2048)), False
+
+
+def install_sgl_topk_hooks():
+    """cases_vllm.install_topk_hooks over its TOPK_OPS plus SGL_TOPK_OPS, with the sgl layout understood."""
+    cv._topk_args = _sgl_topk_args
+    return cv.install_topk_hooks(cv.TOPK_OPS + SGL_TOPK_OPS)
+
+
 def refuse_multi_kv(ref):
     """A reference whose capture refused a multi-KV-cache layer (``layer_capture_sglang.find_attention``'s error
     recorded in a step's ``extra._error``): refused here too, with the capture's reason."""
     for i, st in enumerate((ref or {}).get("steps") or []):
         err = str(((st or {}).get("extra") or {}).get("_error") or "")
-        if lcs.MULTI_KV in err:
+        if lcs.MULTI_KV in err or lcs.INDEX_K in err:
             raise NotImplementedError(f"cases_sglang: captured step {i}: {err}")
 
 
@@ -263,6 +295,31 @@ def sglang_postprocess(layer):
                 p.zero_()
     for module, qm in _modules_with_quant_method(layer):
         qm.process_weights_after_loading(module)
+
+
+def _forward_extras(layer, runner):
+    """{forward parameter: factory} of the per-forward scratch the model passes a decoder layer whose ``forward``
+    takes it (capability probe on the signature): ``zero_allocator`` (``BumpAllocator(2 * num_layers, fp32)``, as
+    ``DeepseekV2Model.forward`` builds it per forward; a new one per call -- under a graph capture its zero fill is
+    captured, so every replay starts from zeros, as the served graph does) and ``gemm_output_zero_allocator``
+    (the model's ``gemm_output_zero_allocator_size``, None when it has none, as the model passes)."""
+    names = set(lcs.forward_param_names(type(layer)) or ())
+    out = {}
+    if "zero_allocator" not in names and "gemm_output_zero_allocator" not in names:
+        return out
+    import torch
+    from sglang.srt.utils.common import BumpAllocator
+    model = getattr(getattr(runner, "model", None), "model", None)
+    cfg = runner.model_config.hf_config
+    n = int(getattr(cfg, "num_hidden_layers", 1) or 1)
+    dev = next(iter(layer.parameters())).device
+    if "zero_allocator" in names:
+        out["zero_allocator"] = lambda: BumpAllocator(buffer_size=2 * n, dtype=torch.float32, device=dev)
+    if "gemm_output_zero_allocator" in names:
+        size = int(getattr(model, "gemm_output_zero_allocator_size", 0) or 0)
+        out["gemm_output_zero_allocator"] = ((lambda: BumpAllocator(buffer_size=size, dtype=torch.float32, device=dev))
+                                             if size > 0 else (lambda: None))
+    return out
 
 
 class DecodeKV:
@@ -428,6 +485,16 @@ class LayerEnv:
         self.v_buffer = self.pool.get_value_buffer(self.layer_id)
         self.k_bytes, self.v_bytes = self.k_buffer.view(torch.uint8), self.v_buffer.view(torch.uint8)
         self.qk_bytes = int(self.k_bytes.shape[-1])
+        # a DSA indexer's own index-K cache (seeded from the capture's pages; layer_capture_sglang.index_k_buffer)
+        ik = lcs.index_k_buffer(self.layer, self.pool)
+        if isinstance(ik, str):
+            raise RuntimeError(f"cases_sglang: {ik}")
+        self.index_k = ik
+        # the indexer's returned top-k in canonical order (the prefix generator's rule; a fused indexer emits it itself)
+        self._ind_hooks = lcs.canonical_indexer_hooks(self.layer)
+        self._fwd_extra = _forward_extras(self.layer, self.runner)
+        steps = (self.ref or {}).get("steps") or []
+        self.topk_passthrough = any(((st.get("extra") or {}).get("topk_out") == "passthrough") for st in steps)
         self._kv_by_step = {}
         self._dummy = {}
         # lite: the declaration the Freeze made (facts), not one inferred from the live reference (cases_vllm's rule)
@@ -581,6 +648,23 @@ class LayerEnv:
         self.k_bytes.index_copy_(0, rows, p[..., :self.qk_bytes].reshape((-1,) + tuple(self.k_bytes.shape[1:])))
         self.v_bytes.index_copy_(0, rows, p[..., self.qk_bytes:].reshape((-1,) + tuple(self.v_bytes.shape[1:])))
 
+    def _seed_index_k(self, ids, kw):
+        """Write the capture's index-K pages of a sequence (``kv_window[i]["index_k_pages"]``) into the index pages
+        of its new KV locations ``ids`` (positions 0..len-1, page-aligned). A layer with its own index-K cache and
+        a window without those pages is an error (never replayed on an unseeded index-K cache)."""
+        if getattr(self, "index_k", None) is None:
+            return
+        buf, ips, _ = self.index_k
+        pages = kw.get("index_k_pages")
+        if pages is None:
+            raise RuntimeError(f"cases_sglang: {lcs.INDEX_K}: layer {self.index} writes an index-K cache but the "
+                               "captured window has no index_k_pages (capture predates index-K recording): refused")
+        idx = lcs.index_k_pages_of(ids, ips)
+        if int(pages.shape[0]) < int(idx.shape[0]):
+            raise RuntimeError(f"cases_sglang: {lcs.INDEX_K}: {int(pages.shape[0])} captured index pages for "
+                               f"{int(idx.shape[0])} needed")
+        buf.index_copy_(0, idx.to(buf.device), pages[:int(idx.shape[0])].to(device=buf.device, dtype=buf.dtype))
+
     def make_fb(self, req_rows, seq_lens, out_full):
         """``fw_sglang.decode_forward_batch``: the decode ``ForwardBatch`` of these rows."""
         return _fs.decode_forward_batch(self.runner, req_rows, seq_lens, out_full, self.device)
@@ -615,6 +699,7 @@ class LayerEnv:
             self.r2t.req_to_token[row, :ids.shape[0]] = ids.to(self.r2t.req_to_token.dtype)
             if kw.get("pages") is not None:
                 self._seed(self._layer_rows(ids[p0:L]), kw["pages"])
+                self._seed_index_k(ids[:L], kw)
             token_ids.append(ids)
             req_rows.append(row)
             lens.append(L)
@@ -628,14 +713,18 @@ class LayerEnv:
                 raise RuntimeError(f"advance past the allocated tokens ({L} > {t.shape[0]})")
         return self._kv(kv.token_ids, kv.req_rows, lens)
 
-    def fresh_kv(self, seq_lens, seed=None):
+    def fresh_kv(self, seq_lens, seed=None, index_seed=None):
         """A ``DecodeKV`` from position 0: sequence i has ``seq_lens[i]`` new tokens; ``seed``: per sequence
         pages ``[>= seq_len, H, 1, qk + v]`` written into its rows first (else the rows hold whatever the
-        pool had: the step under test writes position seq_len - 1 itself)."""
+        pool had: the step under test writes position seq_len - 1 itself); ``index_seed``: per sequence the
+        index-K pages of a layer with its own index-K cache (required with ``seed`` for such a layer)."""
         wins = []
         for i, L in enumerate(seq_lens):
             p = seed[i][:int(L)] if seed else None
-            wins.append({"seq_len": int(L), "first_block": 0, "pages": p})
+            w = {"seq_len": int(L), "first_block": 0, "pages": p}
+            if index_seed:
+                w["index_k_pages"] = index_seed[i]
+            wins.append(w)
         return self.decode_kv(wins)
 
     def kv_for_step(self, step):
@@ -690,18 +779,45 @@ class LayerEnv:
         kv.fb.residual_stream = stream
         return hidden, stream
 
-    def forward(self, kv, positions, partial_in, residual_in=None, **_kw):
+    def forward(self, kv, positions, partial_in, residual_in=None, prev_topk_indices=None, **_kw):
         """One layer call; returns ``(branch_partial, residual_out)``. Eager calls get copies of the inputs
-        and return fresh tensors; under capture the static buffers are used as they are."""
+        and return fresh tensors; under capture the static buffers are used as they are.
+
+        A DSA layer also gets the per-forward scratch its model passes (``zero_allocator`` /
+        ``gemm_output_zero_allocator``, built per call as ``DeepseekV2Model.forward`` does, ``_forward_extras``)
+        and ``prev_topk_indices``: the capture's sequence positions (``layer_capture_sglang.topk_to_positions``)
+        mapped to this batch's KV locations. Its returned top-k must be None, or -- for a layer the capture saw
+        hand the previous top-k on -- that same input tensor (anything else: RuntimeError, as at the capture)."""
         import torch
         capturing = torch.cuda.is_current_stream_capturing()
         if not capturing:
             positions, partial_in = positions.clone(), partial_in.clone()
             residual_in = residual_in.clone() if residual_in is not None else None
+        kw = {}
+        for name, make in self._fwd_extra.items():
+            kw[name] = make()
+        prev = snap = None
+        if prev_topk_indices is not None:
+            prev = lcs.positions_to_topk(prev_topk_indices, kv.token_ids, kv.fb.seq_lens_cpu.tolist())
+            snap = prev.clone()
+            kw[lcs.PREV_TOPK_NAME] = prev
         with self.context(kv):
             hidden, stream = self.stream_in(kv, partial_in, residual_in)
-            out = self.layer(positions, hidden, kv.fb)
-        branch, _ = lcs.owed_partial(out)
+            out = self.layer(positions, hidden, kv.fb, **kw)
+        main, topk = lcs.split_out(out)
+        if self.topk_passthrough or topk is not None:
+            if not (prev is not None and topk is prev):
+                raise RuntimeError(f"cases_sglang: layer {self.index} returned top-k "
+                                   f"{None if topk is None else list(topk.shape)}; the capture's layer "
+                                   + ("hands its prev_topk_indices input on unchanged" if self.topk_passthrough else
+                                      "returns none") + " (the next layer reads it)")
+        branch, _ = lcs.owed_partial(main)
+        if prev is not None:
+            # The shared top-k is read by the next layers, so its CONTENTS must come back unchanged (not only the
+            # object). A change is reported as the wrong output it causes downstream: the branch doubled where the
+            # top-k changed -- sync-free, so eager calls and graph replays fail the same compare.
+            changed = (prev != snap).any()
+            branch = branch * (1 + changed.to(branch.dtype))
         res = stream.residual
         if not capturing:
             branch, res = branch.clone(), res.clone()
@@ -760,7 +876,7 @@ class DecoderCases(cv.DecoderCases):
                 self.tap = None
         # indexer top-k boundary ties (cases_vllm.TopkTieWatch): the ops of cv.TOPK_OPS this build has (an SGLang
         # sparse indexer that calls aiter's per-row top-k is covered; its own sgl_kernel top-k needs a TOPK_OPS row)
-        self.topk_ops = cv.install_topk_hooks()
+        self.topk_ops = install_sgl_topk_hooks()
 
     def _stream_in(self, a, kw):
         """float32 all-reduce(partial_in) + residual_in: the stream the layer adds to (before the call)."""
@@ -779,9 +895,31 @@ class DecoderCases(cv.DecoderCases):
     def sequence_cases(self, h, meta):
         """The first run of ``seq_steps`` consecutive captured steps (each one token past the previous,
         same batch) at the first sig that has ``min_seq_steps``: the first step's window is seeded once and
-        every later step reads what the earlier ones wrote. Then the fresh sequence (``fresh_tol``)."""
+        every later step reads what the earlier ones wrote. Then the fresh sequence (``fresh_tol``).
+
+        A layer with its own index-K cache (a DSA indexer) also gets the same run, per frozen width, at that width's
+        largest context above the indexer's top-k (required: contexts up to its top-k select every position, so only
+        above it can a step read -- and a check see -- the index keys the earlier steps wrote; widths > 1 cover rows
+        past the first). Each such run must find ``min_seq_steps`` consecutive steps at exactly that sig."""
+        out = self._seq_run(self.sigs())
+        if getattr(self.env, "index_k", None) is not None:
+            # every width at its largest context above the indexer's top-k (fail closed: no silent fallback to a
+            # context where every position is selected); widths > 1 so rows > 0 read their own index keys too
+            k = lcs.indexer_topk(self.env.layer)
+            above = [x for x in self.sigs() if k is not None and x[2] > k]
+            if not above:
+                raise RuntimeError(f"cases_sglang: layer {self.env.index} owns an index-K cache but no frozen context "
+                                   f"exceeds the indexer's top-k ({k}): no check could see the index keys it writes; "
+                                   "freeze a context > top-k")
+            for w in sorted({x[1] for x in above}):
+                best = max((x for x in above if x[1] == w), key=lambda x: x[2])
+                out += self._seq_run([best])
+        ftol = fresh_tol(meta)
+        return out + [dict(c, tol=ftol) if ftol else c for c in self.fresh_sequence()]
+
+    def _seq_run(self, sigs):
         best = []
-        for sig, _, _, idxs in self.sigs():
+        for sig, _, _, idxs in sigs:
             run, prev = [], None
             for i in idxs:
                 s = self.steps[i]
@@ -806,8 +944,7 @@ class DecoderCases(cv.DecoderCases):
             s = self.steps[i]
             kv = kv0 if j == 0 else self.env.advance(kv0, j)
             out.append({"args": self.args(s, kv), "ref": self.ref_out(s)})
-        ftol = fresh_tol(meta)
-        return out + [dict(c, tol=ftol) if ftol else c for c in self.fresh_sequence()]
+        return out
 
     @staticmethod
     def _follows(prev, step):
@@ -832,6 +969,8 @@ class DecoderCases(cv.DecoderCases):
         if int(ex.get("window") or 0) > 1:
             n = min(n, int(ex["window"]) - 1)
         pages = [kw["pages"][torch.arange(n) % kw["pages"].shape[0]] for kw in kws]
+        # a layer with its own index-K cache: the window's first index pages (positions 0..n-1 of the same context)
+        ipages = [kw["index_k_pages"] for kw in kws] if self.env.index_k is not None else None
         g = torch.Generator(device=self.env.device).manual_seed(seed)
 
         def at(x, pos):
@@ -841,7 +980,7 @@ class DecoderCases(cv.DecoderCases):
 
         out = []
         for t in range(1, n + 1):
-            kv = self.env.fresh_kv([t] * w, seed=pages)
+            kv = self.env.fresh_kv([t] * w, seed=pages, index_seed=ipages)
             a, kw, _ = self.random_args(s, g, kv=kv)
             out.append({"sig": f"fresh{t}", "args": (tuple(at(x, t - 1) for x in a),
                                                      {k: at(v, t - 1) for k, v in kw.items()}, kv), "ref": None})

@@ -78,7 +78,7 @@ check (CPU):
     can be determined, the check only WARNS (vLLM KV layer) and does not fail.
 check --gpu (run on the TP group's GPUs, under the task's GPU lock, ``stage_scaffold._lock_cmd``):
   * fallback: a copy of T with the handback's kernel_src and a case just outside support.json (a width it does
-    not list) runs the task's ``unittest.py --correctness`` at ``--fallback-tol`` (default 1e-12, i.e. the
+    not list, at the smallest and the largest supported context bucket) runs the task's ``unittest.py --correctness`` at ``--fallback-tol`` (default 1e-12, i.e. the
     candidate's outputs equal native's; KV writes keep the harness's at-most-one-code rule, §7.3 #5): the
     harness's comparison at that tol, not a byte compare;
   * boundary: a copy with the extreme supported widths x contexts runs ``fuse_gate.py check --phase optimize
@@ -1641,14 +1641,97 @@ def variant_cases(text, widths, ctxs):
     return text[:m.start(1)] + json.dumps(dict(spec, **want)) + text[m.end(1):]
 
 
-def build_variant(task, kernel_src, dst, widths, ctxs, tol=None):
+# Variant-only harness fixes (``refresh_harness``): replay-only fixes a handback variant's new widths / contexts can
+# need while the frozen task's own sigs never exercised the defect. They live under ``variant_harness/``, NOT in the
+# vendored sources: task_scaffold vendors (and verify_freeze / stage_scaffold / prefix_live_sglang pin) this tree's
+# base copies, which stay byte-identical to what the frozen tasks hold. ``{vendored name: sha256 of the base copy the
+# fixed file was derived from}``: a variant takes the fixed file only when its copy AND this tree's base copy are
+# that base (else the fix may not apply to what the variant runs). cases_sglang.py: LayerEnv._layout_ids (a DSA
+# layer's replay KV in the capture's physical page order; the base copy's ascending fresh locations summed a
+# recycled-page row's canonical top-k in another order: handback's width-5 fallback of GLM-5.3 dense at ctx 8192,
+# ~0.5 % on row 0 only).
+VARIANT_HARNESS = os.path.join(HERE, "variant_harness")
+VARIANT_FIXES = {"cases_sglang.py": "9592933c6c3a8346a169df219332a7a191df00be5a58b42b600f9d7b7ef15522"}
+VARIANT_REFRESH = tuple(VARIANT_FIXES)
+
+
+def _vendored_sources():
+    """``{name: source path in this tree}`` of every harness file ``task_scaffold`` vendors into a task."""
+    import task_scaffold as TS
+    out = {n: os.path.join(TS._E2E, n) for n in TS.E2E_FILES}
+    for n in (TS.ALL_OWN_FILES + TS.LITE_FILES + TS.PREFIX_FILES + TS.SGLANG_PREFIX_FILES + TS.TOPK_FILES):
+        out[n] = os.path.join(TS._HERE, n)
+    return out
+
+
+def refresh_harness(dst, names=VARIANT_REFRESH):
+    """Replace ``dst``'s vendored copies of ``names`` with this tree's variant-only fixed files
+    (``variant_harness/<name>``, ``VARIANT_FIXES``), but only when, for each, ``dst``'s copy and this tree's vendored
+    base copy are both the base the fix was derived from, and every OTHER vendored harness file ``dst`` has is
+    byte-identical to this tree's: the variant then runs exactly this tree's harness plus the fixes, never a mix.
+    Otherwise ``dst`` keeps the frozen copies. A file is replaced by unlinking it first (never written through a link
+    into the frozen task). Returns ``(refreshed names, note)``: note None, or why nothing was refreshed."""
+    src = _vendored_sources()
+    want, stale = [], []
+    for n in names:
+        p, fix, base = os.path.join(dst, n), os.path.join(VARIANT_HARNESS, n), VARIANT_FIXES.get(n)
+        if not (os.path.isfile(p) and os.path.isfile(fix) and base):
+            continue
+        h = _sha(p)
+        if h == _sha(fix):
+            continue                                        # already the fixed copy
+        if h != base:
+            stale.append(f"{n} is not the base copy variant_harness/{n} was derived from")
+        elif not os.path.isfile(src.get(n) or "") or _sha(src[n]) != base:
+            stale.append(f"this tree's {n} is no longer the base copy variant_harness/{n} was derived from "
+                         f"(re-derive the fix and VARIANT_FIXES)")
+        else:
+            want.append(n)
+    if stale:
+        return [], (f"the variant keeps the frozen task's harness: {'; '.join(stale)}, so this tree's replay fixes "
+                    f"are not applied")
+    if not want:
+        return [], None
+    other = sorted(n for n, p in src.items() if n not in names and os.path.isfile(os.path.join(dst, n))
+                   and (not os.path.isfile(p) or _sha(os.path.join(dst, n)) != _sha(p)))
+    if other:
+        return [], (f"the variant keeps the frozen task's {', '.join(want)}: its other vendored harness files "
+                    f"differ from this tree's ({', '.join(other[:6])}), so this tree's replay fixes are not applied")
+    for n in want:
+        os.remove(os.path.join(dst, n))
+        shutil.copy2(os.path.join(VARIANT_HARNESS, n), os.path.join(dst, n))
+    return want, None
+
+
+def _manifest_identity(man, dst, names):
+    """``man`` with ``generator.sglang.files`` re-hashed for the refreshed ``names`` it lists (prefix_live_sglang's
+    identity of the vendored files, which verify_freeze checks)."""
+    sg = ((man.get("generator") or {}).get("sglang")) if isinstance(man.get("generator"), dict) else None
+    if not isinstance(sg, dict) or not isinstance(sg.get("files"), dict):
+        return man
+    files = dict(sg["files"])
+    for n in names:
+        if n in files:
+            files[n] = _sha(os.path.join(dst, n))
+    return dict(man, generator=dict(man["generator"], sglang=dict(sg, files=files)))
+
+
+def build_variant(task, kernel_src, dst, widths, ctxs, tol=None, notes=None):
     """A copy of ``task`` with ``kernel_src``, meta widths / context_buckets (and tol) set, its ut_manifest
-    restricted to widths x ctxs, its cases.py SPEC widths / contexts set to the same (``variant_cases``) and the
-    task re-pinned. The copy always has its own real, empty ``cache`` dir (live references): nothing is written
-    into the frozen task."""
+    restricted to widths x ctxs, its cases.py SPEC widths / contexts set to the same (``variant_cases``), this
+    tree's replay fixes (``refresh_harness``; ``notes``, a list, gets what was refreshed or why not) and the task
+    re-pinned. The copy always has its own real, empty ``cache`` dir (live references): nothing is written into the
+    frozen task."""
     import task_scaffold as TS
     import ut_manifest as UM
     FG.candidate_ws(task, kernel_src, dst)
+    refreshed, why = refresh_harness(dst)
+    if notes is not None:
+        if refreshed:
+            notes.append(f"variant {os.path.basename(os.path.dirname(dst))}: harness {', '.join(refreshed)} from "
+                         f"this tree's variant_harness/ (replay fixes; the frozen task's copies are unchanged)")
+        if why:
+            notes.append(f"variant {os.path.basename(os.path.dirname(dst))}: {why}")
     # always a real, empty cache/ (the frozen task's may be a link, a dir or absent): the variant's legs build and
     # load their live reference there (fuse_gate legs link it), never in the frozen task
     cache = os.path.join(dst, "cache")
@@ -1666,7 +1749,7 @@ def build_variant(task, kernel_src, dst, widths, ctxs, tol=None):
     mpath = os.path.join(dst, "ut_manifest.json")
     man = _json(mpath)
     if isinstance(man, dict):
-        new = variant_manifest(man, widths, ctxs)
+        new = _manifest_identity(variant_manifest(man, widths, ctxs), dst, refreshed)
         bad = UM.problems(new, meta)
         if bad:
             raise ValueError(f"variant manifest: {bad[:4]}")
@@ -1689,12 +1772,16 @@ def build_variant(task, kernel_src, dst, widths, ctxs, tol=None):
 
 
 def gpu_cases(meta, support):
-    """(fallback (width, ctx), boundary (widths, ctxs)): a width just outside support.json at the smallest bucket;
-    the extreme supported widths at the extreme supported buckets."""
+    """(fallback (width, ctxs), boundary (widths, ctxs)): a width just outside support.json at the smallest and the
+    largest supported bucket; the extreme supported widths at the extreme supported buckets. The fallback runs both
+    extreme buckets, like the boundary: a layer with its own DSA index-K cache has sequence checks only above the
+    indexer's top-k (cases_sglang.sequence_cases refuses a task without such a context), and a fallback that never
+    reaches the largest context would not see the native path there."""
     sw = sorted(support["widths"])
     ctxs = sorted(c for c in _ints(meta.get("context_buckets")) if c <= support["max_context"]) or [support["max_context"]]
     out_w = next((w for w in sorted(_ints(meta.get("widths"))) if w not in sw), None) or (max(sw) + 1)
-    return (out_w, ctxs[0]), (_uniq([sw[0], sw[-1]]), _uniq([ctxs[0], ctxs[-1]]))
+    ext = _uniq([ctxs[0], ctxs[-1]])
+    return (out_w, ext), (_uniq([sw[0], sw[-1]]), ext)
 
 
 def _runner():
@@ -1709,11 +1796,15 @@ def gpu_check(handback, task, meta, support, work, fallback_tol=FALLBACK_TOL, ru
     os.makedirs(work, exist_ok=True)
     ks = os.path.join(handback, "kernel_src")
     (fw, fc), (bws, bcs) = gpu_cases(meta, support)
-    out = {"problems": [], "warnings": [], "work": work, "fallback": {"width": fw, "ctx": fc, "tol": fallback_tol},
+    out = {"problems": [], "warnings": [], "work": work,
+           "fallback": {"width": fw, "ctx": fc[0], "ctxs": list(fc), "tol": fallback_tol},
            "boundary": {"widths": bws, "ctxs": bcs}}
     try:
-        fdir = build_variant(task, ks, os.path.join(work, "fallback", "task"), [fw], [fc], tol=fallback_tol)
-        bdir = build_variant(task, ks, os.path.join(work, "boundary", "task"), bws, bcs)
+        notes = []
+        fdir = build_variant(task, ks, os.path.join(work, "fallback", "task"), [fw], list(fc), tol=fallback_tol,
+                             notes=notes)
+        bdir = build_variant(task, ks, os.path.join(work, "boundary", "task"), bws, bcs, notes=notes)
+        out["warnings"] += notes
     except (ValueError, SystemExit, OSError) as e:
         out["problems"].append(f"gpu: could not build the variant tasks: {e}")
         return out

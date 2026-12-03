@@ -3855,6 +3855,52 @@ def emit_ref_stages(facts, stages, checks, notes=None) -> str:
     return "\n".join(lines) + "\n"
 
 
+TOPK_OUT_LAYER = '''
+
+# ---- the layer's own returned top-k (facts/topk_out.json; U3) -----------------------------------------------------
+# The layer returns (hidden_states, topk_indices); that top-k is prev_topk_indices of layers {layers}: an output of the
+# layer, judged by the layer UT (per-row set equality in sequence-position space + the canonical order {rule}; a bad
+# row fails with err 1 + bad/rows). LAYER also yields (0, "topk_out", reference positions [w, k], captured positions),
+# and contract_stage.run_layer judges that reference against the capture by the same rule (check-refs / finish / fit).
+# Draft: the reference is None, which run_layer refuses -- compose the indexer stages' top-k as sequence positions
+# (canonical rows, -1 last); never the captured rows themselves (a reference sharing their storage is refused too).
+TOPK_OUT = {decl!r}
+_LAYER_BRANCH_RESIDUAL = LAYER
+
+
+def LAYER(S, i):
+    out = list(_LAYER_BRANCH_RESIDUAL(S, i))
+    cap = ((S.step(0, i).get("extra") or {{}}).get("topk_out") or {{}}).get("positions")
+    out.append((0, "topk_out", None, cap))
+    return out
+'''
+
+
+def topk_handoff(task):
+    """U3: ``(producer, consumer)`` of a task's top-k handoff. ``producer``: the declaration of a layer that returns its
+    own top-k (``facts/topk_out.json``; None otherwise); ``consumer``: a note when the layer reads
+    ``prev_topk_indices`` (``facts/layer.json`` call names; None otherwise)."""
+    fact = _facts_json(task, "topk_out")
+    producer = (fact or {}).get("declaration") if isinstance(fact, dict) else None
+    names = (_facts_json(task, "layer") or {}).get("call_names") or []
+    consumer = None
+    if "prev_topk_indices" in names:
+        consumer = ("prev_topk_indices is an INPUT of this layer: the producer layer's topk_out (its own indexer's top-k, "
+                    "judged by the producer's UT); this layer's UT feeds the captured canonical top-k and checks it comes "
+                    "back unchanged")
+    return producer, consumer
+
+
+def topk_consumer_problem(producer):
+    """U3: the draft problem of a top-k producer whose declaration names no consumer layers (``consumer.layers`` not
+    a list: the prev_topk_indices handoff the contract states would be "layers None"), else None."""
+    layers = ((producer or {}).get("consumer") or {}).get("layers")
+    if not producer or isinstance(layers, list):
+        return None
+    return ("the layer returns its own top-k but facts/topk_out.json names no consumer layers (consumer.layers "
+            f"{layers!r}): the prev_topk_indices handoff is unresolved (re-run freeze_layer generate)")
+
+
 def lite_facts_problems(task):
     """UT-lite (``meta.ut_mode == "lite"``): the facts json the draft reads instead of the dumped tensors
     (``facts/capture_summary.json``; ``facts/weight_strides.json`` when the weight index predates strides;
@@ -3936,6 +3982,22 @@ def draft(task, out_dir, *, framework="vllm", check_refs=False, steps=0):
         }},
     }
 
+    producer, consumer = topk_handoff(task)
+    if producer:
+        layers = (producer.get("consumer") or {}).get("layers")
+        stages_json["handoff"] = {"topk_out": {
+            "to": f"prev_topk_indices of layers {layers}", "form": producer.get("form"), "rule": producer.get("rule"),
+            "width": producer.get("width"),
+            "judged": "UT: per-row set equality (sequence positions, -1 count included) + canonical order; a bad row "
+                      "fails with err 1 + bad_rows / rows"}}
+        stages_json["note"] += (f" Outputs (branch, residual, topk_out); topk_out is prev_topk_indices of layers "
+                                f"{layers} and must be produced (canonical order) by any candidate.")
+        report["topk_out"] = stages_json["handoff"]["topk_out"]
+        unresolved = topk_consumer_problem(producer)
+        if unresolved:
+            report["problems"] = list(report.get("problems") or []) + [unresolved]
+    if consumer:
+        report["topk_in"] = consumer
     os.makedirs(out_dir, exist_ok=True)
     if stages:
         # O2: the runnable stages of the ref draft bring their derived numerics (stages.json and the composed
@@ -3946,6 +4008,9 @@ def draft(task, out_dir, *, framework="vllm", check_refs=False, steps=0):
         codes = emitted.pop("_codes", None)
         if emitted:
             report["ref_emit"] = emitted
+        if producer and ((facts.get("meta") or {}).get("compare") or {}).get("form") == "decoder_residual":
+            ref_text = ref_text.rstrip("\n") + "\n" + TOPK_OUT_LAYER.format(
+                layers=(producer.get("consumer") or {}).get("layers"), rule=producer.get("rule"), decl=producer)
         if codes:
             import contract_ref_emit as RE
             numerics.update(RE.numerics_for(stages, checks, codes, facts))

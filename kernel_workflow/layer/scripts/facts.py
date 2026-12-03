@@ -21,6 +21,8 @@ declaration, the activation scales a seeded input is drawn at -- lives in ``<tas
                         resample pools of ``meta.io`` carried args (a few small rows)
   steps.json            the recorded step structure: per step seq_lens, width, bucket, boundary call counts
   workload.json         contexts, widths, steps per (ctx, width) run, observed weighting if any
+  topk_out.json         (U3) a layer that returns its own top-k: ``topk_out.facts_of_refs`` -- the declaration
+                        (meta.compare.topk_out), per step shape / valid counts, every rank's reference problems
   weight_stats.json     (``facts.py weights``; ``weights_source: seeded``) per rank, every loaded weight tensor:
                         its values (small), per-slice mean / std (float) or value histogram (bytes, codes, ids)
 
@@ -43,7 +45,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = "mk.facts/1"
 FACT_FILES = ("capture_summary", "layer", "framework", "kv", "index_sets", "act_stats", "steps", "workload")
-OPTIONAL_FILES = ("weight_strides", "sglang_capture", "weight_stats")
+OPTIONAL_FILES = ("weight_strides", "sglang_capture", "weight_stats", "topk_out")
 ROLES = ("positions", "ids", "act", "none", "other")
 SIG_DIGITS = 6
 
@@ -51,6 +53,17 @@ SIG_DIGITS = 6
 # ---------------------------------------------------------------------------------------------------------
 # json helpers (no torch)
 # ---------------------------------------------------------------------------------------------------------
+
+def _topk_out():
+    import importlib.util
+    m = sys.modules.get("_facts_topk_out")
+    if m is None:
+        spec = importlib.util.spec_from_file_location("_facts_topk_out", os.path.join(HERE, "topk_out.py"))
+        m = importlib.util.module_from_spec(spec)
+        sys.modules["_facts_topk_out"] = m
+        spec.loader.exec_module(m)
+    return m
+
 
 def facts_dir(task):
     return os.path.join(os.path.abspath(task), "facts")
@@ -590,6 +603,11 @@ def migrate(task, out=None, ranks=None, refs=None):
         "capture_steps": spec.get("steps"), "workload": meta.get("workload"),
         "weighting": "observed" if meta.get("workload") else "uniform"})
     written.update({k: True for k in ("layer", "framework", "kv", "index_sets", "act_stats", "steps", "workload")})
+    T = _topk_out()
+    if T.ref_own(ref0.get("steps") or []):
+        # U3: the layer's own returned top-k (only such a task gets the file: every other task's facts unchanged)
+        _write_json(os.path.join(out, f"{T.FACT}.json"), T.facts_of_refs(refs, T.declared(meta)))
+        written[T.FACT] = True
     return {"ok": True, "out": out, "written": sorted(written), "ranks": ranks}
 
 
@@ -662,6 +680,10 @@ def check(path, meta=None):
                    for n, x in (rec.get(k) or {}).items() if x.get("policy") == "unsupported"]
             if bad:
                 problems.append(f"facts/weight_stats.json: tensors that cannot be seeded {bad[:4]}")
+    T = _topk_out()
+    if T.declared(meta):
+        errs, _ = T.facts_problems(_json(os.path.join(d, f"{T.FACT}.json")), T.declared(meta))
+        problems += errs
     fw = ((meta.get("framework") or {}).get("name")) or "vllm"
     if fw == "sglang" and _json(os.path.join(d, "sglang_capture.json")) is None:
         problems.append("facts/sglang_capture.json missing (SGLang task)")

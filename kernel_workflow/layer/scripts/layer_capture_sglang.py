@@ -148,6 +148,114 @@ def owed_partial(hidden):
     return c.value, desc
 
 
+TOPK_OUT = "SGLang layer returns its own top-k"     # marker of the refusal below (capture)
+PREV_TOPK_NAME = "prev_topk_indices"
+
+
+def split_out(out):
+    """(main output, returned top-k or None) of an SGLang decoder-layer call: a DSA layer (DeepseekV2DecoderLayer in
+    a build with index-topk sharing) returns ``(hidden_states, topk_indices)``; an older layer the hidden output
+    alone. Capability probe on the value, never a version check."""
+    if isinstance(out, tuple) and len(out) == 2 and getattr(out[0], "contribution", None) is not None:
+        return out[0], out[1]
+    if isinstance(out, tuple) and len(out) == 2 and (out[1] is None or _is_int_tensor(out[1])) \
+            and not isinstance(out[0], tuple):
+        return out[0], out[1]
+    return out, None
+
+
+def _is_int_tensor(x):
+    try:
+        import torch
+    except ImportError:
+        return False
+    return torch.is_tensor(x) and not x.is_floating_point() and x.dtype != torch.bool
+
+
+def forward_param_names(cls):
+    """Parameter names (without ``self``) of the decoder-layer ``forward`` a call of ``cls`` ends in: the first
+    ``forward`` along the MRO that declares named parameters. A wrapper subclass (an ``Mk*`` adapter / negative control:
+    ``forward(self, *args, **kwargs)`` calling ``super().forward``) passes everything through to its base, so its own
+    signature says nothing about what the call needs. None when no ``forward`` declares any."""
+    import inspect
+    for k in getattr(cls, "__mro__", (cls,)):
+        f = vars(k).get("forward")
+        if f is None:
+            continue
+        try:
+            ps = list(inspect.signature(f).parameters.values())[1:]
+        except (TypeError, ValueError):
+            continue
+        named = [p.name for p in ps if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+        if named:
+            return named
+    return None
+
+
+def prev_topk_arg(args, kwargs, names=None):
+    """The ``prev_topk_indices`` a DSA decoder layer was called with (keyword, else positional by the forward's
+    parameter ``names``), or None."""
+    if PREV_TOPK_NAME in (kwargs or {}):
+        return kwargs[PREV_TOPK_NAME]
+    if names and PREV_TOPK_NAME in names:
+        i = list(names).index(PREV_TOPK_NAME)
+        if i < len(args):
+            return args[i]
+    return None
+
+
+def topk_to_positions(topk, fb, req_to_token):
+    """A paged DSA top-k (``[rows, k]`` physical KV token locations, negative = unused; one row per decode
+    sequence) as sequence POSITIONS (the rows of ``req_to_token`` of each sequence), so a replay on other KV rows
+    can map them back (``positions_to_topk``). A location outside the sequence's ``req_to_token[:seq_len]`` raises
+    (fail closed: the capture cannot express it)."""
+    import torch
+    t = topk.detach().to(torch.int64)
+    sl = fb.seq_lens.detach().to(torch.int64).cpu()
+    rpi = fb.req_pool_indices.detach().to(torch.int64).cpu()
+    if t.dim() != 2 or t.shape[0] != sl.shape[0]:
+        raise RuntimeError(f"{PREV_TOPK_NAME}: shape {list(t.shape)} is not [one row per decode sequence "
+                           f"({int(sl.shape[0])}), k]")
+    out = torch.full_like(t, -1)
+    for i in range(int(sl.shape[0])):
+        ids = req_to_token[int(rpi[i]), :int(sl[i])].to(device=t.device, dtype=torch.int64)
+        lut = torch.full((int(max(int(ids.max()) if ids.numel() else 0, int(t[i].max()) if t.shape[1] else 0)) + 1,),
+                         -1, dtype=torch.int64, device=t.device)
+        lut[ids] = torch.arange(ids.shape[0], device=t.device, dtype=torch.int64)
+        row = t[i]
+        valid = row >= 0
+        pos = torch.where(valid, lut[row.clamp(min=0)], torch.full_like(row, -1))
+        if bool((valid & (pos < 0)).any()):
+            raise RuntimeError(f"{PREV_TOPK_NAME}: sequence {i} selects KV locations outside its own "
+                               f"req_to_token[:{int(sl[i])}] (not a paged per-sequence top-k)")
+        out[i] = pos
+    return out.to(topk.dtype)
+
+
+def positions_to_topk(pos, token_ids, seq_lens):
+    """Inverse of ``topk_to_positions`` on a replay's rows: sequence i's positions -> ``token_ids[i]`` (the KV
+    locations of its positions), negative stays -1. A position at or past the sequence's length (a captured
+    selection replayed on a shorter, fresh sequence) is dropped to -1: with seq_len <= k the native indexer
+    selects every valid position, which is what remains. Device ops only (graph capturable)."""
+    import torch
+    rows = []
+    for i, ids in enumerate(token_ids):
+        p = pos[i].to(torch.int64)
+        L = int(seq_lens[i])
+        ok = (p >= 0) & (p < L)
+        loc = ids.to(device=p.device, dtype=torch.int64)[p.clamp(min=0, max=max(L - 1, 0))]
+        rows.append(torch.where(ok, loc, torch.full_like(loc, -1)))
+    return torch.stack(rows).to(pos.dtype)
+
+
+def _is_tensor(x):
+    try:
+        import torch
+    except ImportError:
+        return False
+    return torch.is_tensor(x)
+
+
 def is_decode(fb):
     fm = getattr(fb, "forward_mode", None)
     try:
@@ -181,6 +289,8 @@ class SglRecorder(lc.BoundaryRecorder):
         super().__init__(layer, **kw)
         self.framework = {"name": "sglang", "layer_flags": layer_flags(layer)}
         self._fb = None
+        self._prev, self._has_prev = None, None
+        self._fwd_names = forward_param_names(type(layer))
 
     def _pre(self, _mod, args, kwargs):
         with self._lock:
@@ -196,7 +306,19 @@ class SglRecorder(lc.BoundaryRecorder):
             stream = getattr(fb, "residual_stream", None)
             residual = getattr(stream, "residual", None) if stream is not None else None
             self._fb = fb
-            self._cur = {"args": self._snap([pos, partial, residual], f"step{i}.args"), "kwargs": {},
+            call = [pos, partial, residual]
+            prev = prev_topk_arg(args, kwargs, self._fwd_names)
+            self._prev = prev
+            has_prev = prev is not None
+            if self._has_prev is None:
+                self._has_prev = has_prev
+            elif self._has_prev != has_prev:
+                raise RuntimeError(f"{PREV_TOPK_NAME}: given in some recorded steps and not in others")
+            if has_prev:
+                # the previous layer's paged top-k, as sequence positions (replayed on other KV rows)
+                from sglang.srt.model_executor import forward_context as F
+                call.append(topk_to_positions(prev, fb, F.get_req_to_token_pool().req_to_token))
+            self._cur = {"args": self._snap(call, f"step{i}.args"), "kwargs": {},
                          "stream_in": desc, "boundaries": {n: [] for n in self.names}}
             if self._iset is not None:
                 # the raw call: call_num_tokens -> positions.shape[0], as the replay's index_set_hooks computes it
@@ -209,23 +331,42 @@ class SglRecorder(lc.BoundaryRecorder):
             i = len(self.steps)
             ev = self._iset.end() if self._iset is not None else None     # before any snapshot of the output
             fb = self._fb
-            branch, desc = owed_partial(out)
+            main, topk = split_out(out)
+            topk_out = None
+            if topk is not None:
+                if self._prev is not None and topk is self._prev:
+                    topk_out = "passthrough"        # a shared-indexer layer hands the previous top-k on
+                else:
+                    raise NotImplementedError(
+                        f"{TOPK_OUT} ({type(topk).__name__} {list(getattr(topk, 'shape', []))}) for the next "
+                        "layer: the SGLang layer UT compares (branch, residual) only and has no index-set judgment "
+                        "of a layer output, so this layer is refused rather than frozen with that output unchecked")
+            branch, desc = owed_partial(main)
+            if not _is_tensor(branch):
+                raise RuntimeError(f"SGLang layer output not recorded: {type(main).__name__} -> "
+                                   f"{type(branch).__name__} (expected the branch tensor; refused, not stored as "
+                                   "_unrecorded)")
             stream = getattr(fb, "residual_stream", None)
             residual = getattr(stream, "residual", None) if stream is not None else None
             self._cur["out"] = self._snap((branch, residual), f"step{i}.out")
             self._cur["stream_out"] = desc
             if self.extra is not None:
                 self._cur["extra"] = self._snap(self.extra(self.layer, args, kwargs, out), f"step{i}.extra")
+            if topk_out is not None:
+                ex = self._cur.get("extra")
+                if not isinstance(ex, dict):
+                    ex = self._cur["extra"] = {}
+                ex["topk_out"] = topk_out
             merge_index_sets(self, self._cur, ev, i)
             self.steps.append(self._cur)
-            self._cur, self._fb = None, None
+            self._cur, self._fb, self._prev = None, None, None
             full = self.done
         if full and self.on_full is not None:
             self.on_full(self)
 
     def payload(self):
         p = super().payload()
-        p["call_names"] = list(CALL_NAMES)
+        p["call_names"] = list(CALL_NAMES) + ([PREV_TOPK_NAME] if self._has_prev else [])
         p["framework"] = dict(self.framework)
         return p
 
@@ -413,6 +554,110 @@ def _probe_dump(layer, args, kwargs):
         pass
 
 
+INDEX_K = "SGLang DSA index-K cache"    # marker of the index-K refusals (capture _error, replay check)
+
+
+def layer_indexer(layer):
+    """(name, module) of the layer's DSA indexer that writes an index-K cache (a submodule named ``indexer`` with
+    an int ``layer_id``), or (None, None)."""
+    for n, m in layer.named_modules():
+        if n.rsplit(".", 1)[-1] == "indexer" and isinstance(getattr(m, "layer_id", None), int):
+            return n, m
+    return None, None
+
+
+def indexer_topk(layer):
+    """The layer's DSA indexer top-k (``Indexer.index_topk``), or None (no indexer / no such attribute)."""
+    _, ind = layer_indexer(layer)
+    k = getattr(ind, "index_topk", None) if ind is not None else None
+    return int(k) if isinstance(k, int) else None
+
+
+def canonical_indexer_hooks(module, log=None):
+    """The index-set canonicalisation rule (``layer_capture.INDEX_SET_RULE``: rows sorted ascending over their
+    non-negative entries, -1 last) applied to the top-k a DSA indexer RETURNS (SGLang ``Indexer.forward`` ->
+    ``topk_indices``, physical KV slots): a forward hook on every ``indexer`` submodule of ``module`` (``layer_indexer``'s
+    test) canonicalises its output in place. SGLang's top-k kernel (``topk_transform_paged_v2``) returns the same set
+    in a run-dependent order for long rows; the sparse attention then sums in another order, and the fp8 re-quant
+    of its output turns that into ~1e-2 differences between two runs of the same native layer. The set is unchanged
+    (only its order), sync-free, graph-capturable. A layer that fuses its indexer away must emit this order itself
+    (as for ``cases_vllm.index_set_hooks``). Returns the hook handles."""
+    import torch
+
+    def canon(x):
+        if torch.is_tensor(x) and x.dim() == 2 and not x.is_floating_point() and x.dtype != torch.bool:
+            lc.canonical_index_rows_(x, x.shape[0])
+            return True
+        return False
+
+    def hook(_mod, _args, out):
+        if not canon(out) and isinstance(out, (tuple, list)):
+            for o in out:
+                if canon(o):
+                    break
+        return None
+
+    handles = []
+    for n, m in module.named_modules():
+        if n.rsplit(".", 1)[-1] == "indexer" and isinstance(getattr(m, "layer_id", None), int):
+            handles.append(m.register_forward_hook(hook))
+    return handles
+
+
+def index_k_buffer(layer, pool):
+    """(buffer ``[pages, page_bytes]`` uint8, index page size, layer id) of the layer's own index-K cache in an SGLang
+    DSA pool (``get_index_k_with_scale_buffer``), None when the layer writes none (no indexer: a shared-top-k layer,
+    or a pool without index-K), or a refusal string (fail closed) when it has an indexer the capture cannot read."""
+    _, ind = layer_indexer(layer)
+    if ind is None:
+        return None
+    get = getattr(pool, "get_index_k_with_scale_buffer", None)
+    if get is None:
+        return (f"{INDEX_K}: layer has an indexer ({type(ind).__name__}) but the token pool "
+                f"{type(pool).__name__} has no get_index_k_with_scale_buffer; refused")
+    lid = int(ind.layer_id) - int(getattr(pool, "start_layer", 0) or 0)
+    skip = getattr(pool, "skip_topk_layers", None)
+    if skip is not None and lid < len(skip) and bool(skip[lid]):
+        return f"{INDEX_K}: layer has an indexer but the pool marks layer {lid} as skip_topk; refused"
+    try:
+        buf = get(lid)
+    except Exception as exc:  # noqa: BLE001
+        return f"{INDEX_K}: get_index_k_with_scale_buffer({lid}) failed: {exc!r}; refused"
+    if buf is None or buf.dim() != 2 or int(buf.shape[0]) == 0:
+        return f"{INDEX_K}: index-K buffer of layer {lid} is {None if buf is None else list(buf.shape)}; refused"
+    ips = int(getattr(pool, "index_page_size", 0) or getattr(pool, "page_size", 0) or 0)
+    if ips <= 0:
+        return f"{INDEX_K}: pool has no index_page_size; refused"
+    return buf, ips, lid
+
+
+def _same_storage(a, b):
+    """Whether two buffers share storage (an MLA latent pool's V is a view of its K latent)."""
+    try:
+        return int(a.untyped_storage().data_ptr()) == int(b.untyped_storage().data_ptr())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def index_k_pages_of(ids, page_size):
+    """The index-K page of each ``page_size`` positions of a sequence whose KV token locations are ``ids``
+    (positions 0..L-1): position j must sit at offset j % page_size of its page (page-aligned allocation),
+    else ValueError (the pages could not be moved to other rows)."""
+    import torch
+    ids = ids.to(torch.int64)
+    L = int(ids.shape[0])
+    if L == 0:
+        return ids
+    pos = torch.arange(L, dtype=torch.int64, device=ids.device)
+    if bool(((ids % page_size) != (pos % page_size)).any()):
+        raise ValueError(f"KV locations are not page-aligned (index page size {page_size})")
+    pages = ids // page_size
+    first = pages[::page_size]
+    if bool((pages != first.repeat_interleave(page_size)[:L]).any()):
+        raise ValueError(f"positions of one index page are spread over several pages (page size {page_size})")
+    return first
+
+
 def kv_window_extra(window=None):
     """``extra`` callback recording this layer's KV rows one decode step reads (see the module doc).
     Errors are recorded under ``_error`` rather than raised inside a server worker."""
@@ -449,6 +694,7 @@ def kv_window_extra(window=None):
                        kv_cache_shape=[int(k.shape[0]), int(k.shape[1]), 1,
                                        int(k.shape[-1] * k.element_size() + v.shape[-1] * v.element_size())],
                        kv_cache_dtype=str(k.dtype), kv_store_dtype="torch.uint8",
+                       v_aliases_k=_same_storage(k, v),
                        head_dim=int(k.shape[-1]), v_head_dim=int(v.shape[-1]), kv_heads=int(k.shape[1]),
                        req_to_token_stride=int(r2t.stride(0)))
             for s in ("k_scale", "v_scale"):
@@ -483,6 +729,25 @@ def kv_window_extra(window=None):
                 pages.append({"seq_len": L, "first_block": p0, "block_ids": ids.detach().cpu().clone(),
                               "rows": rows.detach().cpu().clone(),
                               "pages": pg.unsqueeze(2).detach().cpu().clone()})
+            ik = index_k_buffer(layer, pool)
+            if ik is not None:
+                if isinstance(ik, str):
+                    rec["_error"] = ik
+                    return rec
+                buf, ips, ilid = ik
+                rec["index_k"] = {"layer_id": ilid, "page_size": ips, "page_bytes": int(buf.shape[1]),
+                                  "dtype": str(buf.dtype)}
+                for i, pg in enumerate(pages):
+                    ids = pg["block_ids"]
+                    if int(pg["first_block"]) != 0:
+                        rec["_error"] = f"{INDEX_K}: seq {i} has a windowed KV ({pg['first_block']}..), not supported"
+                        return rec
+                    try:
+                        idx = index_k_pages_of(ids, ips)
+                    except ValueError as exc:
+                        rec["_error"] = f"{INDEX_K}: seq {i}: {exc}"
+                        return rec
+                    pg["index_k_pages"] = buf.index_select(0, idx.to(buf.device)).detach().cpu().clone()
             rec["kv_window"] = pages
         except Exception as exc:  # recorded, never raised inside a server worker
             rec["_error"] = repr(exc)

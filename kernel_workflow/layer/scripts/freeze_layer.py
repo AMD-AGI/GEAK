@@ -900,7 +900,8 @@ class Mk{cls}(_Base):
 '''
 
 
-def plan_controls(loaded, kv_cache_dtype, tp, graph, max_norms=2, v_scale_suffixes=("._v_scale",)):
+def plan_controls(loaded, kv_cache_dtype, tp, graph, max_norms=2, v_scale_suffixes=("._v_scale",),
+                  value_aliases_key=False):
     """Generic negative controls for a decoder layer, chosen from what it holds (``loaded``:
     layer_weights/rank0.json) and the deployed ``--kv-cache-dtype`` (the captured cache tensor is
     uint8 for every fp8 format, so the capture cannot tell).
@@ -942,11 +943,33 @@ def plan_controls(loaded, kv_cache_dtype, tp, graph, max_norms=2, v_scale_suffix
         vs = [n for n in list(params) + list(loaded.get("attrs") or {}) if any(n.endswith(sfx) for sfx in v_scale_suffixes)]
     if "fp8" in str(kv_cache_dtype or "") and vs:
         attn, leaf = sorted(vs, key=len)[0].rsplit(".", 1)
-        out["wrong_v_scale"] = {"kind": "kv_scale", "path": attn, "factor": 1.5,
-                                "bug": f"{attn}.{leaf} (fp8 KV value dequant scale) scaled by 1.5"}
+        if not value_aliases_key:
+            out["wrong_v_scale"] = {"kind": "kv_scale", "path": attn, "factor": 1.5,
+                                    "bug": f"{attn}.{leaf} (fp8 KV value dequant scale) scaled by 1.5"}
+        else:
+            # value_aliases_key: the captured V buffer is a view of the K buffer (an MLA latent cache: V is the
+            # first kv_lora_rank channels of the K latent). The backend may dequantize the latent with k_scale, with
+            # v_scale or with no scale at all (SGLang's Triton DSA decode reads it unscaled), so breaking one scale
+            # attribute can change nothing. The same intent -- the fp8 KV read back with a wrong dequant scale -- is
+            # kept by scaling the cache as the attention reads it (framework body ``kv_read_scale``).
+            out["wrong_kv_dequant_scale"] = {
+                "kind": "kv_read_scale", "path": attn, "factor": 1.5,
+                "bug": f"{attn}'s fp8 KV latent (V aliases K) read back by the attention scaled by 1.5: a wrong "
+                       "fp8 KV dequant scale, whichever scale attribute the backend uses"}
     for v in out.values():
         v["checks"] = list(checks)
     return out
+
+
+def fused_ar_layer(ref):
+    """Whether the captured SGLang layer is a DSA (sparse-attention) layer, whose decoder layer reduces through the
+    fused all-reduce + RMSNorm entry points (``skip_all_reduce_fused``): its attention backend, recorded by the
+    capture (``extra.attn_backend``), is SGLang's DeepSeek sparse-attention backend."""
+    for st in (ref or {}).get("steps") or []:
+        name = str(((st or {}).get("extra") or {}).get("attn_backend") or "")
+        if "SparseAttn" in name or name.lower().startswith("dsa"):
+            return True
+    return False
 
 
 def sglang_controls(ref):
@@ -1065,6 +1088,205 @@ def index_sets_spec(ref):
     return _layer_capture().index_set_declaration(ref) or None
 
 
+def _topk_out():
+    """scripts/topk_out.py (U3: a layer's own returned top-k), by path."""
+    import importlib.util
+    m = sys.modules.get("_fl_topk_out")
+    if m is None:
+        spec = importlib.util.spec_from_file_location("_fl_topk_out", os.path.join(HERE, "topk_out.py"))
+        m = importlib.util.module_from_spec(spec)
+        sys.modules["_fl_topk_out"] = m
+        spec.loader.exec_module(m)
+    return m
+
+
+def takes_prev_topk(layer_cls):
+    """Whether an SGLang decoder layer's ``forward`` declares ``prev_topk_indices`` (DSA index-top-k sharing): such a
+    layer may return its own top-k for the next layers, so its task uses the top-k harness (``topk_out.HARNESS``).
+    Capability probe on the signature (``layer_capture_sglang.forward_param_names``)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_fl_lcs_names", os.path.join(HERE, "layer_capture_sglang.py"))
+    try:
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        names = m.forward_param_names(layer_cls) or []
+    except Exception:  # noqa: BLE001  (no SGLang recorder here: the signature itself)
+        names = _forward_names(layer_cls) or []
+    return "prev_topk_indices" in names
+
+
+def skips_topk(cfg, j):
+    """Whether DSA layer ``j`` reuses the previous layer's top-k (``prev_topk_indices``), from the model config:
+    SGLang's own rule (``sglang.srt.configs.model_config.dsa_layer_skips_topk``, capability probe) when it imports and
+    applies, else the explicit per-layer lists of the config (``indexer_types`` "shared", ``index_topk_pattern`` "S":
+    the same rule SGLang applies first; the config alone decides them, no framework import -- the import can fail
+    without a GPU). None when neither resolves it (no explicit list and no SGLang rule): unknown, never guessed."""
+    import types
+    cfg = dict(cfg or {})
+    try:
+        from sglang.srt.configs.model_config import dsa_layer_skips_topk
+        return bool(dsa_layer_skips_topk(types.SimpleNamespace(**cfg), int(j)))
+    except Exception:  # noqa: BLE001  (no SGLang here, or not a DSA config to it: the config's explicit lists)
+        pass
+    j = int(j)
+    types_ = cfg.get("indexer_types")
+    if isinstance(types_, (list, tuple)):
+        return 0 <= j < len(types_) and types_[j] == "shared"
+    if cfg.get("cli_factor") not in (None, 1):
+        return None
+    pattern = cfg.get("index_topk_pattern")
+    if isinstance(pattern, (list, tuple, str)):
+        return j < len(pattern) and pattern[j] == "S"
+    return None
+
+
+def topk_consumers(cfg, indices):
+    """The layers that read the top-k layers ``indices`` return as their ``prev_topk_indices``: for each index the
+    following layers that skip their own top-k (``skips_topk``), sorted; None when it cannot be resolved (then the
+    declaration's ``consumer.layers`` is None and verify_freeze refuses the task: the handoff must be named)."""
+    try:
+        n = int(dict(cfg or {}).get("num_hidden_layers") or 0)
+        out = set()
+        for i in indices or []:
+            j = int(i) + 1
+            while j < n:
+                s = skips_topk(cfg, j)
+                if s is None:
+                    return None
+                if not s:
+                    break
+                out.add(j)
+                j += 1
+        return sorted(out)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def returns_own_topk(cfg, indices):
+    """Whether the layers ``indices`` return their OWN top-k for the next layers (SGLang: the layer runs its indexer,
+    ``not skip_topk``, and the next layer reuses it, ``next_skip_topk``): True when any does, False when none does,
+    None when the config does not resolve it."""
+    unknown = False
+    for i in indices or []:
+        own, nxt = skips_topk(cfg, int(i)), skips_topk(cfg, int(i) + 1)
+        if own is None or nxt is None:
+            unknown = True
+        elif not own and nxt:
+            return True
+    return None if unknown else False
+
+
+def topk_io_of(task, meta=None):
+    """(prev_topk_in, topk_out kind) of a frozen task: ``meta.topk_io`` when the top-k harness wrote it, else from
+    ``meta.compare.topk_out`` (own) and the capture's call names (``facts/layer.json``: a ``prev_topk_indices`` input;
+    a layer frozen before U3 with that input and no declaration handed it on: passthrough)."""
+    meta = meta if meta is not None else (_json(os.path.join(task, "meta.json"), {}) or {})
+    io = meta.get("topk_io") if isinstance(meta.get("topk_io"), dict) else None
+    if io is not None:
+        return bool(io.get("prev_topk_in")), io.get("topk_out")
+    names = (_json(os.path.join(task, "facts", "layer.json"), {}) or {}).get("call_names") or []
+    prev = "prev_topk_indices" in names
+    if _topk_out().declared(meta):
+        return prev, "own"
+    return prev, ("passthrough" if prev else None)
+
+
+def topk_handoff_problems(kinds):
+    """``(problems, notes)`` of the top-k handoff between collected kinds (U3). ``kinds``: {kind: (task, meta)}. A
+    kind whose layers read ``prev_topk_indices`` gets it from the nearest earlier layer that is not a passthrough
+    (the producer). A producer in a collected kind must return its own top-k AND have it judged
+    (``meta.compare.topk_out``); a producer that is not collected stays native (noted)."""
+    T = _topk_out()
+    of_index, info = {}, {}
+    for kind, (task, meta) in kinds.items():
+        prev, out = topk_io_of(task, meta)
+        info[kind] = (prev, out, bool(T.declared(meta)))
+        for i in meta.get("layer_indices") or []:
+            of_index[int(i)] = kind
+    problems, notes = [], []
+    for kind, (task, meta) in kinds.items():
+        if not info[kind][0]:
+            continue
+        for j in sorted(int(x) for x in meta.get("layer_indices") or []):
+            i = j - 1
+            while i >= 0 and i in of_index and info[of_index[i]][1] == "passthrough":
+                i -= 1
+            if i < 0:
+                problems.append(f"{kind}: layer {j} reads prev_topk_indices but no earlier layer produces it")
+                continue
+            p = of_index.get(i)
+            if p is None:
+                notes.append(f"{kind}: layer {j} reads prev_topk_indices produced by layer {i}, which no collected kind "
+                             "covers (it stays native)")
+                continue
+            prev, out, decl = info[p]
+            if out == "own" and decl:
+                continue
+            if out == "own":
+                problems.append(f"{kind}: layer {j} reads the top-k layer {i} ({p}) returns, but {p} has no "
+                                "meta.compare.topk_out: that top-k is not judged by its UT")
+            else:
+                problems.append(f"{kind}: layer {j} reads prev_topk_indices from layer {i} ({p}), whose task records "
+                                f"top-k kind {out!r}, not its own judged top-k")
+    return sorted(set(problems)), sorted(set(notes))
+
+
+def add_topk_out(cmp, ref, cfg, indices):
+    """``cmp["topk_out"]`` (``topk_out.spec_of_ref``, consumers from the model config) when the reference's layer
+    returns its own top-k; returns whether it does. RuntimeError (``generate`` refuses) when the steps mix kinds or
+    there is no ``meta.compare`` to carry the judgment: the self-produced top-k would be unchecked."""
+    T = _topk_out()
+    if not T.ref_own((ref or {}).get("steps") or []):
+        return False
+    if not cmp:
+        raise RuntimeError("the layer returns its own top-k but has no meta.compare (decoder_residual): the "
+                           "self-produced top-k would be unchecked; refused")
+    cmp["topk_out"] = T.spec_of_ref(ref, topk_consumers(cfg, indices))
+    return True
+
+
+def unchecked_topk(cases_path, own):
+    """Why a task whose layer returns its own top-k would leave it unchecked (its cases.py does not load the top-k
+    harness: a hand-written cases.py or the framework's), or None."""
+    if not own:
+        return None
+    T = _topk_out()
+    try:
+        with open(cases_path) as fh:
+            src = fh.read()
+    except OSError:
+        src = ""
+    if T.HARNESS not in src:
+        return (f"the layer returns its own top-k but cases.py does not load {T.HARNESS}: the self-produced top-k "
+                "would be unchecked; refused")
+    return None
+
+
+def write_topk_controls(task, target, impl_module, graph):
+    """The post-forward controls of a layer's own returned top-k (``topk_out.CONTROLS``: corrupt / drop / unsort the
+    returned top-k after the layer ran; must fail every check), generated like ``write_controls`` (a hand-written
+    file is kept)."""
+    T = _topk_out()
+    root = os.path.join(task, "controls")
+    os.makedirs(root, exist_ok=True)
+    specs_path = os.path.join(root, "controls.json")
+    specs = _json(specs_path, {}) or {}
+    checks = ["eager", "random", "sequence"] + (["graph_replay"] if graph else [])
+    written, kept = [], []
+    for name in T.CONTROLS:
+        f = os.path.join(root, name, f"{impl_module}.py")
+        if not _generated(f):
+            kept.append(name)
+            continue
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, "w") as fh:
+            fh.write(T.render_control(name, target, MARK))
+        specs[name] = {"checks": list(checks), "bug": T.control_bug(name)}
+        written.append(name)
+    _write_json(specs_path, specs)
+    return written, kept
+
+
 def _kv_caches_spec(extra):
     """op_spec.kv_caches: one geometry record per KV cache when the capture recorded several (None for
     a single-cache layer, whose op_spec.kv stays the legacy dict)."""
@@ -1145,6 +1367,9 @@ class Driver:
         if self.fw.name != "vllm":
             cmd += ["--framework", self.fw.name]
         cmd += ["--ut-mode", "lite", "--input-source", "prefix"]
+        topk = self._decide_topk_harness()
+        if topk:
+            cmd += ["--topk-harness"]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode:
             return False, f"task_scaffold vendor failed: {r.stderr[-2000:]}"
@@ -1163,9 +1388,38 @@ class Driver:
                 fh.write(render_stub(self.spec["target"], sig))
         ok, note = self._probe()
         detail = f"vendored; baseline_ref/{os.path.basename(src)}.orig; stub {'generated' if _generated(stub) else 'kept'}"
+        if topk:
+            detail += f"; layer harness {topk} (forward takes prev_topk_indices: its own returned top-k is judged)"
         if not ok:
             return False, note
         return True, detail + (f"; {note}" if note else "")
+
+    def _decide_topk_harness(self):
+        """``topk_out.HARNESS`` for an SGLang layer whose forward declares ``prev_topk_indices`` (``takes_prev_topk``)
+        AND whose layers return their own top-k by the model config (``returns_own_topk``; unresolved: the harness, the
+        safe side), else None (every other task, a passthrough or a top-k-less DSA layer of the same class included:
+        the framework's harness, as before -- its artefacts are those of a freeze before U3). A layer that returns
+        its own top-k under the framework's harness is refused at capture (TOPK_OUT) and at generate
+        (``unchecked_topk``), never let through."""
+        if self.fw.name != "sglang":
+            return None
+        import importlib
+        mod, cls = _split_target(self.spec["target"])
+        if not takes_prev_topk(getattr(importlib.import_module(mod), cls)):
+            return None
+        idx = self.spec.get("layer_indices") or [self.spec["index"]]
+        own = returns_own_topk(_model_config(self.spec["model"]), idx)
+        return None if own is False else _topk_out().HARNESS
+
+    def _layer_harness(self):
+        """The task's layer harness when it is not the framework's: the top-k harness when scaffold vendored it."""
+        T = _topk_out()
+        if self.fw.name == "sglang" and all(os.path.isfile(os.path.join(self.task, f)) for f in T.FILES):
+            return T.HARNESS
+        return None
+
+    def _cases_module(self, meta=None):
+        return (meta or {}).get("layer_harness") or self._layer_harness() or self.fw.cases_module
 
     def _probe(self):
         """fw_probe.py static of THIS tree against the installed framework -> ``<task>/probe/probe.json`` (fw_port A/B;
@@ -1222,6 +1476,9 @@ class Driver:
         }
         if boundaries is not None:
             meta["stage_boundaries_captured"] = list(boundaries)
+        harness = self._layer_harness()
+        if harness:     # U3: only such tasks carry the key (every other meta byte-identical to before)
+            meta["layer_harness"] = harness
         meta.update(ut_mode="lite", input_source="prefix")
         return meta
 
@@ -1274,7 +1531,7 @@ class Driver:
         require_decode_spec(s, "freeze_layer capture")
         if _generated(cases):
             with open(cases, "w") as fh:
-                fh.write(render_cases(dict(s, prefix=layer_prefix(s)), cases_module=self.fw.cases_module))
+                fh.write(render_cases(dict(s, prefix=layer_prefix(s)), cases_module=self._cases_module(meta)))
         man = UM.generate_prefix(task, tokens=str(s.get("tokens") or "text"),
                                  weights_source=str(s.get("weights_source") or "checkpoint"),
                                  compress_ratios=s.get("compress_ratios") or None)
@@ -1352,10 +1609,20 @@ class Driver:
         cmp = compare_spec(task, getattr(importlib.import_module(mod), cls), ref["steps"], loaded,
                            _model_config(s["model"]),
                            names=ref.get("call_names") if self.fw.name != "vllm" else None)
+        T = _topk_out()
+        try:
+            own = add_topk_out(cmp, ref, _model_config(s["model"]), s.get("layer_indices") or [s["index"]])
+        except RuntimeError as exc:
+            return False, str(exc)
         if cmp:
             if "io" in cmp:     # form carried: the learned arg roles go to meta.io (cases_vllm.DecoderCases)
                 meta["io"] = cmp.pop("io")
             meta["compare"] = cmp
+        if meta.get("layer_harness") == T.HARNESS:
+            prev_in = T.CONSUMER_ARG in (ref.get("call_names") or [])
+            meta["topk_io"] = {"prev_topk_in": prev_in, "topk_out": T.ref_kind(ref["steps"]),
+                               "consumers": (cmp.get("topk_out") or {}).get("consumer", {}).get("layers")
+                               if own else None}
         if keeps_numerics(old, meta):
             meta["numerics"] = old["numerics"]
         _write_json(meta_path, meta)
@@ -1366,6 +1633,9 @@ class Driver:
                                              if cmp.get("router") else "") if cmp else "compare: harness default"]
         if index_sets:
             notes.append("index sets " + ", ".join(f"{k} (writers {v['writers']})" for k, v in index_sets.items()))
+        if own:
+            notes.append(f"returned top-k judged (compare.topk_out, width {cmp['topk_out']['width']}, consumers "
+                         f"{cmp['topk_out']['consumer']['layers']})")
         if meta.get("io"):
             notes.append("io " + ", ".join(f"{a['name']}={a['role']}" + (f"/{a['sub']}" if a.get("sub") else "")
                                            for a in meta["io"]["args"]))
@@ -1374,15 +1644,29 @@ class Driver:
         if _generated(cases):
             with open(cases, "w") as fh:
                 fh.write(render_cases(dict(s, prefix=layer_prefix(s, res)),
-                                      cases_module=self.fw.cases_module))
+                                      cases_module=self._cases_module(meta)))
             notes.append("cases.py generated")
         else:
             notes.append("cases.py hand-written (kept)")
+        why = unchecked_topk(cases, own)
+        if why:
+            return False, why
+        alias = any(bool(((st.get("extra") or {}).get("v_aliases_k"))) for st in (ref.get("steps") or []))
         plan = plan_controls(loaded, regime["kv_cache_dtype"], s["tp"], regime["cuda_graph"],
-                             v_scale_suffixes=self.fw.v_scale_suffixes)
+                             v_scale_suffixes=self.fw.v_scale_suffixes, value_aliases_key=alias)
+        bodies = self.fw.control_bodies
         if self.fw.name == "sglang":
             plan.update(sglang_controls(ref))
-        written, kept = write_controls(task, s["target"], "mk_adapter", plan, bodies=self.fw.control_bodies)
+            import fw_sglang
+            bodies = dict(bodies or {}, **fw_sglang.EXTRA_CONTROL_BODIES)
+            if "skip_all_reduce" in plan and fused_ar_layer(ref):
+                # a DSA layer reduces through the fused all-reduce + RMSNorm path too (fw_sglang); other SGLang layers
+                # keep the base control body byte for byte
+                plan["skip_all_reduce"]["kind"] = "skip_all_reduce_fused"
+        written, kept = write_controls(task, s["target"], "mk_adapter", plan, bodies=bodies)
+        if own:
+            w2, k2 = write_topk_controls(task, s["target"], "mk_adapter", regime["cuda_graph"])
+            written, kept = written + w2, kept + k2
         notes.append(f"controls generated {written}" + (f", hand-written kept {kept}" if kept else ""))
         ok, detail = lite_convert(task)
         notes.append(detail)
@@ -1467,6 +1751,11 @@ class Driver:
             layer["op_spec"]["kv_caches"] = kv_caches
         if meta.get("index_sets"):   # the stage owning the writer must keep (or emit) the canonical order
             layer["op_spec"]["index_sets"] = meta["index_sets"]
+        if (meta.get("compare") or {}).get("topk_out"):
+            # U3: a candidate must return (hidden, topk) and is judged on the top-k (the next layers' prev_topk_indices)
+            layer["op_spec"]["topk_out"] = meta["compare"]["topk_out"]
+        if meta.get("topk_io"):
+            layer["op_spec"]["topk_io"] = meta["topk_io"]
         return {"eval_dir": self.eval_dir, "device_gfx": meta.get("gfx"), "framework": meta.get("framework"),
                 "layers": [layer], "smoke": layer["smoke"],
                 "notes": "; ".join(f"{k}: {v.get('detail', '')}"[:300] for k, v in self.status.items()
@@ -1914,6 +2203,11 @@ def collect(eval_dir, kinds=(), verify_static=False, fresh=False, reuse=False, w
             mgfx = mgfx or meta.get("gfx") or fspec.get("gfx") or ""
             cu = meta.get("cu_count")
             cus = cus or (cu if isinstance(cu, int) and not isinstance(cu, bool) and cu > 0 else 0)
+    # U3: a top-k read as prev_topk_indices is never handed over unchecked (topk_handoff_problems)
+    hp, hn = topk_handoff_problems({l["layer_kind"]: (l["task_dir"], _json(os.path.join(l["task_dir"], "meta.json"), {})
+                                                      or {}) for l in layers})
+    problems += hp
+    retired += hn
     found = {l["layer_kind"] for l in layers}
     problems += [f"{k}: no frozen task in {eval_dir}/layers" for k in kinds if k not in found
                  and not any(p.startswith(f"{k}:") for p in problems)]

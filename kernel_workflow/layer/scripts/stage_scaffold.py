@@ -609,6 +609,9 @@ def build(task, contract, root, only=""):
         shutil.rmtree(d, ignore_errors=True)
         if fw_name == "vllm":
             ts.vendor(d, runtime=True)
+        elif _topk_files(layer_meta, task):
+            # U3: the layer task's returned-top-k harness goes with it (a build of any other layer: unchanged)
+            ts.vendor(d, runtime=True, framework=fw_name, topk=True)
         else:
             ts.vendor(d, runtime=True, framework=fw_name)
         for f in STAGE_HARNESS:
@@ -1591,6 +1594,14 @@ def smoke_verdict(build_json, rows):
             "warnings": warnings}
 
 
+def _topk_files(meta, task=None):
+    """``topk_out.files_for`` (U3): the returned-top-k harness files of a layer task, () for every other task."""
+    spec = importlib.util.spec_from_file_location("_ss_topk_out", os.path.join(HERE, "topk_out.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.files_for(meta, task)
+
+
 def stale_pins(build_json):
     """Pinned harness files of a build that differ from this checkout's ("<stage>: <file>"), the
     ones task_scaffold.vendor copies into every stage dir included."""
@@ -1605,6 +1616,9 @@ def stale_pins(build_json):
         pairs += [(os.path.join(s["task_dir"], f), os.path.join(HERE, f)) for f in STAGE_HARNESS + tuple(own)
                   if f not in OPTIONAL_HARNESS or os.path.isfile(os.path.join(s["task_dir"], f))]
         pairs += [(os.path.join(s["task_dir"], f), os.path.join(ts._E2E, f)) for f in ts.E2E_FILES]
+        # U3: the returned-top-k harness, only in a stage dir that has it (OPTIONAL: other builds are not stale by it)
+        pairs += [(os.path.join(s["task_dir"], f), os.path.join(HERE, f)) for f in ts.TOPK_FILES
+                  if os.path.isfile(os.path.join(s["task_dir"], f))]
         for path, src in pairs:
             if not os.path.isfile(path) or _sha(path) != _sha(src):
                 out.append(f"{s['id']}: {os.path.basename(path)}")

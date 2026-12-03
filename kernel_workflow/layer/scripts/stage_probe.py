@@ -22,7 +22,9 @@ references, with the same loading and comparison code as ``contract_stage.py che
       the first captured step; fresh: unseeded, from position 0), and every call is recorded in the same
       single-cache format as vLLM's -- the window's rows as vLLM-shaped pages ``[n, H, 1, qk + v]`` (what the
       SGLang capture records), compact slots, the page layout (``sgl_page_layout``) and the batch's own
-      ``num_kv_splits`` -- so the judge and its verdict rules are the same for both frameworks.
+      ``num_kv_splits``, plus the per-window caches the capture records next to the pages (a DSA indexer's
+      ``index_k_pages``, read from the live layer before the call) -- so the judge and its verdict rules are
+      the same for both frameworks.
   stage_probe.py judge --task LAYER --records DIR --out PROBE.json [--contract C]
       The CPU verdict on recorded calls (also what ``run`` ends with).
 
@@ -377,10 +379,15 @@ def _extra(task_S, call, rank, kv_pages=None):
 def _window_extra(base, kv, pages, keep=False):
     """``base`` (a captured extra, or one cache record of it) with the call's KV window: ``kv`` = {windows
     [{seq_len, first_block, n}], slots, block_size} and ``pages`` per sequence. ``keep``: the other fields of
-    each captured window dict stay (per-cache records)."""
+    each captured window dict stay (per-cache records). ``kv["window_fields"]`` (per sequence, recorded by the
+    probe from the live layer before the call, e.g. ``index_k_pages``: ``_sgl_window_fields``) go into each
+    window dict as the capture puts them there; without ``keep`` the captured step's own per-window fields are
+    dropped (they describe another sequence)."""
     torch = _torch()
     old = list(base.get("kv_window") or []) if keep else []
+    wf = list(kv.get("window_fields") or [])
     base["kv_window"] = [dict(old[j] if j < len(old) and isinstance(old[j], dict) else {},
+                              **(wf[j] if j < len(wf) and isinstance(wf[j], dict) else {}),
                               seq_len=int(w["seq_len"]), first_block=int(w["first_block"]), pages=p)
                          for j, (w, p) in enumerate(zip(kv["windows"], pages))]
     base["slot_mapping"] = torch.tensor(kv["slots"], dtype=torch.int64)
@@ -467,7 +474,9 @@ def _kv_tensors(ex):
     out = []
     for e in ents:
         if isinstance(e, dict):
-            out += [w.get("pages") for w in e.get("kv_window") or [] if isinstance(w, dict)] + [e.get("slot_mapping")]
+            # every tensor of a window (its pages and per-window caches such as index_k_pages)
+            out += [v for w in e.get("kv_window") or [] if isinstance(w, dict)
+                    for _, v in sorted(w.items()) if _torch().is_tensor(v)] + [e.get("slot_mapping")]
             if e.get("num_kv_splits") is not None:
                 out.append(e["num_kv_splits"])
     return out
@@ -1464,6 +1473,46 @@ def _sgl_pages(kb, vb, rows):
     return torch.cat([k.reshape(k.shape[0], k.shape[1], -1), v.reshape(v.shape[0], v.shape[1], -1)], -1).unsqueeze(2)
 
 
+def _lcs_sglang():
+    """``layer_capture_sglang`` as the SGLang harness loaded it (``cases_sglang._load``: ``_csg_`` module), else
+    this directory's copy (by path: mp_harness may have popped this directory off sys.path)."""
+    m = sys.modules.get("_csg_layer_capture_sglang") or sys.modules.get("layer_capture_sglang")
+    if m is not None:
+        return m
+    spec = importlib.util.spec_from_file_location("_sp_layer_capture_sglang", os.path.join(HERE, "layer_capture_sglang.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    sys.modules["_sp_layer_capture_sglang"] = m
+    return m
+
+
+def _sgl_window_fields(C, kv, win):
+    """Per sequence of ``win`` the per-window fields ``layer_capture_sglang.kv_window_extra`` records besides the
+    KV pages, read from the live layer the call runs on (before the call: what the kernel reads), so a reference
+    that reads them (``kv_window[i][field]``) sees this call's sequence, not the captured step's. Today: a layer
+    with its own index-K cache (a DSA indexer; the harness's ``LayerEnv.index_k`` = (buffer, page size, layer id))
+    gets ``index_k_pages``, the index pages of positions 0..seq_len-1 (``index_k_pages_of`` on the sequence's
+    token ids, as the capture takes them). None when the layer has no such cache. Fails closed (the capture's
+    own refusals): an index-K window not starting at position 0, ids not page-aligned, a refused index-K cache."""
+    env = getattr(C, "env", None) if C is not None else None
+    ik = getattr(env, "index_k", None)
+    if ik is None or not win:
+        return None
+    if isinstance(ik, str):
+        raise RuntimeError(f"the layer's index-K cache was refused by the harness: {ik}")
+    lcs = _lcs_sglang()
+    buf, ips, _ = ik
+    out = []
+    for j, w in enumerate(win):
+        L, f = int(w["seq_len"]), int(w["first_block"])
+        if f != 0:
+            raise ValueError(f"sequence {j}: an index-K cache with a windowed KV (first position {f}) is not "
+                             f"recorded (layer_capture_sglang refuses it too)")
+        idx = lcs.index_k_pages_of(kv.token_ids[j][:L], int(ips))
+        out.append({"index_k_pages": buf.index_select(0, idx.to(buf.device)).detach().cpu().clone()})
+    return out
+
+
 def _probe_call_sgl(cases, probe, case, kv, rec, lay=None):
     """``probe_call`` of an SGLang decode batch (``_is_sgl_kv``), recorded in the single-cache format the judge
     reads: the window's pages before the call as vLLM-shaped pages (``sgl_page_layout``), one compact row per
@@ -1503,6 +1552,7 @@ def _probe_call_sgl(cases, probe, case, kv, rec, lay=None):
                 vb[r] = pb
             poisoned = True
     pre_k, pre_v = kb.clone(), vb.clone()
+    wfields = _sgl_window_fields(C, kv, win)
     probe.begin()
     try:
         cases.call(case["args"])
@@ -1550,6 +1600,8 @@ def _probe_call_sgl(cases, probe, case, kv, rec, lay=None):
         "slot_changed": written, "poisoned": poisoned, "outside_changed": int(nbytes[mask].sum()),
         "page_layout": plo, "sglang": True, "pool_slots": raw,
     }
+    if wfields is not None:
+        rec["kv"]["window_fields"] = wfields
     if torch.is_tensor(nks):
         rec["kv"]["num_kv_splits"] = nks.detach().reshape(-1)[:len(win)].cpu().clone()
     return rec

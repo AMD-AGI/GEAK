@@ -7,6 +7,8 @@
         mp_harness.py, tp_group_lock.py, layer_capture.py,
         cases_vllm.py, layer_compare.py                    (this dir)
         cases_sglang.py, layer_capture_sglang.py           (this dir; framework sglang only)
+        topk_out.py, cases_sglang_topk.py                  (this dir; --topk-harness only: an SGLang layer whose
+                                                            forward takes prev_topk_indices, U3)
         synth_ref.py, prefix_live.py, prune_checkpoint.py  (this dir; --ut-mode lite (a layer task; a stage dir omits
                                                             it): the live reference; + prefix_live_sglang.py for sglang)
         unittest.py                                        (shim -> mp_harness.main)
@@ -48,7 +50,10 @@ PREFIX_FILES = ("prefix_live.py", "prune_checkpoint.py")
 # SGLang + input_source prefix (U11): the SGLang generator (frameworks.SGLANG_PREFIX_OWN_FILES)
 SGLANG_PREFIX_FILES = ("prefix_live_sglang.py",)
 LITE_PINNED = ("ut_manifest.json", "facts")
-PINNED = E2E_FILES + ALL_OWN_FILES + LITE_FILES + PREFIX_FILES + SGLANG_PREFIX_FILES + ("unittest.py", "cases.py")
+# U3: the harness of an SGLang layer that may return its own top-k (topk_out.FILES; vendored with --topk-harness only)
+TOPK_FILES = ("topk_out.py", "cases_sglang_topk.py")
+# existence-filtered in pin(): a task without the top-k harness pins exactly what it pinned before
+PINNED = E2E_FILES + ALL_OWN_FILES + LITE_FILES + PREFIX_FILES + SGLANG_PREFIX_FILES + TOPK_FILES + ("unittest.py", "cases.py")
 
 
 def own_files(framework="vllm"):
@@ -101,9 +106,12 @@ def e2e_sources():
     return out
 
 
-def vendor(task, runtime=True, framework="vllm", ut_mode=None, input_source="prefix"):
+def vendor(task, runtime=True, framework="vllm", ut_mode=None, input_source="prefix", topk=False):
     """``ut_mode``: ``lite`` for a layer task (vendors the live-reference generator; input_source must be prefix),
-    None for a stage dir (the harness only)."""
+    None for a stage dir (the harness only). ``topk``: also the returned-top-k harness (``TOPK_FILES``; an SGLang
+    task whose meta names ``layer_harness: cases_sglang_topk``)."""
+    if topk and framework != "sglang":
+        raise ValueError(f"--topk-harness is an SGLang layer harness (framework {framework!r})")
     if ut_mode is not None:
         _require_lite_prefix({"ut_mode": ut_mode, "input_source": input_source})
     src = e2e_sources()
@@ -113,7 +121,7 @@ def vendor(task, runtime=True, framework="vllm", ut_mode=None, input_source="pre
         shutil.copy2(src[name], os.path.join(task, name))
     lite = (LITE_FILES + PREFIX_FILES + (SGLANG_PREFIX_FILES if framework == "sglang" else ())) \
         if ut_mode == "lite" else ()
-    for name in own_files(framework) + lite:
+    for name in own_files(framework) + lite + (TOPK_FILES if topk else ()):
         shutil.copy2(os.path.join(_HERE, name), os.path.join(task, name))
     with open(os.path.join(task, "unittest.py"), "w") as fh:
         fh.write(UNITTEST_SHIM)
@@ -166,6 +174,8 @@ def main(argv=None):
                         "prune_checkpoint.py)")
     v.add_argument("--input-source", default="prefix",
                    help="prefix (the only one): no server, no dump")
+    v.add_argument("--topk-harness", action="store_true",
+                   help="also vendor topk_out.py + cases_sglang_topk.py (an SGLang layer that may return its own top-k)")
     p = sub.add_parser("pin")
     p.add_argument("--task", required=True)
     p.add_argument("--extra", action="append", default=[])
@@ -173,7 +183,7 @@ def main(argv=None):
     try:
         if a.cmd == "vendor":
             print(vendor(a.task, runtime=not a.no_runtime, framework=a.framework, ut_mode=a.ut_mode,
-                         input_source=a.input_source))
+                         input_source=a.input_source, topk=a.topk_harness))
         else:
             print(json.dumps(pin(a.task, a.extra), indent=2))
     except ValueError as e:

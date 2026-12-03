@@ -78,8 +78,15 @@ FLYDSL_RUNTIME_CACHE_DIR, under the layer task's GPU lock:
   l1       the full layer unittest must PASS (speedup recorded)                      [not with --quick]
   hollow   every kernel function of mk_<kind>.py emptied: --correctness must not PASS
   census   rocprofv3 kernel trace of both legs, every rank: each timing case captured into a graph and
-           replayed between two sentinel kernels; the candidate must launch exactly one kernel per
-           replay and none of the native leg's kernels
+           replayed between two sentinel kernels; then each case again with the layer swapped for a stub
+           that launches nothing (the harness phase: exactly the pinned harness's own per-call ops H, e.g.
+           cases_sglang's scratch fill and prev_topk mapping / unchanged check). Per rank and case, after
+           subtracting H (exact names and counts, native leg's H; the candidate leg's must be the same) the
+           candidate must launch exactly one kernel per replay, named neither like an op of H nor like
+           any kernel of the native leg's remainder; a missing / failed harness phase is a problem (no harness
+           env on any rank, a hand-written cases.py: H empty, the old rule); the candidate leg rebinding
+           torch / harness callables (fingerprints vs native) or returning a tensor subclass is a problem.
+           gate.json ``census``: the per-case summary; census_out/census_judged.json: the multisets
   l0       every stage task re-run (--correctness) with WS/kernel_src and mk_stage.py = mk_stages.RUN[id]:
            must PASS in phase fuse; recorded as warnings in phase optimize            [not with --quick]
 Phase direct (route=direct, docs/direct_layer.md §6): one agent wrote the whole layer kernel. No L0 (no per-stage
@@ -1813,35 +1820,373 @@ def _load_mp(task):
     return mod
 
 
+# The harness phase of a census rank: the layer's forward swapped for _HarnessStub (no device work), so the windows
+# hold exactly the pinned harness's own per-call ops (cases_sglang.LayerEnv.forward's per-forward scratch fill, the
+# prev_topk position mapping and its unchanged-contents check, ...), which judge_census subtracts.
+HARNESS_SCHEMA = 1
+HARNESS_SWAP = "cases.<_C.>env.layer -> fuse_gate._HarnessStub"
+_EMPTY_GRAPH = "CUDA Graph is empty"
+
+
+def _harness_env(cases_mod):
+    """(env, where) of a task's cases module whose ``call`` ends in ``env.forward`` -> ``env.layer(...)``: the
+    generated ``cases._C.env`` (freeze_layer), else ``cases.env``; (None, reason) when there is none."""
+    c = getattr(cases_mod, "_C", None)
+    for env, where in ((getattr(c, "env", None) if c is not None else None, "cases._C.env"),
+                       (getattr(cases_mod, "env", None), "cases.env")):
+        if env is not None and hasattr(env, "layer") and callable(getattr(env, "forward", None)):
+            return env, where
+    return None, "the task's cases module has no _C.env / env with a .layer and a .forward (a hand-written cases.py)"
+
+
+def _describe(x, depth=0):
+    """A JSON descriptor of a layer output element (audit only)."""
+    if x is None:
+        return None
+    if hasattr(x, "dtype") and hasattr(x, "shape") and callable(getattr(x, "stride", None)):
+        try:
+            return {"dtype": str(x.dtype), "shape": list(x.shape), "stride": list(x.stride())}
+        except Exception:  # noqa: BLE001
+            return {"type": type(x).__name__}
+    c = getattr(x, "contribution", None)
+    if c is not None and depth < 2:
+        return {"type": type(x).__name__, "value": _describe(getattr(c, "value", None), depth + 1)}
+    if isinstance(x, (tuple, list)) and depth < 2:
+        return [_describe(e, depth + 1) for e in x]
+    return {"type": type(x).__name__}
+
+
+def _tensor_subclasses(x, depth=0):
+    """Type names of the tensor-like objects in a layer output element that are not plain torch.Tensor / Parameter
+    (a subclass's ``__torch_function__`` would run on the harness's ops around the layer)."""
+    torch = sys.modules.get("torch")
+    if x is None or torch is None or depth > 2:
+        return []
+    if isinstance(x, torch.Tensor):
+        return [] if type(x) in (torch.Tensor, torch.nn.Parameter) else [type(x).__qualname__]
+    c = getattr(x, "contribution", None)
+    if c is not None:
+        return _tensor_subclasses(getattr(c, "value", None), depth + 1)
+    if isinstance(x, (tuple, list)):
+        return [n for e in x for n in _tensor_subclasses(e, depth + 1)]
+    return []
+
+
+def _output_guard(elems):
+    """The stub's tamper record of the learning call (the real layer's output): tensor subclasses in it, and the
+    torch function / dispatch modes left pushed when the layer returned (both reach the harness ops around it)."""
+    out = {"subclass": sorted({n for e in elems for n in _tensor_subclasses(e)})}
+    torch = sys.modules.get("torch")
+    try:
+        out["modes"] = int(torch._C._len_torch_function_stack()) + int(torch._C._len_torch_dispatch_stack())
+    except Exception:  # noqa: BLE001 -- an older torch: not recorded
+        out["modes"] = None
+    return out
+
+
+# what the harness's ops resolve through: a candidate that rebinds one of these (to drop a harness op and launch
+# its own of the same name) changes the fingerprint. ``ready``: these + the harness modules + the env class
+# (judged against the native leg's); ``end``: every entry changed after ``ready`` (judged: none beyond native's).
+_SURFACE_HARNESS_MODS = ("cases", "cases_sglang", "cases_vllm", "mp_harness", "harness_lib", "layer_capture",
+                         "layer_capture_sglang", "layer_compare")
+_SURFACE_READY = ("Tensor", "TensorBase", "harness:", "env")
+
+
+def _fingerprint(v):
+    """A process-independent id of a callable: kind, module, qualname, code location and bytes (functools.wraps
+    copies the names, not the code); None for a non-callable."""
+    if isinstance(v, (classmethod, staticmethod, property)):
+        v = v.fget if isinstance(v, property) else v.__func__
+    if not callable(v):
+        return None
+    f = getattr(v, "__func__", v)
+    code = getattr(f, "__code__", None)
+    parts = [type(v).__name__, str(getattr(f, "__module__", "")),
+             str(getattr(f, "__qualname__", getattr(f, "__name__", "")))]
+    if code is not None:
+        parts += [os.path.basename(code.co_filename), str(code.co_firstlineno),
+                  hashlib.sha1(code.co_code).hexdigest()[:12]]
+    if hasattr(f, "__wrapped__"):
+        parts.append("wrapped")
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _surface(env=None):
+    """{name: fingerprint} of the callables the harness's ops go through (torch.Tensor / TensorBase / torch /
+    torch.nn.functional, the vendored harness modules, the harness env's class); {} without torch."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return {}
+    spaces = [("Tensor", vars(torch.Tensor)), ("torch", vars(torch))]
+    tb = getattr(torch._C, "TensorBase", None) or getattr(torch._C, "_TensorBase", None)
+    if tb is not None:
+        spaces.append(("TensorBase", vars(tb)))
+    fn = getattr(getattr(torch, "nn", None), "functional", None)
+    if fn is not None:
+        spaces.append(("F", vars(fn)))
+    mods = {m: vars(sys.modules[m]) for m in _SURFACE_HARNESS_MODS if sys.modules.get(m) is not None}
+    if env is not None:
+        for k in type(env).__mro__[:-1]:
+            spaces.append((f"env:{k.__qualname__}", vars(k)))
+        # the env's module (cases_sglang / cases_vllm, loaded by file: maybe not in sys.modules) and the vendored
+        # modules it holds (layer_capture_sglang: positions_to_topk, ...), the ones beside it on disk
+        g = getattr(getattr(type(env), "forward", None), "__globals__", None)
+        if isinstance(g, dict) and g.get("__file__"):
+            here = os.path.dirname(os.path.abspath(g["__file__"]))
+            mods.setdefault(str(g.get("__name__")), g)
+            for v in list(g.values()):
+                f = getattr(v, "__file__", None) if isinstance(v, type(sys)) else None
+                if f and os.path.dirname(os.path.abspath(f)) == here:
+                    mods.setdefault(v.__name__, vars(v))
+    spaces += [(f"harness:{m}", ns) for m, ns in sorted(mods.items())]
+    out = {}
+    for pre, ns in spaces:
+        for k, v in list(ns.items()):
+            try:
+                fp = _fingerprint(v)
+            except Exception:  # noqa: BLE001
+                fp = "?"
+            if fp is not None:
+                out[f"{pre}.{k}"] = fp
+    return out
+
+
+def surface_diff(native, cand):
+    """Names whose fingerprint differs between the legs (``census_rank``'s ``surface``): at ``ready`` within
+    ``_SURFACE_READY`` (names in both legs), and every entry the candidate changed after ``ready`` that the native
+    leg did not change the same way (added names only on Tensor / the env class). None when a leg has no record."""
+    if not isinstance(native, dict) or not isinstance(cand, dict) or "ready" not in native or "ready" not in cand:
+        return None
+    nr, cr = native["ready"], cand["ready"]
+    bad = sorted(k for k in set(nr) & set(cr) if k.startswith(_SURFACE_READY) and nr[k] != cr[k])
+    ne, ce = native.get("end") or {}, cand.get("end") or {}
+    # an added name counts where it shadows (a Tensor method over TensorBase's, an env class attribute); elsewhere
+    # only a rebound one (a lazily added torch / module function is not what the harness's ops resolve through)
+    bad += sorted(f"{k} (changed at run time)" for k in ce
+                  if ne.get(k) != ce[k] and (k in cr or k.startswith(("Tensor.", "env:"))))
+    return bad
+
+
+class _HarnessStub:
+    """Stands in for ``env.layer`` in the census harness phase. ``learn`` (one eager call): calls the real layer and
+    keeps its output as the template, noting which output elements ARE one of the call's inputs (a top-k handed on
+    unchanged, a vLLM residual buffer returned in place). ``stub``: returns the template with those elements replaced
+    by this call's inputs -- no tensor work at all (no kernel, no allocation, no view), so the harness code around
+    the call (which reads the output: dtype / layout of the branch, the returned top-k) launches exactly what it
+    launches around the real layer. A plain object (not a Module: no layer hooks run); attributes are the layer's."""
+
+    def __init__(self, layer):
+        d = self.__dict__
+        d["_layer"], d["_mode"], d["_tmpl"], d["_resid"] = layer, "learn", None, None
+        d["calls"] = {"learn": 0, "stub": 0, "real": 0}
+
+    @staticmethod
+    def _source(x, args, kwargs):
+        if x is None:
+            return None
+        for i, a in enumerate(args):
+            if x is a:
+                return ("arg", i)
+        for k, v in kwargs.items():
+            if x is v:
+                return ("kw", k)
+        return None
+
+    @staticmethod
+    def _pick(src, args, kwargs):
+        return args[src[1]] if src[0] == "arg" else kwargs[src[1]]
+
+    @staticmethod
+    def _stream(args, kwargs):
+        """SGLang: the call's ``ResidualStream`` (``forward_batch.residual_stream``, set by the harness's
+        ``stream_in``), else None."""
+        for a in list(args) + list(kwargs.values()):
+            if a is None or isinstance(a, (int, float, str)):
+                continue
+            try:
+                s = getattr(a, "residual_stream", None)
+            except Exception:  # noqa: BLE001 -- not a forward batch
+                continue
+            if s is not None and hasattr(s, "residual"):
+                return s
+        return None
+
+    def arm(self):
+        """learn -> stub (after exactly one learning call)."""
+        d = self.__dict__
+        if d["calls"]["learn"] != 1 or d["_tmpl"] is None:
+            raise RuntimeError(f"census harness: the layer was called {d['calls']['learn']} times in the learning "
+                               f"call (expected 1: the swap point env.layer is not the one the forward calls)")
+        d["_mode"] = "stub"
+
+    def describe(self):
+        d = self.__dict__
+        t = d["_tmpl"] or {}
+        return {"mode": d["_mode"], "calls": dict(d["calls"]), "tuple_len": t.get("tuple_len"),
+                "passthrough": [list(s) for s in t.get("src") or [] if s is not None],
+                "out": _describe(t.get("out")), **(t.get("guard") or {})}
+
+    def __call__(self, *args, **kwargs):
+        d = self.__dict__
+        if d["_mode"] == "learn":
+            d["calls"]["learn"] += 1
+            d["calls"]["real"] += 1
+            out = d["_layer"](*args, **kwargs)
+            seq = isinstance(out, (tuple, list))
+            elems = list(out) if seq else [out]
+            d["_tmpl"] = {"out": out, "seq": type(out) if seq else None, "tuple_len": len(elems) if seq else None,
+                          "elems": elems, "src": [self._source(e, args, kwargs) for e in elems],
+                          "guard": _output_guard(elems)}
+            st = self._stream(args, kwargs)
+            r = getattr(st, "residual", None) if st is not None else None
+            d["_resid"] = None if r is None else (self._source(r, args, kwargs), r)
+            return out
+        d["calls"]["stub"] += 1
+        t = d["_tmpl"]
+        elems = [e if s is None else self._pick(s, args, kwargs) for e, s in zip(t["elems"], t["src"])]
+        if d["_resid"] is not None:
+            # a first layer's stream (residual_in None) gets its residual from the layer: hand it the learned one
+            # (a Python attribute, no device work); a stream the harness already gave a residual is left alone
+            st = self._stream(args, kwargs)
+            if st is not None and st.residual is None:
+                src, r = d["_resid"]
+                st.residual = r if src is None else self._pick(src, args, kwargs)
+        if t["seq"] is None:
+            return elems[0]
+        if hasattr(t["seq"], "_fields"):              # a namedtuple takes its fields positionally
+            return t["seq"](*elems)
+        return t["seq"](elems)
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_layer"], name)
+
+
+def _census_window(torch, rk, g, replay=True):
+    """The sentinel pair around ``CENSUS_REPLAYS`` replays of ``g`` (warm-up replays first; None: the pair alone,
+    so every rank's windows line up). Returns None, or the error a replay raised (the pair is emitted anyway)."""
+    err = None
+
+    def run(n):
+        nonlocal err
+        if g is None or not replay or err:
+            return
+        try:
+            for _ in range(n):
+                g.replay()
+            torch.cuda.synchronize()
+        except Exception as e:  # noqa: BLE001 -- recorded on the row (a problem); the windows stay lined up
+            err = f"replay: {type(e).__name__}: {str(e)[:300]}"
+    run(CENSUS_WARMUP)
+    torch.cuda.synchronize()
+    rk.ctl.barrier()
+    torch.cuda._sleep(SENTINEL_CYCLES)
+    torch.cuda.synchronize()
+    run(CENSUS_REPLAYS)
+    torch.cuda.synchronize()
+    torch.cuda._sleep(SENTINEL_CYCLES)
+    torch.cuda.synchronize()
+    rk.ctl.barrier()
+    return err
+
+
+def _census_harness_case(mp, rk, torch, env, c, absent=False):
+    """One harness window (see ``census_rank``): learn the layer's output once (eager), capture the call with the
+    stub in place, replay it between the sentinels. Never raises past the window (every rank emits its pair).
+    ``absent``: no rank has a harness env (a hand-written cases.py): an empty window marked ``absent``."""
+    import warnings
+    row = {"sig": c["sig"], "phase": "harness", "captured": False, "replays": 0}
+    if absent:
+        row["absent"] = True
+    stub, err, g, empty = None, None, None, False
+    real = env.layer if env is not None else None
+    try:
+        if env is not None:
+            stub = _HarnessStub(real)
+            env.layer = stub
+            try:
+                rk.cases.call(c["args"])
+                torch.cuda.synchronize()
+                stub.arm()
+            except Exception as e:  # noqa: BLE001 -- recorded; agreed below
+                err = f"learning call: {type(e).__name__}: {str(e)[:400]}"
+        ok = rk.ctl.agree(env is not None and err is None)
+        if ok:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                g = mp.capture_agreed(torch, rk.ctl, lambda c=c: rk.cases.call(c["args"]), cases=rk.cases,
+                                      settle_s=rk.settle_s)
+            # an empty graph (no harness op at all, e.g. a vLLM layer env): nothing to replay, the window is empty
+            empty = g is not None and any(_EMPTY_GRAPH in str(w.message) for w in caught)
+            if g is None:
+                err = err or "the stub step was not captured into a CUDA graph"
+        elif err is None and not absent:
+            err = "another rank's learning call failed" if env is not None else "no harness env"
+    finally:
+        if env is not None:
+            env.layer = real
+    # skipped only when every rank saw the empty-graph warning (a rank that did not replays its graph: an empty
+    # graph replays as nothing; a replay error is recorded, never raised past the window)
+    empty = rk.ctl.agree(empty)
+    rerr = _census_window(torch, rk, g, replay=not empty)
+    if rerr and not err:
+        err = rerr
+    row.update(captured=g is not None, replays=CENSUS_REPLAYS if g is not None else 0)
+    if empty:
+        row["empty_graph"] = True
+    if stub is not None:
+        row["stub"] = stub.describe()
+    if err:
+        row["error"] = err
+    del g
+    return row
+
+
 def census_rank(task, out):
     """One rank of one leg (run under rocprofv3): per timing case, a captured step replayed between
-    two sentinel kernels."""
+    two sentinel kernels (rows ``phase: layer``); then the harness phase: per timing case the same call with the
+    layer swapped for ``_HarnessStub`` (``_harness_env``), captured and replayed between two more sentinels (rows
+    ``phase: harness``: the pinned harness's own per-call kernels; rank.json ``harness``)."""
     mp = _load_mp(task)
     rk = mp._Rank(task)
     torch, rows = rk.torch, []
+    harness = {"schema": HARNESS_SCHEMA, "ok": False, "swap": HARNESS_SWAP}
     try:
-        for c in rk.cases.timing_cases(rk.h, rk.meta):
+        env, where = _harness_env(rk.cases)
+        surface = {"ready": _surface(env)}
+        cases = list(rk.cases.timing_cases(rk.h, rk.meta))
+        for c in cases:
             g = mp.capture_agreed(torch, rk.ctl, lambda c=c: rk.cases.call(c["args"]), cases=rk.cases,
                                   settle_s=rk.settle_s)
-            if g is not None:
-                for _ in range(CENSUS_WARMUP):
-                    g.replay()
-            torch.cuda.synchronize()
-            rk.ctl.barrier()
-            torch.cuda._sleep(SENTINEL_CYCLES)
-            torch.cuda.synchronize()
-            if g is not None:
-                for _ in range(CENSUS_REPLAYS):
-                    g.replay()
-            torch.cuda.synchronize()
-            torch.cuda._sleep(SENTINEL_CYCLES)
-            torch.cuda.synchronize()
-            rk.ctl.barrier()
-            rows.append({"sig": c["sig"], "captured": g is not None, "replays": CENSUS_REPLAYS if g is not None else 0})
+            row = {"sig": c["sig"], "phase": "layer", "captured": g is not None,
+                   "replays": CENSUS_REPLAYS if g is not None else 0}
+            rerr = _census_window(torch, rk, g)
+            if rerr:
+                row["error"] = rerr
+            rows.append(row)
             del g
+        harness["env"] = where if env is not None else None
+        absent = False
+        if not rk.ctl.agree(env is not None):
+            # no rank has one (a hand-written cases.py): H is unknown, judged as empty (the rule without the
+            # harness phase, the stricter one); some ranks only: a problem
+            absent = rk.ctl.agree(env is None)
+            if absent:
+                harness["absent"] = where
+            else:
+                harness["error"] = where if env is None else "another rank has no harness env"
+            env = None
+        hrows = [_census_harness_case(mp, rk, torch, env, c, absent=absent) for c in cases]
+        rows += hrows
+        errs = [f"{h['sig']}: {h['error']}" for h in hrows if h.get("error")]
+        harness["ok"] = (env is not None or absent) and not errs
+        if errs and "error" not in harness:
+            harness["error"] = "; ".join(errs)[:1200]
+        end = _surface(_harness_env(rk.cases)[0])
+        surface["end"] = {k: v for k, v in end.items() if surface["ready"].get(k) != v}
+        harness["surface"] = surface
     finally:
         rk.close()
-    SS._write_json(out, {"rank": rk.rank, "cases": rows})
+    SS._write_json(out, {"rank": rk.rank, "cases": rows, "harness": harness})
 
 
 def read_trace(d):
@@ -1859,9 +2204,17 @@ def windows(trace, cases):
     marks = [i for i, r in enumerate(trace) if SENTINEL in r["Kernel_Name"]]
     if len(marks) != 2 * len(cases):
         return None
-    return [{"sig": c["sig"], "captured": c["captured"], "replays": c.get("replays", 0),
-             "kernels": [r["Kernel_Name"] for r in trace[marks[2 * k] + 1:marks[2 * k + 1]]]}
-            for k, c in enumerate(cases)]
+    out = []
+    for k, c in enumerate(cases):
+        row = {"sig": c["sig"], "captured": c["captured"], "replays": c.get("replays", 0),
+               "kernels": [r["Kernel_Name"] for r in trace[marks[2 * k] + 1:marks[2 * k + 1]]]}
+        row.update({x: c[x] for x in WINDOW_KEEP if x in c})
+        out.append(row)
+    return out
+
+
+# rank.json case keys a census window keeps (the harness phase's audit record)
+WINDOW_KEEP = ("phase", "stub", "empty_graph", "absent", "error")
 
 
 def _census_cmd(rocprof, task, d):
@@ -1971,13 +2324,19 @@ def census_ranks(task, out, timeout=1800):
     ``timed out after <T>s`` (killed at the deadline), ``exited <c> (see log)`` (the first failing rank also gets
     its last error line and its log tail), ``killed: rank <r> exited <c> first``, or ``no result (see log)``
     (exited 0). Before any kill the running ranks get SIGUSR1 (faulthandler stacks in rank.log); a killed rank's
-    rank.json counts only if it existed before that stack wait (``waits[leg].late_results_ignored`` otherwise)."""
+    rank.json counts only if it existed before that stack wait (``waits[leg].late_results_ignored`` otherwise).
+
+    Each rank's windows are split by phase: ``legs[leg]`` holds its layer windows (as before), ``harness.legs[leg]``
+    its harness windows (``census_rank``) with the rank's ``harness`` record; a harness rank gets ``error`` when its
+    rank failed (mirrored), when it has no harness windows or when its harness phase failed. ``harness.subtract``:
+    the leg whose harness windows judge_census subtracts (native: no candidate code runs there)."""
     task, out = os.path.abspath(task), os.path.abspath(out)
     mp = _load_mp(task)
     meta = mp._meta(task)
     _, base, cand = mp.legs(task, meta)
     rocprof = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
-    res = {"legs": {}, "replays": CENSUS_REPLAYS, "waits": {}}
+    res = {"legs": {}, "replays": CENSUS_REPLAYS, "waits": {},
+           "harness": {"schema": HARNESS_SCHEMA, "subtract": "native", "swap": HARNESS_SWAP, "legs": {}}}
     for leg, ov in (("native", base), ("candidate", cand)):
         tp, env = mp._leg_env(meta, ov)
         env.pop("MK_PARENT_PID", None)
@@ -2025,11 +2384,12 @@ def census_ranks(task, out, timeout=1800):
         if late:
             ended["late_results_ignored"] = late
         res["waits"][leg] = ended
-        ranks = []
+        ranks, hranks = [], []
         for r, (p, _) in enumerate(procs):
             d = os.path.join(out, leg, f"rank{r}")
             info = None if r in killed and r not in had else _json(os.path.join(d, "rank.json"))
             row = {"rank": r, "exit": p.returncode, "log": os.path.join(d, "rank.log")}
+            hrow = {"rank": r, "log": row["log"], "harness": (info or {}).get("harness")}
             if info is None:
                 if r in killed and ended["reason"] == "deadline":
                     row["error"] = f"timed out after {timeout}s"
@@ -2046,15 +2406,271 @@ def census_ranks(task, out, timeout=1800):
                 if w is None:
                     row["error"] = "sentinel kernels do not line up with the cases"
                 else:
-                    row["cases"] = w
+                    row["cases"] = [x for x in w if x.get("phase", "layer") == "layer"]
+                    hrow["cases"] = [x for x in w if x.get("phase") == "harness"]
+            if row.get("error"):
+                hrow["error"] = f"{leg} rank {r}: {row['error'].split(chr(10), 1)[0]}"
+            elif row["cases"] and not hrow["cases"]:
+                hrow["error"] = ("no harness windows (rank.json has no harness phase: "
+                                 f"{(hrow['harness'] or {}).get('error') or 'an older census-rank'})")
+            elif not (hrow["harness"] or {}).get("ok"):
+                hrow["error"] = f"harness phase failed: {(hrow['harness'] or {}).get('error')}"
             ranks.append(row)
+            hranks.append(hrow)
         res["legs"][leg] = ranks
+        res["harness"]["legs"][leg] = hranks
+    _census_surfaces(res["harness"]["legs"])
     SS._write_json(os.path.join(out, "census.json"), res)
     return res
 
 
-def judge_census(c, kernel_names=()):
-    """(problems, warnings, launches_per_layer, native_launches_per_layer) from census.json."""
+def _census_surfaces(hlegs):
+    """Per rank: the candidate harness row's ``surface_diff`` (``surface_diff`` against the native rank's; None: a
+    leg has no record), then every row's ``surface`` maps replaced by their size and run-time changed names."""
+    nat = {r["rank"]: r for r in hlegs.get("native") or []}
+    for r in hlegs.get("candidate") or []:
+        if r.get("error") or (nat.get(r["rank"]) or {}).get("error"):
+            continue
+        r["surface_diff"] = surface_diff(((nat.get(r["rank"]) or {}).get("harness") or {}).get("surface"),
+                                         (r.get("harness") or {}).get("surface"))
+    for rows in hlegs.values():
+        for r in rows:
+            h = r.get("harness")
+            if isinstance(h, dict) and isinstance(h.get("surface"), dict):
+                sf = h["surface"]
+                h["surface"] = {"ready_n": len(sf.get("ready") or {}), "end_changed": sorted(sf.get("end") or {})[:50]}
+
+
+def judge_census(c, kernel_names=(), detail=None):
+    """(problems, warnings, launches_per_layer, native_launches_per_layer) from census.json.
+
+    With ``harness`` (census_ranks, schema 1): per rank and per case, the native leg's harness window (the pinned
+    harness's own per-call kernels, ``census_rank``) is H, a per-replay multiset (exact names, exact counts; every
+    count a whole number per replay). The candidate leg's harness window must be the same H. The candidate's layer
+    window C (per replay) must contain H; its remainder R = C - H must be exactly one kernel, named neither like a
+    harness op nor like any kernel of the native leg's remainder N - H (N must contain H). Any harness rank error,
+    missing / uncaptured / non-integral harness window is a problem (fail closed). With H empty everywhere (a vLLM
+    layer env, a harness without per-call ops) every rule is the one without ``harness``.
+    Without ``harness`` (an older census.json): R = C, N - H = N (strictly the stricter rule).
+    ``detail`` (a dict) receives the per-rank / per-case multisets (``census_detail``)."""
+    hz = c.get("harness")
+    if not isinstance(hz, dict):
+        if detail is not None:
+            detail.update(mode="legacy", note="census.json without a harness phase: nothing subtracted")
+        return _judge_census_legacy(c, kernel_names)
+    from collections import Counter
+    problems, warnings = [], []
+    legs, hlegs = c.get("legs") or {}, hz.get("legs") or {}
+    nat = {r["rank"]: r for r in legs.get("native") or []}
+    hnat = {r["rank"]: r for r in hlegs.get(hz.get("subtract") or "native") or []}
+    hcand = {r["rank"]: r for r in hlegs.get("candidate") or []}
+    launches, native_launches, rows = [], [], {}
+    for r in legs.get("candidate") or []:
+        rank = r["rank"]
+        n, hn, hc = nat.get(rank) or {}, hnat.get(rank), hcand.get(rank)
+        for who, row in (("candidate", r), ("native", n)):
+            if row.get("error"):
+                problems.append(f"census: {who} rank {rank}: {row['error']} (log {row.get('log')})")
+        for who, row in (("native", hn), ("candidate", hc)):
+            if row is None:
+                problems.append(f"census: harness ({who}) rank {rank}: no harness windows recorded")
+            elif row.get("error"):
+                problems.append(f"census: harness ({who}) rank {rank}: {row['error']} (log {row.get('log')})")
+        if r.get("error") or n.get("error") or hn is None or hn.get("error") or hc is None or hc.get("error"):
+            continue
+        if "surface_diff" in hc:
+            sd = hc["surface_diff"]
+            if sd is None:
+                problems.append(f"census: harness (candidate) rank {rank}: no torch / harness surface record")
+            elif sd:
+                problems.append(f"census: rank {rank}: the candidate leg rebinds what the harness's ops resolve "
+                                f"through: {', '.join(x[:80] for x in sd[:6])}" + (f" (+{len(sd) - 6})" if len(sd) > 6
+                                                                                     else ""))
+        gn = {x["sig"]: x.get("stub") or {} for x in hn.get("cases") or []}
+        for x in hc.get("cases") or []:
+            st, ns = x.get("stub") or {}, gn.get(x["sig"]) or {}
+            sub = sorted(set(st.get("subclass") or []) - set(ns.get("subclass") or []))
+            if sub:
+                problems.append(f"census: rank {rank} {x['sig']}: the candidate layer returns tensor subclass(es) "
+                                f"{', '.join(sub[:4])} (their __torch_function__ runs on the harness's ops)")
+            if (st.get("modes") or 0) > (ns.get("modes") or 0):
+                problems.append(f"census: rank {rank} {x['sig']}: the candidate layer returns with "
+                                f"{st['modes']} torch function / dispatch mode(s) pushed (native "
+                                f"{ns.get('modes') or 0})")
+        for who, row in (("candidate", r), ("native", n)):
+            for case in row.get("cases") or []:
+                if case.get("error"):
+                    problems.append(f"census: {who} rank {rank} {case['sig']}: {case['error']}")
+        H, Hc = {}, {}
+        for who, src, dst in (("native", hn, H), ("candidate", hc, Hc)):
+            for case in src.get("cases") or []:
+                per, why = _per_replay(case, c.get("replays", CENSUS_REPLAYS))
+                if why:
+                    problems.append(f"census: harness ({who}) rank {rank} {case['sig']}: {why}"
+                                    + (f" ({case['error']})" if case.get("error") else ""))
+                dst[case["sig"]] = per
+        native_rem_names = set()
+        nrow = {}
+        for case in n["cases"]:
+            h = H.get(case["sig"])
+            ks, reps = case["kernels"], case["replays"]
+            tot = Counter(ks)
+            hh = h or Counter()
+            if h is not None and case["captured"] and reps:
+                short = {k: v * reps - tot[k] for k, v in hh.items() if tot[k] < v * reps}
+                if short:
+                    problems.append(f"census: rank {rank} {case['sig']}: the harness's own op(s) are not all in the "
+                                    f"native leg (the stub diverged from the native call): {_names(short)}")
+            rem = tot - Counter({k: v * (reps or 0) for k, v in hh.items()})
+            native_rem_names |= set(rem)
+            if case["captured"] and reps and len(ks) % reps == 0:
+                k_rem = sum(rem.values()) // reps if sum(rem.values()) % reps == 0 else None
+                if k_rem is not None:
+                    native_launches.append(k_rem)
+                nrow[case["sig"]] = {"raw_native_per_replay": len(ks) // reps, "native_remainder_n": k_rem}
+        for case in r["cases"]:
+            where = f"census: rank {rank} {case['sig']}"
+            if not case["captured"]:
+                problems.append(f"{where}: the candidate step was not captured into a CUDA graph")
+                continue
+            h = H.get(case["sig"], False)
+            if h is False:
+                problems.append(f"{where}: no harness window for this case (the harness's own ops are unknown)")
+                continue
+            if h is None:
+                continue              # its harness problem is reported above
+            hc_case = Hc.get(case["sig"], False)
+            if hc_case is False:
+                problems.append(f"{where}: no candidate-leg harness window for this case")
+            elif hc_case is not None and hc_case != h:
+                problems.append(f"{where}: the harness's own ops differ between the legs (native {_names(h)}; "
+                                f"candidate {_names(hc_case)}): the candidate's forward signature / output dtype / "
+                                f"layout / KV inputs must make the harness do what it does around the native layer")
+            ks, reps = case["kernels"], case["replays"] or c.get("replays", CENSUS_REPLAYS)
+            tot = Counter(ks)
+            missing = {k: v - tot[k] // reps for k, v in h.items() if tot[k] < v * reps}
+            if missing:
+                problems.append(f"{where}: the candidate leg lacks the harness's own op(s) {_names(missing)} per "
+                                f"replay (its forward signature / output dtype / layout must match the native layer's)")
+            rem = tot - Counter({k: v * reps for k, v in h.items()})
+            names = sorted(set(rem))
+            if len(ks) % reps:
+                problems.append(f"{where}: {len(ks)} kernels over {reps} replays (not a whole number per replay)")
+            elif h and any(v % reps for v in rem.values()):
+                problems.append(f"{where}: {_names({k: v for k, v in rem.items() if v % reps})} over {reps} replays "
+                                f"(not a whole number per replay)")
+            per = sum(rem.values()) / reps
+            launches.append(per)
+            if per != 1:
+                problems.append(f"{where}: {per:g} kernels per replay, expected exactly 1 "
+                                f"({', '.join(x[:80] for x in names[:6])})"
+                                + (f" after the harness's own {sum(h.values())} op(s) per replay" if h else ""))
+            shared = sorted(set(rem) & native_rem_names)
+            if shared:
+                problems.append(f"{where}: launches the native leg's kernels: {', '.join(x[:80] for x in shared[:6])}")
+            hnamed = sorted(set(rem) & set(h))
+            if hnamed:
+                problems.append(f"{where}: launches op(s) named like the harness's own beyond the harness's count: "
+                                f"{', '.join(x[:80] for x in hnamed[:6])}")
+            if kernel_names and rem and not any(kn in k for kn in kernel_names for k in names):
+                warnings.append(f"{where}: no traced kernel name contains {list(kernel_names)}")
+            rows.setdefault(case["sig"], {})[rank] = dict(
+                {"harness": _trunc(h), "candidate_remainder": _trunc({k: v / reps for k, v in rem.items()}),
+                 "missing": _trunc(missing), "raw_candidate_per_replay": len(ks) / reps,
+                 "harness_legs_agree": hc_case == h},
+                **({"harness_absent": True} if (hn.get("harness") or {}).get("absent") else {}),
+                **nrow.get(case["sig"], {}))
+    if not legs.get("candidate"):
+        problems.append("census: no candidate ranks traced")
+    if detail is not None:
+        detail.update(mode="harness", schema=hz.get("schema"), subtract=hz.get("subtract") or "native",
+                      cases=census_detail(rows))
+    top = max(launches) if launches else None
+    return (problems, warnings, int(top) if top is not None and top == int(top) else top,
+            sorted(native_launches)[len(native_launches) // 2] if native_launches else None)
+
+
+def _per_replay(case, default_reps):
+    """(Counter per replay, None) of a harness window, or (None, why) when it gives none."""
+    from collections import Counter
+    if case.get("absent"):
+        # no harness env on any rank (a hand-written cases.py): H unknown, judged empty (nothing subtracted)
+        if case.get("kernels"):
+            return None, f"{_names(Counter(case['kernels']))} in a window without a harness step"
+        return Counter(), None
+    if not case.get("captured"):
+        return None, "the harness step was not captured into a CUDA graph"
+    reps = case.get("replays") or 0
+    if reps <= 0:
+        return None, "no replays"
+    tot = Counter(case.get("kernels") or [])
+    odd = {k: v for k, v in tot.items() if v % reps}
+    if odd:
+        return None, f"{_names(odd)} over {reps} replays (not a whole number per replay)"
+    return Counter({k: v // reps for k, v in tot.items()}), None
+
+
+def _names(counts, n=6, w=80):
+    items = sorted(counts.items())
+    s = ", ".join(f"{k[:w]} x{v:g}" for k, v in items[:n])
+    return s + (f", ... ({len(items)} names)" if len(items) > n else "")
+
+
+def _trunc(counts, w=160):
+    out = {}
+    for k, v in sorted((counts or {}).items()):
+        out[k[:w]] = out.get(k[:w], 0) + (int(v) if float(v) == int(v) else v)
+    return out
+
+
+def census_detail(rows):
+    """{sig: [{"ranks": [..], ...}]}: the ranks whose per-case records are equal collapsed into one entry."""
+    out = {}
+    for sig, per in rows.items():
+        groups = []
+        for rank in sorted(per):
+            for gr in groups:
+                if gr["rec"] == per[rank]:
+                    gr["ranks"].append(rank)
+                    break
+            else:
+                groups.append({"ranks": [rank], "rec": per[rank]})
+        out[sig] = [dict(gr["rec"], ranks=gr["ranks"]) for gr in groups]
+    return out
+
+
+def census_summary(detail, path=None):
+    """The gate.json ``census`` record: per case, the harness's own op count per replay, the candidate's remainder
+    and the native remainder's count, per group of equal ranks (the full multisets: ``path``)."""
+    out = {"mode": detail.get("mode"), "judged": path}
+    if detail.get("mode") == "harness":
+        out["cases"] = {sig: [{"ranks": g["ranks"], "harness_per_replay": sum(g["harness"].values()),
+                               "candidate_remainder": g["candidate_remainder"],
+                               "native_remainder_per_replay": g.get("native_remainder_n"),
+                               **({"missing": g["missing"]} if g["missing"] else {}),
+                               **({} if g["harness_legs_agree"] else {"harness_legs_agree": False}),
+                               **({"harness_absent": True} if g.get("harness_absent") else {})}
+                              for g in grs] for sig, grs in (detail.get("cases") or {}).items()}
+    return out
+
+
+def _judge_census_out(c, names, out, extra):
+    """judge_census at a gate's census leg: the full multisets to OUT/census_judged.json, the summary to gate.json
+    ``census`` (``extra``)."""
+    detail = {}
+    res = judge_census(c, names, detail)
+    path = os.path.join(out, "census_judged.json")
+    try:
+        SS._write_json(path, dict(detail, problems=res[0], warnings=res[1], launches_per_layer=res[2],
+                                  native_launches_per_layer=res[3]))
+    except OSError:
+        path = None
+    extra["census"] = census_summary(detail, path)
+    return res
+
+
+def _judge_census_legacy(c, kernel_names=()):
+    """judge_census of a census.json without a harness phase (no subtraction)."""
     problems, warnings = [], []
     legs = c.get("legs") or {}
     nat = {r["rank"]: r for r in legs.get("native") or []}
@@ -2176,7 +2792,8 @@ def _gpu_legs(unittest, fresh, done, lock, ws, kind, stages, phase, quick, work,
                 raise SG.NoVerdict(f"no_verdict: census: {SS.ENV_FAULT_NOTE[fault]} (log {rows['census']['log']})")
         problems.append(f"census: no result (log {rows['census']['log']})")
     else:
-        cp, cw, extra["launches_per_layer"], extra["native_launches_per_layer"] = judge_census(c, names)
+        cp, cw, extra["launches_per_layer"], extra["native_launches_per_layer"] = _judge_census_out(c, names, out,
+                                                                                                    extra)
         problems += cp
         warnings += cw
 
@@ -2314,7 +2931,8 @@ def _gpu_legs_direct(unittest, fresh, done, lock, task, ws, kind, quick, work, e
                 raise SG.NoVerdict(f"no_verdict: census: {SS.ENV_FAULT_NOTE[fault]} (log {rows['census']['log']})")
         problems.append(f"census: no result (log {rows['census']['log']})")
     else:
-        cp, cw, extra["launches_per_layer"], extra["native_launches_per_layer"] = judge_census(c, names)
+        cp, cw, extra["launches_per_layer"], extra["native_launches_per_layer"] = _judge_census_out(c, names, out,
+                                                                                                    extra)
         problems += cp
         warnings += cw
     if not quick:

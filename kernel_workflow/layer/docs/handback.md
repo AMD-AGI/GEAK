@@ -141,7 +141,7 @@ kernel was frozen, built and checked on, and the same data is enforced at run ti
 - `MK_GUARD_REPORT=<dir>` writes each rank's decisions as JSON; `fuse_gate check` sets it per GPU leg and records them in
   gate.json `guard.runtime` (record only, the verdict is unchanged). The gate legs run without `MK_GUARD_STRICT`, so a
   guard refusal in a leg falls back to the native forward; it is visible only in gate.json `guard.runtime` /
-  `guard.engagement` and in census (one launch per layer), and is record-only for the other legs' verdicts.
+  `guard.engagement` and in census (one launch per layer after the harness's own per-call ops), and is record-only for the other legs' verdicts.
 - A kernel_src prepared before V3 gets the stamp and the runtime module from `scripts/guard_retrofit.py` (copies only).
 - **Weight paths and init (U5).** `mk_guard.json` `weights` = `[{path, dtype, shape, stride}]`: every weight / buffer path
   the kernel reads, as the kernel names it (`a.b.c` attributes of the layer, or `module.path|attr.chain`, e.g.
@@ -296,16 +296,30 @@ CPU part:
 `--gpu` part (runs on the TP group's GPUs under the task's GPU lock; not run in CPU tests):
 
 - **Fallback**: copy the task (large directories as symlinks, `cache/` replaced by an empty directory; the frozen task itself is not written), install the handback directory's `kernel_src/`,
-  keep only one case outside the supported range (a width that was frozen but is not listed in `support.json`; if none, the largest supported width + 1 with the smallest context),
+  keep only one case outside the supported range (a width that was frozen but is not listed in `support.json`; if none, the largest supported width + 1) at the smallest and the largest supported context bucket (a layer with its own DSA index-K cache has sequence checks only above the indexer top-k, so a smallest-bucket-only fallback could not run there),
   set `meta.tol` to `--fallback-tol` (default 1e-12, i.e. output identical to native), rewrite `ut_manifest.json` and re-pin, then run the task's
   `unittest.py --correctness`. It must PASS. This is the harness's comparison at tol 1e-12, not a byte-for-byte comparison: KV writes are still judged by the harness's
 "at most one code off" rule (§7.3 item 5, to be confirmed with KF), and outputs that differ by less than 1e-12 also pass.
 - **Boundary**: make another copy the same way, take the smallest and largest widths of the supported range and the smallest and largest context buckets within the supported range, and run
-  `fuse_gate.py check --phase optimize --quick` (hollow + census): it must pass with 1 launch per layer, showing that the MonoKernel path is taken.
+  `fuse_gate.py check --phase optimize --quick` (hollow + census): it must pass with 1 launch per layer (after the harness's own per-call ops), showing that the MonoKernel path is taken.
 - **Flat import** (K2): item 3b again in this env (the GPU container: torch, flydsl, the framework present), nothing stubbed:
   any module that does not import fails (`gpu.flat_import`), including the adapter or a kernel module whose local import
   (`mk_runtime`, `stage_*`, ...) is not found because nothing put the delivered dir on `sys.path` before it.
 - Copies go in `--work` (default: `handback_gpu/` next to the handback directory).
+- **Variant-only harness fixes** (`refresh_harness`, `VARIANT_FIXES`): both copies may run a replay fix the frozen task's
+  vendored harness does not have, from `scripts/variant_harness/` (never vendored: `task_scaffold`, `verify_freeze`,
+  `stage_scaffold`'s pins and `prefix_live_sglang`'s identity all use `scripts/<name>`, which stays byte-identical to what the
+  frozen tasks hold, so `freeze_layer collect` / `verify_freeze --static-only` keep passing). Now: `variant_harness/cases_sglang.py`
+  (`LayerEnv._layout_ids`: a DSA layer's replay KV in the capture's physical page order; the vendored copy replays a row on
+  ascending fresh pages, while the live reference's row may sit on recycled pages, so the canonical, slot-sorted top-k summed in
+  another order: GLM-5.3 dense, width-5 fallback at ctx 8192, ~1 bf16 ulp on row 0). A copy takes it only when its
+  `cases_sglang.py` and this tree's `scripts/cases_sglang.py` are both the base the fix was derived from (`VARIANT_FIXES` pins its
+  sha256; a test fails when either moves without the other, and another pins the fixed file's own GPU-validated sha256, so
+  editing it without a GPU re-validation fails too) and every other vendored harness file it has is this tree's (never
+  a mix); the copy's `ut_manifest.json` `generator.sglang.files` is re-hashed and `warnings` says so. Otherwise the copy keeps the
+  frozen files and `warnings` says why. Tasks frozen from now on still vendor the base `scripts/cases_sglang.py` (vendoring is
+  unchanged); promoting the fix into the vendored copy is a follow-up that needs a re-freeze of every SGLang task (their vendored
+  bytes are frozen and `verify_freeze` checks them against this tree).
 
 ## 7. Known limitations
 

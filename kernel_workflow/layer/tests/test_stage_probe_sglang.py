@@ -306,7 +306,19 @@ class SglToyKernel:
             past = self.env.k_buffer[rows[first:L - 1], 0].float()
             k = torch.cat([past, k_cur.float()[None]], 0)
             m = k.mean(0)
-            os_.append(z[j].float() + torch.cat([m, m]))
+            o_j = z[j].float() + torch.cat([m, m])
+            ik = getattr(self.env, "index_k", None)
+            if ik is not None:
+                # a DSA-like indexer: writes the current token's index key into its own index-K cache (one byte per
+                # position) and reads the keys of every earlier position of the sequence from it
+                buf, ips, _ = ik
+                ids = kv.token_ids[j]
+                key = index_key(z[j])
+                cur = int(ids[L - 1])
+                buf[cur // ips, cur % ips] = key
+                keys = [int(buf[int(t) // ips, int(t) % ips]) for t in ids[:L - 1]] + [key]
+                o_j = o_j + sum(keys) / len(keys) / 256.0
+            os_.append(o_j)
         o = torch.stack(os_).to(bf)
         PR.put("scale", "x", x)
         PR.put("scale", "y", y)
@@ -316,6 +328,57 @@ class SglToyKernel:
         PR.put("state", "o", o)
         PR.note(blocks=None if self.blocks == "all" else int(self.blocks))
         return o
+
+
+IPS = 4                           # index-K page size (positions per index page; one key byte per position)
+
+
+def index_key(z):
+    """The toy indexer's key byte of a token (from its bf16 z; identical in kernel and reference)."""
+    return int(round(abs(float(z[0])) * 16)) % 251
+
+
+REFS_INDEX = REFS.replace("""    m = k.mean(0)
+    return (z + torch.cat([m, m])[None, :],)
+""", """    m = k.mean(0)
+    # like the DSA attention reference (_select): the context's index keys from the window's index_k_pages, the
+    # current token's from this stage
+    keys = kw["index_k_pages"].reshape(-1)[:L_ - 1].double()
+    zc = z.to(torch.bfloat16).float()[0]
+    cur = float(int(round(abs(float(zc[0])) * 16)) % 251)
+    t = (keys.sum() + cur) / L_ / 256.0
+    return (z + torch.cat([m, m])[None, :] + t,)
+""")
+assert REFS_INDEX != REFS
+
+
+class FakeIndexEnv(FakeEnv):
+    """``cases_sglang.LayerEnv`` of a layer with its own index-K cache (``index_k`` = (buffer, page size, layer id)):
+    page-aligned token ids, the captured ``index_k_pages`` seeded into the index pages of a seeded window
+    (``LayerEnv._seed_index_k``)."""
+
+    def __init__(self, window=0):
+        super().__init__(window)
+        self.index_k = (torch.zeros(N_ROWS // IPS, IPS, dtype=torch.uint8), IPS, 0)
+
+    def decode_kv(self, kv_windows, *, spare=0):
+        buf = self.index_k[0]
+        token_ids, req_rows, lens = [], [], []
+        for kw in kv_windows:
+            L, p0 = int(kw["seq_len"]), int(kw["first_block"])
+            n = L + int(spare)
+            self._next = -(-self._next // IPS) * IPS
+            ids = self._next + torch.arange(n, dtype=torch.int64)
+            self._next += n
+            if kw.get("pages") is not None:
+                self._seed(self._layer_rows(ids[p0:L]), kw["pages"])
+                pages = kw["index_k_pages"]
+                idx = ids[:L][::IPS] // IPS
+                buf.index_copy_(0, idx, pages[:idx.shape[0]])
+            token_ids.append(ids)
+            req_rows.append(self._free_req.pop(0))
+            lens.append(L)
+        return self._kv(token_ids, req_rows, lens)
 
 
 def record(cases, kernel, lay, blocks=("1", "all"), repeats=2, steps=4, n_single=2):
@@ -580,6 +643,95 @@ class SglSlidingWindowTest(SglProbeTest):
         r, _ = self.judge({"read_ids"})
         self.assertFalse(r["ok"])
         self.assertEqual(r["first_failure"]["stage"], "state")
+
+
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class SglIndexKTest(SglProbeTest):
+    """A layer with its own index-K cache (an SGLang DSA indexer): the capture records each window's
+    ``index_k_pages`` next to its KV pages and the attention reference reads them (contracts/<kind>/ref_stages.py
+    ``_select``); the probe must give the reference the index pages of the call's own sequence."""
+
+    def setUp(self):
+        super().setUp()
+        g = torch.Generator().manual_seed(2)
+        for st in self.steps:
+            for kw in st["extra"]["kv_window"]:
+                n = -(-int(kw["seq_len"]) // IPS)
+                kw["index_k_pages"] = torch.randint(0, 251, (n, IPS), generator=g, dtype=torch.uint8)
+        torch.save({"steps": self.steps}, os.path.join(self.task, "reference_io", "rank0.pt"))
+
+    def write_contract(self, kv_write=True):
+        CS._write_json(os.path.join(self.contract, "stages.json"), stages_doc(kv_write))
+        with open(os.path.join(self.contract, "ref_stages.py"), "w") as fh:
+            fh.write(REFS_INDEX)
+        sys.modules.pop("ref_stages", None)
+
+    def fixture(self, faults=()):
+        env = FakeIndexEnv(self.window)
+        kern = SglToyKernel(env, self.gate, faults)
+        return env, kern, make_cases(self.steps, env, kern)
+
+    def test_every_call_records_the_index_pages_of_its_own_sequence(self):
+        env, kern, cases = self.fixture()
+        seqs = SP.build_sequences(cases, None, {}, 4, 2)
+        for name in SP.SEQS:
+            for case in seqs[name]:
+                kvo = case["args"][2]
+                before = env.index_k[0].clone()
+                rec = SP.probe_call(cases, PR, case, 1, self.lay())
+                wf = rec["kv"]["window_fields"]
+                self.assertEqual(len(wf), 1)
+                L = int(kvo.seq_lens[0])
+                ids = kvo.token_ids[0][:L]
+                want = before[ids[::IPS] // IPS]             # the pages before the call (what the kernel read)
+                self.assertTrue(torch.equal(wf[0]["index_k_pages"], want), (name, L))
+                self.assertEqual(int(wf[0]["index_k_pages"].shape[0]), -(-L // IPS))
+
+    def test_a_correct_kernel_passes_with_the_reference_reading_index_pages(self):
+        r, recs = self.judge()
+        self.assertTrue(r["ok"], r["problems"])
+        calls = recs["configs"][0]["ranks"][0]["calls"]
+        self.assertTrue(all("index_k_pages" in (c["kv"]["window_fields"][0]) for c in calls))
+        # every call's attention reference ran (none dropped as a contract error)
+        self.assertEqual(r["stages"]["state"]["local"]["cases"], r["stages"]["scale"]["local"]["cases"])
+        self.assertGreater(r["stages"]["state"]["local"]["cases"], 0)
+
+    def test_records_without_the_index_pages_cannot_be_judged(self):
+        # the dense GLM-5.3 probe's failure before the fix: the records carried only the KV pages, so the attention
+        # reference raised KeyError 'index_k_pages' (category contract)
+        _, kern, cases = self.fixture()
+        recs = record(cases, kern, self.lay())
+        for c in recs["configs"]:
+            for rr in c["ranks"].values():
+                for call in rr["calls"]:
+                    call["kv"].pop("window_fields", None)
+        r = SP.judge(self.task, recs, self.contract)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["category"], "contract")
+        self.assertTrue(any("index_k_pages" in p for p in r["problems"]), r["problems"])
+
+    def test_the_captured_steps_index_pages_are_not_used(self):
+        # the cached steps' index keys at positions written by the kernel differ from the capture: a judge that fell
+        # back to the captured pages would fail the correct kernel
+        _, kern, cases = self.fixture()
+        recs = record(cases, kern, self.lay())
+        cached = [c for c in recs["configs"][0]["ranks"][0]["calls"] if c["seq"] == "cached" and c["step"] == 2]
+        live = cached[0]["kv"]["window_fields"][0]["index_k_pages"]
+        cap = self.steps[cached[0]["src"]]["extra"]["kv_window"][0]["index_k_pages"]
+        self.assertFalse(torch.equal(live, cap))
+        ex = SP._extra(SP.ProbeSession(self.task), cached[0], 0)
+        self.assertTrue(torch.equal(ex["kv_window"][0]["index_k_pages"], live))
+
+    def test_the_memo_key_covers_the_index_pages(self):
+        a = {"kv_window": [{"pages": torch.zeros(2), "index_k_pages": torch.zeros(2, dtype=torch.uint8)}]}
+        b = {"kv_window": [{"pages": torch.zeros(2), "index_k_pages": torch.ones(2, dtype=torch.uint8)}]}
+        self.assertNotEqual(SP._hash(*SP._kv_tensors(a)), SP._hash(*SP._kv_tensors(b)))
+
+    def test_a_windowed_index_k_layer_is_refused(self):
+        env, _, cases = self.fixture()
+        kvo = env.decode_kv([{"seq_len": 6, "first_block": 0, "pages": None}])
+        with self.assertRaises(ValueError):
+            SP._sgl_window_fields(cases._C, kvo, [{"seq_len": 6, "first_block": 2, "base": 0, "n": 4}])
 
 
 if __name__ == "__main__":

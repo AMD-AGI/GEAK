@@ -869,26 +869,90 @@ def run_layer_carried(S, fn, tol, steps, cmp):
     return res
 
 
+def _topk_out():
+    """``topk_out.py`` of this checkout (the returned-top-k judgment, U3), loaded by path."""
+    m = sys.modules.get("_cs_topk_out")
+    if m is None:
+        spec = importlib.util.spec_from_file_location("_cs_topk_out", os.path.join(HERE, "topk_out.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        sys.modules["_cs_topk_out"] = m
+    return m
+
+
+def _same_storage(a, b):
+    try:
+        return a is b or a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def layer_topk_out(S, i, items):
+    """U3: ``(n_bad, rows, notes)`` of LAYER's ``(0, "topk_out", reference, captured)`` item of step ``i`` judged
+    against the capture's own returned top-k (``extra.topk_out.positions``) by the layer UT's rule
+    (``topk_out.set_mismatch``: per-row multiset equality in sequence-position space, the -1 count included; an
+    entry < -1 is bad). Raises (an error of the check, never a pass) when LAYER yields no topk_out item, its
+    reference is None / not an integer [w, k] tensor, it shares the captured tensor's storage (the reference must be
+    composed from the indexer stages, not copied from the capture), or the step has no captured own top-k."""
+    T = _topk_out()
+    hits = [g for g in items if len(g) >= 3 and g[1] == "topk_out"]
+    if len(hits) != 1:
+        raise ValueError(f"the layer returns its own top-k (meta.compare.topk_out) but LAYER yields {len(hits)} rank-0 "
+                         "'topk_out' items (want exactly one: (0, \"topk_out\", reference positions [w, k], captured))")
+    ref = hits[0][2]
+    cap = ((S.step(0, i).get("extra") or {}).get("topk_out") or {}).get("positions")
+    if not (T.is_index(cap) and cap.dim() == 2):
+        raise ValueError("the captured step has no own returned top-k (extra.topk_out.positions): re-capture")
+    if ref is None or not (T.is_index(ref) and ref.dim() == 2):
+        raise ValueError(f"LAYER's topk_out reference is {type(ref).__name__}, not an integer [w, k] tensor of "
+                         "sequence positions (compose it from the indexer stages)")
+    if _same_storage(ref, cap):
+        raise ValueError("LAYER's topk_out reference is the captured top-k itself (shares its storage): compose it "
+                         "from the indexer stages")
+    return T.set_mismatch(ref, cap)
+
+
 def run_layer(S, fn, tol, steps):
     """``run_check`` for LAYER. With ``meta.compare`` the layer is judged as the task's unittest judges a
     candidate (``layer_compare``): decoder_residual -- LAYER's first two rank-0 outputs, in the layer's
-    return order, against the captured output, one case per step; carried -- ``run_layer_carried``."""
+    return order, against the captured output, one case per step; carried -- ``run_layer_carried``.
+    U3: with ``meta.compare.topk_out`` (the layer returns its own top-k for the next layers' prev_topk_indices)
+    LAYER's rank-0 ``topk_out`` item is judged too (``layer_topk_out``): a bad row fails the step with the UT's
+    ``err = max(branch/residual err, 1 + bad_rows / rows)``; a missing / None / copied reference is an error."""
     cmp = S.meta.get("compare") or {}
+    tk = cmp.get("topk_out") if isinstance(cmp.get("topk_out"), dict) and cmp.get("topk_out") else None
+    if tk and cmp.get("form") != "decoder_residual":
+        return {"cases": 0, "max_err": 0.0, "worst": None, "failures": [], "tie_tokens": 0, "ok": False,
+                "errors": [f"meta.compare.topk_out with form {cmp.get('form')!r}: the returned top-k is judged with "
+                           "decoder_residual only"]}
     if cmp.get("form") == "carried":
         return run_layer_carried(S, fn, tol, steps, cmp)
     if cmp.get("form") != "decoder_residual":
         return run_check(S, fn, lambda n: {"tol": tol}, steps)
     lc = _layer_compare()
     res = {"cases": 0, "max_err": 0.0, "worst": None, "failures": [], "errors": [], "tie_tokens": 0}
+    if tk:
+        res["topk_out"] = {"judged": 0, "bad_steps": 0, "first_bad": None}
     for i in steps:
         try:
-            got = [g for g in fn(S, i) if g[0] == 0][:2]
+            items = [g for g in fn(S, i) if g[0] == 0]
+            got = items[:2]
             if len(got) < 2:
                 raise ValueError("LAYER must return rank 0's (branch, residual) outputs in the layer's order")
             captured = S.step(0, i)["out"]
             err, ties = lc.decoder_err((got[0][2], got[1][2]), (captured[0], captured[1]), native_aux(S, i, cmp),
                                        unit=float(cmp.get("unit", lc.U_BF16)),
                                        tie_rel=float((cmp.get("router") or {}).get("tie_rel") or 0.0))
+            n_bad = 0
+            if tk:
+                n_bad, rows, notes = layer_topk_out(S, i, items)
+                res["topk_out"]["judged"] += 1
+                if n_bad:
+                    res["topk_out"]["bad_steps"] += 1
+                    if res["topk_out"]["first_bad"] is None:
+                        res["topk_out"]["first_bad"] = dict(notes, step=i, bad_rows=n_bad, rows=rows)
+                    base = err if isinstance(err, (int, float)) and math.isfinite(err) else 0.0
+                    err = max(base, _topk_out().mismatch_err(n_bad, rows))
         except Exception as exc:
             res["errors"].append(f"step {i}: {type(exc).__name__}: {exc}")
             continue
@@ -896,7 +960,10 @@ def run_layer(S, fn, tol, steps):
         res["tie_tokens"] += ties
         if err >= res["max_err"]:
             res["max_err"], res["worst"] = err, {"step": i, "rank": 0, "output": "layer (decoder_residual)"}
-        if not (math.isfinite(err) and err <= tol):
+        if n_bad:   # a bad returned top-k fails at every tol (the UT's verdict is False, not err > tol)
+            res["failures"].append({"step": i, "rank": 0, "output": "layer topk_out", "err": err, "bound": tol,
+                                    "bad_rows": n_bad})
+        elif not (math.isfinite(err) and err <= tol):
             res["failures"].append({"step": i, "rank": 0, "output": "layer", "err": err, "bound": tol})
     res["ok"] = res["cases"] > 0 and not res["failures"] and not res["errors"]
     res["failures"], res["errors"] = res["failures"][:20], res["errors"][:20]

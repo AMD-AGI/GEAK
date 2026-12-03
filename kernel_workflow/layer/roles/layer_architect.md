@@ -261,6 +261,14 @@ decodes as NaN (a writer in e4m3fn, a reader in e4m3fnuz: 0x80) does not get a N
 kernel's relu is a maxNum (`L.indexer_scores(relu_nan="maxnum")`: logit 0). A hash-routed MoE has no
 selection: the ids are `table[input_ids]` exactly (`L.topk_route(fixed_ids=)`).
 
+**A returned top-k (`op_spec.topk_out` / `facts/topk_out.json`, U3).** A layer that runs its own DSA indexer and
+returns `(hidden_states, topk_indices)` hands that top-k to the next shared layers as their `prev_topk_indices`: it
+is a layer output. `stages.json` keeps the draft's `handoff.topk_out`; `LAYER` also yields
+`(0, "topk_out", <reference positions [w, k]>, <captured positions>)` with the reference composed from the indexer
+stages (sequence positions, rows sorted ascending with -1 last), never the captured rows: `check-refs` / `finish`
+judge it per row against the capture and refuse a missing, None or capture-sharing reference. The stage that owns the
+indexer's top-k emits the canonical order (`sorted_rows_negative_last`); a fused indexer sorts itself.
+
 **Re-roundings inside one stage** (an fp8 activation quant of an intermediate the stage computed, the
 softmax numerator rounded to bf16 before the PV dot) are part of the reference: model them exactly
 (`L.act_quant_fp8(scale_op=, q_op=)`, `L.split_decode_attention(p_fmt=, splits=)` with the kernel's split

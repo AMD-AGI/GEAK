@@ -109,6 +109,11 @@ const FRAMEWORK_SRC = String(A.framework_src != null ? A.framework_src : '').tri
 const PRUNE_CACHE = String(A.prune_cache != null ? A.prune_cache : '').trim();
 const PRUNE_ENV = PRUNE_CACHE ? `MK_PRUNE_CACHE=${shq(PRUNE_CACHE)}` : '';
 const withPrune = (cmd) => (PRUNE_ENV ? `${PRUNE_ENV} ${cmd}` : cmd);
+// exec_wrap: an optional command prefix every command this script starts runs under (e.g. a `docker exec` wrapper when
+// the Workflow host has no GPU Python stack and the framework lives in a container that mounts the same paths). The
+// wrapped command still runs in the agent's working directory with the same files; '' (default) = run directly.
+const EXEC_WRAP = String(A.exec_wrap != null ? A.exec_wrap : '').trim();
+const withWrap = (cmd) => (EXEC_WRAP ? `${EXEC_WRAP} ${cmd}` : cmd);
 
 // start_from: contract (default) = the frozen task's oracle, an earlier Contract undone first unless
 // fresh_contract=false; stageauthor = the finished Contract on disk (stage dirs refreshed, finish must pass);
@@ -303,7 +308,12 @@ if (FIT_PARAMS_HINTS && (FIT_PARAMS_HINTS.replace(/\/+$/, '') === KNOW || FIT_PA
   throw new Error(`args.fit_params_hints must not be under ${KNOW} (knowledge/ is never written by a run)`);
 }
 const GPU_LOCK = `${K_DIR}/scripts/gpu_lock.sh`;
-const RUN_DIR = `${EVAL_DIR}/layer_author`;
+// run_tag: optional suffix for this run's eval-dir-level files (RUN_DIR, final_report, timeline), so two layer_author runs
+// on different kinds of one eval dir (kind-scoped dirs contracts/<kind>, direct/<kind>, ... never collide) can run at
+// once without overwriting each other's task_info / collect results. '' (default) = the unsuffixed names as before.
+const RUN_TAG = slug(String(A.run_tag != null ? A.run_tag : '').trim());
+const TAGSFX = RUN_TAG ? `_${RUN_TAG}` : '';
+const RUN_DIR = `${EVAL_DIR}/layer_author${TAGSFX}`;
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -548,7 +558,7 @@ function laneWorkflow(ref, a) {
 // script's stdout / stderr / exit code go to; ``fallback`` the JSON (with a "notes" field) returned when
 // the script printed none.
 const runOnce = (cmd, out, fallback) => `Start this one command exactly once, detached, with this Bash call:
-    mkdir -p ${shq(dirOf(out) || '.')}; rm -f ${shq(out + '.json')} ${shq(out + '.err')} ${shq(out + '.exit')}; nohup bash -c ${shq(`${cmd} > ${shq(out + '.json')} 2> ${shq(out + '.err')}; echo $? > ${shq(out + '.exit')}`)} >/dev/null 2>&1 &
+    mkdir -p ${shq(dirOf(out) || '.')}; rm -f ${shq(out + '.json')} ${shq(out + '.err')} ${shq(out + '.exit')}; nohup ${withWrap('bash')} -c ${shq(`${cmd} > ${shq(out + '.json')} 2> ${shq(out + '.err')}; echo $? > ${shq(out + '.exit')}`)} >/dev/null 2>&1 &
 Then wait until ${out}.exit exists, in separate foreground Bash calls of this bounded form (it checks
 before it sleeps; repeat it until ls finds the file, which can take several minutes):
     timeout 540 bash -c ${shq(`until [ -e ${shq(out + '.exit')} ]; do sleep 20; done`)}; ls ${shq(out + '.exit')}
@@ -690,6 +700,8 @@ const SHARED = {
   TP_GROUP_LOCK: `${MK_SCRIPTS}/tp_group_lock.py`, TASK_SCAFFOLD: `${MK_SCRIPTS}/task_scaffold.py`,
   TP: String(TP), TP_GROUPS, GPU_POOL: LEADERS, FRAMEWORK,
   ...(PRUNE_CACHE ? { MK_PRUNE_CACHE: PRUNE_CACHE } : {}),
+  // agents run their own GPU / Python commands under the same prefix (see exec_wrap)
+  ...(EXEC_WRAP ? { EXEC_WRAP } : {}),
 };
 
 // freeze_layer.py collect: the device identity (plan_draft.json, else the task metas), every freeze step ok, verify_freeze
@@ -2080,7 +2092,7 @@ if (STOP_AFTER) {
 phase('Report');
 const rep = await agentT(
   `You are the monokernel reporter. PHASE=report.
-Write ${EVAL_DIR}/final_report.md for this layer_author run, then return {report_path, note}.
+Write ${EVAL_DIR}/final_report${TAGSFX}.md for this layer_author run, then return {report_path, note}.
 
 The report contains: the status (and reason if not delivered); the stage table (id, authored speedup vs
 its native op, validation_status) or the route=direct summary; the fused-seed speedup and launches per
@@ -2135,7 +2147,7 @@ return {
   ...result,
   validation_status: result.status,
   ...RUN,
-  report_path: rep ? rep.report_path : `${EVAL_DIR}/final_report.md`,
+  report_path: rep ? rep.report_path : `${EVAL_DIR}/final_report${TAGSFX}.md`,
   llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
   ...NESTED_TAG,
 };
