@@ -33,7 +33,9 @@ collective state.
 ## Rank execution and acceptance
 
 Launch all ranks under one full-set lease using `gpu_lock_set.py`. Use bounded
-process-group initialization and a launcher that terminates failed rank groups.
+process-group initialization and a launcher that terminates failed rank groups:
+copy GEAK's `e2e_workflow/scripts/mp_harness.py` into the task unchanged and give
+it the task's cases module (also for L3 MegaKernel fusion regions).
 Collect per-rank results; a successful launcher or rank 0 alone is insufficient.
 Keep numerical inputs distinct across ranks and compare every rank's output
 with an independent sum/reference. Validate eager execution and the deployed

@@ -1,16 +1,16 @@
 export const meta = {
   name: 'kernel-lane',
-  description: 'SINGLE-LANGUAGE kernel optimization worker (Director/TechLead/specialist Engineers) with budget-controlled rounds, independent verification, and integration. Optimizes ONE kernel in ONE language (mode=optimize) or authors a fresh seed then optimizes it (mode=author). This is the worker invoked per lane by the kernel-workflow dispatcher (kernel_workflow.js) and by e2e_workflow; prefer calling kernel-workflow directly unless you specifically want one unchanged lane. Target: AMD Instinct MI-series (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201) and the RDNA3 Radeon Pro W7900 (gfx1100) — auto-detected on-box; on R9700 use knowledge/amd_rdna4.md, on W7900 knowledge/amd_rdna3.md (wave32, WMMA). Generic gfx1201 without R9700 identity is not a calibrated target; gfx1100 without W7900 identity is refused.',
-  whenToUse: 'Internal single-language worker. Prefer the kernel-workflow dispatcher (kernel_workflow.js) as the entry point; invoke this directly only to run one unchanged lane. Pass args.kernel_path (required), args.mode, args.target_language, args.budget, args.gpu_ids, args.gpu_mode, args.gpus_per_job, args.job_gpu_ids, args.task.',
+  description: 'SINGLE-LANGUAGE kernel optimization worker (Director/TechLead/specialist Engineers) with budget-controlled rounds, independent verification, and integration. Optimizes ONE kernel in ONE language (mode=optimize) or authors a fresh seed then optimizes it (mode=author); mode=mega searches a multi-rank operator (e.g. an EP MoE layer) as independent whole-kernel candidates, each verified on-card against the frozen baseline (validated on EP MoE only). This is the worker invoked per lane by the kernel-workflow dispatcher (kernel_workflow.js) and by e2e_workflow; prefer calling kernel-workflow directly unless you specifically want one unchanged lane. Target: AMD Instinct MI-series (CDNA gfx942/gfx950) and the validated RDNA4 product Radeon AI PRO R9700 (gfx1201) — auto-detected on-box; on R9700 use knowledge/amd_rdna4.md (wave32, WMMA). Generic gfx1201 without R9700 identity is not a calibrated target.',
+  whenToUse: 'Internal single-language worker. Prefer the kernel-workflow dispatcher (kernel_workflow.js) as the entry point; invoke this directly only to run one unchanged lane. Pass args.kernel_path (required), args.mode, args.target_language, args.budget, args.gpu_ids, args.gpu_mode, args.gpus_per_job, args.job_gpu_ids, args.task; mode=mega also takes its mega_* / guard / control args (see README "Mega mode").',
   phases: [
     { title: 'Setup', detail: 'director builds the isolated eval dir + canonical workspace' },
     { title: 'Author', detail: 'author_engineer writes a fresh optimize-loop seed (only when mode=author); speedup denominator stays the frozen online kernel' },
     { title: 'Analyze', detail: 'tech_lead analyzes kernel + writes roadmap' },
     { title: 'Benchmark', detail: 'benchmark_engineer builds the COMMANDMENT + baseline' },
-    { title: 'Profile', detail: 'profile_engineer classifies the bottleneck (only with args.profile=on; off by default)' },
+    { title: 'Profile', detail: 'profile_engineer classifies the bottleneck (only with args.profile=on; off by default); mode=mega: a measured per-stage baseline' },
     { title: 'Research', detail: 'OPT-IN (args.dra_enabled): researcher fans research questions out in parallel via native WebSearch/WebFetch, writes a ranked-directions brief the planner seeds from' },
     { title: 'WarmStart', detail: 'search the experience KB by canonical id (geak:kernel:*) — the shared service when credentialed, else the on-disk store, brought level with kb_artifacts/ first — for the best curated patch per optimization direction for this (kernel,language,gfx), validate each through the verify gate, adopt the first that passes [warm_start!=off]' },
-    { title: 'Optimize', detail: 'budget loop: tech_lead plans, specialist OR deep_explore engineers optimize, reprofile' },
+    { title: 'Optimize', detail: 'budget loop: tech_lead plans, specialist OR deep_explore engineers optimize, reprofile; mode=mega: tech_lead picks one whole-kernel candidate per round, an engineer authors it in its own tree' },
     { title: 'Verify', detail: 'each candidate patch independently re-benchmarked' },
     { title: 'Merge', detail: 'integrator combines the round winners' },
     { title: 'Report', detail: 'tech_lead writes the final report + patch' },
@@ -266,6 +266,7 @@ const KERNEL_NAME_HINT = KERNEL_PATH_ORIG.replace(/\/+$/, '').split('/').pop();
 // knowledge base — REFERENCE ONLY (facts/how-to, never decisions; the author always measures regardless). Default:
 // sibling perf_knowledge/ so standalone runs use it too; empty if WORKFLOW_DIR is unset (no behavior change).
 const MODE = String(A.mode != null ? A.mode : 'optimize').trim() || 'optimize';
+const MEGA = MODE === 'mega';   // multi-rank candidate search: see the mode=mega backend section
 const TARGET_LANGUAGE = String(A.target_language != null ? A.target_language : 'triton').trim() || 'triton';
 const OP_SPEC = A.op_spec || {};
 // When the op will run on the CUDA/HIP-graph-captured decode path (e2e sets op_spec.cuda_graph_safe=true),
@@ -311,7 +312,8 @@ let KERNEL_KNOWLEDGE_DIR = String(A.perf_knowledge_dir ||
 // roles reproduce, then gate by the isolated A/B vs the oracle — it NEVER overrides measurement. Default
 // OFF (opt-in: pass use_expert_skills="true"). When OFF (the default) NOTHING is injected -> byte-identical
 // to a build without this feature. When invoked by the e2e layer the flag + dir are passed down.
-const USE_EXPERT_SKILLS_REQUESTED = String(A.use_expert_skills != null ? A.use_expert_skills : 'false') === 'true';
+const USE_EXPERT_SKILLS_REQUESTED = String(A.use_expert_skills != null ? A.use_expert_skills : 'false') === 'true' ||
+  (MEGA && A.use_expert_skills == null && !!A.expert_skill_id);   // a mega run that names a skill uses it
 let USE_EXPERT_SKILLS = USE_EXPERT_SKILLS_REQUESTED;
 const EXPERT_SKILLS_DIR = String(A.expert_skills_dir ||
   (KERNEL_KNOWLEDGE_DIR ? KERNEL_KNOWLEDGE_DIR + '/expert_skills' : '')).replace(/\/+$/, '');
@@ -2142,6 +2144,9 @@ async function agentT(p, o, route) {
   return r;
 }
 
+// Per-call options (stripped before the agent call): timeout_ms overrides AGENT_TIMEOUT_MS, max_retries
+// overrides AGENT_RETRIES, and timeout_marker makes a timeout return {__agent_timed_out, label} instead of
+// null, for callers that must tell a hang from an empty answer (mode=mega).
 async function agentTCore(p, o) {
   // eikos v2 E1 (Astra re-review #6 — NIT): the router's host dispatch id is threaded as an OPTIONAL 3rd
   // argument and read via `arguments` so this function's declared signature stays two-arg — the in-repo
@@ -2150,20 +2155,27 @@ async function agentTCore(p, o) {
   // non-routed (routing=false calls it with no id), so the recorded timeline event stays byte-identical.
   const dispatchId = arguments.length > 2 ? arguments[2] : null;
   const label = (o && o.label) ? o.label : 'agent';
+  const timeoutMs = Number(o && o.timeout_ms) > 0 ? Number(o.timeout_ms) : AGENT_WAIT_MS;
+  const timeoutMarker = !!(o && o.timeout_marker);
+  const retries = Number(o && o.max_retries) > 0 ? Math.max(1, Number(o.max_retries)) : AGENT_RETRIES;
+  if (o && ('timeout_ms' in o || 'timeout_marker' in o || 'max_retries' in o)) {
+    o = Object.fromEntries(Object.entries(o).filter(([k]) => !['timeout_ms', 'timeout_marker', 'max_retries'].includes(k)));
+  }
   if (ABL_B6 && typeof p === 'string') { const pre = ablDrainPrelude(); if (pre) p = pre + p; }
-  for (let attempt = 1; attempt <= AGENT_RETRIES; attempt++) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
     const ev = tlAgent(p, o, attempt, dispatchId);   // record AT DISPATCH; ok=false until it resolves (dispatch id threaded for receipt-by-id — Astra re-review #6)
     try {
-      if (typeof setTimeout !== 'function' || !(AGENT_WAIT_MS > 0)) {
+      if (typeof setTimeout !== 'function' || !(timeoutMs > 0)) {
         const r0 = await agent(p, o); if (ev && r0) ev.ok = true; return r0;
       }
       let to;
       const guard = new Promise((resolve) => {
         to = setTimeout(() => {
-          log(`  [hung-agent guard] ${label} exceeded ${Math.round(AGENT_WAIT_MS / 60000)}min with no return — resolving null so the round proceeds.`);
-          TIMED_OUT_LABELS.add(label);
-          resolve(null);
-        }, AGENT_WAIT_MS);
+          log(`  [hung-agent guard] ${label} exceeded ${Math.round(timeoutMs / 60000)}min with no return — ` +
+            `${timeoutMarker ? 'returning a timeout marker' : 'resolving null so the round proceeds'}.`);
+          if (!timeoutMarker) TIMED_OUT_LABELS.add(label);
+          resolve(timeoutMarker ? { __agent_timed_out: true, label } : null);
+        }, timeoutMs);
       });
       // A timeout resolves null (returned as-is, no retry). An API/agent error rejects -> caught below.
       const r = await Promise.race([
@@ -2174,11 +2186,11 @@ async function agentTCore(p, o) {
       return r;
     } catch (e) {
       const msg = String(e && e.message ? e.message : e).slice(0, 200);
-      if (attempt < AGENT_RETRIES) {
-        log(`  [api-fault guard] ${label} attempt ${attempt}/${AGENT_RETRIES} hit an API/agent error (${msg}) — retrying so a transient outage doesn't kill the run.`);
+      if (attempt < retries) {
+        log(`  [api-fault guard] ${label} attempt ${attempt}/${retries} hit an API/agent error (${msg}) — retrying so a transient outage doesn't kill the run.`);
         continue;
       }
-      log(`  [api-fault guard] ${label} still failing after ${AGENT_RETRIES} attempts (${msg}) — resolving null so the workflow degrades gracefully instead of exiting.`);
+      log(`  [api-fault guard] ${label} still failing after ${retries} attempts (${msg}) — resolving null so the workflow degrades gracefully instead of exiting.`);
       return null;
     }
   }
@@ -2545,9 +2557,16 @@ function multiGpuBlock(role) {
     `prefix). Leases on the same GPUs serialize, so put the arms you compare into one run.`;
 }
 
+// mode=mega reads the shared role file, then its mode=mega fragment, whose sections replace the
+// same-named sections of the role file.
+const UT_CONTRACT = A.region_ut ? `${String(A.region_ut).replace(/\/+$/, '')}.mega_ut.json` : '';
+const megaRoleFiles = (file) => `${WORKFLOW_DIR}/roles/${file}, then ` +
+  `${WORKFLOW_DIR}/roles/_fragments/${file.replace(/\.md$/, '')}_mega.md (mode=mega: each section of the ` +
+  `second file replaces the section with the same heading in the first)` + (A.region_ut ? `; KERNEL_PATH is a ` +
+  `region UT: then also ${WORKFLOW_DIR}/knowledge/mega/mega_region_ut.md and its contract ${UT_CONTRACT}` : '');
 function roleAgent(role, phase, intro, inputs) {
   const base = `You are the ${role}. PHASE=${phase}.
-First Read ${WORKFLOW_DIR}/roles/${role}.md and follow its instructions for PHASE=${phase}.
+First Read ${MEGA ? megaRoleFiles(`${role}.md`) : `${WORKFLOW_DIR}/roles/${role}.md`} and follow its instructions for PHASE=${phase}.
 Read any knowledge files it points you to under ${WORKFLOW_DIR}/knowledge/.
 Do all filesystem/shell work yourself (Bash/Read/Write). ${intro}
 
@@ -2555,22 +2574,1134 @@ Do all filesystem/shell work yourself (Bash/Read/Write). ${intro}
 ${cfg(inputs)}
 
 Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).`;
+  if (MEGA) {
+    return base + megaExpertSkillsBlock(role, phase) +
+      (TASK_NOTES.length ? `\n\n## TASK NOTES\nRead ${TASK_NOTES.join(', ')}: this task's operator and ` +
+        'harness conventions. The section for your role applies alongside your role file.' : '');
+  }
   return base + expertSkillsBlock(role) + multiGpuBlock(role);
 }
+
+// ===========================================================================
+// mode=mega backend: a multi-rank operator searched as independent whole-kernel candidates. The lane's
+// phases and round loop run for every mode; this section holds what mega adds: candidate trees kept
+// across rounds, multi-GPU measurement gates and a final re-test of the best candidates.
+// ===========================================================================
+
+const STR = { type: 'string' };
+const NUM = { type: 'number' };
+const BOOL = { type: 'boolean' };
+const STRS = { type: 'array', items: STR };
+const ANYOBJ = { type: 'object', additionalProperties: true };
+const ANYOBJS = { type: 'array', items: ANYOBJ };
+
+// ---- mode=mega args (parsed for every mode; checked only under MEGA) ----
+// A region UT (args.region_ut, a UT task dir in any layout): an adapter agent writes its unified contract
+// (knowledge/mega/mega_region_ut.md), whose mega args fill every arg the caller left unset.
+if (MEGA && A.region_ut) {
+  const u = (await agent(`You are the region UT adapter. Read ${WORKFLOW_DIR}/knowledge/mega/mega_region_ut.md ` +
+    `("Adapter"), then the UT at ${A.region_ut}; write its contract to ${UT_CONTRACT} and return that JSON.`,
+    { phase: 'Setup', label: 'region_ut', schema: ANYOBJ })) || {};
+  if (u.error || !u.benchmark_harness || !(u.target_guards || []).length) {
+    throw new Error(`region_ut ${A.region_ut}: ${u.error || 'no contract'}`);
+  }
+  for (const [k, v] of Object.entries(u)) if (A[k] == null && k !== 'ut') A[k] = v;
+}
+// Modeled time (allocated phase slices, not wall time) so a replay follows the same budget path.
+let MEGA_CLOCK_MS = 0;
+const MEGA_PREP_MODEL_MS = 90 * 1000;
+const argList = (value) => (Array.isArray(value) ? value : String(value || '').split(','))
+  .map((s) => String(s).trim()).filter(Boolean);
+const posInt = (value, fallback) => {
+  const n = Number(value == null ? fallback : value);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+};
+// The positive control proves the harness sees a known effect; until it passes no score is ranked.
+const POSITIVE_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control : null;
+const MEGA_STOP_ON_DELIVERABLE = String(A.mega_stop_on_deliverable != null ? A.mega_stop_on_deliverable : 'true') === 'true';
+const MEGA_MIN_SEARCH_ATTEMPTS = Math.max(0, Number(A.mega_min_search_attempts != null ? A.mega_min_search_attempts : 2));
+const MEGA_CANDIDATE_TIMEOUT_S = Math.max(300, Number(A.mega_candidate_timeout_s || 3600));
+const MEGA_FINAL_TIMEOUT_S = Math.max(600, Number(A.mega_final_timeout_s || 7200));
+const MEGA_TIME_BUDGET_S = Math.max(1800, Number(A.mega_time_budget_s || 28800));
+const MEGA_FINAL_RESERVE_S = Math.max(600, Math.min(MEGA_TIME_BUDGET_S / 2, Number(A.mega_final_reserve_s || 7200)));
+const MEGA_CLOSEOUT_RESERVE_S = Math.max(300, Number(A.mega_closeout_reserve_s || 900));
+// On-card Verify is reserved before the engineer's budget is sized.
+const MEGA_VERIFY_RESERVE_S = Math.max(300, Number(A.mega_verify_reserve_s || 1200));
+const MEGA_STALL_LIMIT = Math.max(0, Number(A.mega_stall_limit != null ? A.mega_stall_limit : 3));
+// Candidate lanes advanced per round; their GPU work queues on one lease pool.
+const MEGA_DIRECTIONS = posInt(A.mega_directions_per_round, 1);
+// Production validates the best candidate and pays for the second only if it fails.
+const MEGA_FINALISTS = 2;
+const MEGA_DEFAULT_SPECIALTY = GPU_RESOURCE.gpusPerJob > 1 ? 'distributed' : 'compute';
+if (MEGA && MEGA_CANDIDATE_TIMEOUT_S - 150 - MEGA_VERIFY_RESERVE_S < 900) {
+  throw new Error(`mega_candidate_timeout_s=${MEGA_CANDIDATE_TIMEOUT_S} cannot fit a 900s engineer turn ` +
+    `plus the ${MEGA_VERIFY_RESERVE_S}s on-card Verify reserve`);
+}
+// An optional task skill (expert_skill_id) contributes knowledge only: its planner and author guides.
+const EXPERT_SKILL_ID = String(A.expert_skill_id || '');
+if (MEGA && EXPERT_SKILL_ID && !/^[a-z0-9][a-z0-9_-]*$/.test(EXPERT_SKILL_ID)) {
+  throw new Error('expert_skill_id must be a safe slug');
+}
+const EXPERT_SKILL_DIR = EXPERT_SKILL_ID ? `${EXPERT_SKILLS_DIR}/skills/${EXPERT_SKILL_ID}` : '';
+// Target guards create credit; regression guards only veto, each against its floor (default 1.0).
+const TARGET_GUARDS = argList(A.target_guards);
+const REGRESSION_GUARDS = argList(A.regression_guards);
+const RF = Object(A.regression_floor_by_guard);
+const floorOf = (guard) => Number(RF[guard]) || 1;
+const BASELINE_ACTIVATION = A.baseline_activation && typeof A.baseline_activation === 'object'
+  ? A.baseline_activation : {};
+const MEGA_REQUIRE_GRAPH_CAPTURE = A.require_graph_capture != null
+  ? String(A.require_graph_capture) === 'true' : !!(OP_SPEC && OP_SPEC.cuda_graph_safe === true);
+const GRAPH_CONTRACT_TOOL = String(A.graph_contract_tool || `${WORKFLOW_DIR}/scripts/mega/generic_graph_contract.py`);
+const CANDIDATE_IMPORT_MODULES = Object.freeze(argList(A.candidate_import_modules || []));
+const REQUIRED_ACCURACY_CASES = Object.freeze(argList(A.required_accuracy_cases || []));
+const REQUIRED_REPLAYS = posInt(A.required_replays, 1000);
+const REQUIRED_PAIRS = posInt(A.required_pairs, 5);
+const REQUIRED_PAIRS_BY_GUARD = A.required_pairs_by_guard && typeof A.required_pairs_by_guard === 'object'
+  ? A.required_pairs_by_guard : {};
+const REQUIRE_HW_ACTIVATION = String(A.require_hardware_activation) === 'true';
+const MAX_NO_HARDWARE = Math.max(1, parseInt(A.max_no_hardware != null ? A.max_no_hardware : MAX_NO_IMPROVE, 10));
+const ACCURACY_METRIC = String(A.accuracy_metric || 'relL2');
+const ACCURACY_THRESHOLD = Number(A.accuracy_threshold != null ? A.accuracy_threshold : 0.10);
+// Delivery is the fastest verified candidate, whatever its launch count. mega_launch_gate=true is for a
+// task that must fuse: a direction or candidate must then use fewer launches than the baseline, and at most
+// launch_target unless allow_partial_fusion accepts any count below the baseline's.
+const LAUNCH_TARGET = posInt(A.launch_target, 2);
+const MEGA_LAUNCH_GATE = String(A.mega_launch_gate) === 'true';
+const ALLOW_PARTIAL_FUSION = String(A.allow_partial_fusion != null ? A.allow_partial_fusion : 'true') === 'true';
+const BASELINE_LAUNCHES = A.baseline_launch_count == null || A.baseline_launch_count === ''
+  ? null : Number(A.baseline_launch_count);
+const MEGA_RESUME_STATE = !!STATE_DIR && String(A.mega_resume_state) === 'true';
+// Measurement guide and lessons (every mega role); the paired graph A/B tool for aiter's mega_moe operator.
+const MEGA_GUIDES = {
+  MEGA_MEASUREMENT_GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_measurement.md`,
+  MEGA_GENERIC_LESSONS: `${WORKFLOW_DIR}/knowledge/mega/mega_generic_lessons.md`,
+  ...(CANDIDATE_IMPORT_MODULES.includes('aiter.ops.flydsl.kernels.mega_moe')
+    ? { MEGA_AB_TOOL: `${WORKFLOW_DIR}/scripts/mega/mega_graph_ab.py` } : {}),
+};
+// Task notes: this task's operator and harness conventions. A MoE task defaults to the MoE EP notes.
+const TASK_NOTES = argList(A.task_notes != null ? A.task_notes
+  : (CANDIDATE_IMPORT_MODULES.includes('aiter.ops.flydsl.kernels.mega_moe') || /^megamoe/.test(EXPERT_SKILL_ID)
+    ? [`${WORKFLOW_DIR}/knowledge/mega/tasks/megamoe_ep.md`] : []));
+// The contract every score-tier and final measurement is held to.
+const MEGA_CONTRACT = {
+  TARGET_GUARDS, REGRESSION_GUARDS, ...(A.regression_floor_by_guard ? { REGRESSION_FLOORS: RF } : {}),
+  LAUNCH_TARGET, ALLOW_PARTIAL_FUSION, ...(BASELINE_LAUNCHES != null ? { BASELINE_LAUNCH_COUNT: BASELINE_LAUNCHES } : {}),
+  REQUIRED_PAIRS, REQUIRED_PAIRS_BY_GUARD, ACCURACY_METRIC, ACCURACY_THRESHOLD, REQUIRED_ACCURACY_CASES,
+  REQUIRE_GRAPH_CAPTURE: MEGA_REQUIRE_GRAPH_CAPTURE ? '1' : '0', GRAPH_CONTRACT_TOOL, CANDIDATE_IMPORT_MODULES,
+};
+
+// ---- mode=mega reply schemas (each extends the lane schema of the same step) ----
+const MEGA_ACTIVATION = obj({ mode: STR, switch_name: STR, switch_value: STR, path_marker: STR, marker_how: STR }, []);
+// Raw per-pair readings tagged by guard.
+const MEGA_PAIRS = { type: 'array', items: obj({ guard: STR, base: NUM, cand: NUM }, ['guard', 'base', 'cand']) };
+const MEGA_ACCURACY = { type: 'array', items: obj({ metric: STR, value: NUM, threshold: NUM, guard: STR },
+  ['metric', 'value', 'guard']) };
+const MEGA_REPLAYS = { type: 'array', items: obj({ guard: STR, count: NUM, status: STR, graph_safe: STR },
+  ['guard', 'count', 'status']) };
+
+const MEGA_SETUP_SCHEMA = obj({
+  ...SETUP_SCHEMA.properties,
+  baseline_frozen: BOOL, mega_workspace_from_original: BOOL, resumed: BOOL, workflow_revision: STR,
+  prior_state: obj({ cumulative: NUM, insights: STRS, candidate_registry: ANYOBJS, state_sequence: NUM }, []),
+}, ['eval_dir', 'workspace', 'kernel_name']);
+
+const MEGA_ANALYZE_SCHEMA = obj({
+  ...ANALYZE_SCHEMA.properties,
+  // Whole-kernel designs worth a candidate, each with the launches per call it targets.
+  candidate_directions: { type: 'array', items: obj({
+    id: STR, title: STR, candidate_id: STR, specialty: STR, focus_files: STRS, prompt: STR, launch_count: NUM,
+  }, ['id', 'title', 'prompt', 'launch_count']) },
+}, ['kernel_type', 'roadmap_summary', 'modifiable_files', 'candidate_directions']);
+
+const MEGA_BENCH_SCHEMA = obj({
+  ...BENCH_SCHEMA.properties,
+  positive_control: obj({
+    ran: BOOL, claim_complete: BOOL, attempt_id: STR, evidence_manifest: STR, switch_present: BOOL,
+    measured_pct: NUM, passed: BOOL, control_pairs_pct: { type: 'array', items: NUM },
+    null_pairs_pct: { type: 'array', items: NUM }, null_arm_pct: NUM, note: STR,
+  }, ['ran', 'claim_complete', 'measured_pct']),
+}, ['commandment_path', 'baseline_per_case', 'baseline_geomean_ms']);
+
+const MEGA_PLAN_SCHEMA = obj({
+  ...PLAN_SCHEMA.properties,
+  directions: { type: 'array', items: obj({
+    id: STR, title: STR, specialty: STR, focus_files: STRS, prompt: STR,
+    // The candidate this direction writes (an existing one continues it), the tree it starts from and the
+    // launches per call it targets.
+    candidate_id: STR, base_candidate_id: STR, launch_count: NUM,
+    // Optional: freeze an unfinished candidate (resumable), or roll a candidate back to an earlier commit.
+    park_candidate_id: STR, park_reason: STR, rewind_head: STR, rewind_reason: STR,
+  }, ['id', 'title', 'prompt', 'candidate_id', 'base_candidate_id', 'launch_count']) },
+}, ['stop', 'reasoning', 'directions']);
+
+const MEGA_CANDIDATE_SCHEMA = obj({
+  candidate_id: STR,
+  candidate_status: { type: 'string', enum: ['authoring', 'runnable', 'scored'] },
+  claim_complete: { type: 'boolean', description: 'True when this turn committed its result to the candidate tree.' },
+  head: STR, patch_file: STR, changed_files: STRS, launch_count: NUM, activation: MEGA_ACTIVATION,
+  build: BOOL, correctness: STR, gpu_executed: BOOL, attempt_id: STR, evidence_manifest: STR,
+  writer_quiescent: BOOL, next_blocker: STR, notes: STR,
+}, ['candidate_id', 'candidate_status', 'claim_complete']);
+
+const MEGA_VERIFY_SCHEMA = obj({
+  ...VERIFY_SCHEMA.properties,
+  claim_complete: BOOL, attempt_id: STR, evidence_manifest: STR, candidate_head: STR,
+  accuracy_results: MEGA_ACCURACY,
+  launch_shape: obj({ launches_base: NUM, launches_cand: NUM, how_counted: STR }, []),
+  // reps = interleaved A/B pairs; null_arm_pct = the delta of two identical arms (the noise floor).
+  reps: NUM, null_arm_pct: NUM, paired_readings: MEGA_PAIRS,
+  liveness: STR, replay_count: NUM,
+  activation_confirmed: STR, activation_on_hardware: STR,
+  // A marker proves the host path ran, not that the arms compiled differently.
+  artifact_distinct: STR, artifact_hash_base: STR, artifact_hash_candidate: STR,
+  // Read-only recovery after a timeout.
+  timeout_recovery_safe: BOOL, active_gpu_processes: NUM, lane_lock_free: BOOL,
+}, ['status', 'verified_geomean']);
+
+const MEGA_MEMORY_SCHEMA = obj({ state_written: BOOL, state_round: NUM, state_sequence: NUM, state_generation: STR }, ['state_written']);
+
+const MEGA_SELECTION_SCHEMA = obj({
+  claim_complete: BOOL, attempt_id: STR, evidence_manifest: STR,
+  selected_candidate_id: STR, selected_tree: STR, selected_head: STR, materialized_from_head: STR,
+  selected_score: NUM, selected_patch: STR,
+  candidates: { type: 'array', items: obj({
+    candidate_id: STR, tree: STR, head: STR, score: NUM, status: STR, claim_complete: BOOL,
+    correctness: STR, accuracy_metric: STR, accuracy_value: NUM, guards_pass: BOOL,
+    path_marker: STR, path_marker_count: { type: 'number', description: 'Distinct ranks that printed path_marker.' },
+    launches: NUM, launches_base: NUM, graph_safe: STR, liveness_replays: NUM,
+    artifact_distinct: STR, artifact_hash_base: STR, artifact_hash_candidate: STR,
+    replay_results: { ...MEGA_REPLAYS, description: 'One row per target and regression guard, named exactly as given.' },
+    paired_readings: MEGA_PAIRS, null_arm_pct: NUM, per_case: perCase, reason: STR,
+  }, ['candidate_id', 'claim_complete', 'path_marker', 'path_marker_count', 'graph_safe', 'replay_results']) },
+  notes: STR,
+}, ['claim_complete', 'attempt_id', 'evidence_manifest', 'selected_candidate_id', 'selected_tree']);
+
+const MEGA_IDENTITY_SCHEMA = obj({ passed: BOOL, selected_candidate_id: STR, source_head: STR, materialized_head: STR, note: STR },
+  ['passed', 'selected_candidate_id', 'source_head', 'materialized_head']);
+
+const MEGA_VALIDATE_SCHEMA = obj({
+  ...VALIDATE_SCHEMA.properties,
+  materialization_matches: BOOL, selected_source_head: STR, selected_materialized_head: STR,
+  final_patch_verified: BOOL, applied_to_original: STR, orphan_leases_swept: NUM, final_patch: STR,
+}, ['director_verified_speedup_geomean', 'validation_status', 'correctness']);
+
+// ---- run state ----
+let megaCandidateRegistry = [];
+let megaStateSequenceBase = 0;
+// An agent that timed out may still be running: no further GPU work starts.
+let megaUnsafeTimeout = null;
+// Rounds without new runtime evidence (drives measure-first and the stall stop).
+let megaStall = 0;
+let megaLastBlocker = '';
+// A refused plan re-plans with the reason; three in a row stop.
+let megaRefusal = null;
+let megaPcAttempts = 0;
+let megaCalibration = { ready: false, note: 'not measured' };
+let noEvidence = 0;
+let noHardware = 0;
+let stopReason = null;
+let megaSelection = null;
+let megaSelectionPassed = false;
+let FINAL_WORKSPACE = null;
+let WORKFLOW_REVISION_START = null;
+let reportReady = false;
+const ACCEPTANCE_CAVEATS = [];
+
+function megaNowMs() { return MEGA_CLOCK_MS; }
+function megaAdvanceMs(ms) { MEGA_CLOCK_MS += Math.max(0, Number(ms) || 0); }
+
+// Planner and engineer read the task skill's guides; Verify owns admission, the skill is knowledge.
+function megaExpertSkillsBlock(role, phase) {
+  if (!USE_EXPERT_SKILLS || !EXPERT_SKILL_DIR) return '';
+  const planner = role === 'tech_lead' && (phase === 'analyze' || phase === 'plan_round');
+  if (!planner && !['engineer', 'deep_engineer'].includes(role)) return '';
+  return `\n\n## MEGA TASK SKILL\nRead ${EXPERT_SKILL_DIR}/${planner ? 'planner_guide.md' : 'author_guide.md'}. ` +
+    'It is one validated solution for its stated size range: inside that range reproduce it first, then ' +
+    'search beyond it; outside it use it only for mechanisms. Independent Verify decides admission.';
+}
+
+// ---- candidate registry ----
+// Each candidate is its own tree and lineage; candidates are never merged.
+const MEGA_STATES = ['authoring', 'runnable', 'scored', 'finalist', 'parked'];
+function validMegaCandidateId(value) {
+  const id = String(value || '');
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) && id !== 'frozen_baseline';
+}
+// A scored candidate is never rewritten: work on it continues in a child, hash-compacted at the id cap.
+function megaChildCandidateId(parentId, round) {
+  const id = `${parentId}_r${round}`;
+  if (validMegaCandidateId(id)) return id;
+  let h = 5381;
+  for (const ch of id) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
+  const tag = `_${h.toString(36)}_r${round}`;
+  return parentId.slice(0, 64 - tag.length).replace(/[._-]+$/, '') + tag;
+}
+// Commit ids from different agents may be abbreviated (>= 7 hex): compare by prefix.
+function sameCommit(a, b) {
+  const x = String(a || '').trim().toLowerCase();
+  const y = String(b || '').trim().toLowerCase();
+  if (x && x === y) return true;
+  if (!/^[0-9a-f]{7,40}$/.test(x) || !/^[0-9a-f]{7,40}$/.test(y)) return false;
+  return x.length <= y.length ? y.startsWith(x) : x.startsWith(y);
+}
+const MEGA_PASS_FLAGS = ['correctness_pass', 'activation_pass', 'head_pass', 'launch_pass', 'liveness_pass',
+  'graph_pass', 'guards_pass', 'artifact_distinct', 'measurement_pass'];
+function normalizeMegaCandidate(raw) {
+  const c = raw || {};
+  const score = Number(c.absolute_score);
+  const launches = Number(c.launches);
+  const out = {
+    id: String(c.id || ''),
+    base_id: String(c.base_id || 'frozen_baseline'),
+    tree: String(c.tree || ''), head: String(c.head || ''), patch: String(c.patch || ''),
+    // An unverified newer commit on a scored candidate (its evidence stays bound to `head`).
+    working_head: String(c.working_head || ''),
+    status: validMegaCandidateId(c.id) && MEGA_STATES.includes(c.status) ? c.status : 'authoring',
+    activation: c.activation && typeof c.activation === 'object' ? { ...c.activation } : {},
+    claim_complete: c.claim_complete === true,
+    attempt_id: String(c.attempt_id || ''), evidence_manifest: String(c.evidence_manifest || ''),
+    absolute_score: Number.isFinite(score) && score > 0 ? score : null,
+    per_case: Array.isArray(c.per_case) ? c.per_case : [],
+    paired_readings: Array.isArray(c.paired_readings) ? c.paired_readings : [],
+    null_arm_pct: c.null_arm_pct == null ? null : Number(c.null_arm_pct),
+    artifact_hash_base: String(c.artifact_hash_base || ''),
+    artifact_hash_candidate: String(c.artifact_hash_candidate || ''),
+    launches: Number.isInteger(launches) && launches > 0 ? launches : null,
+    attempts: Math.max(0, Number(c.attempts || 0)),
+    verification_status: String(c.verification_status || ''), correctness: String(c.correctness || ''),
+    next_blocker: String(c.next_blocker || ''), notes: String(c.notes || ''),
+  };
+  for (const f of MEGA_PASS_FLAGS) out[f] = c[f] === true;
+  return out;
+}
+function upsertMegaCandidate(registry, incoming) {
+  const list = (Array.isArray(registry) ? registry : []).map(normalizeMegaCandidate);
+  const next = normalizeMegaCandidate(incoming);
+  if (!next.id) return list;
+  const i = list.findIndex((c) => c.id === next.id);
+  if (i < 0) return [...list, next];
+  const prev = list[i];
+  // An unverified checkpoint never erases a verified record: it is kept as the working head.
+  list[i] = prev.claim_complete && !next.claim_complete
+    ? normalizeMegaCandidate({ ...prev, attempts: Math.max(prev.attempts, next.attempts),
+      working_head: next.head, next_blocker: next.next_blocker || prev.next_blocker, notes: next.notes || prev.notes })
+    : normalizeMegaCandidate({ ...prev, ...next, attempts: Math.max(prev.attempts, next.attempts), working_head: '' });
+  return list;
+}
+function megaCandidateById(id) { return megaCandidateRegistry.find((c) => c.id === id) || null; }
+function megaLaneTree(id) {
+  if (!validMegaCandidateId(id)) throw new Error(`invalid mega candidate id '${id}'`);
+  const prior = megaCandidateById(id);
+  if (prior && prior.tree) return prior.tree;
+  return STATE_DIR ? `${STATE_DIR}/candidates/${id}/tree` : `${EVAL_DIR}/candidate_lanes/${id}`;
+}
+// A candidate may start from the frozen baseline or from a scored candidate.
+function megaScoredBase(id) {
+  const base = megaCandidateById(id);
+  return base && ['scored', 'finalist'].includes(base.status) ? base : null;
+}
+// The planner's view of the registry (no raw pair rows).
+function megaRegistryView() {
+  return megaCandidateRegistry.map(({ paired_readings, ...c }) => c);
+}
+
+// ---- measurement gates ----
+// Median of per-pair base/cand ratios with a one-sided sign test.
+function pairedGuardReadout(rows, guard) {
+  const pairs = (Array.isArray(rows) ? rows : []).filter((r) =>
+    String(r.guard || '') === String(guard) && Number(r.base) > 0 && Number(r.cand) > 0);
+  const median = (values) => {
+    const v = [...values].sort((a, b) => a - b);
+    return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
+  };
+  const ratios = pairs.map((r) => Number(r.base) / Number(r.cand));
+  const favorable = ratios.filter((v) => v > 1.0).length;
+  let tail = 0;
+  for (let k = favorable; k <= ratios.length; k++) {
+    let c = 1;
+    for (let i = 1; i <= k; i++) c = c * (ratios.length - k + i) / i;
+    tail += c;
+  }
+  return {
+    count: ratios.length, score: median(ratios),
+    // median(base)/median(cand), which a task A/B tool may report: accepted as a summary, never as the gate.
+    ratio_of_medians: pairs.length ? median(pairs.map((r) => Number(r.base))) / median(pairs.map((r) => Number(r.cand))) : null,
+    sign_p: ratios.length ? tail / Math.pow(2, ratios.length) : 1,
+  };
+}
+// Every target must pass alone; the headline is their geomean.
+function megaTargetsReadout(rows) {
+  const rs = TARGET_GUARDS.map((g) => pairedGuardReadout(rows, g));
+  const s = rs.map((r) => Number(r.score));
+  return {
+    count: rs.length ? Math.min(...rs.map((r) => r.count)) : 0,
+    sign_p: rs.length ? Math.max(...rs.map((r) => r.sign_p)) : 1,
+    score: s.length && s.every((v) => v > 0) ? Math.exp(s.reduce((a, v) => a + Math.log(v), 0) / s.length) : null,
+    ratio_of_medians: rs.length && rs.every((r) => r.ratio_of_medians > 0)
+      ? Math.exp(rs.reduce((a, r) => a + Math.log(r.ratio_of_medians), 0) / rs.length) : null,
+    min: s.length ? Math.min(...s) : null,
+  };
+}
+// A target gain counts only when it is significant and larger than the null arm's noise.
+function megaTargetsClear(readout, nullArm, pairsNeeded) {
+  return readout.count >= pairsNeeded && Number(readout.score) > 1.0 && readout.sign_p <= 0.05 &&
+    Number.isFinite(nullArm) && (Number(readout.min) - 1) * 100 > Math.abs(nullArm);
+}
+function megaLaunchPass(launches, baseLaunches) {
+  if (!MEGA_LAUNCH_GATE) return true;
+  const base = Number.isInteger(baseLaunches) ? baseLaunches : BASELINE_LAUNCHES;
+  return Number.isInteger(launches) && launches >= 1 && (base == null || launches < base) &&
+    (ALLOW_PARTIAL_FUSION || launches <= LAUNCH_TARGET);
+}
+// Scores are frozen-relative: a paired base that drifted from the frozen baseline is re-based on it.
+function megaFrozenPerCase(rows) {
+  const f = new Map(BASELINE_PER_CASE.map((r) => [String(r && r.name || ''), Number(r && (r.latency_ms || r.baseline_ms))]));
+  const mismatch = [];
+  const perCase = (Array.isArray(rows) ? rows : []).map((r) => {
+    const ms = f.get(String(r && r.name || '')), opt = Number(r && r.optimized_ms), base = Number(r && r.baseline_ms);
+    if (!(ms > 0 && opt > 0 && base > 0) || Math.abs(base - ms) / ms <= 0.05) return r;
+    mismatch.push(`${r.name} ${base}ms vs frozen ${ms}ms`);
+    return { ...r, baseline_ms: ms, speedup: ms / opt };
+  });
+  return { perCase, mismatch };
+}
+function megaGuardScore(perCase) {
+  const byName = new Map((perCase || []).map((r) => [String(r.name || ''), Number(r.speedup)]));
+  const t = TARGET_GUARDS.map((g) => byName.get(g));
+  return {
+    score: t.length && t.every((v) => v > 0) ? Math.exp(t.reduce((a, v) => a + Math.log(v), 0) / t.length) : 0,
+    regression_pass: REGRESSION_GUARDS.every((g) => byName.get(g) >= floorOf(g)),
+  };
+}
+function megaAccuracyPass(rows) {
+  const metric = (Array.isArray(rows) ? rows : []).filter((a) => String(a.metric) === ACCURACY_METRIC);
+  const required = REQUIRED_ACCURACY_CASES.length
+    ? REQUIRED_ACCURACY_CASES.map((n) => metric.find((a) => String(a.guard) === n || String(a.guard).startsWith(`${n}_`)))
+    : metric.filter((a) => TARGET_GUARDS.includes(String(a.guard)));
+  return required.length > 0 && required.every((a) => a && Number(a.value) >= 0 && Number(a.value) < ACCURACY_THRESHOLD);
+}
+// One score-tier Verify reply -> the candidate's record and status.
+function megaCandidateFromVerification(meta, ver) {
+  const frozen = megaFrozenPerCase(ver.per_case);
+  const v = { ...ver, per_case: frozen.perCase };
+  const guards = megaGuardScore(v.per_case);
+  const readout = megaTargetsReadout(v.paired_readings);
+  const nullArm = v.null_arm_pct == null ? NaN : Number(v.null_arm_pct);
+  const launches = Number(v.launch_shape && v.launch_shape.launches_cand);
+  const verified = String(v.status || '').toLowerCase() === 'verified';
+  const onHardware = String(v.activation_on_hardware || '').toLowerCase() === 'yes';
+  const score = frozen.mismatch.length ? NaN : guards.score;
+  const record = normalizeMegaCandidate({
+    ...meta,
+    claim_complete: v.claim_complete === true,
+    attempt_id: v.attempt_id || meta.attempt_id, evidence_manifest: v.evidence_manifest || '',
+    absolute_score: score, per_case: v.per_case, paired_readings: v.paired_readings || [],
+    null_arm_pct: Number.isFinite(nullArm) ? nullArm : null,
+    artifact_hash_base: v.artifact_hash_base, artifact_hash_candidate: v.artifact_hash_candidate,
+    launches, verification_status: v.status, correctness: v.correctness,
+    correctness_pass: verified && megaAccuracyPass(v.accuracy_results) && String(v.correctness || '').toLowerCase().startsWith('pass'),
+    activation_pass: verified && onHardware && String(v.activation_confirmed || '').toLowerCase() === 'yes',
+    head_pass: !!meta.head && sameCommit(v.candidate_head, meta.head),
+    launch_pass: megaLaunchPass(launches, Number(v.launch_shape && v.launch_shape.launches_base)),
+    liveness_pass: String(v.liveness || '').toLowerCase() === 'pass' && Number(v.replay_count || 0) >= Math.min(30, REQUIRED_REPLAYS),
+    graph_pass: String(v.graph_safe || '').toLowerCase() === 'pass',
+    guards_pass: guards.regression_pass,
+    artifact_distinct: !!v.artifact_hash_base && !!v.artifact_hash_candidate && v.artifact_hash_base !== v.artifact_hash_candidate,
+    measurement_pass: verified && megaTargetsClear(readout, nullArm, REQUIRED_PAIRS) &&
+      [readout.score, readout.ratio_of_medians].some((x) => Math.abs(Number(x) - score) <= 0.002),
+    next_blocker: frozen.mismatch.length
+      ? `DENOMINATOR: paired base drifted from the frozen baseline (${frozen.mismatch.join('; ')}); re-check the ` +
+        'machine and re-measure before editing code'
+      : verified ? meta.next_blocker
+      : `independent Verify ${v.status || 'failed'} at HEAD ${v.candidate_head || meta.head}; correctness=${
+        v.correctness || 'unknown'}, activation_on_hardware=${v.activation_on_hardware || 'unknown'}; evidence=${
+        v.evidence_manifest || '(missing)'}`,
+    notes: v.notes || meta.notes,
+  });
+  record.status = megaHardPass(record) && record.absolute_score > 1.0 ? 'scored'
+    : record.correctness_pass && record.activation_pass && record.launch_pass ? 'runnable' : 'authoring';
+  if (record.status === 'runnable' && megaHardPass(record)) {
+    record.next_blocker = `correct but ${record.absolute_score.toFixed(4)}x does not beat the frozen baseline; keep optimizing`;
+  }
+  return record;
+}
+function megaHardPass(c) {
+  return c.claim_complete && MEGA_PASS_FLAGS.every((f) => c[f] === true) && !!c.attempt_id &&
+    !!c.evidence_manifest && Number.isFinite(c.null_arm_pct) && Number(c.absolute_score) > 0;
+}
+// The best scored candidate; selection waits for a passed positive control.
+function megaSelectCandidate() {
+  if (!megaCalibration.ready) return null;
+  return megaRanked()[0] || null;
+}
+function megaRanked() {
+  return megaCandidateRegistry.filter((c) => ['scored', 'finalist'].includes(c.status) && megaHardPass(c) &&
+    c.absolute_score > 1.0).sort((a, b) => b.absolute_score - a.absolute_score);
+}
+
+// ---- positive control ----
+function megaControlPass(pc) {
+  const p = pc || {};
+  const c = POSITIVE_CONTROL || {};
+  const got = Number(p.measured_pct);
+  const lo = Number(c.expected_pct_lo), hi = Number(c.expected_pct_hi);
+  const sign = Math.sign(lo + hi) || 1;
+  const ctrl = (p.control_pairs_pct || []).map(Number).filter(Number.isFinite);
+  const nul = (p.null_pairs_pct || []).map(Number).filter(Number.isFinite);
+  const nullWorst = nul.length ? Math.max(...nul.map(Math.abs)) : NaN;
+  const maxPlausible = Number.isFinite(Number(c.implausible_pct)) ? Math.abs(Number(c.implausible_pct))
+    : 2 * Math.max(Math.abs(lo), Math.abs(hi));
+  return p.claim_complete === true && p.ran === true && p.switch_present !== false && !!p.attempt_id &&
+    Number.isFinite(got) && Math.sign(got) === sign && Math.abs(got) >= 0.5 * Math.min(Math.abs(lo), Math.abs(hi)) &&
+    Math.abs(got) <= maxPlausible && ctrl.length >= Number(c.required_control_pairs || 5) &&
+    ctrl.every((x) => Math.sign(x) === sign) && nul.length >= Number(c.required_null_pairs || 8) &&
+    Math.abs(got) >= 3 * nullWorst;
+}
+function megaRecordControl(pc, label) {
+  const ok = !!POSITIVE_CONTROL && megaControlPass(pc);
+  log(`MEGA positive control (${label}): ${pc && Number.isFinite(Number(pc.measured_pct))
+    ? `${Number(pc.measured_pct).toFixed(2)}%` : 'no reading'} -> ${ok ? 'PASS' : 'FAIL'}${pc && pc.note ? `; ${pc.note}` : ''}`);
+  if (ok) megaCalibration = { ready: true, attempt_id: pc.attempt_id, evidence_manifest: pc.evidence_manifest || '',
+    note: `positive control passed at ${Number(pc.measured_pct).toFixed(2)}% (${label})` };
+  return ok;
+}
+// A failed or incomplete control is re-measured fresh, at most twice in a run; the gate never changes.
+async function megaRemeasureControl(label, prior) {
+  if (megaCalibration.ready || !POSITIVE_CONTROL || megaPcAttempts >= 2) return;
+  megaPcAttempts += 1;
+  const r = await agentT(roleAgent('benchmark_engineer', 'recalibrate',
+    `Re-measure the positive control fresh (attempt ${megaPcAttempts}/2). Same gate; never reuse or drop pairs.`, {
+      WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
+      POSITIVE_CONTROL, PREVIOUS_CONTROL: prior || {}, ...MEGA_CONTRACT, ...MEGA_GUIDES,
+    }), { phase: 'Benchmark', label: `mega recalibration ${label}`, schema: MEGA_BENCH_SCHEMA,
+    timeout_ms: 7200000, timeout_marker: true, max_retries: 1 });
+  if (r && r.__agent_timed_out) { megaUnsafeTimeout = r; return; }
+  megaRecordControl(r && r.positive_control, label);
+}
+
+// ---- STATE.json: the registry outside the model's context, for resume ----
+async function megaPersistState(currentRound, finalizing) {
+  if (!STATE_DIR) return true;
+  const sequence = megaStateSequenceBase + Number(currentRound) * 10 + (finalizing ? 9 : 0);
+  const generation = `mega:${currentRound}:${sequence}`;
+  const inputs = { STATE_DIR, ROUND: currentRound, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase,
+    CANDIDATE_REGISTRY: megaCandidateRegistry, STATE_SEQUENCE: sequence, STATE_GENERATION: generation,
+    PRIOR_HISTORY: history };
+  const ok = (r) => !!(r && r.state_written === true && Number(r.state_sequence) === sequence &&
+    String(r.state_generation || '') === generation);
+  const write = (label, task) => agentT(roleAgent('tech_lead', 'update_memory', task, inputs),
+    { phase: 'Optimize', label, schema: MEGA_MEMORY_SCHEMA, timeout_ms: 600000, max_retries: 1 });
+  if (ok(await write(`mega candidate state r${currentRound}`,
+    'Persist the mega candidate registry to STATE.json exactly; do not benchmark, plan, or edit candidate source.'))) return true;
+  // A lost echo is not a lost write: read the file back before retrying once.
+  if (ok(await write(`mega state verify r${currentRound}`, 'READ-ONLY: report state_written, state_sequence and ' +
+    'state_generation exactly as STATE.json in STATE_DIR stores them (state_written=false if it is missing).'))) return true;
+  if (ok(await write(`mega candidate state r${currentRound} retry`,
+    'RETRY: the previous write did not land. Write STATE.json now, exactly; nothing else.'))) return true;
+  log(`MEGA STATE PERSIST FAILED r${currentRound}: STATE.json did not reach seq=${sequence}.`);
+  return false;
+}
+
+// ---- plan: directions bound to candidate lanes ----
+// The unfinished candidate the next direction must continue, if any.
+function megaWip() {
+  return megaCandidateRegistry.find((c) => c.status === 'authoring' || c.status === 'runnable') || null;
+}
+function megaPlanPrompt(currentRound, remaining) {
+  return roleAgent('tech_lead', 'plan_round', 'Choose this round\'s whole-kernel candidate direction(s).', {
+    EVAL_DIR, ROUND: currentRound, BUDGET_REMAINING: remaining, CUMULATIVE_SPEEDUP: cumulative,
+    BASELINE_PER_CASE, PROFILE_SUMMARY: profileSummary, HISTORY: history, ROADMAP: `${EVAL_DIR}/roadmap.md`,
+    ANALYZED_DIRECTIONS: analysis && analysis.candidate_directions || [],
+    MEGA_CANDIDATE_REGISTRY: megaRegistryView(), MEASUREMENT_CALIBRATION: megaCalibration,
+    MEGA_STALL: { rounds: megaStall, limit: MEGA_STALL_LIMIT },
+    MAX_DIRECTIONS: MEGA_DIRECTIONS, CANDIDATE_TIMEOUT_S: MEGA_CANDIDATE_TIMEOUT_S,
+    ...(megaRefusal ? { PREVIOUS_PLAN_REFUSED: megaRefusal.reason } : {}),
+    ...MEGA_CONTRACT, ...MEGA_GUIDES, SKILL_DIR: WORKFLOW_DIR, ...KB_INPUTS,
+  });
+}
+// A planned direction -> a lane assignment (parking, WIP binding, child id, base), or a refusal reason.
+function megaLane(currentRound, p, bindWip) {
+  const parkId = String(p.park_candidate_id || '');
+  const parked = parkId && String(p.park_reason || '').trim() && megaCandidateById(parkId);
+  if (parked && ['authoring', 'runnable'].includes(parked.status) && String(p.candidate_id || '') !== parkId) {
+    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry,
+      { ...parked, status: 'parked', notes: `parked r${currentRound}: ${p.park_reason}. ${parked.notes}` });
+    log(`Mega round ${currentRound}: parked lane ${parkId} (${p.park_reason}); resumable.`);
+    bindWip = false;
+  }
+  const wip = bindWip ? megaWip() : null;
+  // The unfinished candidate keeps its id and base: a plan may not rename or rebase it.
+  const d = wip ? { ...p, candidate_id: wip.id, base_candidate_id: wip.base_id,
+    launch_count: String(p.candidate_id) === wip.id ? p.launch_count : wip.launches || p.launch_count,
+    prompt: `${p.prompt || ''}\n\nLANE STATE (${wip.id}): ${wip.next_blocker || 'continue the first unresolved blocker'}` } : p;
+  let id = validMegaCandidateId(d.candidate_id) ? String(d.candidate_id) : `search_r${currentRound}`;
+  if (megaScoredBase(id)) id = megaChildCandidateId(id, currentRound);
+  const baseId = megaScoredBase(d.base_candidate_id) ? String(d.base_candidate_id)
+    : (id !== d.candidate_id && megaScoredBase(d.candidate_id) ? String(d.candidate_id) : 'frozen_baseline');
+  const launches = Number(d.launch_count);
+  const measured = (megaCandidateById(id) || {}).launches;
+  const n = Number.isInteger(measured) ? measured : launches;
+  let refused = '';
+  if (!Number.isFinite(launches) || launches < 1) refused = 'launch_count is missing';
+  else if (MEGA_LAUNCH_GATE && BASELINE_LAUNCHES != null && n >= BASELINE_LAUNCHES) {
+    refused = `${n === measured ? `lane ${id} measured` : 'the direction declares'} ${n} launches, not fewer ` +
+      `than the baseline's ${BASELINE_LAUNCHES}; plan a lane with fewer launches`;
+  } else if (MEGA_LAUNCH_GATE && !ALLOW_PARTIAL_FUSION && launches > LAUNCH_TARGET) {
+    refused = `partial fusion is off: the direction declares ${launches} launches, the target is <= ${LAUNCH_TARGET}`;
+  }
+  return { refused, d: { ...d, id: d.id || id, candidate_id: id, base_candidate_id: baseId,
+    specialty: d.specialty || MEGA_DEFAULT_SPECIALTY, tree: megaLaneTree(id), launch_count: launches } };
+}
+function megaPlanStep(currentRound, remaining, plan) {
+  let raws = plan && !plan.stop && Array.isArray(plan.directions) ? plan.directions : [];
+  // An unfinished candidate is continued even past a stop; a planner that returned nothing never chose to
+  // stop, so the best candidate continues then.
+  if (!raws.length) {
+    const c = megaWip() || (!plan ? megaRanked()[0] : null);
+    if (c) raws = [{ id: `r${currentRound}_continue_${c.id}`, title: `continue ${c.id}`, candidate_id: c.id,
+      base_candidate_id: c.id, launch_count: c.launches, prompt: c.next_blocker || 'Continue the first unresolved blocker.' }];
+  }
+  if (!raws.length) {
+    stopReason = plan && plan.stop ? `planner stopped: ${plan.reasoning || ''}` : 'no mega direction was planned';
+    return { stop: true };
+  }
+  raws = raws.slice(0, Math.max(1, Math.min(MEGA_DIRECTIONS, remaining)));
+  // The WIP lane takes the slot naming it, else the last one, so the planner's first choice still runs.
+  const wip = megaWip();
+  const named = wip ? raws.findIndex((p) => String(p.candidate_id || '') === wip.id) : -1;
+  const parks = wip && raws.some((p) => String(p.park_candidate_id || '') === wip.id && String(p.park_reason || '').trim());
+  const bindAt = !wip || parks ? -1 : named >= 0 ? named : raws.length - 1;
+  const directions = [];
+  let refusal = '';
+  raws.forEach((p, i) => {
+    const { refused, d } = megaLane(currentRound, p, i === bindAt);
+    if (refused) { refusal = `direction refused before authoring: ${refused}`; log(`Mega round ${currentRound}: ${refusal}`); }
+    else if (directions.some((o) => o.candidate_id === d.candidate_id)) log(`Mega round ${currentRound}: one writer per lane; dropped a second direction for ${d.candidate_id}.`);
+    else directions.push(d);
+  });
+  if (!directions.length) {
+    const count = megaRefusal ? megaRefusal.count + 1 : 1;
+    megaRefusal = { reason: refusal, count };
+    dispatched += 1;
+    megaStall += 1;
+    if (count >= 3) { stopReason = `${count} consecutive refused plans; last: ${refusal}`; return { stop: true }; }
+    return { skip: true };
+  }
+  // A refused extra direction still reaches the next plan; it does not count toward the stop.
+  megaRefusal = refusal ? { reason: refusal, count: 0 } : null;
+  megaRoundStartMs = MEGA_CLOCK_MS;
+  return { directions };
+}
+
+// ---- one candidate turn: the engineer writes, then Verify scores ----
+// Lanes of a round run concurrently, each on its own modeled clock; the round charges the longest.
+let megaRoundStartMs = 0;
+function megaEngineerTurn(currentRound, d) {
+  const clock = { ms: megaRoundStartMs };
+  const dispatchDeadlineMs = (MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) * 1000;
+  const id = d.candidate_id;
+  const existing = megaCandidateById(id);
+  clock.ms += MEGA_PREP_MODEL_MS;
+  const turnBudgetS = Math.min(MEGA_CANDIDATE_TIMEOUT_S, (dispatchDeadlineMs - megaRoundStartMs) / 1000);
+  if (turnBudgetS - MEGA_PREP_MODEL_MS / 1000 < 900) {
+    return { result: { d, clock, stop: true, reason: 'too little time before the final-validation reserve for another candidate turn' } };
+  }
+  const engineerBudgetS = Math.max(240, Math.floor(Math.min(turnBudgetS * 0.6,
+    turnBudgetS - MEGA_PREP_MODEL_MS / 1000 - Math.max(360, 60 + MEGA_VERIFY_RESERVE_S))));
+  const attempts = (existing ? existing.attempts : 0) + 1;
+  const attemptId = `${id}:r${currentRound}:a${attempts}`;
+  const tree = d.tree;
+  const laneDir = tree.replace(/\/tree$/, '');
+  const laneLock = `${laneDir}/author.lock`;
+  const base = megaScoredBase(d.base_candidate_id);
+  const outDir = `${EVAL_DIR}/round_${currentRound}/candidate_${id}`;
+  const jitCache = STATE_DIR ? `${STATE_DIR}/jit_cache/${id}` : `${outDir}/jit_cache`;
+  const lane = { CANDIDATE_ID: id, CANDIDATE_TREE: tree, KERNEL_PATH: tree, OUTPUT_DIR: outDir, ATTEMPT_ID: attemptId,
+    LANE_LOCK: laneLock, PERSISTENT_JIT_CACHE_DIR: jitCache, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT };
+  return {
+    prompt: roleAgent('engineer', 'optimize', `Advance candidate lane ${id}; never edit another candidate lane.`, {
+      ...lane, BASE_CANDIDATE_ID: base ? base.id : 'frozen_baseline', BASE_TREE: base ? base.tree : `${EVAL_DIR}/baseline`,
+      BASE_HEAD: base ? base.head : '', DIRECTION: d, SPECIALTY: d.specialty, PRIOR_CANDIDATE: existing,
+      ENGINEER_BUDGET_S: engineerBudgetS, CANDIDATE_TIMEOUT_S: Math.max(180, engineerBudgetS - 60),
+      FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG, OP_SPEC, GPU_ID: GPU_SINGLE, GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
+      baseline_per_case: BASELINE_PER_CASE, codebase_context: `${EVAL_DIR}/codebase_context.md`,
+      ...(MEGA_STALL_LIMIT && megaStall >= MEGA_STALL_LIMIT ? { MEASURE_FIRST: String(megaStall) } : {}),
+      ...(/^[0-9a-f]{7,40}$/.test(String(d.rewind_head || '')) ? { REWIND_TO: d.rewind_head, REWIND_REASON: String(d.rewind_reason || '') } : {}),
+      ...MEGA_CONTRACT, ...MEGA_GUIDES,
+    }) + '\n\nFollow "Candidate lane procedure" in the mode=mega engineer fragment.',
+    opts: { phase: 'Optimize', label: `mega:search:${id}`, schema: MEGA_CANDIDATE_SCHEMA,
+      timeout_ms: engineerBudgetS * 1000, timeout_marker: true, max_retries: 1 },
+    after: async (reply) => {
+      let eng = reply;
+      let writerLive = false;
+      if (eng && eng.__agent_timed_out) { writerLive = true; megaUnsafeTimeout = eng; eng = null; }
+      if (!eng || eng.claim_complete !== true) {
+        // A timed-out writer usually exits within minutes: wait for it (bounded) and read its claim back.
+        const drainS = writerLive ? 1500 : 0;
+        const rec = await agentT(roleAgent('engineer', 'recover',
+          `RECOVER ONLY candidate ${id}: follow "PHASE=recover" in the mode=mega engineer fragment.`, {
+            ...lane, ...(drainS ? { DRAIN_S: drainS, LANE_DIR: laneDir } : {}),
+          }), { phase: 'Optimize', label: `mega:recover:${id}`, schema: MEGA_CANDIDATE_SCHEMA,
+          timeout_ms: (180 + drainS) * 1000, max_retries: 1 });
+        clock.ms += drainS * 1000;
+        if (writerLive && rec && !rec.__agent_timed_out && rec.writer_quiescent === true) {
+          writerLive = false;
+          if (megaUnsafeTimeout === reply) megaUnsafeTimeout = null;
+        }
+        if (rec && rec.claim_complete === true) eng = rec;
+      }
+      clock.ms += engineerBudgetS * 1000;
+      const meta = normalizeMegaCandidate({
+        ...(existing || {}), id, base_id: base ? base.id : 'frozen_baseline', tree, status: 'authoring',
+        head: (eng && eng.head) || (existing && (existing.working_head || existing.head)) || '',
+        patch: (eng && eng.patch_file) || (existing && existing.patch) || '',
+        activation: (eng && eng.activation) || (existing && existing.activation) || {},
+        claim_complete: false, attempt_id: (eng && eng.attempt_id) || attemptId,
+        launches: eng && eng.launch_count, attempts,
+        next_blocker: (eng && eng.next_blocker) || '', notes: (eng && eng.notes) || '',
+      });
+      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, meta);
+      if (writerLive) {
+        await megaPersistState(currentRound);
+        return { d, clock, stop: true, reason: `engineer timeout on ${id}; stopped to keep a single writer per lane` };
+      }
+      const verifyStep = async () => megaVerifyTurn(currentRound, d, clock, { eng, meta, existing, lane, outDir, attempts });
+      return { d, clock, verifyStep };
+    },
+  };
+}
+
+function megaVerifyTurn(currentRound, d, clock, t) {
+  const { eng, meta, existing, lane, outDir } = t;
+  const id = d.candidate_id;
+  const head = String(eng && eng.head || '');
+  const verifyBudgetS = Math.max(0, Math.floor(Math.min(MEGA_CANDIDATE_TIMEOUT_S - (clock.ms - megaRoundStartMs) / 1000,
+    (MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) - clock.ms / 1000) - 60));
+  // An authoring checkpoint is verified once it builds; a runnable one always is.
+  const shouldVerify = !!(eng && eng.claim_complete === true && head && verifyBudgetS >= 300 && eng.build !== false &&
+    ['authoring', 'runnable', 'scored'].includes(String(eng.candidate_status || '')));
+  const gpuWaitS = Math.max(30, Math.min(300 * MEGA_DIRECTIONS, Math.floor(verifyBudgetS / (MEGA_DIRECTIONS > 1 ? 2 : 4))));
+  const inputs = { ...lane, EXPECTED_HEAD: head, VERIFY_DIR: `${outDir}/verify`, CANONICAL: `${EVAL_DIR}/baseline`,
+    PATCH: (eng && eng.patch_file) || '', BASELINE_PER_CASE, FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG, GPU_ID: GPU_SINGLE,
+    VERIFY_TIER: 'score', VERIFY_TIMEOUT_S: verifyBudgetS, GPU_WAIT_TIMEOUT_S: gpuWaitS,
+    GPU_RUN_TIMEOUT_S: Math.max(60, verifyBudgetS - gpuWaitS - 60), TARGET_LAUNCHES: d.launch_count,
+    ACTIVATION: eng && eng.activation ? JSON.stringify(eng.activation) : 'UNDECLARED',
+    ...MEGA_CONTRACT, REQUIRED_REPLAYS: Math.min(30, REQUIRED_REPLAYS), ...MEGA_GUIDES };
+  const after = async (reply) => {
+    let ver = shouldVerify ? reply : null;
+    let verifierLive = false;
+    if (ver && ver.__agent_timed_out) { verifierLive = true; ver = null; }
+    if (shouldVerify && (!ver || ver.claim_complete !== true)) {
+      const rec = await agentT(roleAgent('verify_engineer', 'recover',
+        `RECOVER verification for candidate ${id}: follow "PHASE=recover" in the mode=mega verify_engineer fragment.`,
+        { ...lane, VERIFY_DIR: `${outDir}/verify`, EXPECTED_HEAD: head }),
+        { phase: 'Verify', label: `mega:verify-recover:${id}`, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 300000, max_retries: 1 });
+      if (rec && rec.claim_complete === true) { ver = rec; verifierLive = false; }
+      else if (verifierLive && rec && rec.timeout_recovery_safe === true && Number(rec.active_gpu_processes || 0) === 0 &&
+        rec.lane_lock_free === true) verifierLive = false;
+    }
+    if (shouldVerify) clock.ms += verifyBudgetS * 1000;
+    let record = meta;
+    if (ver) {
+      record = megaCandidateFromVerification(meta, ver);
+      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, record);
+    } else if (shouldVerify) {
+      record = normalizeMegaCandidate({ ...meta, next_blocker: `independent Verify of HEAD ${head} returned no ` +
+        `complete result; run a fresh full Verify of this HEAD before new edits` });
+      megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, record);
+    }
+    if (verifierLive) {
+      megaUnsafeTimeout = { label: `mega:verify:${id}` };
+      await megaPersistState(currentRound);
+      return { d, clock, stop: true, reason: `Verify timeout on ${id}; stopped before other multi-GPU work` };
+    }
+    return { d, clock, stop: false, direction: d, record, ver,
+      hasEvidence: !!(ver && ver.claim_complete === true),
+      reachedHardware: !!(ver && String(ver.activation_on_hardware || '').toLowerCase() === 'yes'),
+      hardwareWasDue: shouldVerify, blockerKey: String(record.next_blocker || '').slice(0, 160),
+      gpuExecuted: !!(eng && eng.gpu_executed === true), engStatus: eng ? eng.candidate_status : 'pending' };
+  };
+  return !shouldVerify ? { after } : {
+    prompt: roleAgent('verify_engineer', 'verify',
+      'Independently verify and score this whole-tree mega candidate against the frozen baseline.', inputs),
+    opts: { phase: 'Verify', label: `mega:verify:${id}`, schema: MEGA_VERIFY_SCHEMA,
+      timeout_ms: verifyBudgetS * 1000, timeout_marker: true, max_retries: 1 },
+    after,
+  };
+}
+
+// ---- mode=mega's search strategy for the shared round loop ----
+// Each direction advances one candidate tree; the registry keeps every candidate across rounds and the
+// winner is selected by measurement, never merged into or applied to CANONICAL.
+const MEGA_STRATEGY = {
+  beforeRound: async (currentRound) => {
+    if (megaNowMs() / 1000 >= MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) {
+      stopReason = `dispatch deadline reached; ${Math.round(MEGA_FINAL_RESERVE_S / 60)} minutes kept for the final re-test`;
+      return { stop: true };
+    }
+    if (!megaCalibration.ready && currentRound === 2) await megaRemeasureControl('before-round-2');
+    return {};
+  },
+  plan: async (currentRound, remaining) => megaPlanStep(currentRound, remaining,
+    await agentT(megaPlanPrompt(currentRound, remaining), { phase: 'Optimize', label: `mega:plan r${currentRound}`,
+      schema: MEGA_PLAN_SCHEMA, timeout_ms: 900000, max_retries: 1 })),
+  author: async (currentRound, d) => {
+    const mt = megaEngineerTurn(currentRound, d);
+    if (mt.result) return mt.result;
+    return agentT(mt.prompt, mt.opts, null).then((eng) => mt.after(eng));
+  },
+  verify: async (currentRound, prev) => {
+    const mv = prev.verifyStep ? await prev.verifyStep() : { result: prev };
+    if (mv.result) return mv.result;
+    if (!mv.prompt) return mv.after(null);
+    return agentT(mv.prompt, mv.opts, null)
+      .then((ver) => stopAfterTimeout(ver, mv.opts.label, `${EVAL_DIR}/round_${currentRound}/candidate_${prev.d.candidate_id}/verify`, 'Verify'))
+      .then((ver) => mv.after(ver));
+  },
+  closeRound: (turns) => {
+    MEGA_CLOCK_MS = Math.max(megaRoundStartMs, ...turns.filter((t) => t && t.clock).map((t) => t.clock.ms));
+    return { done: turns.filter((t) => t && !t.stop), stopped: turns.find((t) => t && t.stop) || null };
+  },
+  select: megaSelectCandidate,
+  winnerOf: (c) => ({ id: c.id, geomean: c.absolute_score, per_case: c.per_case, patch: c.patch, tree: c.tree }),
+  recordWinner: (winner, improved) => {
+    if (!winner || !(improved || !finalWinner)) return;
+    cumulative = Math.max(cumulative, winner.geomean);
+    bestPerCase = winner.per_case.length ? winner.per_case : bestPerCase;
+    finalWinner = winner;
+  },
+  roundCounters: ({ done }, improved) => {
+    const evidence = done.some((t) => t.hasEvidence);
+    noEvidence = evidence ? 0 : noEvidence + 1;
+    noImprove = improved ? 0 : noImprove + 1;
+    if (done.some((t) => t.reachedHardware)) noHardware = 0;
+    else if (done.some((t) => t.hardwareWasDue)) noHardware += 1;
+    const moved = done.some((t) => t.gpuExecuted && t.blockerKey !== megaLastBlocker);
+    megaStall = evidence || improved || moved ? 0 : megaStall + 1;
+    if (done.length) megaLastBlocker = done[done.length - 1].blockerKey;
+  },
+  memory: async (currentRound, turns, selected, improved) => {
+    history.rounds.push({ round: currentRound,
+      results: turns.done.map(({ direction: d, record, ver, engStatus }) => ({ id: d.id, title: d.title,
+        candidate_id: record.id, status: ver ? ver.status : engStatus, verified: record.absolute_score,
+        candidate_status: record.status })),
+      winner: selected ? { source: selected.id, geomean: selected.absolute_score } : null, improved, cumulative });
+    const saved = await megaPersistState(currentRound);
+    if (turns.stopped) return turns.stopped.reason;
+    return saved ? '' : `candidate state for round ${currentRound} could not be persisted`;
+  },
+  stop: (currentRound, { done }, selected) => {
+    for (const t of done) {
+      log(`Mega round ${currentRound}: ${t.record.id}[${t.record.status}] score=${t.record.absolute_score != null
+        ? t.record.absolute_score.toFixed(4) + 'x' : 'pending'}, selected=${selected ? selected.id : 'none'}, ` +
+        `calibration=${megaCalibration.ready ? 'ready' : 'pending'}, budget=${dispatched}/${BUDGET}.`);
+    }
+    const attempts = megaCandidateRegistry.reduce((s, c) => s + c.attempts, 0);
+    if (MEGA_STOP_ON_DELIVERABLE && selected && attempts >= MEGA_MIN_SEARCH_ATTEMPTS) {
+      stopReason = `early stop: ${selected.id} has a calibrated ${selected.absolute_score.toFixed(4)}x after ` +
+        `${attempts} candidate turn(s); the rest of the budget goes to the final re-test`;
+      return true;
+    }
+    if (REQUIRE_HW_ACTIVATION && noHardware >= MAX_NO_HARDWARE) {
+      stopReason = `${noHardware} consecutive rounds never ran a candidate on hardware`;
+      return true;
+    }
+    if (MEGA_STALL_LIMIT && megaStall >= 2 * MEGA_STALL_LIMIT) {
+      stopReason = `${megaStall} consecutive rounds produced no new runtime evidence`;
+      return true;
+    }
+    return false;
+  },
+  afterLoop: megaAfterLoop,
+};
+
+// ---- final re-test of the best candidates ----
+// The deterministic check of one final selection reply against the full contract.
+function megaFinalVerdict(s, finalists) {
+  const reasons = [];
+  const rows = Array.isArray(s && s.candidates) ? s.candidates : [];
+  const rowFailures = (r) => {
+    const fail = [];
+    const reg = finalists.find((c) => c.id === String(r.candidate_id || ''));
+    if (!r || r.claim_complete !== true) return ['incomplete evidence row'];
+    if (String(r.status || '').toLowerCase() !== 'verified') fail.push('verification status');
+    if (!reg) fail.push('not a supplied finalist');
+    else if (String(r.tree || '') !== reg.tree || !sameCommit(r.head, reg.head)) fail.push('tree/head mismatch');
+    if (megaFrozenPerCase(r.per_case).mismatch.length) fail.push('paired base drifted from the frozen baseline');
+    if (!String(r.correctness || '').toLowerCase().startsWith('pass')) fail.push('correctness');
+    if (String(r.accuracy_metric || '') !== ACCURACY_METRIC || !(Number(r.accuracy_value) >= 0) ||
+        Number(r.accuracy_value) >= ACCURACY_THRESHOLD) fail.push('accuracy');
+    const pairs = r.paired_readings || [];
+    const nullArm = r.null_arm_pct == null ? NaN : Number(r.null_arm_pct);
+    const need = (g) => Number(REQUIRED_PAIRS_BY_GUARD[g] || REQUIRED_PAIRS);
+    for (const g of TARGET_GUARDS) {
+      const ro = pairedGuardReadout(pairs, g);
+      if (!(ro.count >= need(g) && megaTargetsClear({ ...ro, min: ro.score }, nullArm, Math.min(5, need(g))))) fail.push(`target ${g}`);
+    }
+    for (const g of REGRESSION_GUARDS) {
+      const ro = pairedGuardReadout(pairs, g);
+      if (!(ro.count >= need(g) && Number(ro.score) >= floorOf(g))) fail.push(`regression ${g}`);
+    }
+    const tr = megaTargetsReadout(pairs);
+    if (![tr.score, tr.ratio_of_medians].some((v) => v != null && Math.abs(Number(r.score) - v) <= 0.002)) {
+      fail.push('headline score does not match the paired target readings');
+    }
+    if (r.guards_pass !== true) fail.push('guard verdict');
+    if (!r.path_marker || Number(r.path_marker_count) !== GPU_RESOURCE.gpusPerJob) fail.push('path marker on every rank');
+    if (!megaLaunchPass(Number(r.launches), Number(r.launches_base))) fail.push('launch count');
+    if (String(r.graph_safe || '').toLowerCase() !== 'pass') fail.push('graph safety');
+    if (!r.artifact_hash_base || !r.artifact_hash_candidate || r.artifact_hash_base === r.artifact_hash_candidate) {
+      fail.push('artifact distinctness');
+    }
+    for (const g of [...TARGET_GUARDS, ...REGRESSION_GUARDS]) {
+      const rep = (r.replay_results || []).find((x) => String(x.guard || '') === g);
+      if (!rep || Number(rep.count) < REQUIRED_REPLAYS || String(rep.status).toLowerCase() !== 'pass') fail.push(`replay ${g}`);
+    }
+    if (Number(r.liveness_replays || 0) < REQUIRED_REPLAYS) fail.push('liveness depth');
+    return fail;
+  };
+  if (!s || s.claim_complete !== true || !s.attempt_id || !s.evidence_manifest) reasons.push('selection evidence incomplete');
+  const source = finalists.find((c) => c.id === String(s && s.selected_candidate_id || ''));
+  const row = rows.find((r) => String(r.candidate_id || '') === String(s && s.selected_candidate_id || ''));
+  if (!source || !row) reasons.push('selected candidate is not a finalist with an evidence row');
+  if (s && String(s.selected_tree || '') !== `${EVAL_DIR}/mega_selected`) reasons.push('selected tree is not the materialized workspace');
+  if (source && !sameCommit(s.materialized_from_head, source.head)) reasons.push('materialized tree is not the candidate head');
+  if (row && Math.abs(Number(row.score) - Number(s.selected_score)) > 1e-9) reasons.push('selected score mismatches its row');
+  if (row) reasons.push(...rowFailures(row).map((x) => `selected: ${x}`));
+  return { pass: reasons.length === 0, reasons, source, row };
+}
+async function megaFinalistTurn(c, i) {
+  const remainingS = MEGA_TIME_BUDGET_S - megaNowMs() / 1000 - MEGA_CLOSEOUT_RESERVE_S;
+  if (remainingS < 600) { log(`MEGA finalist skipped: ${Math.round(remainingS)}s left.`); return null; }
+  const timeoutS = Math.min(MEGA_FINAL_TIMEOUT_S, remainingS);
+  megaAdvanceMs(timeoutS * 1000);
+  const inputs = { EVAL_DIR, FROZEN_KERNEL_PATH: KERNEL_PATH_ORIG, BASELINE_TREE: `${EVAL_DIR}/baseline`, COMMANDMENT,
+    GPU_ID: GPU_SINGLE, SKILL_DIR: WORKFLOW_DIR, CANDIDATES: [c], BASELINE_ACTIVATION, ...MEGA_CONTRACT,
+    REQUIRED_REPLAYS, ...MEGA_GUIDES, SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected` };
+  const label = `director:mega-finalist-${i + 1}`;
+  let r = await agentT(roleAgent('director', 'select_mega', 'Re-test this candidate against the full contract.', inputs),
+    { phase: 'Validate', label, schema: MEGA_SELECTION_SCHEMA, timeout_ms: timeoutS * 1000, timeout_marker: true, max_retries: 1 });
+  if (r && !r.__agent_timed_out && r.claim_complete !== true) {
+    const rec = await agentT(roleAgent('director', 'recover_mega', `RECOVER ONLY a completed selection from ${EVAL_DIR}; ` +
+      'no GPU command, no lease, no new selection.', inputs),
+      { phase: 'Validate', label: `${label}:recover`, schema: MEGA_SELECTION_SCHEMA, timeout_ms: 300000, max_retries: 1 });
+    if (rec && rec.claim_complete === true) r = rec;
+  }
+  return r;
+}
+async function megaAfterLoop() {
+  if (!stopReason) {
+    stopReason = dispatched >= BUDGET ? `direction budget exhausted (${dispatched}/${BUDGET})`
+      : noImprove >= MAX_NO_IMPROVE ? `${noImprove} rounds without a better candidate`
+      : `loop ended after ${round} round(s)`;
+  }
+  log(`Rounds ended: ${stopReason}`);
+  const timedOut = (note) => ({ exit: { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: 0, final_geomean: 0, validation_status: 'agent_timeout', mega_candidate_registry: megaCandidateRegistry,
+    mega_note: note, rounds: round, budget_used: dispatched, budget_total: BUDGET, stop_reason: stopReason } });
+  if (megaUnsafeTimeout) return timedOut('an agent timed out and may still run; candidate trees are kept, nothing else started');
+  FINAL_WORKSPACE = CANONICAL;
+  if (!megaCalibration.ready) await megaRemeasureControl('before-final-selection');
+  const finalists = megaCalibration.ready ? megaRanked().slice(0, MEGA_FINALISTS) : [];
+  let verdict = { pass: false, reasons: [] };
+  for (let i = 0; i < finalists.length; i++) {
+    const c = finalists[i];
+    const r = await megaFinalistTurn(c, i);
+    if (r && r.__agent_timed_out) { megaUnsafeTimeout = r; break; }
+    verdict = megaFinalVerdict(r, [c]);
+    if (verdict.pass) {
+      const id = await agentT(roleAgent('director', 'check_mega_identity',
+        'Compare the materialized tree with the exact candidate head; no GPU work.', {
+          EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, SELECTED_CANDIDATE_ID: c.id, SELECTED_SOURCE_TREE: c.tree,
+          SELECTED_SOURCE_HEAD: c.head, SELECTED_WORKSPACE: `${EVAL_DIR}/mega_selected`, SELECTED_MATERIALIZED_HEAD: r.selected_head,
+        }), { phase: 'Validate', label: `director:mega-identity-${i + 1}`, schema: MEGA_IDENTITY_SCHEMA,
+        timeout_ms: 60000, timeout_marker: true, max_retries: 1 });
+      if (id && id.__agent_timed_out) { megaUnsafeTimeout = id; break; }
+      if (id && id.passed === true && id.selected_candidate_id === c.id && sameCommit(id.source_head, c.head) &&
+          sameCommit(id.materialized_head, r.selected_head)) { megaSelection = r; break; }
+      verdict = { pass: false, reasons: ['materialized tree does not match the candidate head'] };
+    }
+    log(`MEGA finalist ${c.id} failed: ${verdict.reasons.join('; ')}.`);
+  }
+  if (megaUnsafeTimeout) return timedOut('a finalist agent timed out; no fallback was started');
+  if (megaSelection) {
+    megaSelectionPassed = true;
+    FINAL_WORKSPACE = megaSelection.selected_tree;
+    const c = verdict.source;
+    const tr = megaTargetsReadout(verdict.row.paired_readings);
+    cumulative = Number(tr.score);
+    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, { ...c, status: 'finalist', absolute_score: cumulative,
+      per_case: verdict.row.per_case || c.per_case });
+    finalWinner = { id: c.id, geomean: cumulative, tree: FINAL_WORKSPACE, source_tree: c.tree, source_head: c.head,
+      materialized_head: megaSelection.selected_head, patch: megaSelection.selected_patch || '', per_case: verdict.row.per_case || [] };
+    log(`MEGA FINALIST SELECTED: ${c.id} ${cumulative.toFixed(4)}x.`);
+  } else {
+    const why = !megaCalibration.ready ? 'the positive control never passed'
+      : !finalists.length ? 'no candidate passed the score-tier contract' : verdict.reasons.join('; ');
+    ACCEPTANCE_CAVEATS.push(`no deliverable: ${why}`);
+    log(`MEGA: no deliverable (${why}).`);
+    finalWinner = null;
+  }
+}
+
+// ---- phase hooks ----
+async function megaAfterSetup() {
+  if (setup.mega_workspace_from_original !== true) {
+    throw new Error('MEGA SETUP REFUSED: the workspace must be seeded from the original kernel path.');
+  }
+  WORKFLOW_REVISION_START = String(setup.workflow_revision || '');
+  // Multi-GPU fusion method cards (reference only); absent when the run withholds perf_knowledge.
+  if (KERNEL_KNOWLEDGE_DIR) MEGA_GUIDES.MEGA_FUSION_KNOWLEDGE = `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion`;
+  // A grown registry does not fit in the setup reply: read it from STATE.json in chunks.
+  if (!(MEGA_RESUME_STATE && setup.resumed && setup.prior_state)) return;
+  const tool = `python3 ${WORKFLOW_DIR}/scripts/mega/state_chunks.py ${STATE_DIR}/STATE.json`;
+  const run = (cmd, label) => agent(`Run exactly: ${cmd}\nIt prints one JSON object. Return its fields verbatim; ` +
+    'if the command fails, return error with its last output lines. Do nothing else.',
+    { phase: 'Setup', label, schema: { type: 'object', additionalProperties: true, properties: { error: STR }, required: [] } });
+  for (const field of ['candidate_registry', 'insights']) {
+    const head = (await run(`${tool} ${field}`, `state:${field}`)) || {};
+    if (head.error || !Number.isInteger(head.chunks)) throw new Error(`MEGA RESUME REFUSED: ${field}: ${head.error || 'no output'}`);
+    const values = [];
+    for (let i = 0; i < head.chunks; i++) {
+      const part = (await run(`${tool} ${field} --chunk ${i}`, `state:${field}:${i}`)) || {};
+      if (part.error || part.chunk !== i || !Array.isArray(part.items)) throw new Error(`MEGA RESUME REFUSED: ${field} chunk ${i}`);
+      values.push(...part.items);
+    }
+    if (values.length !== head.length) throw new Error(`MEGA RESUME REFUSED: ${field} read ${values.length}/${head.length}`);
+    setup.prior_state[field] = values;
+  }
+}
+function megaAnalyzeInputs() {
+  return { WORKSPACE: CANONICAL, EVAL_DIR, TASK, SKILL_DIR: WORKFLOW_DIR, GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
+    ...MEGA_CONTRACT, ...MEGA_GUIDES };
+}
+async function megaAfterAnalyze() {
+  if (analysis && analysis.__agent_timed_out) return { exit: megaStopped('agent_timeout', 'Analyze timed out') };
+  if (!(analysis && Array.isArray(analysis.candidate_directions) && analysis.candidate_directions.length)) {
+    return { exit: megaStopped('analyze_contract_incomplete', 'Analyze returned no candidate directions') };
+  }
+}
+function megaBenchInputs() {
+  return { WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE, ANALYSIS: analysis,
+    ...MEGA_CONTRACT, ...MEGA_GUIDES, ...(POSITIVE_CONTROL ? { POSITIVE_CONTROL } : {}),
+    ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}) };
+}
+// A setup agent that died or timed out usually left its baseline on disk: recover it without the GPU.
+async function megaAfterBenchmark(first) {
+  let b = first && !first.__agent_timed_out ? first : null;
+  if (!b || !Array.isArray(b.baseline_per_case) || !b.baseline_per_case.length) {
+    b = await agentT(roleAgent('benchmark_engineer', 'recover',
+      'The previous benchmark_engineer did not return: follow "PHASE=recover" in the mode=mega benchmark_engineer fragment.',
+      megaBenchInputs()), { phase: 'Benchmark', label: 'benchmark_recover', schema: MEGA_BENCH_SCHEMA, timeout_ms: 1200000, max_retries: 1 });
+    if (!b || !Array.isArray(b.baseline_per_case) || !b.baseline_per_case.length) {
+      return { exit: megaStopped(first && first.__agent_timed_out ? 'agent_timeout' : 'benchmark_failed',
+        'no baseline recorded, and none recoverable from EVAL_DIR') };
+    }
+  }
+  bench = b;
+}
+async function megaCalibrate() {
+  if (!POSITIVE_CONTROL) { log('MEGA: no positive_control configured: no score can be ranked or delivered.'); return; }
+  if (!megaRecordControl(bench.positive_control, 'setup')) await megaRemeasureControl('after-setup', bench.positive_control);
+}
+function megaProfileStub() {
+  const t = BASELINE_PER_CASE.find((r) => TARGET_GUARDS.includes(String(r && r.name || ''))) || BASELINE_PER_CASE[0] || {};
+  return { bottleneck: 'unknown', profiler_used: 'benchmark-only', dispatch_count: Number(BASELINE_LAUNCHES || 0),
+    rank_max_ms: Number(t.latency_ms || t.baseline_ms || 0), summary_path: '' };
+}
+async function megaLoopInit() {
+  if (!(setup.resumed && setup.prior_state)) return;
+  const ps = setup.prior_state;
+  if (Array.isArray(ps.insights)) history.insights = [...new Set(ps.insights.map(String))].slice(-40);
+  const rejected = [];
+  for (const c of ps.candidate_registry || []) {
+    if (!validMegaCandidateId(c && c.id)) { rejected.push(String(c && c.id || '(empty)')); continue; }
+    // State carries evidence and a head, never authority to move the lane outside its root.
+    megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, { ...c, tree: megaLaneTree(c.id) });
+  }
+  if (rejected.length) throw new Error(`MEGA RESUME REFUSED: invalid candidate rows (${rejected.join(', ')})`);
+  if (Number.isFinite(Number(ps.state_sequence))) megaStateSequenceBase = Math.max(0, Number(ps.state_sequence));
+  log(`  mega candidates restored: ${megaCandidateRegistry.length}; the positive control is re-measured, not restored.`);
+}
+function megaStopped(status, reason) {
+  return { mode: MODE, mega_deliverable: false, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: 0, final_geomean: 0, validation_status: status, reason };
+}
+function megaFinalStepOpts() { return { timeout_ms: 300000, timeout_marker: true, max_retries: 1 }; }
+function megaReportInputs() {
+  return { EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR, HISTORY: history, FINAL_WINNER: finalWinner,
+    BASELINE_PER_CASE, BASELINE_GEOMEAN_MS, CUMULATIVE_SPEEDUP: cumulative, MEGA_CANDIDATE_REGISTRY: megaRegistryView(),
+    MEGA_SELECTION: megaSelection || {}, STOP_REASON: stopReason, MEASUREMENT_CALIBRATION: megaCalibration,
+    ...(ACCEPTANCE_CAVEATS.length ? { ACCEPTANCE_CAVEATS } : {}), ...MEGA_CONTRACT };
+}
+async function megaAfterReport() {
+  reportReady = !!(report && !report.__agent_timed_out && report.report_path && report.final_patch);
+  if (report && report.__agent_timed_out) {
+    return { exit: megaStopped('agent_timeout', 'the report agent timed out; no validation was started') };
+  }
+}
+// Validation runs only on a reported, selected finalist; it checks identity, not speed again.
+function megaSkipsValidation() { return !(reportReady && finalWinner && megaSelectionPassed); }
+function megaValidateInputs() {
+  return { KERNEL_PATH_ORIG, EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
+    APPLY_TO_ORIGINAL, COMMANDMENT, FINAL_PATCH: report.final_patch, TECH_LEAD_REPORTED_GEOMEAN: report.final_speedup_geomean,
+    WORKFLOW_REVISION_START, VALIDATION_TIER: 'identity_only', MEGA_SELECTION_EVIDENCE: megaSelection,
+    SELECTED_SOURCE_TREE: finalWinner.source_tree, SELECTED_SOURCE_HEAD: finalWinner.source_head,
+    SELECTED_MATERIALIZED_HEAD: finalWinner.materialized_head, BASELINE_TIMING: BASELINE_PER_CASE, ...MEGA_CONTRACT };
+}
+async function megaFinish() {
+  if (validation && validation.__agent_timed_out) return megaStopped('agent_timeout', 'identity validation timed out');
+  const v = validation || {};
+  const status = v.validation_status || 'unknown';
+  const clean = status === 'accepted' && reportReady && String(v.correctness || '').toLowerCase().startsWith('pass') &&
+    v.materialization_matches === true && v.final_patch_verified === true &&
+    (APPLY_TO_ORIGINAL !== 'true' || String(v.applied_to_original || '').toLowerCase() === 'true') &&
+    sameCommit(v.selected_source_head, finalWinner && finalWinner.source_head) &&
+    sameCommit(v.selected_materialized_head, finalWinner && finalWinner.materialized_head);
+  let deliverable = !!(megaSelectionPassed && finalWinner && clean && cumulative > 1.0);
+  if (!deliverable && finalWinner) {
+    const c = megaCandidateById(finalWinner.id);
+    if (c) megaCandidateRegistry = upsertMegaCandidate(megaCandidateRegistry, { ...c, status: 'runnable',
+      next_blocker: `final validation failed (${status}); re-establish materialization and correctness first` });
+    finalWinner = null;
+  }
+  if (!(await megaPersistState(round, true))) { deliverable = false; finalWinner = null; }
+  const note = deliverable ? `mega: delivered ${finalWinner.id} at ${cumulative.toFixed(3)}x vs the frozen baseline`
+    : 'mega: no candidate cleared the final re-test and validation; candidate trees are kept, nothing is shipped';
+  log(note);
+  if (v.orphan_leases_swept > 0) log(`WARNING: ${v.orphan_leases_swept} orphaned GPU lease(s) were killed at closeout.`);
+  return {
+    mode: MODE, mega_deliverable: deliverable, mega_selected_candidate: finalWinner ? finalWinner.id : '',
+    mega_candidate_registry: megaCandidateRegistry, mega_note: note, eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    final_speedup: deliverable ? cumulative : 0, final_geomean: finalGeomean, validation_status: deliverable ? status : 'flagged',
+    acceptance_caveats: ACCEPTANCE_CAVEATS, rounds: round, budget_used: dispatched, budget_total: BUDGET,
+    stop_reason: stopReason, report_path: report ? report.report_path : '', final_patch: report ? report.final_patch : '',
+  };
+}
+// ===========================================================================
+// end of mode=mega backend
+// ===========================================================================
 
 // ===========================================================================
 // PHASE: Setup
 // ===========================================================================
 phase('Setup');
 const setup = await agentT(
-  roleAgent('director', 'setup', 'Build the isolated evaluation environment.', {
+  MEGA ? roleAgent('director', 'setup', 'Build the isolated evaluation environment.', {
+    KERNEL_PATH_ORIG, EXP_ROOT, EVAL_DIR_OVERRIDE, KERNEL_NAME_HINT, TASK, SKILL_DIR: WORKFLOW_DIR,
+    MODE, TARGET_LANGUAGE, OP_SPEC,
+    ...(STATE_DIR ? { STATE_DIR, MEGA_RESUME_STATE } : {}),
+  }) : roleAgent('director', 'setup', 'Build the isolated evaluation environment.', {
     KERNEL_PATH_ORIG, EXP_ROOT, EVAL_DIR_OVERRIDE, KERNEL_NAME_HINT, TASK,
     WORKFLOW_DIR, SKILL_DIR: WORKFLOW_DIR,
     MODE, TARGET_LANGUAGE, OP_SPEC, EXPECTED_GFX, EXPECTED_TARGET,
     EXPECTED_DEVICE_NAME, EXPECTED_PHYSICAL_CU_COUNT,
     ...(STATE_DIR ? { STATE_DIR } : {}),
   }),
-  { phase: 'Setup', label: 'director:setup', schema: SETUP_SCHEMA });
+  { phase: 'Setup', label: 'director:setup', schema: MEGA ? MEGA_SETUP_SCHEMA : SETUP_SCHEMA,
+    // 5min cut the mega director off while reproducing a grown prior_state; 15min cut an 18-row resume.
+    ...(MEGA ? { timeout_ms: 1800000, max_retries: 1 } : {}) });
 if (!setup || !setup.eval_dir) throw new Error('Setup failed: director did not return an eval_dir');
 const EVAL_DIR = setup.eval_dir;
 const CANONICAL = setup.workspace;       // canonical current-best workspace (advances each round)
@@ -2578,30 +3709,30 @@ const GFX = String(setup.device_gfx || '').trim().toLowerCase();
 const DEVICE_TARGET = String(setup.device_target || '').trim().toLowerCase();
 const SETUP_DEVICE_NAME = String(setup.device_name || '').trim();
 const SETUP_PHYSICAL_CU_COUNT = Number(setup.physical_cu_count);
-if (!GFX) {
+if (!MEGA && !GFX) {
   throw new Error('Setup failed: director did not return device_gfx (required; refuse CDNA knowledge without an ISA)');
 }
-if (!DEVICE_TARGET) {
+if (!MEGA && !DEVICE_TARGET) {
   throw new Error('Setup failed: director did not return device_target (r9700 | r9600d | w7900 | unknown)');
 }
-if (!Number.isFinite(SETUP_PHYSICAL_CU_COUNT) || SETUP_PHYSICAL_CU_COUNT <= 0) {
+if (!MEGA && (!Number.isFinite(SETUP_PHYSICAL_CU_COUNT) || SETUP_PHYSICAL_CU_COUNT <= 0)) {
   throw new Error('Setup failed: director did not return a positive physical_cu_count');
 }
-if (GFX === 'gfx1200') {
+if (!MEGA && GFX === 'gfx1200') {
   throw new Error('Detected gfx1200, which is not validated by this workflow; refusing R9700 guidance');
 }
-if (GFX === 'gfx1100' && DEVICE_TARGET !== 'w7900') {
+if (!MEGA && GFX === 'gfx1100' && DEVICE_TARGET !== 'w7900') {
   throw new Error(
     `Detected gfx1100 with device_target=${DEVICE_TARGET}: only the exact Radeon Pro W7900 is ` +
     'validated on gfx1100; refusing RDNA3 guidance');
 }
-if (DEVICE_TARGET === 'w7900' && GFX !== 'gfx1100') {
+if (!MEGA && DEVICE_TARGET === 'w7900' && GFX !== 'gfx1100') {
   throw new Error(`Setup returned device_target=w7900 on ${GFX}: w7900 requires gfx1100`);
 }
-if (EXPECTED_GFX && GFX !== EXPECTED_GFX) {
+if (!MEGA && EXPECTED_GFX && GFX !== EXPECTED_GFX) {
   throw new Error(`GPU architecture mismatch: expected ${EXPECTED_GFX}, detected ${GFX || 'unknown'}`);
 }
-if (EXPECTED_TARGET && DEVICE_TARGET !== EXPECTED_TARGET) {
+if (!MEGA && EXPECTED_TARGET && DEVICE_TARGET !== EXPECTED_TARGET) {
   throw new Error(`GPU product mismatch: expected ${EXPECTED_TARGET}, detected ${DEVICE_TARGET || 'unknown'}`);
 }
 const normalizeDeviceName = (name) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -2656,7 +3787,7 @@ if (GPU_FAMILY.isolate) {
   USE_LEARNED_READ = false;
   WARM_START_ON = false;
 }
-if (!GPU_RESOURCE.explicit && setup.gpu_requirement) {
+if (!MEGA && !GPU_RESOURCE.explicit && setup.gpu_requirement) {
   applyGpuResource(resolveGpuRequest(A, GPU_LIST, setup.gpu_requirement));
   if (GPU_RESOURCE.warning) log(`GPU requirement WARNING: ${GPU_RESOURCE.warning}`);
   if (GPU_JOB) {
@@ -2673,7 +3804,7 @@ if (!GPU_RESOURCE.explicit && setup.gpu_requirement) {
 const RANKS = GPU_RESOURCE.gpusPerJob;
 const DECLARATION = setup.task_declaration && typeof setup.task_declaration === 'object' ? setup.task_declaration : {};
 const DECLARED_GPUS = Number.isInteger(DECLARATION.required_gpu_count) ? DECLARATION.required_gpu_count : 0;
-UT_MR = RANKS > 1 && DECLARED_GPUS > 1;
+UT_MR = !MEGA && RANKS > 1 && DECLARED_GPUS > 1;
 if (UT_MR) {
   const total = DECLARATION.ut_total_s;
   const usable = typeof total === 'number' && Number.isFinite(total) && total > 0;
@@ -2694,10 +3825,14 @@ const MR_INPUTS = UT_MR ? { GPUS_PER_JOB: RANKS } : {};
 // would otherwise ride into the session id and the stored record. The canonical id is folded store-
 // side (experience_store.remote_identity); this keeps the rest of the run calling it one name.
 // A note the Director appends ("<name> (triton, author mode; ...)") is dropped the same way.
-const KERNEL_NAME = String(setup.kernel_name || '').trim().split(/[\s(;]/)[0]
+const KERNEL_NAME = MEGA ? setup.kernel_name : String(setup.kernel_name || '').trim().split(/[\s(;]/)[0]
   .replace(/_task$/, '') || setup.kernel_name;
 const COMMANDMENT = `${EVAL_DIR}/COMMANDMENT.md`;
 log(`Setup done. EVAL_DIR=${EVAL_DIR}`);
+if (MEGA) {
+  const r = await megaAfterSetup();
+  if (r) return r.exit;
+}
 
 // ---------------------------------------------------------------------------
 // Enforce a FROZEN REAL-ONLINE BASELINE in BOTH modes (author AND same-language
@@ -2759,14 +3894,20 @@ if (MODE === 'author') {
 // PHASE: Analyze + Roadmap (TechLead)
 // ===========================================================================
 phase('Analyze');
-const analysis = await agentT(
-  roleAgent('tech_lead', 'analyze', 'Analyze the kernel and write the roadmap.', {
+let analysis = await agentT(
+  roleAgent('tech_lead', 'analyze', 'Analyze the kernel and write the roadmap.', MEGA ? megaAnalyzeInputs() : {
     WORKSPACE: CANONICAL, EVAL_DIR, TASK, SKILL_DIR: WORKFLOW_DIR,
     KERNEL_KNOWLEDGE_DIR, GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
     ...COUNTER_INPUTS,
     ...RESUME_INPUT,
   }),
-  { phase: 'Analyze', label: 'tech_lead:analyze', schema: ANALYZE_SCHEMA });
+  { phase: 'Analyze', label: 'tech_lead:analyze', schema: MEGA ? MEGA_ANALYZE_SCHEMA : ANALYZE_SCHEMA,
+    // mode=mega: 30 min; the task-graph analysis took 13.5 min fresh and was cut at 15 min on a resume.
+    ...(MEGA ? { timeout_ms: 1800000, timeout_marker: true, max_retries: 1 } : {}) });
+if (MEGA) {
+  const r = await megaAfterAnalyze();
+  if (r) return r.exit;
+}
 log(`Analyze done. kernel_type=${analysis ? analysis.kernel_type : '?'}`);
 
 // perf_knowledge pointers resolved by the TechLead in analyze (REFERENCE ONLY; threaded to the
@@ -2780,8 +3921,8 @@ const KK_REFS = (analysis && Array.isArray(analysis.kk_refs)) ? analysis.kk_refs
 // PHASE: Benchmark setup (Benchmark Engineer)
 // ===========================================================================
 phase('Benchmark');
-const bench = await agentT(
-  roleAgent('benchmark_engineer', 'setup', 'Build the COMMANDMENT and record a reliable baseline.', {
+let bench = await agentT(
+  roleAgent('benchmark_engineer', 'setup', 'Build the COMMANDMENT and record a reliable baseline.', MEGA ? megaBenchInputs() : {
     WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL,
     ANALYSIS: analysis, PROFILING: PROFILE_ON ? 'on' : 'off',
     ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
@@ -2789,7 +3930,13 @@ const bench = await agentT(
     ...(WORKLOAD_SPEC ? { WORKLOAD_SPEC } : {}),
     ...MR_INPUTS,
   }),
-  { phase: 'Benchmark', label: 'benchmark_engineer', schema: UT_MR ? BENCH_SCHEMA_MR : BENCH_SCHEMA });
+  { phase: 'Benchmark', label: 'benchmark_engineer', schema: MEGA ? MEGA_BENCH_SCHEMA : UT_MR ? BENCH_SCHEMA_MR : BENCH_SCHEMA,
+    // Baseline/control setup has a separate production window and can recover artifacts on timeout.
+    ...(MEGA ? { timeout_ms: 10800000, timeout_marker: true, max_retries: 1 } : {}) });
+if (MEGA) {
+  const r = await megaAfterBenchmark(bench);
+  if (r) return r.exit;
+}
 if (!bench || !bench.baseline_per_case) {
   await stopLaneWork(EVAL_DIR, 'benchmark_engineer returned no baseline', 'Benchmark');
   throw new Error('Benchmark setup failed: no baseline recorded');
@@ -2811,12 +3958,18 @@ if (BENCH_RANK_GAP) {
   log(`Benchmark note: ${RANKS}-GPU job, ${BENCH_RANK_NOTE}; merged times used.`);
 }
 log(`Benchmark done. ${bench.num_test_cases || BASELINE_PER_CASE.length} cases, baseline geomean ${BASELINE_GEOMEAN_MS} ms, reliable=${bench.reliable}`);
+if (MEGA) {
+  const r = await megaCalibrate();
+  if (r) return r.exit;
+}
 
 // ===========================================================================
 // PHASE: Baseline profile (Profile Engineer) — only with args.profile='on' (see PROFILE_ON).
 // ===========================================================================
 phase('Profile');
-let profileSummary = !PROFILE_ON ? null : await agentT(
+// mode=mega starts from the benchmark's baseline table; candidates profile themselves.
+let profileSummary = MEGA ? megaProfileStub() : null;
+if (!MEGA && PROFILE_ON) profileSummary = await agentT(
   roleAgent('profile_engineer', 'baseline', 'Profile the baseline and classify the bottleneck.', {
     WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL, ROUND: 0,
     COMMANDMENT, GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
@@ -2838,7 +3991,7 @@ log(PROFILE_ON
 // the run — the known v4 failure mode the hang-guard was built for). DEFAULT OFF → no behavior change.
 // ===========================================================================
 let researchBriefPath = '';   // EVAL_DIR/deep_search_brief.md when the DRA produced one; '' otherwise
-if (DRA_ENABLED) {
+if (DRA_ENABLED && !MEGA) {
   phase('Research');
   const RESEARCH_DIR = `${EVAL_DIR}/research`;
 
@@ -2966,9 +4119,15 @@ const kbVerdict = (ver, sp) => {
   if (!(sp > 1.0)) return 'failed';              // applied, ran, correct, just did not go faster
   return says(ver.correctness, 'pass') ? 'inapplicable' : 'not_reproduced';   // fast but never adopted
 };
+// mode=mega seeds no global score from authoring WIP: each candidate lane advances on its own and
+// cumulative moves only when a fully scored candidate wins. megaLoopInit restores its registry.
+if (MEGA) {
+  const r = await megaLoopInit();
+  if (r) return r.exit;
+}
 let warm_start = { adopted: false, read_reason: WARM_START_ON ? 'read' : 'disabled', candidates: [] };
 let skipLoop = false;
-if (WARM_START_ON && !setup.resumed && KB_ROOT_OK) {
+if (!MEGA && WARM_START_ON && !setup.resumed && KB_ROOT_OK) {
   phase('WarmStart');
   if (!GFX) {
     warm_start.read_reason = 'missing_arch';
@@ -3208,7 +4367,12 @@ if (EVO && !(await EVO.initialize())) {
 }
 
 let plannerStopReason = '';
-while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round < MAX_ROUNDS) {
+// The round loop is shared by every mode. STRATEGY is the mode's search strategy: null runs the greedy
+// patch search below (plan -> engineers -> verify -> integrate -> commit the round winner into CANONICAL);
+// mode=mega supplies MEGA_STRATEGY, whose hooks replace the steps it owns. A strategy ends on the budget or
+// its own stop rule, not on no-improve rounds.
+const STRATEGY = MEGA ? MEGA_STRATEGY : null;
+while (!skipLoop && dispatched < BUDGET && (STRATEGY || noImprove < MAX_NO_IMPROVE) && round < MAX_ROUNDS) {
   // --- (0) HARD STOP: no new round may START past the deadline ----------
   // Checked BEFORE round++ so an expired check does not inflate the round count. The in-flight round
   // is never interrupted — a killed round leaves a half-verified patch and no report.
@@ -3236,6 +4400,8 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
   round++;
   const remaining = BUDGET - dispatched;
   phase('Optimize');
+  const pre = STRATEGY ? await STRATEGY.beforeRound(round) : null;
+  if (pre && pre.stop) break;
 
   // --- (a) Plan the round (TechLead) ------------------------------------
   const planInputs = (forbidStop) => ({
@@ -3287,10 +4453,13 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
   // Eikos shadow: freeze the state the planning attempt sees, before that attempt.
   let eikosSnap = EIKOS_SHADOW_ON ? eikosSnapshot(round, left, 'pre_plan_clock') : null;
   const forcedBeforeRound = forcedReplans;
-  let plan = await agentT(
+  // A strategy's plan returns {directions}, {skip} (re-plan next round) or {stop}.
+  let plan = STRATEGY ? await STRATEGY.plan(round, remaining, pre) : await agentT(
     roleAgent('tech_lead', 'plan_round', 'Decide this round\'s orthogonal directions (or stop).',
       planInputs(false)) + evoPlannerRole,
     { phase: 'Optimize', label: `tech_lead:plan r${round}`, schema: PLAN_SCHEMA });
+  if (STRATEGY && plan.stop) break;
+  if (STRATEGY && plan.skip) continue;
   const eikosFirstChoice = EIKOS_SHADOW_ON ? eikosRawChoice(plan) : null;
 
   // NO EARLY STOP: keep refusing while the window is materially unspent. This used to refuse ONCE,
@@ -3315,7 +4484,7 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
 
   // Eikos shadow: the model's own final choice, read before the harness filter below can change it.
   const eikosFinalRaw = EIKOS_SHADOW_ON ? eikosRawChoice(plan) : null;
-  if (plan && Array.isArray(plan.directions) && ROOFLINE_STATUS.startsWith('unknown')) {
+  if (!STRATEGY && plan && Array.isArray(plan.directions) && ROOFLINE_STATUS.startsWith('unknown')) {
     const before = plan.directions.length;
     plan.directions = plan.directions.filter((d) =>
       !/roofline|peak\s*(?:flops|bandwidth)|%\s*of\s*peak/i.test(
@@ -3341,7 +4510,8 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
     break;
   }
 
-  let directions = plan.directions.slice(0, remaining).map((d, i) => ({
+  // A strategy's directions are already bound to their lanes.
+  let directions = STRATEGY ? plan.directions : plan.directions.slice(0, remaining).map((d, i) => ({
     ...d,
     idx: i,
     id: d.id || `r${round}_d${i}`,
@@ -3351,7 +4521,7 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
   // deep_explore is a DEDICATED-ROUND, heavyweight mandate: if the plan includes one, run ONLY it this
   // round (its broad ground-up rewrite touches many files and can't be merged with specialist patches),
   // and charge DEEP_COST against the budget. Otherwise each specialist direction costs 1.
-  const deepDir = directions.find(d => d.specialty === 'deep_explore');
+  const deepDir = !STRATEGY && directions.find(d => d.specialty === 'deep_explore');
   if (deepDir) directions = [deepDir];
   const roundCost = directions.reduce((s, d) => s + (d.specialty === 'deep_explore' ? DEEP_COST : 1), 0);
   dispatched += roundCost;
@@ -3362,6 +4532,7 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
   const results = await pipeline(
     directions,
     async (d) => {
+      if (STRATEGY) return STRATEGY.author(round, d);
       if (EVO) {
         try {
           d.evo_prepared = await EVO.prepare(d);
@@ -3442,6 +4613,7 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
     },
 
     async (prev) => {
+      if (STRATEGY) return STRATEGY.verify(round, prev);
       const { d, eng, route } = prev;
       // Engineers run gpu_lock.sh from KERNEL_PATH; verify works in out_dir/verify, so it is not blocked.
       await stopAfterTimeout(eng, `${d.specialty === 'deep_explore' ? 'deep' : 'eng'} ${d.id}:${d.specialty}`,
@@ -3517,8 +4689,15 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   );
 
   const clean = results.filter(Boolean);
+  // A strategy closes its own turns; one that stopped with nothing done ends the run here.
+  const turns = STRATEGY ? STRATEGY.closeRound(results) : null;
+  if (turns && turns.stopped && !turns.done.length) {
+    stopReason = turns.stopped.reason;
+    break;
+  }
   if (EVO) await EVO.recordBatch(clean);
-  const verified = clean.filter(r => r.ver && says(r.ver.status, 'verified') &&
+  // A strategy selects from its own candidates below; nothing is merged.
+  const verified = STRATEGY ? [] : clean.filter(r => r.ver && says(r.ver.status, 'verified') &&
     says(r.ver.correctness, 'pass') && primSpeedup(r.ver) > CANDIDATE_FLOOR);
   // Routing: a direction that did not produce a verified, correct, above-floor patch is a failed cycle
   // for its lane. Honest below-floor counts too — the task was the speedup, not a clean return.
@@ -3595,7 +4774,8 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   }
 
   candidates.sort((a, b) => b.geomean - a.geomean);
-  const winner = candidates[0] || null;
+  const selected = STRATEGY ? STRATEGY.select() : null;
+  const winner = STRATEGY ? selected && STRATEGY.winnerOf(selected) : candidates[0] || null;
   const improved = !!(winner && winner.geomean > cumulative * (1 + MIN_IMPROVE));
   // Separate question from `improved`: is the SEARCH advancing, not did it beat the incumbent. The
   // `bestSeen > 0` guard keeps round 1 deciding on `improved` alone; from then on bestSeen >= cumulative
@@ -3608,7 +4788,10 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   let installed = false;
 
   // --- (e) Commit the winner into the canonical workspace ---------------
-  if (improved) {
+  // A strategy records its winner instead (a mega candidate tree is the artifact; nothing is applied).
+  if (STRATEGY) {
+    STRATEGY.recordWinner(winner, improved);
+  } else if (improved) {
     // eikos v2 E1 (R4 round-4 / Astra re-review #4): ABORT-AND-QUARANTINE replaces the round-3
     // restore-and-continue recovery, so there is NO pre-attempt snapshot/capture op here. A restore could
     // not be proven safe against a possibly-still-live committer (Astra defect #1), and a filename snapshot
@@ -3932,7 +5115,8 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
   // run that keeps re-finding the same uninstallable 2x candidate still stagnates and stops. When routing
   // is OFF, `installed === improved` (every improved round advances), so this reduces to the legacy
   // `madeProgress || improved` and the default non-routed behavior is preserved exactly.
-  if (madeProgress || installed) { noImprove = 0; } else { noImprove++; }
+  if (STRATEGY) STRATEGY.roundCounters(turns, improved);
+  else if (madeProgress || installed) { noImprove = 0; } else { noImprove++; }
   if (EIKOS_SHADOW_ON) {
     // Measured facts only. The commit agent's own return is not captured by the lane, so a commit is
     // recorded as "not_captured", never inferred from the tracked incumbent value.
@@ -3944,7 +5128,13 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
   }
 
   // --- update cross-round memory (insight blackboard + hypothesis ledger)
-  const mem = (FAST_MODE && (dispatched >= BUDGET || round >= MAX_ROUNDS)) ? null : await agentT(
+  // A strategy persists its own round and candidate state; a non-empty return is the reason to stop.
+  const strategyStop = STRATEGY ? await STRATEGY.memory(round, turns, selected, improved) : '';
+  if (strategyStop) {
+    stopReason = strategyStop;
+    break;
+  }
+  const mem = STRATEGY ? null : (FAST_MODE && (dispatched >= BUDGET || round >= MAX_ROUNDS)) ? null : await agentT(
     roleAgent('tech_lead', 'update_memory', 'Distill durable insights + update the hypothesis ledger.', {
       EVAL_DIR, ROUND: round, SKILL_DIR: WORKFLOW_DIR,
       ROUND_RESULTS: clean.map(r => ({ id: r.d.id, title: r.d.title, specialty: r.d.specialty,
@@ -4010,7 +5200,7 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
       });
     }
   }
-  history.rounds.push({
+  if (!STRATEGY) history.rounds.push({
     round,
     directions: directions.map(d => ({ id: d.id, title: d.title, specialty: d.specialty,
       learned_refs: d.learned_refs || [] })),
@@ -4021,6 +5211,11 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
     improved, cumulative,
   });
   log(`Round ${round} done. winner=${winner ? winner.source + ' ' + winner.geomean.toFixed(2) + 'x' : 'none'}, cumulative=${cumulative.toFixed(2)}x, noImprove=${noImprove}`);
+  // A strategy keeps every round's artifacts (its candidates' Verify evidence) and ends on its stop rule.
+  if (STRATEGY) {
+    if (STRATEGY.stop(round, turns, selected)) break;
+    continue;
+  }
 
   // Issue #429: reclaim superseded heavy copies after each round, then CONTINUE optimizing.
   // Disk pressure must never abort the loop — reclaim (and under pressure, --force-heavy) only.
@@ -4050,6 +5245,11 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         required: ['ok'] } });
 }
 
+if (STRATEGY) {
+  const r = await STRATEGY.afterLoop();
+  if (r) return r.exit;
+}
+
 // ===========================================================================
 // PHASE: Final report (TechLead)
 // ===========================================================================
@@ -4058,20 +5258,24 @@ const report = await agentT(
   roleAgent('tech_lead', 'report', 'Write the final report and the cumulative final patch.' +
     (UT_MR ? ' Multi-GPU job: copy each case\'s per-rank baseline times and alignment from ' +
       'BASELINE_PER_CASE (rank_ms, alignment) into its per_case row (baseline_rank_ms, alignment) when ' +
-      'they are there; a case with only the merged time keeps it.' : ''), {
+      'they are there; a case with only the merged time keeps it.' : ''), MEGA ? megaReportInputs() : {
     EVAL_DIR, WORKSPACE: CANONICAL, SKILL_DIR: WORKFLOW_DIR,
     HISTORY: history, FINAL_WINNER: finalWinner, BASELINE_PER_CASE,
     BASELINE_GEOMEAN_MS, CUMULATIVE_SPEEDUP: cumulative,
     ...MR_INPUTS,
   }),
-  { phase: 'Report', label: 'tech_lead:report', schema: UT_MR ? REPORT_SCHEMA_MR : REPORT_SCHEMA });
+  { phase: 'Report', label: 'tech_lead:report', schema: UT_MR ? REPORT_SCHEMA_MR : REPORT_SCHEMA, ...(MEGA ? megaFinalStepOpts() : {}) });
+if (MEGA) {
+  const r = await megaAfterReport();
+  if (r) return r.exit;
+}
 
 // ===========================================================================
 // PHASE: Director validation + arbitration
 // ===========================================================================
 phase('Validate');
-const validation = await agentT(
-  roleAgent('director', 'validate', 'Independently validate the final patch vs the TRUE baseline.', {
+const validation = MEGA && megaSkipsValidation() ? null : await agentT(
+  roleAgent('director', 'validate', 'Independently validate the final patch vs the TRUE baseline.', MEGA ? megaValidateInputs() : {
     KERNEL_PATH_ORIG, EVAL_DIR, WORKSPACE: CANONICAL, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL,
     APPLY_TO_ORIGINAL, COMMANDMENT, FROZEN_ORACLE: FROZEN_ORACLE ? 'true' : 'false',
     FINAL_PATCH: report ? report.final_patch : `${EVAL_DIR}/final_patch.diff`,
@@ -4081,7 +5285,8 @@ const validation = await agentT(
     BASELINE_TIMING: BASELINE_PER_CASE,
     ...MR_INPUTS,
   }),
-  { phase: 'Validate', label: 'director:validate', schema: UT_MR ? VALIDATE_SCHEMA_MR : VALIDATE_SCHEMA });
+  { phase: 'Validate', label: 'director:validate', schema: MEGA ? MEGA_VALIDATE_SCHEMA : UT_MR ? VALIDATE_SCHEMA_MR : VALIDATE_SCHEMA,
+    ...(MEGA ? megaFinalStepOpts() : {}) });
 
 // Multi-rank receipt (A01). The director reports the merged time of every timed case (the baseline
 // leg always, the candidate leg once a candidate was produced), plus each rank's time and the
@@ -4111,6 +5316,7 @@ const finalGeomean = validation ? validation.director_verified_speedup_geomean :
 // PRIMARY headline: the time-weighted speedup when workload-aligned, else the geomean (unchanged).
 const finalWeighted = validation && validation.director_verified_speedup_weighted != null
   ? validation.director_verified_speedup_weighted : null;
+if (MEGA) return await megaFinish();
 const finalPrimary = HAS_WORKLOAD && Number.isFinite(finalWeighted) ? finalWeighted : finalGeomean;
 log(`COMPLETE. ${KERNEL_NAME}: verified ${HAS_WORKLOAD ? 'time-weighted' : 'geomean'} ${finalPrimary ? finalPrimary.toFixed(2) : '?'}x` +
     `${HAS_WORKLOAD && Number.isFinite(finalGeomean) ? ` (unweighted geomean ${finalGeomean.toFixed(2)}x)` : ''}` +
