@@ -100,3 +100,52 @@ file itself on with `--noise-from <aa>/ab.json` for any standalone `bench.py ab`
 The candidate package is then an ordinary A/B: pass it as `EXTRA_ENV="HIPEP_PKG=<candidate>"` and
 grade it on the TTFT axis like any other hip-ep candidate. `bench.py ab` is the same verdict without
 an orchestrator, for a standalone check.
+
+## Optimizing a kernel
+
+The head kernel on this backend is reached through a task built from hip-ep's own unit-test leaf,
+not from a captured PyTorch module — there is no Python frame to capture, and the leaf is the
+oracle hip-ep's own developers use, so a candidate that passes it is a candidate hip-ep would
+accept.
+
+```
+python3 <GEAK>/tools/hip_ep_e2e/make_task.py --op matmul_nbits_u4_prefill --arch <gfx> \
+    --model <model> --m <lengths> --out <task> [--overlay <current overlay>]
+```
+
+The task reads the model's own MatMulNBits shapes with hip-ep's `extract_shapes.py` at the lengths
+the A/B times. Build its baseline with `scripts/task_runner.py compile | correctness |
+performance` before handing it over; a task that fails at baseline is a tooling problem, not a
+kernel opportunity.
+
+Then turn that baseline into the weights, and hand the file on:
+
+```
+python3 <GEAK>/tools/hip_ep_e2e/make_task.py --out <task> \
+    --workload-from <task>/build/performance_report.json
+```
+
+Report its path as `workload_path`. The generic step that would otherwise produce one
+(`attribute_weights.py --meta <task>/meta.json`) cannot read a hip-ep task, which writes
+`task_meta.json`. Without `workload_path` the lane is not wrong, it is *unweighted*: it accepts on
+a plain geomean over the shapes, counting a shape the model calls once per forward the same as one
+it calls sixty-four times, and still reports it as verified. Say in the steer which shapes carry
+the weight, and carry over the task README's "Not timed here" note so the lane knows what its
+number does not cover.
+
+To integrate an accepted patch:
+
+```
+python3 <GEAK>/tools/hip_ep_e2e/integrate.py --task <task> --patch <final patch> --out <overlay> \
+    [--base-overlay <current overlay>]
+python3 <GEAK>/tools/hip_ep_e2e/lut_refresh.py --model <model> --out <dir> --arch <gfx> --overlay <overlay>
+bash    <GEAK>/tools/hip_ep_e2e/make_pkg.sh <release package> <dir>/kbuild/libcustom_kernels_*.so <candidate>
+```
+
+`integrate.py` refuses a patch that does not apply or that touches anything but the task's editable
+files. Re-sweep the tables after a kernel change: which configuration is fastest moves with the
+kernel. Then measure the candidate as any other, against the current accepted package rather than
+the release, with parity still against the release.
+
+An isolated kernel speedup that does not show end to end is an Amdahl outcome, not a bug. Report
+both numbers.

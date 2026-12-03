@@ -25,6 +25,8 @@ Three differences drive every tool here:
 | `bench.py` | `run`: one measurement, in the dispatcher's canonical row form. `ab`: two packages, ABBA-interleaved, with the gate below |
 | `parity.py`, `parity_dump.py` | teacher-forced logits parity between two packages |
 | `lut_refresh.py` | re-sweeps hip-ep's own autotune tables for this model, with hip-ep's own drivers |
+| `make_task.py`, `leaf_runner.py` | a GEAK kernel task built from hip-ep's own unit-test leaf |
+| `integrate.py` | an accepted patch, turned into a kernel-library overlay |
 | `kprof.py` | a rocprofv3 kernel trace split into prefill and decode shares |
 | `build_kernels.sh`, `make_pkg.sh` | rebuild the kernel library; package it |
 
@@ -70,6 +72,17 @@ lane returned 5.2% while the kernels it did move gained up to 2x. Reading one nu
 other is how a correct run looks like a disappointing one. On Qwen3.8-27B int4 all 49 swept
 `matmul_nbits` points changed, 7 of them covering a prefill `gate_up` shape the shipped table had no
 row for, and the resulting package is the candidate measured below.
+
+## Optimizing a kernel
+
+There is no Python frame to capture, so the head kernel's task is built from hip-ep's own unit-test
+leaf: `make_task.py` vendors the editable sources (the WMMA core lives in
+`include/matmul_nbits_wmma_core*.h`, reached from a five-line wrapper in the `.hip`), the leaf that
+checks them, and the model's own MatMulNBits shapes read with hip-ep's `extract_shapes.py`, weighted
+by calls per forward times baseline ms. `leaf_runner.py` compiles, checks and times through that
+leaf, so a candidate that passes is one hip-ep's own suite accepts. `integrate.py` turns an accepted
+patch into an overlay, refusing anything that touches a non-editable file; the tables are then
+re-swept on the changed kernel, because which configuration is fastest moves with it.
 
 ## Gates
 
