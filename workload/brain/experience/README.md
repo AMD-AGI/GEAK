@@ -2,8 +2,10 @@
 
 To consult history, search the origin tags in [INDEX.md](INDEX.md) or the brief's external
 index. Record its revision and allowed origins in `BRIEF.md`. Filter cases, routes and
-linked evidence by origin before reading. Keep information exclusions separate from
-permitted changes.
+linked evidence by origin before reading. A file under an allowed origin can still cite
+an excluded workload. For mixed sources, expose only independently attributable records
+or passages to the planner and its workers. Omit the source if those cannot be separated.
+Keep information exclusions separate from permitted changes.
 
 For a moving performance target, refresh the permitted source and select a point with the
 same external workload, resources and metric definitions. Pin its date and reuse it until
