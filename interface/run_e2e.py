@@ -1672,6 +1672,7 @@ def bench_client_host() -> dict:
 _E2E_METRIC_FOR_BASIS = {
     "aggregate_output_tok_s": "output",
     "aggregate_total_token_tok_s": "total",
+    "prefill_rate_p50": "ttft",
 }
 
 
