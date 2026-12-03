@@ -75,6 +75,8 @@ preserve the inputs and evidence of in-flight calls.
    Keep user/native requirements and their owners distinct from optional investigations;
    a generated plan does not make diagnostic completeness an acceptance requirement.
    Additional validation must address a concrete correctness or measurement risk.
+   If a candidate already fails another criterion, defer an optional check unless its
+   result can change a named open decision. Explain any transfer to another candidate.
 2. Write `PLAN.md` under the [module contract](../stages/CONTRACT.md); each module's
    README states the inputs its call needs, and Brain writes them. Reuse qualified
    inputs; investigate missing prerequisites or observed defects within the affected call,
