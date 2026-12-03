@@ -32,7 +32,9 @@ verified beside the next turn) -> registry + state  ->  finalist re-measure -> i
   no worse than the baseline's), graph replay, paired A/B against the frozen baseline beyond 3x the median null
   deviation with at most one losing pair in five, regression floors, launches. `megaCalibrated`: a positive control
   inside its band and above the same noise. Finalists are re-measured with twice the pairs.
-- **Lead** (tech_lead): keeps lanes different and worth their GPU time; no procedure.
+- **Lead** (tech_lead): keeps lanes different and worth their GPU time; no procedure. The fastest verified head is
+  delivered whatever its launch count; while no lane holds a verified head at the task's fusion target, one lane
+  stays aimed at it, and the most fused verified head is reported beside the delivered one.
 - Knowledge under `knowledge/mega/` is optional reference (method cards, no operator's answer); `measure.md` states
   the facts a number must survive.
 

@@ -136,6 +136,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await v.MEGA_STRATEGY.author(1, { lane, goal: 'g' });
   const vc = v.calls.filter((c) => c.label.startsWith('mega:verify'));
   ok(vc.length === 1 && lane.score > 1.15 && lane.verified_head === 'h2', 'only the head above the best is verified, once, and recorded');
+  ok(lane.verified_launches === 3, 'the verified launch count is kept beside the score (the fusion target stays visible)');
   ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(vc[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
   const bad = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 9999], args: { target_guards: 't64', mega_turn_s: 5000 },
