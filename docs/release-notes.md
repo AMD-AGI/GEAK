@@ -1,13 +1,55 @@
 ---
 myst:
   html_meta:
-    "description": "GEAK release notes for 4.2.0 and 4.0.0: knowledge base, Codex CLI backend, AgentX workloads, ATOM serving backend, end-to-end LLM serving optimization, and single-kernel optimizer for AMD Instinct GPUs."
-    "keywords": "GEAK, release notes, GEAK 4.2, GEAK 4.0, AMD Instinct, knowledge base, Hyperloom, Codex CLI, AgentX, ATOM, e2e_workflow, kernel_workflow, sglang, vLLM, ROCm 10.0"
+    "description": "GEAK release notes for 4.3.0, 4.2.0, and 4.0.0: evolutionary kernel optimization, mega mode, token-efficient model routing, knowledge base, Codex CLI backend, AgentX workloads, ATOM serving backend, end-to-end LLM serving optimization, and single-kernel optimizer for AMD Instinct GPUs."
+    "keywords": "GEAK, release notes, GEAK 4.3, GEAK 4.2, GEAK 4.0, AMD Instinct, GEAK-evo, mega mode, model routing, ONNX Runtime, Radeon AI PRO R9700, gfx1201, gfx1151, knowledge base, Hyperloom, Codex CLI, AgentX, ATOM, e2e_workflow, kernel_workflow, sglang, vLLM, ROCm 10.0"
 ---
 
 # GEAK release notes
 
 This topic summarizes the features available in each GEAK release. For the hardware and software versions validated for a release, see the [Compatibility matrix](compatibility.md).
+
+## GEAK 4.3.0
+
+GEAK 4.3.0 introduces evolutionary kernel optimization, multi-GPU operator fusion, and token-efficient model routing, and extends support to new optimization targets and AMD GPUs.
+
+### Release highlights
+
+GEAK 4.3.0 introduces four major additions.
+
+#### GEAK-evo evolutionary optimization
+
+GEAK 4.3.0 adds an opt-in evolutionary mode to `kernel_workflow` that archives candidate sources and lets the planner select earlier candidates as parents and donors. Enable it by adding `"optimizer": "evo"` to the `kernel_workflow` or `e2e_workflow` arguments. The existing verification and promotion gates still apply.
+
+#### Mega mode for multi-GPU operators
+
+Mega mode searches for fused, persistent kernels for multi-GPU operators and is validated on EP MoE (MegaMoE) layers. It runs as a self-contained expert workflow and ships two experimental MegaMoE expert skills. Mega mode requires a multi-GPU node, such as 8× MI355X, and Python 3.9+.
+
+#### Token-efficient model routing
+
+GEAK 4.3.0 adds opt-in model routing that sends each worker task to the most cost-effective model tier. It includes a deterministic host-side router and cost reporting for routing decisions.
+
+#### Expanded platform support
+
+ONNX Runtime Execution Provider (EP) kernels are now an optimization target, starting with the HIP EP on RDNA 3.5. GPU support expands to the AMD Radeon AI PRO R9700 and R9600D (gfx1201) and to RDNA 3.5 APUs such as Strix Halo (gfx1151). Each is isolated from Instinct-specific knowledge and profiling defaults.
+
+## What's new in GEAK 4.3.0
+
+The following items were added or improved in GEAK 4.3.0.
+
+### Added
+
+- GEAK-evo evolutionary optimization mode for `kernel_workflow`, enabled with `"optimizer": "evo"`.
+- Mega mode expert workflow for multi-GPU operators, with two experimental MegaMoE expert skills.
+- Token-efficient model routing with a deterministic host-side router and cost reporting.
+- Multi-GPU kernel optimization with group GPU leases.
+- ONNX Runtime EP kernels as an optimization target, starting with the HIP EP on RDNA 3.5.
+- Support for the AMD Radeon AI PRO R9700 and R9600D (gfx1201) and RDNA 3.5 APUs (gfx1151).
+
+### Improved
+
+- AgentX measurement efficiency and final validation budgeting.
+- Compatibility with vLLM 0.27 and Claude Code 2.1.310.
 
 ## GEAK 4.2.0
 
