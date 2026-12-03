@@ -47,30 +47,28 @@ preserve the inputs and evidence of in-flight calls.
    [experience](experience/README.md) when it could change the next call. Rank local and
    broader routes by expected serving gain or decision value, accounting for work in
    flight and the full cost of comparison.
-   Start kernel optimization with sustained parallel searches on profiled hot kernels.
-   At low offered concurrency or when Profile finds narrow steps, look up permitted
-   monokernel and scheduling experience. Check its conditions against the actual served shapes.
-   Once representative kernel results show what remains on the critical path, compare
-   another kernel round with a layer trial on the best verified serving path.
-   Tapering local gains or costly intermediate writes and launches can favor the layer.
-   For a selected layer, plan a layer UT or scoped [Optimize](../stages/optimize/README.md)
-   trial from its real entry through its outputs, including cache state and cross-rank
-   dependencies. Productive kernel searches can continue on separate resources.
-   When a permitted launch change such as admission or prefill scheduling could shift
-   work into a whole-layer monokernel's supported widths, plan the two as one candidate.
-   For requests driving the objective, weight same-input layer savings by the critical-path
-   calls expected at each width and token count per worker under that policy. Account
-   for queueing and lost batch efficiency. Keep the ordinary fallback and distinguish target
-   and draft coverage where relevant. Probe uncertain costs or coverage. Keep the joint trial
-   open if projected savings could cover a policy-only loss. For a first design, locate
-   avoidable work in the ordinary path. For a slower prototype, time its stages against
-   ordinary execution on the same inputs. Use the size and cause of the gap to choose
-   between tuning, changing how work is divided, or pursuing another bottleneck.
-   Keep offered traffic fixed. Use [Apply back](../stages/applyback/README.md) to verify
-   the effective policy and layer hits, and [Evaluate](../stages/evaluate/README.md) to
-   compare the pair with the verified reference. For attribution, reuse or measure ordinary
-   execution under the same policy. Compare throughput, interactivity and time to first
-   token under the brief's quality requirements.
+   Follow where the critical path spends time. Headroom inside hot operators favors
+   sustained parallel kernel searches. Exposed launches, intermediate traffic or cross-rank
+   waits can justify a different work partition or a whole-layer monokernel. Reuse results
+   from the starting deployment to compare these routes while productive searches continue.
+   For narrow decode steps, consult permitted mono and scheduling experience. Test a
+   representative complete layer in [UT](../stages/ut/README.md) or [Optimize](../stages/optimize/README.md)
+   against the serving implementation on the same inputs and execution mode, including
+   cache updates and cross-rank dependencies.
+   When a launch policy such as admission or prefill scheduling could materially change served
+   shapes, queueing or tokens per step for the requests driving the objective, a low-cost test
+   of permitted policies on ordinary execution can run alongside kernel design. Match offered
+   traffic and measurement windows.
+   Use the observed throughput, interactivity and time to first token to choose which
+   operating conditions and layer widths to optimize together.
+   Estimate the joint gain from same-input layer savings over critical calls at each width,
+   accounting for target and draft coverage, ordinary fallback and lost batching efficiency.
+   A joint trial can pay off even when the policy alone loses. Locate avoidable work in
+   the ordinary path and compare a slow prototype's stages on the same inputs.
+   Use [Apply back](../stages/applyback/README.md) to verify the effective policy and layer
+   hits. For a promising combination, compare ordinary and optimized execution under that
+   policy, reusing matched controls. Use [Evaluate](../stages/evaluate/README.md) to verify
+   the combination against the serving reference under the brief's protocol and quality criteria.
    Keep user/native requirements and their owners distinct from optional investigations;
    a generated plan does not make diagnostic completeness an acceptance requirement.
    Additional validation must address a concrete correctness or measurement risk.
@@ -102,8 +100,11 @@ preserve the inputs and evidence of in-flight calls.
    stale evidence cannot qualify a replacement. When a repair grows costly without answering
    the question, reconsider its method, scope or place in the plan before adding time.
    Scope a negative result to the implementation, phases and widths actually tested.
-   If a proxy covered only part of the opportunity, weigh the cost and reach of the
-   remaining route against the next candidate.
+   Before extending a route, estimate how much of the gap to the objective it can close
+   over the verified serving path on the requests that set the metric. Distinguish recurring
+   savings from one-time costs. If even an optimistic gain is small, weigh its value in
+   combination against a different work partition, a reusable implementation or another
+   bottleneck. Fund the test most likely to change that choice.
 
 Act on new evidence while other calls run. An implementation failure leaves a capability
 gap to resolve, not a closed optimization path. Choose bounded repair, another suitable

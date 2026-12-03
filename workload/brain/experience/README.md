@@ -17,10 +17,11 @@ Retrieve by the suspected cause. Match hardware, layout, operator semantics and 
 in the requests driving each objective. A common shape can be rare among slow requests.
 A losing case can reveal a condition for transfer.
 
-For low-concurrency decode, look up monokernel dispatch and scheduling together.
-When only some served shapes run faster, a launch change may increase their share at
-the cost of queueing or batching efficiency. Test that tradeoff on the relevant requests.
-If extending shape support changes an existing execution path, remeasure that path too.
+For narrow decode, retrieve both favorable and unfavorable mono cases from permitted
+origins. Check which target and draft calls actually hit at the widths seen by slow
+requests. Faster hits with little coverage motivate testing dispatch or scheduling,
+including their queueing and batching cost. Slow hits motivate a different layer
+implementation or the ordinary path. Remeasure existing fast widths when broadening support.
 
 Keep current hotspots without a historical match in the ranking. When matched local
 measurements contradict a case, revise or drop its hypothesis. Probe an uncertain

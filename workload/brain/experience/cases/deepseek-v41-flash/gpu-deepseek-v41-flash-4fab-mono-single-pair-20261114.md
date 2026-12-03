@@ -44,17 +44,17 @@ Evidence: same-image toggle; one sequential pair, reference executed before trea
 
 - Target and draft effects not separated.
 - Not repeated or randomized; compilation cache/order remain possible influences.
-- The 126 shared logical requests have identical output lengths. The treatment completed 21 additional requests.
+- The 126 shared logical requests have identical output lengths. On the 125 with valid
+  paired ITLs, P90 interactivity rose 53.66%. The treatment completed 21 additional
+  requests. [Matched-request sensitivity](../../raw/collections/agentx-mi355x-20261113/experiments/deepseek-v41-flash/mono-matched-sensitivity.json)
 - Includes automatic memory/layout effects.
 - Image userspace with host glibc differs from official container execution.
 - Both legs have one matched warmup content error, zero profiling errors.
 - Synthetic AL is not a quality evaluation.
 
-On another workload, measure the complete block against ordinary execution at the
-widths seen by slow requests. If admission or batching could shift more calls onto a
-faster path, try the policy with and without mono at fixed offered traffic. Check
-fallback, throughput, P90 interactivity and time to first token. The joint policy
-gain is a hypothesis until measured locally.
+A similar narrow speculative path merits a trial of the joint target and draft
+change. If only one path transfers, measure its contribution separately. The gain
+here was observed with admission fixed, so a change to admission needs its own control.
 
 [Route evidence](../../routes/deepseek-v41-flash.md). [Raw collection](../../raw/README.md):
 `agentx-mi355x-20261113:data/gpu-attributions.jsonl`, record `deepseek-v41-flash-4fab-mono-single-pair-20261114`.

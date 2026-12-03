@@ -35,13 +35,15 @@ The cause of the measured P90 loss remains unresolved.
 Evidence: One sequential on/off pair; mixed median/tail result, repeat planned.
 
 - Identical output volume; output ratio uses different native record spans.
-- P90 worsened while median paired ITL improved.
+- Median paired ITL fell 4.87% across 105 comparable requests while P90 interactivity
+  worsened. Some large regressions occurred on short root responses. [Request analysis](../../raw/collections/agentx-mi355x-20261113/experiments/deepseek-v4-pro/MONO_COMPARISON.md)
 - Automatic KV pool and monokernel layout memory differ.
 - Synthetic AL and host-native execution do not establish model quality or exact historical CI equivalence.
 
-**Next discriminator:** Repeat under matched state, verify actual route coverage and
-separate remaining format/memory/scheduling factors before transferring the gain.
-Complete implementation and adoption cost for a new workload is unknown.
+**Next discriminator:** Repeat under matched state and join slow requests to actual
+target hits and fallbacks. Faster eligible calls with poor tail coverage would support
+a policy trial. Slower eligible calls would direct work back to the implementation.
+This pair leaves both explanations open.
 
 [Route evidence](../../routes/deepseek-v4-pro.md). [Raw collection](../../raw/README.md):
 `agentx-mi355x-20261113:data/gpu-attributions.jsonl`, record `pro1028-mono-single-pair-20261113`.
