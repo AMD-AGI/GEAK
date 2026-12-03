@@ -47,6 +47,9 @@ preserve the inputs and evidence of in-flight calls.
    [experience](experience/README.md) when it could change the next call. Rank local and
    broader routes by expected serving gain or decision value, accounting for work in
    flight and the full cost of comparison.
+   When the brief specifies an optimization unit, tie component tuning to a decision
+   about a named candidate at that boundary. Leave time to compare the complete candidate
+   with the deployed implementation on matched inputs. Reprice queued work when scope or budget changes.
    Follow where the critical path spends time. Headroom inside hot operators favors
    sustained parallel kernel searches. Exposed launches, intermediate traffic or cross-rank
    waits can justify a different work partition or a whole-layer monokernel. Reuse results
