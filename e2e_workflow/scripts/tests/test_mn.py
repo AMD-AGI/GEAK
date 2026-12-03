@@ -1975,7 +1975,8 @@ class PdLoadWaitTest(unittest.TestCase):
         func = re.search(r"^  adapter_health\(\) \{\n.*?^  \}\n", text, re.M | re.S).group(0)
         bin_dir = exec_tmpdir(self)
         with open(os.path.join(bin_dir, "curl"), "w", newline="\n") as f:
-            f.write('#!/bin/bash\nfor a; do u="$a"; done\nk="${u#http://}"; k="H_${k//\\//_}"; c="${!k:-200}"\n'
+            f.write('#!/bin/bash\nfor a; do u="$a"; done\necho "$u" >> "${0%/*}/urls"\n'
+                    'k="${u#http://}"; k="H_${k//\\//_}"; c="${!k:-200}"\n'
                     'case " $* " in *" -w "*) printf "%s" "$c" ;; esac\n'
                     '[ "$c" = 000 ] && exit 28; [ "$c" -ge 400 ] && exit 22; exit 0\n')
         os.chmod(os.path.join(bin_dir, "curl"), 0o755)
@@ -1984,12 +1985,16 @@ class PdLoadWaitTest(unittest.TestCase):
                **{f"H_{k}": v for k, v in codes.items()}}
         proc = subprocess.run([BASH, "-c", func + "\nadapter_health; echo rc=$?"], env=env,
                               capture_output=True, text=True, timeout=60)
+        with open(os.path.join(bin_dir, "urls"), encoding="utf-8") as handle:
+            self.urls = handle.read().split()
         return proc.stdout.strip()
 
     def test_health_waits_for_the_routers_readiness(self):
         # sglang's router answers /health at once and activates an engine seconds after the
         # engine answers: until it holds a prefill AND a decode, /readiness is 503.
         self.assertEqual(self.run_health(lb_readiness="503"), "rc=1")
+        # ... before any engine: an sglang engine's /health runs a generation.
+        self.assertEqual(self.urls, ["http://lb/health", "http://lb/readiness"])
         self.assertEqual(self.run_health(lb_readiness="000"), "rc=1")
         self.assertEqual(self.run_health(lb_readiness="200"), "rc=0")
 
