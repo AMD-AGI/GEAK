@@ -10,9 +10,11 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
 - Lanes that converge on the same design waste width: when two lanes pursue the same idea, or the best verified
   score did not move last round, point one lane (new, from `parent: <lane>` or the baseline `""`, or `rewind_to`
   an earlier commit) at a structurally different design.
-- The fastest verified head is delivered, whatever its launch count; the task's fusion target still stands: while no
-  lane holds a verified head at the target launch count (`LANES[].fused`), keep one lane aimed at it.
+- `LADDER` holds the best verified head per launch count, including correct stones still slower than the baseline.
+  Progress is going down the ladder to the task's fusion target while beating the baseline; the most fused rung
+  that beats it is delivered. Keep lanes on the lowest rungs and start new ones from a stone (`from_rung: <launches>`)
+  rather than tuning a less fused head for speed.
 - `goal` is the outcome you want, not a procedure.
 
-Return `lanes: [{lane_id, parent, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
+Return `lanes: [{lane_id, parent, from_rung, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
 `stop` (only when no lane can win and no new idea is left) and `reasoning` (two sentences).

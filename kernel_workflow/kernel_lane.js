@@ -2577,14 +2577,15 @@ const MEGA_RESERVE_S = Math.max(600, Number(A.mega_final_reserve_s || 2700));
 const MEGA_PAIRS = Math.max(4, parseInt(A.mega_pairs || 4, 10) || 4);
 const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control
   : { how: 'a calibrated device-side delay inside the measured span on every rank', expected_pct_lo: -9, expected_pct_hi: -4 };
-let stopReason = null, megaLanes = [], megaBest = null;   // lane: {id, parent*, tree, head, attempts, author_score, sent, score, verified_head, note, next, closed, ...}
+let stopReason = null, megaLanes = [], megaBest = null, megaLadder = {};   // ladder: launches -> best valid {lane, head, score, beats}   // lane: {id, parent*, tree, head, attempts, author_score, sent, score, verified_head, note, next, closed, ...}
 let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
-const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, verified_launches, fused, closed, note, next }) =>
-  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, verified_launches, fused, closed: !!closed, note, next }));
+const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed, note, next }) =>
+  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
+const megaFrontier = () => Math.min(Infinity, ...Object.keys(megaLadder).map(Number));   // fewest launches with a verified stone
 
 // Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%) decides nothing.
 const megaNoise = (devs) => 3 * (megaMedian(devs.map(Math.abs)) || 0);
@@ -2608,26 +2609,26 @@ function megaGate(ver, pairsNeeded) {
     .map((p) => p.base_ms / p.cand_ms);
   const noise = megaNoise((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms)).map((p) => p.a_ms / p.b_ms - 1));   // one pair in 5 may lose
   if (!(ver.null_pairs || []).length) return { pass: false, why: 'no null pairs' };
+  for (const l of ver.launches || []) {
+    if ((megaNum(megaBaseLaunches[l.case]) || megaNum(l.base) || Infinity) < megaNum(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches` };
+  }
   const t = ratios(target);
   const per_case = cases.map((c) => ({ name: c, speedup: megaMedian(ratios(c)), pairs: ratios(c).length }));
   const score = megaMedian(t);
   if (t.length < pairsNeeded) return { pass: false, why: `${t.length}/${pairsNeeded} target pairs`, score, per_case };
-  const won = t.filter((r) => r > 1).length;
-  if (!(score > 1 + noise) || won < t.length - Math.floor(t.length / 5)) return { pass: false, why: `target ${won}/${t.length} won, median vs 1+${noise.toFixed(4)}`, score, per_case };
-  for (const [c, f] of Object.entries(MEGA_FLOORS)) if ((megaMedian(ratios(c)) ?? Infinity) < Number(f)) return { pass: false, why: `${c} below floor ${f}`, score, per_case };
-  for (const l of ver.launches || []) {
-    if ((megaNum(megaBaseLaunches[l.case]) || megaNum(l.base) || Infinity) < megaNum(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches`, score, per_case };
-  }
-  return { pass: true, why: '', score, per_case, noise };
+  const won = t.filter((r) => r > 1).length, v = { valid: true, score, per_case };   // valid: a correct stone, whatever its speed
+  if (!(score > 1 + noise) || won < t.length - Math.floor(t.length / 5)) return { ...v, pass: false, why: `target ${won}/${t.length} won, median vs 1+${noise.toFixed(4)}` };
+  for (const [c, f] of Object.entries(MEGA_FLOORS)) if ((megaMedian(ratios(c)) ?? Infinity) < Number(f)) return { ...v, pass: false, why: `${c} below floor ${f}` };
+  return { ...v, pass: true, why: '', noise };
 }
 
-const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, goal: STR,
+const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, from_rung: NUM_N, goal: STR,
   rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
   graph_replay: STR, notes: STR }, ['correctness', 'pairs']);
-const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches });
+const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches, ladder: megaLadder });
 // The positive control runs beside round 1 (25 of 34 min before the first author on MoE); a failed one accepts nothing.
 let megaCal = null; const megaCalOk = async () => !!megaCal && megaCalibrated(((await megaCal) || {}).positive_control);
 
@@ -2638,9 +2639,8 @@ async function megaCheck(l, head, round) {
   const g = megaGate(ver, MEGA_PAIRS);
   log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
   const n = Math.max(0, ...(ver && ver.launches || []).map((x) => megaNum(x.cand) || 0)) || null;   // launches per call per rank
-  if (!g.pass) return;
-  if (!(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head, verified_launches: n });
-  if (n && (!l.fused || n < l.fused.launches || (n === l.fused.launches && g.score > l.fused.score))) l.fused = { head, score: g.score, launches: n, per_case: g.per_case };
+  if (g.valid && n && !(megaLadder[n] && megaLadder[n].score >= g.score)) megaLadder[n] = { lane: l.id, head, score: g.score, beats: g.pass, per_case: g.per_case };
+  if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head });
 }
 function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
@@ -2670,7 +2670,7 @@ const MEGA_STRATEGY = {
     if (round === 1 && STATE_DIR && String(A.mega_resume_state) === 'true') {
       const r = await megaRun(`cat ${STATE_DIR}/mega_state.json`, 'mega:resume');
       try { const s = JSON.parse(r.out);
-        megaLanes = s.lanes || []; megaBaseLaunches = s.base_launches || megaBaseLaunches;
+        megaLanes = s.lanes || []; megaBaseLaunches = s.base_launches || megaBaseLaunches; megaLadder = s.ladder || {};
         megaBest = megaLanes.find((l) => l.id === s.best) || null; log(`Mega: resumed ${megaLanes.length} lane(s).`);
       } catch (e) { log('Mega: no state to resume.'); }
     }
@@ -2685,7 +2685,7 @@ const MEGA_STRATEGY = {
   plan: async (round, remaining, pre) => {
     const slots = Math.min(MEGA_K, remaining);
     const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lane turns.`, {
-      EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), TURN_S: MEGA_TURN_S,
+      EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder, TURN_S: MEGA_TURN_S,
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT, SKILL_DIR: WORKFLOW_DIR,
@@ -2703,9 +2703,9 @@ const MEGA_STRATEGY = {
     for (const a of (reply && reply.lanes) || []) {
       if (live(a.lane_id)) take(live(a.lane_id), a.goal, a.rewind_to);
       else if (/^[a-z0-9_]{1,40}$/.test(String(a.lane_id || '')) && !megaLanes.some((l) => l.id === a.lane_id)) {
-        const p = megaLanes.find((l) => l.id === a.parent && l.head);
+        const r = megaLadder[a.from_rung], p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);   // from a rung's stone
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
-          parent_head: p ? p.head : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '', attempts: 0, score: null };
+          parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '', attempts: 0, score: null };
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
@@ -2733,7 +2733,7 @@ const MEGA_STRATEGY = {
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
         LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
         REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS,
-        BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
+        BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, LADDER: megaLadder, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
         GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
         SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
       }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
@@ -2746,11 +2746,11 @@ const MEGA_STRATEGY = {
       l.rewind_to = '';
       Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
         launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
-      const fewest = Math.min(Infinity, ...megaLanes.map((x) => (x.fused ? x.fused.launches : Infinity)));   // or more fused than any verified head
-      if (says(eng.correctness, 'pass') && l.head !== l.verified_head && (l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0,
-          l.sent || 0) * 1.005 || (l.launches && l.launches < fewest && l.author_score > 1.005 && l.launches !== l.sent_launches))) {
-        l.sent_launches = l.launches;
-        l.sent = l.author_score;
+      const fr = megaFrontier(), key = `${l.head}`;   // a new best, a new lowest rung at any speed, or a faster stone on the lowest rung
+      if (says(eng.correctness, 'pass') && key !== l.sent_key && (l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0) * 1.005 ||
+          (l.launches && (l.launches < fr || (l.launches === fr && l.author_score > megaLadder[fr].score * 1.02))))) {
+        l.sent_key = key;
+        l.sent = Math.max(l.sent || 0, l.author_score);
         checks.push(megaCheck(l, l.head, round));
       }
       empty = (!!l.head && !!head0 && (l.head.startsWith(head0) || head0.startsWith(l.head))) || (!head0 && !l.head);
@@ -2781,9 +2781,10 @@ const MEGA_STRATEGY = {
   // same gate is fast-forwarded into CANONICAL, and the lane's own Report and Validate run on it.
   afterLoop: async () => {
     if (!(await megaCalOk())) { cumulative = 1.0; finalWinner = null; log('Mega final: calibration failed; nothing installed.'); return null; }
-    const order = (a, b) => (Math.abs(a.score - b.score) <= 0.02 * Math.max(a.score, b.score) ? a.launches - b.launches : 0) || b.score - a.score;
-    const cands = megaLanes.flatMap((x) => [x.score && { l: x, head: x.verified_head, score: x.score, launches: x.verified_launches || 99 },
-      x.fused && x.fused.head !== x.verified_head && { l: x, ...x.fused }]).filter(Boolean).sort(order);   // within 2%, the more fused first
+    // Delivery: the most fused rung that beats the baseline, else the fastest verified head; finalists re-measured.
+    const rungs = Object.entries(megaLadder).map(([n, r]) => ({ ...r, n: +n, l: megaLanes.find((x) => x.id === r.lane) })).filter((r) => r.beats && r.l);
+    const fast = megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score).map((x) => ({ l: x, head: x.verified_head, score: x.score }));
+    const cands = [...rungs.sort((a, b) => a.n - b.n || b.score - a.score), ...fast].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
     for (const { l, head } of cands.slice(0, 2)) {
       const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
@@ -2791,8 +2792,7 @@ const MEGA_STRATEGY = {
         `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && git -C ${CANONICAL} merge -q --ff-only "$H" && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
       if (!r || !r.ok) { log(`Mega final: installing ${l.id} failed: ${r && r.out}`); continue; }
       cumulative = g.score; bestPerCase = g.per_case; finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
-      const f = megaLanes.filter((x) => x.fused).sort((a, b) => a.fused.launches - b.fused.launches || b.fused.score - a.fused.score)[0];
-      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed.` + (f ? ` Most fused verified: ${f.id} ${f.fused.launches} launch(es) at ${f.fused.score.toFixed(4)}x.` : ''));
+      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed. Ladder: ${JSON.stringify(megaLadder)}. Fastest: ${fast[0] ? fast[0].score : '-'}x.`);
       return null;
     }
     cumulative = 1.0; finalWinner = null; log('Mega final: no lane holds against the frozen baseline.');

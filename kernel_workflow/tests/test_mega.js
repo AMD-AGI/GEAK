@@ -36,7 +36,7 @@ function sandbox(opts = {}) {
     const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
     const bench = opts.bench || null;
     ${block}
-    return { MEGA_STRATEGY, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes,
+    return { MEGA_STRATEGY, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
@@ -104,6 +104,10 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const pp = k2.calls[k2.calls.length - 1].prompt;
   ok(/"GPU_ID":"group:0,1"/.test(pp) && !/SCOPE|WHOLE_GPU_ID/.test(pp), 'every lane works on the whole operator with the whole GPU group');
   ok(/"PEERS":\[\{"lane_id":"a"/.test(pp), 'an author sees its peers');
+  const fr = sandbox({ replies: { 'mega:plan r1': { lanes: [{ lane_id: 'down', from_rung: 1, goal: 'g' }] } } });
+  fr.lanes().push({ id: 'a', tree: '/e/lanes/a', head: 'h9', attempts: 9 }); fr.setLadder({ 1: { lane: 'a', head: 'one', score: 0.97, beats: false } });
+  const nd = (await fr.MEGA_STRATEGY.plan(1, 12, { left: Infinity })).directions.find((d) => d.lane.id === 'down');
+  ok(nd && nd.lane.parent_tree === '/e/lanes/a' && nd.lane.parent_head === 'one', 'a lane can start from a rung\'s stone');
   const p = sandbox({ args: { target_guards: 't64', mega_lane_min_attempts: 3, mega_directions: 2 }, replies: {
     'mega:plan r1': { lanes: [{ lane_id: 'fuse', goal: 'one kernel' }, { lane_id: 'core', goal: 'gemm' },
       { lane_id: 'third', goal: 'x' }, { lane_id: 'Bad Id', goal: 'x' }] },
@@ -137,17 +141,17 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await v.MEGA_STRATEGY.author(1, { lane, goal: 'g' });
   const vc = v.calls.filter((c) => c.label.startsWith('mega:verify'));
   ok(vc.length === 1 && lane.score > 1.15 && lane.verified_head === 'h2', 'only the head above the best is verified, once, and recorded');
-  ok(lane.verified_launches === 3, 'the verified launch count is kept beside the score (the fusion target stays visible)');
+  ok(v.ladder()[3] && v.ladder()[3].head === 'h2' && v.ladder()[3].beats, 'a verified head takes its rung of the fusion ladder');
   const fz = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
     replies: { 'mega:calibrate': CAL, 'mega:verify': (prompt) => (/"CAND_HEAD":"f1"/.test(prompt)
-      ? { ...good(), pairs: [...pairs('t64', 208, 186), ...pairs('t32', 170, 150)], launches: [{ case: 't64', base: 8, cand: 1 }] } : good()),
-    'mega:author': (() => { const q = [['h2', 1.2, 3], ['f1', 1.12, 1], ['f1', 1.12, 1]];
+      ? { ...good(), pairs: [...pairs('t64', 208, 219), ...pairs('t32', 170, 180)], launches: [{ case: 't64', base: 8, cand: 1 }] } : good()),
+    'mega:author': (() => { const q = [['h2', 1.2, 3], ['f1', 0.95, 1], ['f1', 0.95, 1]];
       return () => { const x = q.shift(); return { lane_id: 'a', tree: '/t', head: x[0], correctness: 'pass', author_score: x[1], launches: x[2] }; }; })() } });
   await fz.MEGA_STRATEGY.beforeRound(1);
   const fl = { id: 'a', tree: '/t', head: 'h0', attempts: 0 };
   await fz.MEGA_STRATEGY.author(1, { lane: fl, goal: 'g' });
-  ok(fl.verified_head === 'h2' && fl.score > 1.15 && fl.fused && fl.fused.head === 'f1' && fl.fused.launches === 1,
-    'a slower but more fused head is verified and kept apart; the fastest head stays');
+  ok(fl.verified_head === 'h2' && fl.score > 1.15 && fz.ladder()[1] && fz.ladder()[1].head === 'f1' && !fz.ladder()[1].beats,
+    'a new lowest rung is verified even below the baseline and kept as a stone; the fastest head stays');
   ok(/roles\/verify_engineer\.md, then \/wf\/roles\/_fragments\/verify_engineer_mega\.md/.test(vc[0].prompt),
     'verify reuses the lane verify_engineer role with its mega fragment');
   const bad = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 9999], args: { target_guards: 't64', mega_turn_s: 5000 },
@@ -201,13 +205,16 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await none.MEGA_STRATEGY.afterLoop();
   ok(none.state().cumulative === 1 && none.state().finalWinner === null, 'no holding lane leaves the baseline');
 
-  const tie = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final': (prompt) => ({ ...good(), pairs: [...pairs('t64', 208, 180, 8)] }),
+  const lad = (ladder) => { const t = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final': () => ({ ...good(), pairs: [...pairs('t64', 208, 180, 8)] }),
     'mega:install': { ok: true, out: 'x' } } });
-  tie.lanes().push({ id: 'a', tree: '/t', verified_head: 'fast', score: 1.30, verified_launches: 3, fused: { head: 'one', score: 1.28, launches: 1 } });
-  await tie.MEGA_STRATEGY.beforeRound(1);
-  await tie.MEGA_STRATEGY.afterLoop();
-  ok(tie.calls.some((c) => c.label === 'mega:final a' && /"CAND_HEAD":"one"/.test(c.prompt)) &&
-    !tie.calls.some((c) => c.label === 'mega:final a' && /"CAND_HEAD":"fast"/.test(c.prompt)), 'within 2%, the more fused head is delivered');
+    t.lanes().push({ id: 'a', tree: '/t', verified_head: 'fast', score: 1.30 }); t.setLadder(ladder); return t; };
+  const t1 = lad({ 1: { lane: 'a', head: 'one', score: 1.15, beats: true }, 3: { lane: 'a', head: 'fast', score: 1.30, beats: true } });
+  await t1.MEGA_STRATEGY.beforeRound(1); await t1.MEGA_STRATEGY.afterLoop();
+  const finals = (t) => t.calls.filter((c) => c.label === 'mega:final a').map((c) => (c.prompt.match(/"CAND_HEAD":"(\w+)"/) || [])[1]);
+  ok(finals(t1)[0] === "one" && finals(t1).length === 1, 'the most fused rung that beats the baseline is delivered, even if a less fused head is faster');
+  const t2 = lad({ 1: { lane: 'a', head: 'one', score: 0.95, beats: false }, 3: { lane: 'a', head: 'fast', score: 1.30, beats: true } });
+  await t2.MEGA_STRATEGY.beforeRound(1); await t2.MEGA_STRATEGY.afterLoop();
+  ok(finals(t2)[0] === "fast", 'a fused stone slower than the baseline is not delivered; the fastest is');
 
   const abj = JSON.stringify({ correctness: 'pass', pairs: pairs('t64', 208, 150, 8).concat(pairs('t32', 170, 130, 8)),
     null_pairs: [{ case: 't64', a_ms: 208, b_ms: 207 }, { case: 't64', a_ms: 207, b_ms: 208 }], launches: [], graph_replay: 'none' });

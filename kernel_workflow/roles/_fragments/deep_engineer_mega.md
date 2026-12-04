@@ -2,7 +2,8 @@
 
 mode=mega: you own one lane, `LANE_TREE`, a git tree of one version of a multi-rank operator, and the whole
 operator is yours: make it faster than the frozen baseline on `TARGET_GUARDS` without failing correctness or
-dropping a case below `REGRESSION_FLOORS`, by any design you judge best. `GOAL` is this turn's aim, `LAST_NOTE` /
+dropping a case below `REGRESSION_FLOORS`, by any design you judge best. The goal is the task's fusion target; a
+correct head with fewer launches than any in `LADDER` is progress even before it beats the baseline, so commit it. `GOAL` is this turn's aim, `LAST_NOTE` /
 `LANE_HEAD` where the lane stands, `BEST` the best verified lane, `TURN_S` your time. `LANE_TREE` missing:
 `git clone -q PARENT_TREE LANE_TREE` and check out `PARENT_HEAD` if set; `REWIND_TO` set:
 `git -C LANE_TREE checkout -q -B lane REWIND_TO` first. `PEERS` are the other lanes (trees, heads, notes): take

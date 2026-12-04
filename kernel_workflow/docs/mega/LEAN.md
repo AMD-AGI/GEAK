@@ -34,10 +34,12 @@ verified beside the next turn) -> registry + state  ->  finalist re-measure -> i
   inside its band and above the same noise. Verify is an agent (it reads the task's rules and the diff); the finalist
   is re-measured with twice the pairs by a fixed script (`scripts/mega_ab.py`: the task's own UT commands, one lease,
   ABBA pairs and null pairs parsed from the UT's output, a checksum on the result), so no agent's report decides delivery.
-- **Lead** (tech_lead): keeps lanes different and worth their GPU time; no procedure. The fastest verified head is
-  delivered whatever its launch count, unless a more fused verified head is within 2% of it; a head with fewer
-  launches than any verified one is verified even when slower, and kept apart from the lane's fastest; while no
-  lane holds a verified head at the task's fusion target, one lane stays aimed at it.
+- **Fusion ladder**: the best verified head per launch count, including correct stones still slower than the
+  baseline (a head with fewer launches than any rung is verified at any speed). The most fused rung that beats the
+  baseline is delivered; the fastest head is reported beside it. Lanes can start from any stone (`from_rung`).
+  Why: on MoE (v4, 2026-12-03) a one-kernel head reached 0.97x at 2.65 h, was never recorded because only heads
+  faster than the baseline were verified, and the lane was steered back to speed and ended at 5 launches.
+- **Lead** (tech_lead): keeps lanes different, worth their GPU time, and on the lowest rungs; no procedure.
 - Knowledge under `knowledge/mega/` is optional reference (method cards, no operator's answer); `measure.md` states
   the facts a number must survive.
 
