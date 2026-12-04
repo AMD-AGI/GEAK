@@ -1140,7 +1140,12 @@ def build_sequences(cases, h, meta, steps, n_single):
         bps = (steps - 1) // bs + 1
         page_shape = list(kws[0]["pages"].shape[1:])
         g = torch.Generator(device=C.env.device).manual_seed(310)
-        cache = None
+        # the empty cache in the captured pages' dtype (fresh_kv without a seed defaults to uint8, right only
+        # for an fp8 cache); built exactly as LayerEnv.fresh_kv builds it
+        dt = kws[0]["pages"].dtype
+        n_blocks = w * bps + 1
+        cache = (C.env.planned_cache(n_blocks, page_shape, dt) if getattr(C.env, "planned_kv", False)
+                 else torch.zeros([n_blocks] + list(page_shape), dtype=dt, device=C.env.device))
 
         def at(x, pos):
             if torch.is_tensor(x) and not x.is_floating_point() and x.numel() == w:

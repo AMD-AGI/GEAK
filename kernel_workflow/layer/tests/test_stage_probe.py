@@ -701,6 +701,92 @@ class BuildSequencesTest(unittest.TestCase):
         self.assertTrue(all(c["src"] == 0 for c in seqs["fresh"]))
 
 
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class BuildSequencesFreshDtypeTest(unittest.TestCase):
+    """The fresh (empty-cache) sequence gets its cache in the captured pages' dtype. ``LayerEnv.fresh_kv``
+    without a seed defaults to uint8, right only for an fp8 cache: a ``--kv-cache-dtype auto`` cache (bf16) got
+    half the bytes and ``kv_write_row`` indexed past the page. The env here calls the real ``fresh_kv``."""
+
+    def _cases(self, dtype, planned=False):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_t_cases_vllm_dt", os.path.join(os.path.dirname(_HERE), "scripts", "cases_vllm.py"))
+        CV = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(CV)
+        mod = types.ModuleType("unregistered_cases_vllm_dt")
+        mod.compact_blocks, mod.consecutive_run = CV.compact_blocks, CV.consecutive_run
+        exec("class DecoderCasesBase:\n    def __init__(self):\n        pass\n", mod.__dict__)
+        planned_calls = []
+
+        def step(seq_len):
+            return {"args": [torch.zeros(1, 8)], "kwargs": {"positions": torch.tensor([seq_len - 1])}, "out": None,
+                    "extra": {"block_size": 4, "kv_window": [{"seq_len": seq_len, "first_block": 0,
+                                                              "pages": torch.zeros(1, 4, 16, dtype=dtype)}]}}
+
+        class KV:
+            def __init__(self, cache, seq_lens):
+                self.cache, self.seq_lens = cache, torch.tensor(seq_lens)
+                self.slots = torch.tensor([s - 1 for s in seq_lens])
+
+        class Env:
+            device = "cpu"
+            planned_kv = planned
+
+            def metadata(self, seq_lens, bt, slots):
+                return None
+
+            def planned_cache(self, n_blocks, page_shape, dt):
+                planned_calls.append((int(n_blocks), list(page_shape), dt))
+                return torch.zeros([n_blocks] + list(page_shape), dtype=dt)
+
+            def fresh_kv(self, seq_lens, bs, page_shape, bps, cache=None, seed=None):
+                return CV.LayerEnv.fresh_kv(self, seq_lens, bs, page_shape, bps, cache=cache, seed=seed)
+
+        class FakeC(mod.DecoderCasesBase):
+            steps = [step(2), step(3)]
+            env = Env()
+
+            def sigs(self):
+                return [("w1_ctx8", 1, 8, [0, 1])]
+
+            def kv(self, st, cache=None, pages=True):
+                return KV(cache if cache is not None else torch.zeros(2, 4, 16, dtype=dtype),
+                          [int(st["extra"]["kv_window"][0]["seq_len"])])
+
+            def args(self, st, kv=None):
+                return (tuple(st["args"]), dict(st["kwargs"]), kv if kv is not None else self.kv(st))
+
+            def random_args(self, st, g, kv=None):
+                return (tuple(torch.randn(1, 8, generator=g) for _ in st["args"]), dict(st["kwargs"]), kv)
+
+        FakeC.__module__ = "unregistered_cases_vllm_dt"
+        FakeC.__init__ = mod.DecoderCasesBase.__init__
+        return types.SimpleNamespace(_C=FakeC()), planned_calls
+
+    def _fresh_caches(self, dtype, planned=False, steps=6):
+        cases, planned_calls = self._cases(dtype, planned)
+        seqs = SP.build_sequences(cases, None, {}, steps, 1)
+        self.assertEqual(len(seqs["fresh"]), steps)
+        return [c["args"][2].cache for c in seqs["fresh"]], planned_calls
+
+    def test_fresh_cache_keeps_bf16_pages_dtype(self):
+        caches, _ = self._fresh_caches(torch.bfloat16)
+        self.assertEqual({c.dtype for c in caches}, {torch.bfloat16})
+        self.assertEqual(len({id(c) for c in caches}), 1)                       # one cache from empty
+        self.assertEqual(list(caches[0].shape), [1 * 2 + 1, 4, 16])             # w * blocks_per_seq + 1 blocks
+        self.assertEqual(int(caches[0].count_nonzero()), 0)
+
+    def test_fresh_cache_fp8_codes_stay_uint8(self):
+        caches, _ = self._fresh_caches(torch.uint8)
+        self.assertEqual({c.dtype for c in caches}, {torch.uint8})
+        self.assertEqual(list(caches[0].shape), [1 * 2 + 1, 4, 16])
+
+    def test_fresh_cache_planned_layout_in_pages_dtype(self):
+        caches, planned_calls = self._fresh_caches(torch.bfloat16, planned=True)
+        self.assertEqual(planned_calls, [(1 * 2 + 1, [4, 16], torch.bfloat16)])   # once, in the pages' dtype
+        self.assertEqual({c.dtype for c in caches}, {torch.bfloat16})
+
+
 class SitesTest(unittest.TestCase):
     """W2: one deadline site per port and the site -> (rank, stage, port) translation."""
 
