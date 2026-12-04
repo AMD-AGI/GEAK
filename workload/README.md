@@ -21,7 +21,6 @@ All calls follow the [invocation contract](stages/CONTRACT.md#direct-module-call
 | --- | --- | --- |
 | [Setup](stages/setup/README.md) | Prepare runtime and resources | [runtime](stages/setup/runtime/SKILL.md) |
 | [Baseline](stages/baseline/README.md) | Establish or revalidate a reference | [adopt](stages/baseline/adopt/SKILL.md), [measure](stages/baseline/measure/SKILL.md) |
-| [Recipe](stages/recipe/README.md) | Find configuration candidates the installed stack already offers | [recipe-discovery](stages/recipe/recipe-discovery/SKILL.md): env switches and launch options read by installed code, against the effective recipe (`candidates.json`) |
 | [Profile](stages/profile/README.md) | Diagnose the serving bottleneck | [kernel-profile](stages/profile/kernel-profile/SKILL.md): one config's kernels, their source path, served shapes and weights (`kernels.json`) |
 | [UT](stages/ut/README.md) | Define and qualify a computation boundary | [kernel-ut](stages/ut/kernel-ut/SKILL.md): writes and qualifies the tasks a `ut_request.json` names ([request contract](stages/ut/kernel-ut/references/request-authoring.md)) |
 | [Roofline](stages/roofline/README.md) | Assess bounds and search priority | [kernel-roofline](stages/roofline/kernel-roofline/SKILL.md), [CPU fixture](stages/roofline/stub-roofline/SKILL.md) |
