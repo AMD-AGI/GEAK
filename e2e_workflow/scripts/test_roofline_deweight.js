@@ -1,0 +1,44 @@
+// Unit tests for roofline saturation de-weighting in e2e_workflow.js.
+// Run: node --test e2e_workflow/scripts/test_roofline_deweight.js
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'e2e_workflow.js'), 'utf8');
+const rooflineSlice = src.slice(
+  src.indexOf('// ---- Roofline saturation de-weighting ----'),
+  src.indexOf('// ---- End roofline saturation de-weighting ----')
+);
+
+function makeRooflineApi(A = {}) {
+  return new Function('A', `
+    ${rooflineSlice}
+    return { ROOFLINE_DEWEIGHT_ENABLED, ROOFLINE_SAT_THRESHOLD_PCT, ROOFLINE_SAT_FLOOR,
+      rooflineHeadWeight, rankHeadsByRoofline };
+  `)(A);
+}
+
+test('roofline saturation de-weighting prioritizes underperforming prefill GEMM over 95%+ saturated wvSplitK without pruning', () => {
+  const api = makeRooflineApi();
+  const queue = [
+    { short_name: 'wvSplitK_hf_sml_', pct_gpu_time: 65.7, roofline_pct: 95.6, headroom_class: 'saturated', roofline_confidence: 'high' },
+    { short_name: 'wvSplitK_hf_big_', pct_gpu_time: 19.3, roofline_pct: 98.3, headroom_class: 'saturated', roofline_confidence: 'high' },
+    { short_name: 'Cijk_prefill', pct_gpu_time: 15.7, roofline_pct: 68.8, headroom_class: 'underperforming', roofline_confidence: 'high' },
+  ];
+  const ranked = api.rankHeadsByRoofline(queue);
+  assert.equal(ranked.length, 3);
+  assert.equal(ranked[0].short_name, 'Cijk_prefill');
+  assert.equal(ranked[0].roofline_deweighted, undefined);
+  assert.equal(ranked[1].roofline_deweighted, true);
+  assert.equal(ranked[2].roofline_deweighted, true);
+
+  const raw = api.rankHeadsByRoofline(queue, { enabled: false });
+  assert.deepEqual(raw.map((h) => h.short_name), ['wvSplitK_hf_sml_', 'wvSplitK_hf_big_', 'Cijk_prefill']);
+
+  const noRoof = [
+    { short_name: 'a', pct_gpu_time: 50 },
+    { short_name: 'b', pct_gpu_time: 20 },
+  ];
+  assert.deepEqual(api.rankHeadsByRoofline(noRoof).map((h) => h.short_name), ['a', 'b']);
+});

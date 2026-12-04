@@ -512,6 +512,55 @@ const TUNING_KB_ENABLED = !GPU_FAMILY.isolate && String(A.tuning_kb != null ? A.
 const HEAD_THRESHOLD_PCT = parseFloat(A.head_threshold_pct != null ? A.head_threshold_pct : 5);
 // Max head-op bake-offs (default 3; fast mode: max(3, GPU count) to keep every parallel lane busy).
 const HEAD_BUDGET = parseInt(A.head_budget != null ? A.head_budget : (FAST_MODE ? Math.max(3, GPU_LIST.length) : 3), 10);
+const HEAD_BUDGET_MS = (A.head_budget_s != null && Number(A.head_budget_s) > 0)
+  ? Math.round(Number(A.head_budget_s) * 1000) : null;
+// ---- Roofline saturation de-weighting ----
+const ROOFLINE_DEWEIGHT_ENABLED = String(A.roofline_deweight != null ? A.roofline_deweight : 'true') === 'true';
+const ROOFLINE_SAT_THRESHOLD_PCT = parseFloat(A.roofline_sat_threshold_pct != null ? A.roofline_sat_threshold_pct : 85);
+const ROOFLINE_SAT_FLOOR = parseFloat(A.roofline_sat_floor != null ? A.roofline_sat_floor : 0.15);
+
+function rooflineHeadWeight(h, opts = {}) {
+  const satThresh = Number.isFinite(opts.satThresholdPct) ? opts.satThresholdPct : ROOFLINE_SAT_THRESHOLD_PCT;
+  const satFloor = Number.isFinite(opts.satFloor) ? opts.satFloor : ROOFLINE_SAT_FLOOR;
+  const pct = Number(h && h.pct_gpu_time) || 0;
+  const roofPct = Number(h && h.roofline_pct);
+  const conf = String((h && h.roofline_confidence) || '').trim().toLowerCase();
+  const hclass = String((h && h.headroom_class) || '').trim().toLowerCase();
+  const expGain = Number(h && h.expected_e2e_gain_pct);
+  const hasRoofline = conf !== 'low' && (
+    (Number.isFinite(roofPct) && roofPct > 0) ||
+    hclass === 'saturated' || hclass === 'underperforming' || hclass === 'moderate' ||
+    (Number.isFinite(expGain) && expGain > 0)
+  );
+  if (!hasRoofline) {
+    return { hasRoofline: false, saturated: false, satPenalty: 1.0, score: pct * 0.35 };
+  }
+  const saturated = hclass === 'saturated' || (Number.isFinite(roofPct) && roofPct >= satThresh);
+  const satPenalty = saturated ? satFloor : 1.0;
+  const headroomFrac = (Number.isFinite(roofPct) && roofPct > 0)
+    ? Math.max(0.02, (100 - Math.min(100, roofPct)) / 100)
+    : (hclass === 'saturated' ? 0.05 : hclass === 'underperforming' ? 0.45 : 0.30);
+  const baseScore = (Number.isFinite(expGain) && expGain > 0) ? expGain : (pct * headroomFrac);
+  return { hasRoofline: true, saturated, satPenalty, score: baseScore * satPenalty };
+}
+
+function rankHeadsByRoofline(queue, opts = {}) {
+  const enabled = opts.enabled != null ? !!opts.enabled : ROOFLINE_DEWEIGHT_ENABLED;
+  const list = Array.isArray(queue) ? queue.filter(Boolean) : [];
+  if (!enabled || list.length <= 1) return list.slice();
+  const scored = list.map((h, idx) => ({ h, idx, w: rooflineHeadWeight(h, opts) }));
+  if (!scored.some((s) => s.w.hasRoofline)) return list.slice();
+  scored.sort((a, b) => {
+    if (Math.abs(b.w.score - a.w.score) > 1e-9) return b.w.score - a.w.score;
+    return a.idx - b.idx;
+  });
+  return scored.map(({ h, w }) => ({
+    ...h,
+    roofline_deweight_score: Number(w.score.toFixed(4)),
+    ...(w.saturated ? { roofline_deweighted: true } : {}),
+  }));
+}
+// ---- End roofline saturation de-weighting ----
 // Languages to author per head op, in the Op Benchmarker's ROI order (GEMM: flydsl, then triton).
 // Default 2 in every mode; raise it to try hip/ck when the headroom justifies the cost.
 const HEAD_AUTHOR_MAX = parseInt(A.head_author_max != null ? A.head_author_max : 2, 10);
@@ -3237,19 +3286,22 @@ if (FAST_MODE && typeof setTimeout === 'function' && FAST_HEAD_DEADLINE_MS > 0) 
 // implementation cap (ABL_NESTED_CAP_MS, set by the head loop; null = none) and the trace-replay
 // reserve bound. On expiry it resolves null, which callers treat as "no kernel".
 let ABL_NESTED_CAP_MS = null;
+let HEAD_NESTED_CAP_MS = null;
 async function fastBoundedWorkflow(ref, wfArgs, label, windowAbs = 0) {
   if (laneWindowShort(`nested kernel workflow ${label || ''}`)) return null;
   wfArgs = { ...wfArgs, ...(await laneDeadlineArgs(label, 'HeadKernel', windowAbs)) };
   // noteKernelKB returns `r` unchanged, so the caller's null-guards are untouched.
   const p = workflow(ref, laneArgs(wfArgs)).then((r) => noteKernelKB(r, label));
   const ablCap = ABL('B4') && ABL_NESTED_CAP_MS != null ? ABL_NESTED_CAP_MS : null;
+  const headCap = HEAD_NESTED_CAP_MS != null && HEAD_NESTED_CAP_MS > 0 ? HEAD_NESTED_CAP_MS : null;
   const fastCap = FAST_MODE && FAST_HEAD_WF_MS > 0 ? FAST_HEAD_WF_MS : null;
   const resCap = laneReserveCapMs();
-  const capMs = [ablCap, fastCap, resCap].reduce((m, c) => (c != null && (m == null || c < m) ? c : m), null);
+  const capMs = [ablCap, headCap, fastCap, resCap].reduce((m, c) => (c != null && (m == null || c < m) ? c : m), null);
   if (typeof setTimeout !== 'function' || !(capMs > 0)) return p;
   return raceLaneCap(p, capMs, () => {
     if (capMs === resCap) return logLaneAtReserve(label);
-    log(`  [${ablCap != null && capMs === ablCap ? ABLATION_ARM : 'fast-mode'}] nested kernel workflow ${label || ''} exceeded ${Math.round(capMs / 60000)}min — abandoning (null) to stay on budget.`);
+    const tag = (ablCap != null && capMs === ablCap) ? ABLATION_ARM : (headCap != null && capMs === headCap ? 'head-budget' : 'fast-mode');
+    log(`  [${tag}] nested kernel workflow ${label || ''} exceeded ${Math.round(capMs / 60000)}min — abandoning (null) to stay on budget.`);
     if (ablCap != null && capMs === ablCap) {
       ablEvent({ event: 'nested_cap', label: label || '', cap_ms: capMs, action: 'abandon' });
     }
@@ -5310,9 +5362,12 @@ function tuningIntegrateInputs() {
 // ===========================================================================
 if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
   phase('HeadKernel');
-  log(`Head-kernel track: ${headQueue.length} candidate op(s), head_budget=${HEAD_BUDGET}, ${KERNEL_EXTRACT_ON ? 'prepared UT inventory' : `threshold=${HEAD_THRESHOLD_PCT}%`}.`);
-  // Preserve the prepared inventory order for AgentX, Architect order for fixed-load runs.
-  const heads = headQueue.slice(0, HEAD_BUDGET).map((c, i) => ({
+  const rankedHeadQueue = KERNEL_EXTRACT_ON ? headQueue : rankHeadsByRoofline(headQueue);
+  if (!KERNEL_EXTRACT_ON && rankedHeadQueue.some((h) => h.roofline_deweighted)) {
+    log(`[roofline-deweight] re-ordered heads by headroom (sat>=${ROOFLINE_SAT_THRESHOLD_PCT}%): ${rankedHeadQueue.map((h) => `${h.short_name || '?'}(${h.pct_gpu_time || 0}%${h.roofline_pct ? `/rf${h.roofline_pct}%` : ''})`).join(' -> ')}`);
+  }
+  log(`Head-kernel track: ${rankedHeadQueue.length} candidate op(s), head_budget=${HEAD_BUDGET}${HEAD_BUDGET_MS ? `, head_budget_s=${Math.round(HEAD_BUDGET_MS / 1000)}` : ''}, ${KERNEL_EXTRACT_ON ? 'prepared UT inventory' : `threshold=${HEAD_THRESHOLD_PCT}%`}.`);
+  const heads = rankedHeadQueue.slice(0, HEAD_BUDGET).map((c, i) => ({
     ...c, idx: i, gpu_id: GPU_LIST[i % GPU_LIST.length],
     short_name: c.short_name || `${c.op_kind || 'op'}${i}`,
   }));
@@ -5420,7 +5475,9 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
       return { h, ext, lanes, deepDir, sharedKb, liveBaselineMs };
     };
 
-    const dHeads = heads.slice().sort((a, b) => (b.pct_gpu_time || 0) - (a.pct_gpu_time || 0));   // dominant-Amdahl first
+    const dHeads = heads.some((h) => h.roofline_deweight_score != null)
+      ? heads.slice()
+      : heads.slice().sort((a, b) => (b.pct_gpu_time || 0) - (a.pct_gpu_time || 0));   // roofline-weighted or dominant-Amdahl first
     log(`[deep] cross-kernel × cross-backend co-opt over ${dHeads.length} head op(s); GPU pool {${GPU_LIST.join(',')}}.`);
     headDispatched += dHeads.length;
     const preps = [];
@@ -5429,12 +5486,13 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
     for (const p of preps) for (const l of p.lanes) allLanes.push(l);
     if (!allLanes.length) { log('[deep] no viable head lanes; nothing to optimize.'); }
 
-    // ---- EV: Amdahl mass × remaining ceiling gap × recent improvement (exploration floor) ----
+    // ---- EV: Amdahl mass × remaining ceiling gap × recent improvement (exploration floor) × roofline saturation penalty ----
     const evOf = (l) => {
       const amdahl = Math.max(0.01, (l.head.pct_gpu_time || 1) / 100);
       const gap = Math.max(0.02, (l.ceiling || 1.5) - l.best);
       const rate = l.ran === 0 ? 0.6 : Math.max(0.03, (l.lastGain || 0));   // unrun lanes get an exploration bonus
-      return amdahl * gap * rate;
+      const satPenalty = ROOFLINE_DEWEIGHT_ENABLED ? rooflineHeadWeight(l.head).satPenalty : 1.0;
+      return amdahl * gap * rate * satPenalty;
     };
 
     // ---- batched HARVEST of lanes from DISK truth (immune to a nulled burst) ----
@@ -6103,6 +6161,16 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
       for (const r of lanes) if (r) addAuthored(r);
     } else {
       for (const ap of plan) {
+        if (HEAD_BUDGET_MS != null) {
+          const headSpentMs = ELAPSED_MS - ablHeadStart;
+          if (headSpentMs >= HEAD_BUDGET_MS) {
+            log(`  [head-budget] ${h.short_name}: per-head budget spent (${Math.round(headSpentMs / 1000)}s >= ${Math.round(HEAD_BUDGET_MS / 1000)}s) — stopping author route and moving to next head.`);
+            history.ledger.push({ direction: h.short_name, verdict: 'paused',
+              lesson: `head-budget: per-head cap (${Math.round(HEAD_BUDGET_MS / 1000)}s) exhausted` });
+            break;
+          }
+          HEAD_NESTED_CAP_MS = Math.max(60000, HEAD_BUDGET_MS - headSpentMs);
+        }
         // GATE 2 -- implementation: the cap is checked before every language AND handed to the
         // nested workflow, the only boundary that can contain work already in flight.
         if (ABL('B4')) {
@@ -6996,6 +7064,7 @@ const wfReturn = {
   flagged_heads: flaggedHeads,   // dominant heads not optimized (harness/extract/no-candidate)
   config_tune_enabled: CONFIG_TUNE_ENABLED,
   head_budget: HEAD_BUDGET,
+  ...(HEAD_BUDGET_MS != null ? { head_budget_s: Math.round(HEAD_BUDGET_MS / 1000) } : {}),
   head_used: headDispatched,
   milestones: milestone,
   budget_used: dispatched,

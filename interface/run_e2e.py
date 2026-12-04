@@ -965,6 +965,7 @@ def map_args(
     *,
     artifact_cutoff_ts: float | None = None,
     dry_run: bool = False,
+    cli_opts: dict[str, Any] | None = None,
 ) -> dict:
     workload = h.get("workload") or {}
     if h.get("optimizer") is not None and not isinstance(h["optimizer"], str):
@@ -1242,6 +1243,37 @@ def map_args(
     # subset of {setup,profile,config,tune,head,kernel,final} (default unset => "all").
     if h.get("phases"):
         ps_args["phases"] = str(h["phases"])
+    _cli = cli_opts or {}
+    _max_heads = _cli.get("max_heads")
+    if _max_heads is None:
+        _mh_raw = h.get("max_heads") if h.get("max_heads") is not None else h.get("head_budget")
+        if _mh_raw is None:
+            _mh_raw = os.environ.get("GEAK_MAX_HEADS")
+        _max_heads = _int_or_none(_mh_raw, "max_heads")
+    if _max_heads is not None and _max_heads > 0:
+        ps_args["head_budget"] = int(_max_heads)
+    _head_budget_s = _cli.get("head_budget_s")
+    if _head_budget_s is None:
+        _hbs_raw = h.get("head_budget_s") if h.get("head_budget_s") is not None else os.environ.get("GEAK_HEAD_BUDGET_S")
+        _head_budget_s = _int_or_none(_hbs_raw, "head_budget_s")
+    if _head_budget_s is not None and _head_budget_s > 0:
+        ps_args["head_budget_s"] = int(_head_budget_s)
+    _rf_dw = _cli.get("roofline_deweight")
+    if _rf_dw is None:
+        _rf_dw = h.get("roofline_deweight")
+    if _rf_dw is None and os.environ.get("GEAK_ROOFLINE_DEWEIGHT", "").strip():
+        _rf_dw = os.environ["GEAK_ROOFLINE_DEWEIGHT"]
+    if _rf_dw is not None:
+        ps_args["roofline_deweight"] = "true" if _as_bool(_rf_dw) else "false"
+    _rf_sat = _cli.get("roofline_sat_threshold_pct")
+    if _rf_sat is None:
+        _rf_sat = _float_or_none(
+            h.get("roofline_sat_threshold_pct") if h.get("roofline_sat_threshold_pct") is not None
+            else os.environ.get("GEAK_ROOFLINE_SAT_THRESHOLD_PCT"),
+            "roofline_sat_threshold_pct",
+        )
+    if _rf_sat is not None and 0.0 < float(_rf_sat) <= 100.0:
+        ps_args["roofline_sat_threshold_pct"] = float(_rf_sat)
     # Recall policy is independent of the workload's measurement/acceptance contract.
     kb_basis = str(h.get("e2e_kb_metric_basis")
                    or os.environ.get("GEAK_E2E_KB_METRIC_BASIS", "")).strip()
@@ -8687,12 +8719,57 @@ def _resolve_timeout_s(argv: list[str]) -> tuple[list[str], set[str], int]:
     return positional, flags, budget
 
 
+def _resolve_cli_options(argv: list[str]) -> tuple[list[str], set[str], int, dict[str, Any]]:
+    """Split argv into positionals, flags, timeout_s, and structured head/roofline CLI options."""
+    cli_opts: dict[str, Any] = {}
+    passthrough: list[str] = []
+    value_flags = {
+        "--max-heads": ("max_heads", "int"),
+        "--head-budget-s": ("head_budget_s", "int"),
+        "--roofline-sat-threshold": ("roofline_sat_threshold_pct", "float"),
+    }
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--roofline-deweight":
+            cli_opts["roofline_deweight"] = True
+            i += 1
+            continue
+        if tok == "--no-roofline-deweight":
+            cli_opts["roofline_deweight"] = False
+            i += 1
+            continue
+        matched = False
+        for flag, (key, kind) in value_flags.items():
+            if tok == flag and i + 1 < len(argv):
+                raw_val = argv[i + 1]
+                i += 2
+                matched = True
+            elif tok.startswith(flag + "="):
+                raw_val = tok.split("=", 1)[1]
+                i += 1
+                matched = True
+            else:
+                continue
+            parsed = _int_or_none(raw_val, f"{flag} value") if kind == "int" else _float_or_none(raw_val, f"{flag} value")
+            if parsed is not None:
+                cli_opts[key] = parsed
+            break
+        if not matched:
+            passthrough.append(tok)
+            i += 1
+    positional, flags, budget = _resolve_timeout_s(passthrough)
+    return positional, flags, budget, cli_opts
+
+
 def main(argv: list[str]) -> int:
-    args, flags, timeout_s = _resolve_timeout_s(argv)
+    args, flags, timeout_s, cli_opts = _resolve_cli_options(argv)
     if len(args) < 2:
         sys.stderr.write(
             "usage: run_e2e.py <handoff.json> <result.json> "
-            "[--timeout-s N] [--dry-run]\n"
+            "[--timeout-s N] [--max-heads N] [--head-budget-s N] "
+            "[--roofline-deweight|--no-roofline-deweight] "
+            "[--roofline-sat-threshold PCT] [--dry-run]\n"
         )
         return 2
     handoff_path, result_path = Path(args[0]), Path(args[1])
@@ -8701,6 +8778,7 @@ def main(argv: list[str]) -> int:
     if not h:
         sys.stderr.write(f"empty/invalid handoff: {handoff_path}\n")
         return 2
+
     try:
         artifact_cutoff_ts = handoff_path.stat().st_mtime
     except OSError:
@@ -8711,6 +8789,7 @@ def main(argv: list[str]) -> int:
         timeout_s,
         artifact_cutoff_ts=artifact_cutoff_ts,
         dry_run=is_dry_run,
+        cli_opts=cli_opts,
     )
     if ps_args.get("effective_config_digest"):
         os.environ["EFFECTIVE_CONFIG_DIGEST"] = str(
