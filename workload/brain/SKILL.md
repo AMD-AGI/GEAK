@@ -94,7 +94,12 @@ preserve the inputs and evidence of in-flight calls.
    permitted external implementations, including other workloads. Record what the mechanism
    saves, when it applies, and a local test that could rule it out. Weigh reuse, porting
    and new code by caller semantics, backend, license and delivery cost. Give Optimize the
-   pinned source, necessary adaptations and test inputs. Use matched whole-layer timing to
+   pinned source, necessary adaptations and test inputs.
+   Plan per hot region, not per kernel: its kernels, the switches and tuned tables that
+   select their path, load-time weight layout and allowed numerics. Try kernel edits, fusion
+   across adjacent ops, table tuning and switch changes together as one candidate where they
+   interact, covering every served shape; stack verified candidates of a point before
+   serving them one by one. Use matched whole-layer timing to
    decide whether to expand a layer trial.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module

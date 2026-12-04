@@ -18,6 +18,11 @@ the selected opportunity.
 **Acceptance:** the native task and delivery gates pass for the requested cases,
 the actual device width and the declared edit boundary. CPU preflight alone is incomplete.
 
+When the plan targets fusion, a task may span adjacent operators (a model method or layer
+slice), judged on the span's outputs. A task may also declare switches or tuned-table entries
+the candidate may set and a load-time weight transform; its cases cover the declared values
+and every served shape, not only the profiled widths.
+
 When the entry consumes caller-owned buffers, prepare them in the timing factory.
 Keep validation-only allocation or poisoning outside the timed callable; retain those checks in correctness.
 
