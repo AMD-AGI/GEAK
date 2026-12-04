@@ -1156,8 +1156,10 @@ def _run_main(monkeypatch, tmp_path, eval_dir, *, invoke, handoff_extra=None):
     monkeypatch.setattr(rx, "invoke_workflow", invoke)
     monkeypatch.setattr(rx, "apply_bench_client", lambda h: "native")
     monkeypatch.setattr(rx, "apply_bench_protocol", lambda h: {})
-    # main() marks the run in os.environ; scope that to the test.
-    monkeypatch.setenv(rx.RUN_MARK_ENV, "")
+    # main() writes these into os.environ; scope them to the test so a later test file does not
+    # inherit this run's eval dir.
+    for name in (rx.RUN_MARK_ENV, "GEAK_EVAL_DIR", "GEAK_PROTECTED_PGIDS", "BENCH_LAUNCHER", "BENCH_COLD_FINAL"):
+        monkeypatch.setenv(name, "")
     hp = tmp_path / "handoff.json"
     rp = tmp_path / "out" / "result.json"
     handoff = _handoff(eval_dir)
@@ -1896,6 +1898,97 @@ def test_config_that_was_never_moved_is_not_a_direction(tmp_path):
     wf = {"accepted_config": {"flags": "--x 1", "env": "A=1"}}
     ps = {"initial_extra_server_args": "--x 1", "initial_extra_env": "A=1"}
     assert rx._kb_direction(wf, ps) == ""
+
+
+
+LANE_PATCH = (
+    "diff --git a/kernel_src/k.py b/kernel_src/k.py\n"
+    "--- a/kernel_src/k.py\n+++ b/kernel_src/k.py\n"
+    "@@ -1,2 +1,3 @@\n a\n+b\n c\n"
+)
+
+
+def _make_lane(eval_dir: Path, team: str, *, patch: str = LANE_PATCH, report: bool = True,
+               analysis: dict | None = None) -> Path:
+    """A kernel lane as the workflow leaves it: <eval_dir>/kernels/_exp/<team>/<task>/."""
+    lane = eval_dir / "kernels" / "_exp" / team / "_task"
+    lane.mkdir(parents=True)
+    (lane / "final_patch.diff").write_text(patch, encoding="utf-8")
+    if report:
+        (lane / "tech_lead_report.md").write_text("# TechLead Report\n", encoding="utf-8")
+    if analysis is not None:
+        (lane / "analysis.json").write_text(json.dumps(analysis), encoding="utf-8")
+    return lane
+
+
+def _no_return(prompt, t, ed, ps_args=None):
+    raise TimeoutError("signal 15: self-stop to flush interface files")
+
+
+def test_a_timeout_lists_the_finished_lane_as_an_unvalidated_candidate(monkeypatch, tmp_path):
+    eval_dir = tmp_path / "e2e_lane_to"
+    lane = _make_lane(
+        eval_dir, "team_a_1",
+        analysis={"kernel_file": "kernel_src/k.py", "entry_point": "run", "seam": "pkg:op (rebind)"},
+    )
+    _, rp = _run_main(monkeypatch, tmp_path, eval_dir, invoke=_no_return)
+    out = json.loads(rp.read_text())
+    assert out["status"] == "timeout"
+    assert not out.get("final_patch")
+    assert out["recovered_lane_candidates"] == [{
+        "lane_dir": str(lane),
+        "patch": str(lane / "final_patch.diff"),
+        "report": str(lane / "tech_lead_report.md"),
+        "kernel_file": "kernel_src/k.py",
+        "entry_point": "run",
+        "seam": "pkg:op (rebind)",
+        "validated": False,
+    }]
+
+
+def test_a_finished_lane_without_analysis_is_still_listed(monkeypatch, tmp_path):
+    eval_dir = tmp_path / "e2e_lane_noanalysis"
+    _make_lane(eval_dir, "team_a_1")
+    _, rp = _run_main(monkeypatch, tmp_path, eval_dir, invoke=_no_return)
+    (candidate,) = json.loads(rp.read_text())["recovered_lane_candidates"]
+    assert (candidate["kernel_file"], candidate["entry_point"], candidate["seam"]) == ("", "", "")
+
+
+@pytest.mark.parametrize("lane_kwargs", [
+    {"report": False},
+    {"patch": "diff --git a/x b/x\n--- a/x\n+++ b/x\n"},
+    {"patch": ""},
+], ids=["no_report_so_unfinished", "no_hunk", "empty_patch"])
+def test_a_lane_that_did_not_finish_or_changes_nothing_is_not_listed(monkeypatch, tmp_path, lane_kwargs):
+    eval_dir = tmp_path / "e2e_lane_unfinished"
+    _make_lane(eval_dir, "team_a_1", **lane_kwargs)
+    _, rp = _run_main(monkeypatch, tmp_path, eval_dir, invoke=_no_return)
+    out = json.loads(rp.read_text())
+    assert out["status"] == "timeout"
+    assert "recovered_lane_candidates" not in out
+
+
+def test_lane_candidates_are_listed_newest_first(tmp_path):
+    eval_dir = tmp_path / "e2e_lane_order"
+    old = _make_lane(eval_dir, "team_a_1")
+    new = _make_lane(eval_dir, "team_a_2")
+    os.utime(old / "final_patch.diff", (1_000, 1_000))
+    os.utime(new / "final_patch.diff", (2_000, 2_000))
+    assert [c["lane_dir"] for c in rx._recover_lane_candidates(eval_dir)] == [str(new), str(old)]
+
+
+def test_a_run_with_no_lanes_lists_no_candidates(tmp_path):
+    assert rx._recover_lane_candidates(tmp_path / "absent") == []
+    (tmp_path / "e2e_bare").mkdir()
+    assert rx._recover_lane_candidates(tmp_path / "e2e_bare") == []
+
+
+def test_a_recovered_workflow_return_does_not_carry_lane_candidates(monkeypatch, tmp_path):
+    """The field belongs to a result with no workflow return; a recovered win already says what landed."""
+    eval_dir = _make_eval_dir(tmp_path, with_validation=True)
+    _make_lane(eval_dir, "team_a_1")
+    _, rp = _run_main(monkeypatch, tmp_path, eval_dir, invoke=_no_return)
+    assert "recovered_lane_candidates" not in json.loads(rp.read_text())
 
 
 if __name__ == "__main__":

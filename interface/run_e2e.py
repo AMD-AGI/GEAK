@@ -4491,6 +4491,37 @@ def _material_patch_path(eval_dir: Path, wf: dict) -> str:
     return str(patch)
 
 
+def _recover_lane_candidates(eval_dir: Path) -> list[dict]:
+    """Kernel lanes that finished under ``eval_dir``, newest patch first, for a run with no return.
+
+    A lane has finished when its TechLead wrote ``tech_lead_report.md`` and its ``final_patch.diff``
+    changes something. The patch is a diff against the lane's own ``kernel_src`` workspace, and no
+    Integrator or Validate step has run on it, so it is listed here and never published as
+    ``final_patch``: a caller decides whether to integrate and measure it.
+    """
+    lanes = []
+    for patch in (eval_dir / "kernels" / "_exp").glob("*/*/final_patch.diff"):
+        lane = patch.parent
+        report = lane / "tech_lead_report.md"
+        if not report.is_file() or not _patch_has_hunks(patch):
+            continue
+        try:
+            stamp = patch.stat().st_mtime
+        except OSError:
+            continue
+        analysis = _read_json(lane / "analysis.json")
+        lanes.append((stamp, {
+            "lane_dir": str(lane),
+            "patch": str(patch),
+            "report": str(report),
+            "kernel_file": str(analysis.get("kernel_file") or ""),
+            "entry_point": str(analysis.get("entry_point") or ""),
+            "seam": str(analysis.get("seam") or ""),
+            "validated": False,
+        }))
+    return [candidate for _, candidate in sorted(lanes, key=lambda item: (-item[0], item[1]["lane_dir"]))]
+
+
 def _same_session_baseline(
     base_leg_summary: dict, validation: dict
 ) -> tuple[float, str]:
@@ -8883,6 +8914,9 @@ def main(argv: list[str]) -> int:
                 }
                 if phase:
                     out["phase_reached"] = phase
+                lanes = _recover_lane_candidates(Path(eval_dir_hint)) if eval_dir_hint else []
+                if lanes:
+                    out["recovered_lane_candidates"] = lanes
         except Exception as norm_exc:  # normalize blew up: still emit an error.
             out = {
                 "schema_version": SCHEMA_VERSION,
