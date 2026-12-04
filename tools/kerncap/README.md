@@ -114,6 +114,26 @@ kerncap replay ./isolated/mul_mat_q \
   --paired-warmup 20 --iterations 100 --json
 ```
 
+Captured-state restore before each launch is controlled by environment variables
+(read by `kerncap-replay` and by generated `verify_hsaco` pair harnesses):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `KERNCAP_RESTORE_MODE` | `device` | `device`: keep a pristine copy of every captured region in VRAM (same pool as the region) and restore device-to-device before each launch. `host`: legacy restore from the pageable host blob (H2D, ~4-8 GB/s, so per-launch cost grows with capture size). Any other value is rejected. |
+| `KERNCAP_RESTORE_FLUSH_BYTES` | `512M` in device mode, `0` in host mode | After the restore and before the timed launch, fill an unrelated device scratch buffer of this many bytes (`K`/`M`/`G` suffixes accepted). This evicts the restored regions from L2/MALL, matching the cold-cache state the legacy H2D restore leaves behind. The fill is synchronous and outside the HIP-event timing window. |
+| `KERNCAP_RESTORE_IDLE_US` | `2000` in device mode, `0` in host mode | Minimum host-side sleep after the restore (before the flush and the timed launch). The legacy H2D restore keeps the GPU idle for tens of ms per launch; back-to-back device restores otherwise put the GPU into a different power/clock state within about a second and shift measured speedups. |
+| `KERNCAP_RESTORE_IDLE_RATIO` | `2.0` in device mode, `0` in host mode | Proportional idle: sleep at least this multiple of (previous kernel time + restore time), so long kernels keep the same low GPU busy fraction (a 4.2 ms kernel needs about 10 ms). The applied mean/max idle is reported. |
+
+Both modes restore every byte of every region before every launch (outputs are
+byte-identical). The device-mode flush/idle defaults were chosen so that paired
+speedups match the legacy host mode on MI300X captures; set them to `0` to measure
+the raw device-restore launch conditions. If the device snapshot cannot be allocated, replay falls back to
+`host`, prints a warning, and reports it. The JSON `execution` block records
+`restore_requested_mode`, `restore_mode` (effective), `restore_fallback_reason`,
+`restore_flush_requested_bytes`, `restore_flush_bytes`,
+`restore_flush_fallback_reason`, `restore_idle_us`, `restore_idle_ratio` and
+`restore_idle_applied_us_mean` / `_max`.
+
 ```python
 # Replay baseline vs variant and compare
 baseline = kc.replay("./isolated/mul_mat_q")

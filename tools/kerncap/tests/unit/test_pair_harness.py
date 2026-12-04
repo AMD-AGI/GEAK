@@ -121,6 +121,20 @@ def test_generate_pair_harness_project(tmp_path):
     assert "refusing incomplete restore" in source
     assert "module_variables.json has indexed state but" in source
     assert "does not yet support captured module variables" not in source
+    # Restore-mode contract (device snapshot default, explicit host fallback).
+    assert "KERNCAP_RESTORE_MODE" in source
+    assert "KERNCAP_RESTORE_FLUSH_BYTES" in source
+    assert '"restore_mode"' in source
+    assert '"restore_fallback_reason"' in source
+    assert '"restore_flush_bytes"' in source
+    assert "falling back to host restore" in source
+    assert "KERNCAP_RESTORE_IDLE_US" in source
+    assert '"restore_idle_us"' in source
+    assert "kDeviceDefaultRestoreFlushBytes = 512ull << 20;" in source
+    assert "kDeviceDefaultRestoreIdleUs = 2000;" in source
+    assert "KERNCAP_RESTORE_IDLE_RATIO" in source
+    assert "kDeviceDefaultRestoreIdleRatio = 2.0;" in source
+    assert '"restore_idle_ratio"' in source
     py_compile.compile(str(output / "run_harness.py"), doraise=True)
 
 

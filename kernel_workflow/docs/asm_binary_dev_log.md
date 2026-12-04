@@ -83,7 +83,7 @@ ASM_ROUTE=rebuild ... gpu_lock.sh 1 ... --formal   (fresh work dir t2_rebuild; c
   # SPEEDUP=1.00092, CI95=[0.99909, 1.00268] ∋ 1.0, A/A noise interval=[0.99987, 1.00223] ∋ 1.0,
   # AA_CALIBRATION_PASSED=true, A/A slot bias 1.0012, CV=0.00146
 ```
-Open issue: a formal session takes ~12 min on this 151 MB capture (sys time dominated by restoring
+Open issue (resolved by the sync below: ≈1.6 min with the device restore mode): a formal session took ~12 min on this 151 MB capture (sys time dominated by restoring
 captured memory before every timed launch). Roles therefore background `--formal` and poll.
 
 ## M3 — `asm_static_profile.py` (DONE)
@@ -148,3 +148,71 @@ T5: `kernel_workflow/scripts/test_asm_lane.js` (same stubbed-globals pattern as
 - C) TechLead stop in patch → escalation, stop in auto → `tech_lead_stop`.
 - D) `asm_rebuild_capable=false`: stop ends the run; stall keeps patch; `rebuild_unavailable` logged once.
 All existing `kernel_workflow/scripts/test_*.js` and `interface/runtime/engine/test_lane_stop.mjs` pass.
+
+## M2 addendum — kerncap D2D restore + 0xFF output fill sync (multilevel 5304212)
+
+### Host-restore-mode baseline (before the sync; kerncap from PerfSkills-avo 755bd79)
+Restore mode was the old (and only) host H2D restore before every timed launch.
+| T2 run | correctness | FORMAL_STATUS | speedup | CI95 | A/A noise interval | CV | wall |
+|---|---|---|---|---|---|---|---|
+| ASM_ROUTE=patch (t2_patch) | pass | no_significant_gain | 0.99941 | [0.99837, 1.00071] | [0.99881, 1.00199] | 0.00082 | 12m23s |
+| ASM_ROUTE=rebuild (t2_rebuild) | pass | no_significant_gain | 1.00092 | [0.99909, 1.00268] | [0.99987, 1.00223] | 0.00146 | ≈13m10s (15:30:22→15:43:32) |
+The first M6/T6 end-to-end run (started 15:43:58, still in Analyze) was stopped when the sync began;
+it used the stale kerncap and is redone below under the device restore mode.
+
+### Sync
+Source: `/home/liuji/multilevel-avo-dev/PerfSkills-avo` `multi-level-avo-fast` @ 5304212 (ad7e022 D2D
+restore + 5304212 0xFF output fill). Staged files in `asm_dev_run/kerncap_sync` were checked
+byte-identical to `git show 5304212:<path>`; the GEAK copies being replaced were checked
+byte-identical to `git show 755bd79:<path>`. Taken verbatim:
+`tools/kerncap/{src/replay.cpp, kerncap/pair_harness.py, README.md, tests/unit/test_pair_harness.py,
+tests/integration/test_restore_modes.py (new)}`, `kernel_workflow/asm/backend/geak_asm_harness.py`,
+`kernel_workflow/asm/backend/tests/test_restore_contract.py` (new, no edits; run from `backend/`
+with `python -m pytest`, which puts the backend dir on `sys.path`).
+`tools/kerncap/kerncap/share/pair_harness/replay.cpp` := the new `src/replay.cpp` (multilevel still
+ships the 755bd79 copy there; a non-editable install only has `share/`, so it would have built
+harnesses from the old host-restore replay). Not taken: the avo-workflow `.mjs` change,
+`backend/tests/test_realcap_cache.py` (no backend test suite was migrated).
+
+`ensure_kerncap.sh` additions:
+- every `kerncap/share/pair_harness/*` must be byte-identical to `src/<name>` (`json.hpp`:
+  `vendor/nlohmann/json.hpp`), else `KERNCAP_READY=0` (fail closed, no install attempted);
+- self-test: every `_SOURCE_ASSETS` file that the *installed* `pair_harness._source_asset` resolves
+  must equal its source-tree counterpart (exit 4 → reinstall);
+- a source stamp (sha256 over `src vendor kerncap CMakeLists.txt pyproject.toml`, excluding
+  caches/built `bin`/`lib`) is written to `$KERNCAP_VENV/.kerncap_source_stamp` at install; a
+  mismatch → exit 4 → reinstall (`--check-only` → `KERNCAP_READY=0`);
+- fix: the self-test Python now runs with `-I`. Before, running the script with cwd `tools/kerncap`
+  imported the source-tree `kerncap/` instead of the venv's copy, so the self-test failed.
+
+Commands / results
+```
+bash tools/kerncap/ensure_kerncap.sh --check-only   # after sync: "installed pair-harness asset .../replay.cpp differs" → READY=0
+bash tools/kerncap/ensure_kerncap.sh                # reinstalls (≈10 s) → KERNCAP_READY=1
+# negative: append to share/pair_harness/replay.cpp → "share asset ... is not byte-identical" READY=0
+# negative: append to kerncap/cli.py → --check-only "sources changed since install (stamp mismatch)" READY=0
+cd tools/kerncap && .venv/bin/python3 -m pytest tests/unit -q                     # 224 passed
+gpu_lock.sh 0 ... pytest tests/integration/test_restore_modes.py -q              # 7 passed (GPU 0)
+cd kernel_workflow/asm/backend && python -m pytest tests/test_restore_contract.py  # 8 passed
+```
+Stale generated harnesses were deleted (`asm_scratch/{t2_patch,t2_rebuild,t4_broken,t7_pre}`, the
+stopped T6 workspace). T2 re-run from fresh preprocess dirs `t2d_patch` / `t2d_rebuild`
+(harness manifest `replay_source_sha256` = sha256 of the new `src/replay.cpp`).
+
+### T2 under the default device restore mode
+measurement_contract (both): `restore_requested_mode=device`, `restore_mode=device`,
+`restore_consistent=true`, no fallback, flush 512 MiB, idle 2000 us, 0 contaminated observations.
+| T2 run | correctness | FORMAL_STATUS | speedup | CI95 | A/A noise interval | CV | wall (correctness + formal) |
+|---|---|---|---|---|---|---|---|
+| patch, GPU 0 | pass | no_significant_gain | 0.99943 | [0.99849, 1.00275] | [0.99764, 1.00008] | 0.00170 | 96 s |
+| rebuild, GPU 1 | pass | no_significant_gain | 0.99967 | [0.99871, 1.00129] | [0.99907, 1.00182] | 0.00084 | 97 s |
+vs host mode: formal wall 12m23s / ≈13m10s → ≈1.6 min (≈8x faster), and the conclusions match (CI
+and A/A intervals contain 1.0). CI widths are similar: patch 0.0043 vs 0.0023 host, rebuild 0.0026 vs
+0.0036 host. The patch A/A interval only just reaches 1.0 (upper bound 1.00008), noted as noise. The
+"formal takes ~12 min" open issue in M2 is resolved.
+
+### T4f — candidate that writes no output must fail
+`t4f_nostore`: all 8 `buffer_store_dwordx2` in kernel.s replaced by two `s_nop 0` (same 8 bytes).
+`ASM_ROUTE=patch` and `ASM_ROUTE=rebuild` `--correctness` → `realcap: 10/11 regions equivalent (need
+all)`, `GEAK_RESULT_CORRECTNESS=fail`, rc 1 (the output region is pre-filled with 0xFF, so an
+untouched output no longer matches the reference).

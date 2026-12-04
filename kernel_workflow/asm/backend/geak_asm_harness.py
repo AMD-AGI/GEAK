@@ -1094,6 +1094,8 @@ def _realcap_cache_valid(d: dict, capture: str, iters: int, repeats: int,
     cached_capture = d.get("capture")
     if cached_capture and os.path.abspath(str(cached_capture)) != os.path.abspath(capture):
         return False, "cached capture path differs"
+    if d.get("restore_env") != _requested_restore_env():
+        return False, "replay restore mode/flush differs"
     max_age = int(os.environ.get("GEAK_REALCAP_CACHE_MAX_AGE", "1800"))
     created_at = float(d.get("created_at", 0))
     if not created_at or time.time() - created_at > max_age:
@@ -1445,6 +1447,127 @@ def _formal_numa_prefix() -> list[str]:
         os.environ.get("HIP_VISIBLE_DEVICES", "")))
 
 
+RESTORE_CONTRACT_KEYS = (
+    "restore_requested_mode", "restore_mode", "restore_fallback_reason",
+    "restore_flush_requested_bytes", "restore_flush_bytes",
+    "restore_flush_fallback_reason", "restore_idle_us", "restore_idle_ratio")
+
+
+def _requested_restore_env() -> dict:
+    """The restore configuration this process asks the replay harness for.
+
+    kerncap's replay harness reads ``KERNCAP_RESTORE_MODE`` (``device`` by
+    default, ``host`` for the legacy pageable H2D restore) and
+    ``KERNCAP_RESTORE_FLUSH_BYTES`` / ``KERNCAP_RESTORE_IDLE_US`` /
+    ``KERNCAP_RESTORE_IDLE_RATIO`` (cache flush and pre-launch idle gap;
+    device-mode defaults 512 MiB / 2000 us / 2.0, host-mode defaults 0). The
+    values are part of the measurement
+    contract: results measured under different settings must not be pooled.
+    """
+    return {
+        "restore_mode": (os.environ.get("KERNCAP_RESTORE_MODE", "").strip().lower()
+                         or "device"),
+        "restore_flush_bytes": os.environ.get(
+            "KERNCAP_RESTORE_FLUSH_BYTES", "").strip() or "default",
+        "restore_idle_us": os.environ.get(
+            "KERNCAP_RESTORE_IDLE_US", "").strip() or "default",
+        "restore_idle_ratio": os.environ.get(
+            "KERNCAP_RESTORE_IDLE_RATIO", "").strip() or "default",
+    }
+
+
+def _restore_contract_from_payload(payload: dict) -> dict:
+    """Extract the restore contract the replay binary actually applied."""
+    execution = payload.get("execution") if isinstance(payload, dict) else None
+    execution = execution if isinstance(execution, dict) else {}
+    if not execution.get("restore_mode"):
+        # Harnesses built before restore modes existed always restored from
+        # the host blob and report no restore fields.
+        return {
+            "restore_requested_mode": "host",
+            "restore_mode": "host",
+            "restore_fallback_reason": None,
+            "restore_flush_requested_bytes": 0,
+            "restore_flush_bytes": 0,
+            "restore_flush_fallback_reason": None,
+            "restore_idle_us": 0,
+            "restore_idle_ratio": 0.0,
+            "restore_contract_source": "legacy_harness_without_restore_fields",
+        }
+    contract = {key: execution.get(key) for key in RESTORE_CONTRACT_KEYS}
+    if contract["restore_mode"] not in ("device", "host"):
+        raise RuntimeError(
+            f"replay harness reported unknown restore_mode "
+            f"{contract['restore_mode']!r}")
+    contract["restore_contract_source"] = "replay_json"
+    # Observed idle per launch (varies with kernel time); informative only, so
+    # it is kept out of the comparable contract keys.
+    contract["restore_idle_applied_us_mean"] = execution.get(
+        "restore_idle_applied_us_mean")
+    return contract
+
+
+def _merge_restore_contracts(results: list[dict]) -> dict:
+    """One restore contract for a session; flags mixed restore paths."""
+    contracts = [result.get("restore") for result in results
+                 if isinstance(result.get("restore"), dict)]
+    if not contracts:
+        # Callers/fixtures that report no restore contract at all.
+        return {"restore_mode": "unknown", "restore_consistent": True,
+                "restore_contract_source": "not_reported"}
+    if len(contracts) != len(results):
+        merged = dict(contracts[0])
+        merged.update({"restore_mode": "mixed", "restore_consistent": False})
+        return merged
+    unique = []
+    for contract in contracts:
+        comparable = {key: contract.get(key) for key in RESTORE_CONTRACT_KEYS}
+        if comparable not in unique:
+            unique.append(comparable)
+    merged = dict(contracts[0])
+    merged["restore_consistent"] = len(unique) == 1
+    if len(unique) > 1:
+        merged["restore_mode"] = "mixed"
+        merged["restore_observed"] = unique
+    return merged
+
+
+def _restore_description(contract: dict) -> str:
+    mode = contract.get("restore_mode")
+    if mode == "device":
+        path = "device-to-device copy from a pristine VRAM snapshot"
+    elif mode == "host":
+        path = "host-to-device copy from the pageable host blob"
+    else:
+        path = f"restore path {mode!r}"
+    idle = int(contract.get("restore_idle_us") or 0)
+    ratio = float(contract.get("restore_idle_ratio") or 0.0)
+    flush = int(contract.get("restore_flush_bytes") or 0)
+    extra = ""
+    if idle or ratio:
+        extra += (f"; then host idle max({idle} us, {ratio:g} x "
+                  "(previous kernel + restore time))" if ratio
+                  else f"; then {idle} us host idle")
+    if flush:
+        extra += f"; then {flush}-byte device scratch fill"
+    if extra:
+        extra += " (outside the timed window)"
+    return f"all captured regions before every launch ({path}{extra})"
+
+
+def _restore_contract_fields(contract: dict) -> dict:
+    fields = {key: contract.get(key) for key in RESTORE_CONTRACT_KEYS}
+    fields["restore_consistent"] = contract.get("restore_consistent", True)
+    fields["restore_contract_source"] = contract.get("restore_contract_source")
+    fields["restore_idle_applied_us_mean"] = contract.get(
+        "restore_idle_applied_us_mean")
+    fields["restore_requested_env"] = _requested_restore_env()
+    if "restore_observed" in contract:
+        fields["restore_observed"] = contract["restore_observed"]
+    fields["memory_restore"] = _restore_description(contract)
+    return fields
+
+
 def _hip_abi_persistent_run(capture: str, candidate: str, iters: int,
                             blocks: int, timeout: int,
                             deadline: float | None = None,
@@ -1504,6 +1627,10 @@ def _hip_abi_persistent_run(capture: str, candidate: str, iters: int,
     except (ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(
             f"kerncap persistent HIP ABI returned invalid JSON: {exc}") from exc
+    restore = _restore_contract_from_payload(payload)
+    if restore.get("restore_fallback_reason"):
+        print("realcap: replay restore fell back to host mode: "
+              f"{restore['restore_fallback_reason']}", file=sys.stderr)
 
     estimator = str(os.environ.get(
         "GEAK_REALCAP_DEVICE_ESTIMATOR", "median")).strip().lower()
@@ -1584,6 +1711,7 @@ def _hip_abi_persistent_run(capture: str, candidate: str, iters: int,
             paired.get("contaminated_observations", 0)),
         "warmup_iterations_per_module": paired.get(
             "warmup_iterations_per_module", warmup),
+        "restore": restore,
     }
 
 
@@ -1646,12 +1774,18 @@ def _hip_abi_screening_paired(capture: str, cand: str, iters: int,
     candidate_latencies = [block["candidate_us"] for block in measured]
     mean_speedup = statistics.mean(speedups)
     mean_candidate = statistics.mean(candidate_latencies)
+    restore = _merge_restore_contracts([forward_result, reverse_result])
     contaminated = bool(
         forward_result.get("contaminated", False)
-        or reverse_result.get("contaminated", False))
+        or reverse_result.get("contaminated", False)
+        # Forward and reverse legs restored state through different paths
+        # (e.g. one fell back to host after a device allocation failure):
+        # the role-swap estimator assumes identical launch conditions.
+        or not restore.get("restore_consistent", False))
     return {
         "protocol": "hip_abi_persistent_reciprocal_role_swap",
         "screening_only": True,
+        "restore": restore,
         "estimator": forward_result.get("estimator", "median"),
         "timing_scope": forward_result.get(
             "timing_scope", "hip_event_launch_to_complete"),
@@ -1762,7 +1896,9 @@ def _write_screening_report(screening: dict, capture: str, work: str,
             "timing_scope": screening.get(
                 "timing_scope", "hip_event_launch_to_complete"),
             "role_swap_estimator": "sqrt(forward_speedup/reverse_speedup)",
-            "memory_restore": "all captured regions before every launch",
+            **_restore_contract_fields(screening.get("restore") or {
+                "restore_mode": "unknown", "restore_consistent": True,
+                "restore_contract_source": "not_reported"}),
             "per_call_timeout_seconds": timeout,
             "runtime_versions": _runtime_versions(),
         },
@@ -2183,8 +2319,13 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
     contaminated_observations = sum(
         int(result.get("contaminated_observations", 0))
         for result in run_results)
+    restore = _merge_restore_contracts(run_results)
     unstable_cause = ""
-    if environment_unstable:
+    if not restore.get("restore_consistent", False):
+        # A/A calibration and A/B batches must share one restore path; a
+        # mid-session device->host fallback changes launch conditions.
+        unstable_cause = "restore_mode_mixed"
+    elif environment_unstable:
         unstable_cause = "environment"
     elif contaminated:
         unstable_cause = "contaminated_samples"
@@ -2239,7 +2380,7 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
             "timing_scope": "hip_event_launch_to_complete",
             "role_swap_estimator": "sqrt(forward_speedup/reverse_speedup)",
             "slot_bias_estimator": "sqrt(forward_speedup*reverse_speedup)",
-            "memory_restore": "all captured regions before every launch",
+            **_restore_contract_fields(restore),
             "contamination_policy": (
                 "unstable if max/median > 10, p95/median > 3, or "
                 "trimmed-mean/median leaves [0.9, 1.1]"),
@@ -2645,6 +2786,7 @@ def _realcap_baseline(capture: str, work: str, iters: int, timeout: int):
                     "iters": int(iters),
                     "repeats": repeats,
                     "point_estimator": "min",
+                    "restore_env": _requested_restore_env(),
                     "cache_max_cov": _realcap_cache_max_cov(),
                     "created_at": time.time(),
                     "max_age_seconds": int(os.environ.get(

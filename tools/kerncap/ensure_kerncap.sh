@@ -41,17 +41,42 @@ command -v "$BASE_PY" >/dev/null 2>&1 || not_ready "$BASE_PY not found"
 ls "$ROCM_PATH"/lib/librocprofiler-sdk.so* >/dev/null 2>&1 \
     || not_ready "rocprofiler-sdk not found under $ROCM_PATH/lib"
 
-# 2. Self-test of the venv's kerncap; exit 3 when it was not installed from here.
+# 2a. The packaged pair-harness assets (share/pair_harness) duplicate src/ and
+#     vendor/. A non-editable install only ships share/, so a stale copy there
+#     silently builds harnesses from old replay code.
+asset_origin() {
+    if [ "$1" = json.hpp ]; then echo "$KERNCAP_SRC/vendor/nlohmann/json.hpp"; else echo "$KERNCAP_SRC/src/$1"; fi
+}
+for f in "$KERNCAP_SRC"/kerncap/share/pair_harness/*; do
+    o="$(asset_origin "$(basename "$f")")"
+    cmp -s "$f" "$o" || not_ready "share asset $f is not byte-identical to $o"
+done
+
+# 2b. Fingerprint of every installed input; a mismatch with the stamp written at
+#     install time means the sources changed and kerncap must be reinstalled.
+SRC_STAMP="$(cd "$KERNCAP_SRC" && find src vendor kerncap CMakeLists.txt pyproject.toml -type f \
+    ! -path '*/__pycache__/*' ! -name '*.py[co]' ! -path 'kerncap/bin/*' ! -path 'kerncap/lib/*' -print0 \
+    | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+STAMP_FILE="$KERNCAP_VENV/.kerncap_source_stamp"
+
+# 2. Self-test of the venv's kerncap; exit 3 when it was not installed from here,
+#    4 when it was installed from older sources.
 selftest() {
     [ -x "$VPY" ] || { echo "no venv at $KERNCAP_VENV"; return 1; }
-    PATH="$KERNCAP_VENV/bin:$PATH" "$VPY" - "$KERNCAP_SRC" "$KERNCAP_VENV" <<'PY'
-import json, os, subprocess, sys
+    PATH="$KERNCAP_VENV/bin:$PATH" "$VPY" -I - "$KERNCAP_SRC" "$KERNCAP_VENV" <<'PY' || return $?
+import filecmp, json, os, subprocess, sys
 from importlib import metadata
 src, venv = (os.path.realpath(p) for p in sys.argv[1:3])
 import kerncap
-import kerncap.pair_harness  # noqa: F401
+import kerncap.pair_harness as ph
 if not os.path.realpath(kerncap.__file__).startswith(venv + os.sep):
     sys.exit(f"kerncap resolves outside the venv: {kerncap.__file__}")
+for name, _ in ph._SOURCE_ASSETS:
+    used = ph._source_asset(name)
+    want = os.path.join(src, "vendor", "nlohmann", name) if name == "json.hpp" else os.path.join(src, "src", name)
+    if not filecmp.cmp(used, want, shallow=False):
+        print(f"installed pair-harness asset {used} differs from {want}")
+        sys.exit(4)
 from kerncap import _get_lib_path, _get_replay_path
 lib, replay = _get_lib_path(), _get_replay_path()
 for p in (lib, replay):
@@ -73,6 +98,8 @@ except Exception:
 print(f"version={kerncap.__version__} lib={lib} replay={replay} origin={origin}")
 sys.exit(0 if origin == src else 3)
 PY
+    [ "$(cat "$STAMP_FILE" 2>/dev/null)" = "$SRC_STAMP" ] \
+        || { echo "sources changed since install (stamp mismatch)"; return 4; }
 }
 
 ready() {
@@ -84,7 +111,7 @@ ready() {
 
 OUT="$(selftest 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && [ "$FORCE" -eq 0 ] && ready "$OUT"
-[ "$CHECK_ONLY" -eq 1 ] && not_ready "not installed from $KERNCAP_SRC into $KERNCAP_VENV: $OUT"
+[ "$CHECK_ONLY" -eq 1 ] && not_ready "kerncap in $KERNCAP_VENV is missing, foreign or stale vs $KERNCAP_SRC: $OUT"
 
 # 3. Create the venv (inheriting the base interpreter's packages) and install
 #    from this directory, the only supported source.
@@ -114,5 +141,6 @@ SETUPTOOLS_SCM_PRETEND_VERSION=0.1.0 SETUPTOOLS_SCM_PRETEND_VERSION_FOR_KERNCAP=
     || "$VPY" -m pip install --quiet --disable-pip-version-check "$KERNCAP_SRC" >&2 \
     || not_ready "kerncap dependencies unavailable"
 
+echo "$SRC_STAMP" > "$STAMP_FILE"
 OUT="$(selftest 2>&1)" || not_ready "post-install self-test failed: $OUT"
 ready "$OUT"

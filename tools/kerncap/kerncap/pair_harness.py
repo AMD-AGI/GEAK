@@ -322,16 +322,85 @@ def snapshot_output(capture: Path, destination: Path) -> None:
     shutil.move(str(source), str(destination))
 
 
-def isolated_capture_view(parent: Path) -> Path:
-    """Create a private writable output namespace over immutable capture assets."""
+def isolated_capture_view(parent: Path, poison: tuple[str, ...] = ()) -> Path:
+    """Create a private writable output namespace over immutable capture assets.
+
+    Memory regions named in ``poison`` are replaced by 0xFF-filled copies.
+    """
     view = parent / "capture_view"
-    view.mkdir()
+    view.mkdir(parents=True)
     for source in CAPTURE.resolve().iterdir():
         if source.name == "output":
+            continue
+        if source.name == "memory" and poison:
+            (view / "memory").mkdir()
+            for region in source.iterdir():
+                if region.name in poison:
+                    (view / "memory" / region.name).write_bytes(
+                        b"\xff" * region.stat().st_size)
+                else:
+                    (view / "memory" / region.name).symlink_to(region)
             continue
         (view / source.name).symlink_to(
             source, target_is_directory=source.is_dir())
     return view
+
+
+# Maps every byte to 0x00 if it still holds the 0xFF fill, else to 0xFF.
+_WRITTEN_MASK = bytes(0x00 if value == 0xFF else 0xFF for value in range(256))
+
+
+def output_regions(binary: Path, parent: Path, timeout: int) -> tuple[str, ...]:
+    """Pointer-argument regions the reference kernel writes without reading.
+
+    The capture is taken after the kernel ran, so its output regions already
+    hold the reference answer and a candidate that writes nothing would still
+    match. A region counts as an output when filling it with 0xFF leaves every
+    other region unchanged and every byte the reference writes into it equal to
+    the unfilled run. Regions the kernel reads (in-place, accumulation) are left
+    alone: there the reference does not reproduce the captured state, so a
+    candidate that writes nothing already mismatches.
+    """
+    metadata = json.loads((CAPTURE / "metadata.json").read_text())
+    kernarg = (CAPTURE / "kernarg.bin").read_bytes()
+    regions = json.loads((CAPTURE / "memory_regions.json").read_text())["regions"]
+    names = []
+    for slot in metadata.get("kernarg_slots", []):
+        if slot["value_kind"] != "global_buffer":
+            continue
+        address = int.from_bytes(
+            kernarg[slot["offset"]:slot["offset"] + 8], "little")
+        for region in regions:
+            name = f"region_{int(region['base']):x}.bin"
+            if (not region.get("contains_kernarg") and name not in names
+                    and int(region["base"]) <= address
+                    < int(region["base"]) + int(region["size"])):
+                names.append(name)
+
+    def reference(poison: tuple[str, ...], tag: str) -> Path:
+        view = isolated_capture_view(parent / tag, poison)
+        run(binary, ["--hip-launch", "--dump-output"], view, timeout)
+        return view / "output"
+
+    base = reference((), "base")
+    outputs = []
+    for index, name in enumerate(names):
+        try:
+            probe = reference((name,), f"probe-{index}")
+        except RuntimeError:
+            continue  # filling an input (e.g. integer indices) can crash the reference
+        if any(sha256_file(path) != sha256_file(base / path.name)
+               for path in probe.iterdir() if path.name != name):
+            continue
+        filled = (probe / name).read_bytes()
+        if filled.count(0xFF) == len(filled):
+            continue
+        mask = int.from_bytes(filled.translate(_WRITTEN_MASK), "little")
+        clean = (base / name).read_bytes()
+        if (int.from_bytes(filled, "little")
+                ^ int.from_bytes(clean, "little")) & mask == 0:
+            outputs.append(name)
+    return tuple(outputs)
 
 
 _ELEMENT_SIZES = {
@@ -591,7 +660,8 @@ def correctness(binary: Path, timeout: int) -> dict:
         prefix="correctness-", dir=str(artifacts)))
     capture_before = capture_identity(CAPTURE)
     try:
-        capture = isolated_capture_view(run_root)
+        poison = output_regions(binary, run_root / "probe", timeout)
+        capture = isolated_capture_view(run_root, poison)
         run(binary, ["--hip-launch", "--dump-output"], capture, timeout)
         snapshot_output(capture, run_root / "reference_output")
         run(binary, [

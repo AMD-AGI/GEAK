@@ -24,9 +24,13 @@
 #include <cstdlib>
 #include <cerrno>
 #include <cstring>
+#include <cctype>
+#include <cstdint>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <chrono>
+#include <thread>
 
 static std::vector<char> read_file(const std::string& path) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -94,6 +98,19 @@ struct ReplayResult {
     double min_us;
     double max_us;
     nlohmann::json paired;
+
+    // Captured-state restore contract (see KERNCAP_RESTORE_MODE below).
+    std::string restore_requested_mode;
+    std::string restore_mode;
+    std::string restore_fallback_reason;
+    uint64_t restore_flush_bytes = 0;
+    uint64_t restore_flush_requested_bytes = 0;
+    std::string restore_flush_fallback_reason;
+    uint64_t restore_idle_us = 0;
+    double restore_idle_ratio = 0.0;
+    double restore_idle_applied_us_total = 0.0;
+    double restore_idle_applied_us_max = 0.0;
+    uint64_t restore_idle_count = 0;
 };
 
 struct SampleSummary {
@@ -168,7 +185,26 @@ static void print_json_output(const ReplayResult& r) {
         {"execution", {
             {"iterations", r.iterations},
             {"mode",       r.recopy ? "stateless" : "stateful"},
-            {"launch_backend", r.launch_backend}
+            {"launch_backend", r.launch_backend},
+            {"restore_requested_mode", r.restore_requested_mode},
+            {"restore_mode", r.restore_mode},
+            {"restore_fallback_reason",
+             r.restore_fallback_reason.empty()
+                 ? nlohmann::json(nullptr)
+                 : nlohmann::json(r.restore_fallback_reason)},
+            {"restore_flush_bytes", r.restore_flush_bytes},
+            {"restore_flush_requested_bytes", r.restore_flush_requested_bytes},
+            {"restore_idle_us", r.restore_idle_us},
+            {"restore_idle_ratio", r.restore_idle_ratio},
+            {"restore_idle_applied_us_mean",
+             r.restore_idle_count
+                 ? r.restore_idle_applied_us_total / r.restore_idle_count
+                 : 0.0},
+            {"restore_idle_applied_us_max", r.restore_idle_applied_us_max},
+            {"restore_flush_fallback_reason",
+             r.restore_flush_fallback_reason.empty()
+                 ? nlohmann::json(nullptr)
+                 : nlohmann::json(r.restore_flush_fallback_reason)}
         }},
         {"environment", {
             {"gpu_arch",      r.metadata.gpu_arch},
@@ -244,7 +280,133 @@ struct RegionRuntime {
     size_t offset;
     uint64_t original_base;
     std::vector<char> blob;
+    // KERNCAP_RESTORE_MODE=device: pristine copy of ``blob`` in backing_pool,
+    // used as the source of a device-to-device restore before every launch.
+    void* pristine = nullptr;
 };
+
+// Restore-mode policy.
+//
+// Every timed launch starts from the captured device state. ``host`` restores
+// each region from its pageable host blob (hsa_memory_copy H2D, ~4-8 GB/s), so
+// per-launch overhead scales with the capture size. ``device`` (default) keeps
+// one pristine copy of every region in the same device pool and restores
+// device-to-device. Both modes restore every byte of every region before
+// every launch, so the replayed input state is identical.
+//
+// Restoring device-to-device changes two launch conditions relative to the
+// legacy host path, and both shift measured speedups (measured on MI300X):
+//   * cache residency: the D2D blit leaves the restored regions warm in
+//     L2/MALL, while the H2D DMA does not. Memory-efficient candidates gain
+//     more from warm caches (a real 1.20x candidate read 1.23x).
+//     KERNCAP_RESTORE_FLUSH_BYTES=N writes N bytes into an unrelated device
+//     scratch buffer after the restore, evicting the restored lines.
+//   * duty cycle: the host path idles the GPU for tens of milliseconds per
+//     launch; back-to-back D2D launches ramp the GPU into a different
+//     power/clock state within ~1 s, which hides part of a candidate's cost
+//     (an s_nop-slowed 0.977x candidate read 0.982-0.996x).
+//     The host sleeps after the restore, before the flush and the timed
+//     launch, for max(KERNCAP_RESTORE_IDLE_US, KERNCAP_RESTORE_IDLE_RATIO x
+//     (previous launch's kernel time + this restore's time)), keeping the
+//     GPU's busy fraction low for long kernels too (a 4.2 ms kernel needed
+//     ~10 ms of idle; 2 ms was enough for 0.4 ms kernels).
+// Both run strictly before the start event of the timed launch is recorded.
+// Defaults apply per requested mode; host mode keeps the legacy behavior.
+static constexpr uint64_t kDeviceDefaultRestoreFlushBytes = 512ull << 20;
+static constexpr uint64_t kDeviceDefaultRestoreIdleUs = 2000;
+static constexpr double kDeviceDefaultRestoreIdleRatio = 2.0;
+static constexpr uint64_t kMaxRestoreIdleUs = 10'000'000;
+static constexpr double kMaxRestoreIdleRatio = 100.0;
+
+static bool parse_restore_mode(std::string* mode, std::string* error) {
+    const char* raw = std::getenv("KERNCAP_RESTORE_MODE");
+    std::string value = raw ? raw : "";
+    if (value.empty()) value = "device";
+    for (auto& c : value) c = static_cast<char>(std::tolower(c));
+    if (value != "device" && value != "host") {
+        *error = "KERNCAP_RESTORE_MODE must be 'device' or 'host' (got '"
+            + std::string(raw ? raw : "") + "')";
+        return false;
+    }
+    *mode = value;
+    return true;
+}
+
+// Accepts a decimal byte count with an optional binary suffix K/M/G (KiB,
+// MiB, GiB). Rejects anything else so a typo cannot silently disable a
+// requested flush.
+static bool parse_flush_bytes(uint64_t* bytes, std::string* error,
+                              uint64_t default_bytes) {
+    const char* raw = std::getenv("KERNCAP_RESTORE_FLUSH_BYTES");
+    if (!raw || !*raw) {
+        *bytes = default_bytes;
+        return true;
+    }
+    std::string value(raw);
+    uint64_t scale = 1;
+    char last = value.back();
+    if (last == 'k' || last == 'K') scale = 1ull << 10;
+    else if (last == 'm' || last == 'M') scale = 1ull << 20;
+    else if (last == 'g' || last == 'G') scale = 1ull << 30;
+    if (scale != 1) value.pop_back();
+    if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos) {
+        *error = "KERNCAP_RESTORE_FLUSH_BYTES must be a non-negative integer "
+                 "byte count with optional K/M/G suffix (got '"
+            + std::string(raw) + "')";
+        return false;
+    }
+    errno = 0;
+    unsigned long long parsed = std::strtoull(value.c_str(), nullptr, 10);
+    if (errno == ERANGE || (scale != 1 && parsed > UINT64_MAX / scale)) {
+        *error = "KERNCAP_RESTORE_FLUSH_BYTES overflows";
+        return false;
+    }
+    // hsa_amd_memory_fill writes whole uint32_t words.
+    *bytes = (static_cast<uint64_t>(parsed) * scale) & ~uint64_t{3};
+    return true;
+}
+
+static bool parse_idle_ratio(double* ratio, std::string* error,
+                             double default_ratio) {
+    const char* raw = std::getenv("KERNCAP_RESTORE_IDLE_RATIO");
+    if (!raw || !*raw) {
+        *ratio = default_ratio;
+        return true;
+    }
+    std::string value(raw);
+    char* end = nullptr;
+    errno = 0;
+    double parsed = std::strtod(value.c_str(), &end);
+    if (errno != 0 || end == value.c_str() || *end != '\0'
+        || !std::isfinite(parsed) || parsed < 0.0
+        || parsed > kMaxRestoreIdleRatio
+        || value.find_first_not_of("0123456789.") != std::string::npos) {
+        *error = "KERNCAP_RESTORE_IDLE_RATIO must be a decimal number in "
+                 "[0, 100] (got '" + value + "')";
+        return false;
+    }
+    *ratio = parsed;
+    return true;
+}
+
+static bool parse_idle_us(uint64_t* idle_us, std::string* error,
+                          uint64_t default_us) {
+    const char* raw = std::getenv("KERNCAP_RESTORE_IDLE_US");
+    if (!raw || !*raw) {
+        *idle_us = default_us;
+        return true;
+    }
+    std::string value(raw);
+    if (value.find_first_not_of("0123456789") != std::string::npos
+        || value.size() > 9
+        || std::strtoull(value.c_str(), nullptr, 10) > kMaxRestoreIdleUs) {
+        *error = "KERNCAP_RESTORE_IDLE_US must be an integer number of "
+                 "microseconds in [0, 10000000] (got '" + value + "')";
+        return false;
+    }
+    *idle_us = std::strtoull(value.c_str(), nullptr, 10);
+    return true;
+}
 
 // Fail closed: a region that is not dumped is simply absent from BOTH the
 // baseline and the candidate snapshot, so the comparison silently excludes it
@@ -362,6 +524,25 @@ int main(int argc, char** argv) {
     }
     if (!paired_hsaco_path.empty() && paired_blocks == 0) {
         paired_blocks = 1;
+    }
+    std::string restore_requested_mode;
+    uint64_t restore_flush_requested_bytes = 0;
+    uint64_t restore_idle_us = 0;
+    double restore_idle_ratio = 0.0;
+    {
+        std::string env_error;
+        bool mode_ok = parse_restore_mode(&restore_requested_mode, &env_error);
+        const bool device_defaults = restore_requested_mode == "device";
+        if (!mode_ok ||
+            !parse_flush_bytes(&restore_flush_requested_bytes, &env_error,
+                               device_defaults ? kDeviceDefaultRestoreFlushBytes : 0) ||
+            !parse_idle_us(&restore_idle_us, &env_error,
+                           device_defaults ? kDeviceDefaultRestoreIdleUs : 0) ||
+            !parse_idle_ratio(&restore_idle_ratio, &env_error,
+                              device_defaults ? kDeviceDefaultRestoreIdleRatio : 0.0)) {
+            std::cerr << env_error << "\n";
+            return 1;
+        }
     }
     if (paired_hsaco_path.empty() && paired_blocks != 0) {
         std::cerr << "--paired-blocks requires --paired-hsaco\n";
@@ -1508,17 +1689,186 @@ int main(int argc, char** argv) {
     // STAGE 5: MULTI-ITERATION DISPATCH WITH PROFILING
     // ==========================================================
 
+    result.restore_requested_mode = restore_requested_mode;
+    result.restore_mode = restore_requested_mode;
+    result.restore_flush_requested_bytes = restore_flush_requested_bytes;
+    result.restore_idle_us = restore_idle_us;
+    result.restore_idle_ratio = restore_idle_ratio;
+    // Inputs of the proportional idle gap: wall time of the latest restore and
+    // device time of the latest timed launch (either backend).
+    double last_restore_us = 0.0;
+    double last_kernel_us = 0.0;
+    void* flush_scratch = nullptr;
+    uint32_t flush_value = 0;
+    bool restore_buffers_released = false;
+    auto release_restore_buffers = [&]() {
+        if (restore_buffers_released) return;
+        restore_buffers_released = true;
+        for (auto& rr : runtime_regions) {
+            if (rr.pristine) {
+                (void)hsa_amd_memory_pool_free(rr.pristine);
+                rr.pristine = nullptr;
+            }
+        }
+        if (flush_scratch) {
+            (void)hsa_amd_memory_pool_free(flush_scratch);
+            flush_scratch = nullptr;
+        }
+    };
+    // Error paths return early without hsa_shut_down; free the snapshots
+    // there too. The success path releases explicitly before shutdown.
+    struct RestoreBufferGuard {
+        decltype(release_restore_buffers)& release;
+        ~RestoreBufferGuard() { release(); }
+    } restore_buffer_guard{release_restore_buffers};
+
+    auto fall_back_to_host = [&](const std::string& reason) {
+        for (auto& rr : runtime_regions) {
+            if (rr.pristine) {
+                (void)hsa_amd_memory_pool_free(rr.pristine);
+                rr.pristine = nullptr;
+            }
+        }
+        result.restore_mode = "host";
+        result.restore_fallback_reason = reason;
+        std::cerr << "WARNING: KERNCAP_RESTORE_MODE=device unavailable ("
+                  << reason << "); falling back to host restore\n";
+        std::cerr.flush();
+    };
+
+    if (restore_requested_mode == "device") {
+        const char* force_fail = std::getenv("KERNCAP_RESTORE_TEST_FORCE_FALLBACK");
+        size_t pristine_bytes = 0;
+        if (force_fail && std::string(force_fail) == "1") {
+            fall_back_to_host("forced by KERNCAP_RESTORE_TEST_FORCE_FALLBACK=1");
+        }
+        for (auto& rr : runtime_regions) {
+            if (result.restore_mode != "device") break;
+            void* pristine = nullptr;
+            hsa_status_t ast = hsa_amd_memory_pool_allocate(
+                backing_pool, rr.size, 0, &pristine);
+            if (ast != HSA_STATUS_SUCCESS || pristine == nullptr) {
+                std::stringstream reason;
+                reason << "pristine allocation of " << rr.size
+                       << " bytes for region 0x" << std::hex
+                       << rr.original_base << std::dec
+                       << " failed (status=" << ast << ")";
+                fall_back_to_host(reason.str());
+                break;
+            }
+            rr.pristine = pristine;
+            hsa_agent_t agents[2] = {g_gpu_agent, g_cpu_agent};
+            hsa_status_t acc = hsa_amd_agents_allow_access(
+                2, agents, nullptr, pristine);
+            if (acc != HSA_STATUS_SUCCESS) {
+                std::stringstream reason;
+                reason << "allow_access for pristine region 0x" << std::hex
+                       << rr.original_base << std::dec
+                       << " failed (status=" << acc << ")";
+                fall_back_to_host(reason.str());
+                break;
+            }
+            hsa_status_t ust = hsa_memory_copy(pristine, rr.blob.data(), rr.size);
+            if (ust != HSA_STATUS_SUCCESS) {
+                std::stringstream reason;
+                reason << "pristine upload for region 0x" << std::hex
+                       << rr.original_base << std::dec
+                       << " failed (status=" << ust << ")";
+                fall_back_to_host(reason.str());
+                break;
+            }
+            pristine_bytes += rr.size;
+        }
+        if (result.restore_mode == "device") {
+            std::cerr << "Stage 5: device restore snapshot ready ("
+                      << runtime_regions.size() << " regions, "
+                      << pristine_bytes << " bytes)\n";
+        }
+    } else {
+        std::cerr << "Stage 5: host restore (KERNCAP_RESTORE_MODE=host)\n";
+    }
+
+    if (restore_flush_requested_bytes > 0) {
+        hsa_status_t fst = hsa_amd_memory_pool_allocate(
+            backing_pool, restore_flush_requested_bytes, 0, &flush_scratch);
+        if (fst != HSA_STATUS_SUCCESS || flush_scratch == nullptr) {
+            std::stringstream reason;
+            reason << "flush scratch allocation of "
+                   << restore_flush_requested_bytes
+                   << " bytes failed (status=" << fst << ")";
+            flush_scratch = nullptr;
+            result.restore_flush_fallback_reason = reason.str();
+            std::cerr << "WARNING: KERNCAP_RESTORE_FLUSH_BYTES ignored: "
+                      << reason.str() << "\n";
+        } else {
+            result.restore_flush_bytes = restore_flush_requested_bytes;
+            std::cerr << "Stage 5: restore flush enabled ("
+                      << restore_flush_requested_bytes << " bytes)\n";
+        }
+    }
+    std::cerr << "Stage 5: restore_mode=" << result.restore_mode
+              << " flush_bytes=" << result.restore_flush_bytes
+              << " idle_us=" << result.restore_idle_us
+              << " idle_ratio=" << result.restore_idle_ratio << "\n";
+    std::cerr.flush();
+
+    const bool device_restore = result.restore_mode == "device";
+    // Restores every captured region (and, via the caller, module variables)
+    // before a launch. Both copies are synchronous: hsa_memory_copy returns
+    // only after the DMA/blit has completed, so the next timed launch always
+    // observes the restored bytes.
     auto restore_memory = [&]() -> bool {
+        const auto restore_start = std::chrono::steady_clock::now();
+        struct RestoreClock {
+            std::chrono::steady_clock::time_point start;
+            double* out;
+            ~RestoreClock() {
+                *out = std::chrono::duration<double, std::micro>(
+                    std::chrono::steady_clock::now() - start).count();
+            }
+        } restore_clock{restore_start, &last_restore_us};
         for (auto& rr : runtime_regions) {
             void* dst = static_cast<void*>(
                 static_cast<uint8_t*>(rr.reserved) + rr.offset);
-            hsa_status_t cst = hsa_memory_copy(dst, rr.blob.data(), rr.size);
+            const void* src = device_restore
+                ? static_cast<const void*>(rr.pristine)
+                : static_cast<const void*>(rr.blob.data());
+            hsa_status_t cst = hsa_memory_copy(dst, src, rr.size);
             if (cst != HSA_STATUS_SUCCESS) {
-                std::cerr << "hsa_memory_copy failed for region 0x"
+                std::cerr << "hsa_memory_copy (" << result.restore_mode
+                          << " restore) failed for region 0x"
                           << std::hex << rr.original_base << std::dec
                           << " (status=" << cst << ")\n";
                 return false;
             }
+        }
+        return true;
+    };
+    // Idle gap and cache flush, issued after the full state restore and
+    // before the start event of the timed launch is recorded, so neither is
+    // ever timed. hsa_amd_memory_fill is a synchronous blit fill.
+    auto settle_after_restore = [&]() -> bool {
+        double idle = static_cast<double>(restore_idle_us);
+        if (restore_idle_ratio > 0.0) {
+            idle = std::max(idle, restore_idle_ratio
+                                      * (last_kernel_us + last_restore_us));
+        }
+        idle = std::min(idle, static_cast<double>(kMaxRestoreIdleUs));
+        if (idle >= 1.0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(
+                static_cast<int64_t>(idle)));
+            result.restore_idle_applied_us_total += idle;
+            result.restore_idle_applied_us_max =
+                std::max(result.restore_idle_applied_us_max, idle);
+            ++result.restore_idle_count;
+        }
+        if (!flush_scratch) return true;
+        ++flush_value;
+        hsa_status_t fst = hsa_amd_memory_fill(
+            flush_scratch, flush_value, result.restore_flush_bytes / 4);
+        if (fst != HSA_STATUS_SUCCESS) {
+            std::cerr << "restore flush fill failed (status=" << fst << ")\n";
+            return false;
         }
         return true;
     };
@@ -1684,7 +2034,8 @@ int main(int argc, char** argv) {
                 // state. Single mode preserves the historical --no-recopy
                 // behavior after the first launch.
                 if (!paired_hsaco_path.empty() || iter == 0 || recopy) {
-                    if (!restore_memory() || !restore_module_variables()) {
+                    if (!restore_memory() || !restore_module_variables() ||
+                        !settle_after_restore()) {
                         std::cerr << "State restore failed; refusing to time "
                                      "a kernel with incomplete captured state\n";
                         return false;
@@ -1723,6 +2074,7 @@ int main(int argc, char** argv) {
                     std::cerr << "Failed to read HIP event elapsed time\n";
                     return false;
                 }
+                last_kernel_us = static_cast<double>(elapsed_ms) * 1000.0;
                 samples->push_back(
                     static_cast<uint64_t>(elapsed_ms * 1000000.0f));
             }
@@ -1912,7 +2264,8 @@ int main(int argc, char** argv) {
                   << "  kernarg blob: " << kblob.size() << " bytes\n"
                   << "  regions: " << runtime_regions.size() << "\n";
 
-        if (!restore_memory() || !restore_module_variables()) {
+        if (!restore_memory() || !restore_module_variables() ||
+                        !settle_after_restore()) {
             std::cerr << "Initial state restore failed; refusing dispatch\n";
             return 1;
         }
@@ -1920,7 +2273,8 @@ int main(int argc, char** argv) {
         for (size_t iter = 0; iter < iterations; ++iter) {
 
             if (iter > 0 && recopy) {
-                if (!restore_memory() || !restore_module_variables()) {
+                if (!restore_memory() || !restore_module_variables() ||
+                        !settle_after_restore()) {
                     std::cerr << "State restore failed; refusing dispatch\n";
                     return 1;
                 }
@@ -1976,6 +2330,7 @@ int main(int argc, char** argv) {
             }
 
             result.raw_ns.push_back(time.end - time.start);
+            last_kernel_us = static_cast<double>(time.end - time.start) / 1000.0;
 
             hsa_signal_store_relaxed(completion_signal, 1);
         }
@@ -2042,6 +2397,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    release_restore_buffers();
     hsa_shut_down();
     return 0;
 }
