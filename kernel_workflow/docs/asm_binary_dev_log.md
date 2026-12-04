@@ -36,3 +36,115 @@ cd tools/kerncap && .venv/bin/python3 -m pytest tests/unit -q   # 224 passed
 env PATH=/opt/venv/bin:/usr/bin:/bin ROCM_PATH=/nonexistent bash tools/kerncap/ensure_kerncap.sh
                                                   # → KERNCAP_READY=0, rc=1
 ```
+
+## M2 — minimal backend in `kernel_workflow/asm/` (DONE)
+
+What was done
+- Copied from `PerfSkills-avo/asm-workflow/backend`: `co2s/ regen/ realcap/ diffverify/`,
+  `geak_asm_preprocess.py geak_asm_harness.py hotwindow.py resource_model.py gpu_lock.py`.
+  Removed `realcap/{loop,cli,__main__}.py` and `diffverify/{cli,__main__}.py` (they import the
+  non-goal `patchloop` / are CLI entry points); `realcap/__init__.py` no longer imports `loop`.
+  `diffverify` stays import-only (`geak_asm_harness` imports it; never reached, see below).
+- `gpu_lock.py`: `_REPO_ROOT = parents[3]` (new depth) so the lock dir stays
+  `/home/liuji/GEAK_lowlevel_dev/.avo_gpu_locks`, outside the repo.
+- Knowledge: `asm_optimizer_hints.md asm_optimization.md asm_optimization_techniques.md
+  asm_diagnostics.md isa/` + `skills/asm/rebuild-asm/SKILL.md` → `knowledge/rebuild_asm_skill.md`.
+- New `scripts/asm_preprocess.sh` = Setup steps 0–3, fail closed: `ensure_kerncap.sh` gate →
+  capture completeness (`capture_complete dispatch.json kernarg.bin kernel.hsaco memory_regions.json
+  memory/`) → `geak_asm_preprocess.py --branch-policy auto` → K0 binding (binary: input byte-identical
+  to `capture/kernel.hsaco`; asm: `kernel.s` must round-trip (text/KD/metadata) to it) →
+  `ref.co := capture/kernel.hsaco`, `meta.capture`, `meta.asm_rebuild_capable` (branch mode
+  `symbolic_cfg|no_numeric_branches` and no forced patch route) → materializes the
+  generated-persistent harness (cmake build only, no GPU). Prints `GEAK_ASM_*` lines.
+- New `scripts/asm_verify.sh`: requires meta.json capture (or `GEAK_CAPTURE_DIR`) with
+  `capture_complete` → else `FAIL`, rc 2 (never reaches diffverify); forces
+  `GEAK_PERF_BACKEND=generated-persistent` (any other value is rejected); default
+  `GEAK_GENERATED_HARNESS_CAPTURE_MODE=symlink` (never copies the capture); adds `--formal`
+  (= correctness + paired-ABBA with A/A calibration, reciprocal role swap and bootstrap CI, 5 paired +
+  3 A/A blocks, fresh `GEAK_FORMAL_SESSION_ID`) instead of migrating `asm_formal_retest.sh`.
+
+Deviation: Setup steps 0–3 live in `asm_preprocess.sh` (deterministic, testable) rather than being
+spelled out as agent steps; the role only calls it. Step 4 (git) stays in the role.
+
+Commands / results (T2, `_gemm_a16_w16_kernel`, identity kernel.s, GPU 0/1 via GEAK `gpu_lock.sh`)
+```
+S=/home/liuji/asmevo_node_kit/asmevo_seeds/avo-asm-seeds/_gemm_a16_w16_kernel
+A=GEAK/kernel_workflow/asm/scripts
+bash $A/asm_preprocess.sh $S/asm_task/_gemm_a16_w16_kernel.co t2_patch --capture $S/capture_artifact/capture
+  # branch_mode=symbolic_cfg numeric=6 roundtrip=PASS, REBUILD_CAPABLE=1, work dir 2.6 MB (capture symlinked)
+bash $A/asm_verify.sh t2_patch --build-only /tmp/x.co      # route=patch resource_neutral
+cd t2_patch && ASM_ROUTE=patch bash GEAK/kernel_workflow/scripts/gpu_lock.sh 0 bash $A/asm_verify.sh . --correctness
+  # GEAK_RESULT_CORRECTNESS_BACKEND=generated-persistent, GEAK_RESULT_CORRECTNESS=pass
+ASM_ROUTE=patch   ... gpu_lock.sh 0 ... --formal   (12m23s)
+  # FORMAL_STATUS=no_significant_gain, SPEEDUP=0.99941, CI95=[0.99837, 1.00071] ∋ 1.0,
+  # A/A noise interval=[0.99881, 1.00199] ∋ 1.0, AA_CALIBRATION_PASSED=true, CV=0.00082
+ASM_ROUTE=rebuild ... gpu_lock.sh 1 ... --formal   (fresh work dir t2_rebuild; candidate.co relinked, 11240 B)
+  # BUILD_ROUTE=rebuild, CORRECTNESS=pass (generated-persistent), FORMAL_STATUS=no_significant_gain,
+  # SPEEDUP=1.00092, CI95=[0.99909, 1.00268] ∋ 1.0, A/A noise interval=[0.99987, 1.00223] ∋ 1.0,
+  # AA_CALIBRATION_PASSED=true, A/A slot bias 1.0012, CV=0.00146
+```
+Open issue: a formal session takes ~12 min on this 151 MB capture (sys time dominated by restoring
+captured memory before every timed launch). Roles therefore background `--formal` and poll.
+
+## M3 — `asm_static_profile.py` (DONE)
+
+`kernel_workflow/asm/backend/asm_static_profile.py <kernel.s|work_dir> [--meta] [-o]`: instruction
+classes (vmem/smem/lds/mfma/valu/salu/waitcnt/nop/branch/barrier), loops from backward branches to
+symbolic labels, innermost hot loop composition (waitcnt density, vmcnt(0) waits, MFMA gap),
+`resource_model.analyze_resources` (VGPR/SGPR/AGPR/LDS, waves/SIMD, resident WG/CU, next residency
+target), coarse family (first matching rule: occupancy → compute → lds → memory → latency; all fired
+rules listed), and `GEAK_PROFILE_WINDOW_BEGIN/END` anchors. Writes JSON, prints `GEAK_*=` lines.
+
+T3 on `_gemm_a16_w16_kernel`: 1 loop `.Lco2s_00002284` lines 557–747 (191 insns: 64 MFMA, 36 LDS,
+12 VMEM, 16 waitcnt; density 0.084), VGPR 208 → 2 waves/SIMD, 2 WG/CU → family `occupancy`
+(also fired: lds, latency). Anchors verified with `hotwindow.extract` + byte-exact `splice` round trip.
+
+T4 negative tests (all pass)
+| test | result |
+|---|---|
+| one instruction changed (`v_add_u32 v56, 0x8000` → `0x8040` in the hot loop), patch route | `GEAK_RESULT_CORRECTNESS=fail`, rc 1 |
+| task dir without capture | `asm_preprocess`: "no kerncap capture … synthetic inputs are not allowed", `GEAK_ASM_BASELINE_FROZEN=0`, rc 1, no work dir |
+| `KERNCAP_READY=0` (`ROCM_PATH=/nonexistent`, no hipcc on PATH) | "KERNCAP_READY!=1; aborting Setup", rc 1 |
+| `asm_verify.sh` on a work dir whose meta has no capture | `FAIL` "synthetic verification is disabled", rc 2 |
+| K0 with one byte flipped vs the capture | "not byte-identical … capture is for another binary", rc 1 |
+| asm input whose kernel.s does not reassemble to captured K0 | "does not reassemble to the captured K0 (text_match=False)", rc 1 |
+
+## M4 — `roles/asm/*.md` (DONE)
+
+`asm_reconstructor` (director: setup steps via `asm_preprocess.sh`, git tracks only kernel.s/window.s,
+returns `asm_rebuild_capable`; validate = fresh preprocess + `git apply` + `ASM_ROUTE=auto --formal`),
+`asm_benchmark` (COMMANDMENT = asm_verify.sh modes incl. FORMAL, PARSE/METRIC fail-closed rules, A/A
+baseline), `asm_engineer` (git baseline in the private copy — `materialize_workspace.sh` drops `.git`;
+route contract patch/auto; build-only → correctness → screening; returns build telemetry),
+`asm_verify` (one backgrounded formal; `verified` only when correctness passes on
+generated-persistent AND `FORMAL_STATUS=accepted`, i.e. the CI lower bound clears the A/A margin;
+otherwise `regression`), `asm_profile` (static profile only), `asm_tech_lead` (patch-only directions
+in patch; resource/structural in auto with 2–4 single-knob variants; stop in patch = escalation
+signal; no host_runtime/deep_explore), `asm_integrator` (stack kernel.s diffs, recheck waitcnts,
+rebuild + re-verify correctness).
+
+Deviation: verify maps "correct but not significant" to `regression` so the lane's commit gate never
+commits noise (design §7 accepts GEAK's gate; this keeps it conservative without touching the lane).
+
+## M5 — `kernel_lane.js` (DONE)
+
+40 added lines, 1 changed, all behind `ASM_MODE` (`target_language` asm|binary):
+`ASM_ROLE` map + `asmBlock(role)` (appended to the roleAgent `base` text — the existing
+`test_gpu_request.js` pins the `return base + expertSkillsBlock(role) + multiGpuBlock(role);` line — and
+to the inline engineer prompt; carries `ASM_ROUTE=patch|auto` and, for the director, `CAPTURE_DIR`
+from `args.capture_dir`), `asmEscalate(why)` (one-way patch → rebuild, `noImprove = 0`,
+`asmEscalatedAt = round`; `asm_rebuild_capable === false` logs `rebuild_unavailable` once and returns
+false), the stall hook right after the `noImprove` update (`asm_patch_stall`, default
+`max_no_improve`), the stop hook (`continue` instead of `break` when the TechLead stops in patch and the
+stop was not the unknown-peaks filter), and `asm_route_final` / `asm_escalated_at_round` in the return
+(conditional spread: non-ASM returns have no new keys). `kernel_workflow.js` unchanged.
+
+T5: `kernel_workflow/scripts/test_asm_lane.js` (same stubbed-globals pattern as
+`test_rdna4_policy.js`, real pipeline semantics so engineer/verify prompts are produced):
+- A) default/triton/hip: all 16 prompts and the return byte-identical to `git merge-base HEAD main`'s
+  kernel_lane.js (mutation check: making the overlay fire for every language → 7 failures).
+- B) `asm_patch_stall=1`: plan/engineer/verify routes `patch,auto,auto`, one escalation at round 1,
+  ends `no_improve`.
+- C) TechLead stop in patch → escalation, stop in auto → `tech_lead_stop`.
+- D) `asm_rebuild_capable=false`: stop ends the run; stall keeps patch; `rebuild_unavailable` logged once.
+All existing `kernel_workflow/scripts/test_*.js` and `interface/runtime/engine/test_lane_stop.mjs` pass.

@@ -2491,6 +2491,41 @@ async function eikosShadowRound(roundNo, snap, firstChoice, finalPlan, forcedThi
 }
 // <<EIKOS-SHADOW-END>>
 
+// ASM / binary lane (kernel_workflow/docs/asm_binary_lane_design.md). '' for every other language, so
+// those prompts and the control flow are unchanged. The build route starts at patch and escalates once,
+// one-way, to rebuild (ASM_ROUTE=auto) when patch stalls or the TechLead stops in patch.
+const ASM_MODE = TARGET_LANGUAGE === 'asm' || TARGET_LANGUAGE === 'binary';
+const ASM_ROLE = { director: 'asm_reconstructor', benchmark_engineer: 'asm_benchmark',
+  engineer: 'asm_engineer', deep_engineer: 'asm_engineer', verify_engineer: 'asm_verify',
+  profile_engineer: 'asm_profile', tech_lead: 'asm_tech_lead', integrator: 'asm_integrator' };
+const ASM_PATCH_STALL = Math.max(1, parseInt(A.asm_patch_stall != null ? A.asm_patch_stall : MAX_NO_IMPROVE, 10) || MAX_NO_IMPROVE);
+const ASM_CAPTURE_DIR = String(A.capture_dir || '').trim();
+let asmRoute = 'patch';
+let asmEscalatedAt = null;
+let asmRebuildUnavailableLogged = false;
+function asmBlock(role) {
+  if (!ASM_MODE || !ASM_ROLE[role]) return '';
+  return `\n\n## ASM / binary mode (TARGET_LANGUAGE=${TARGET_LANGUAGE})\n` +
+    `Also Read ${WORKFLOW_DIR}/roles/asm/${ASM_ROLE[role]}.md and follow it; where it conflicts with the ` +
+    `role file above, it WINS. ASM_ROUTE=${asmRoute === 'patch' ? 'patch' : 'auto'}` +
+    (role === 'director' && ASM_CAPTURE_DIR ? `; CAPTURE_DIR=${ASM_CAPTURE_DIR}` : '') + '.';
+}
+// Called only from the optimize loop, after Setup (`setup`, `round`, `noImprove` exist by then).
+function asmEscalate(why) {
+  if (setup.asm_rebuild_capable === false) {
+    if (!asmRebuildUnavailableLogged) {
+      log(`[asm] ${why} in the patch route, but rebuild_unavailable (asm_rebuild_capable=false): not escalating.`);
+    }
+    asmRebuildUnavailableLogged = true;
+    return false;
+  }
+  asmRoute = 'rebuild';
+  noImprove = 0;
+  asmEscalatedAt = round;
+  log(`[asm] escalating build route patch -> rebuild (ASM_ROUTE=auto) at round ${round}: ${why}.`);
+  return true;
+}
+
 // Expert-skills injection. PURELY ADDITIVE: '' when OFF or the role is not a skills consumer, so both
 // call sites (roleAgent, and the inline Optimize prompt) are byte-identical to the pre-feature build in
 // those cases. When ON, appends an advisory pointer telling the agent to Read the fragment + query the
@@ -2554,7 +2589,7 @@ Do all filesystem/shell work yourself (Bash/Read/Write). ${intro}
 ## Inputs
 ${cfg(inputs)}
 
-Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).`;
+Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).` + asmBlock(role);
   return base + expertSkillsBlock(role) + multiGpuBlock(role);
 }
 
@@ -3333,6 +3368,7 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE && round <
     : null;
 
   if (!plan || plan.stop || !plan.directions || plan.directions.length === 0) {
+    if (ASM_MODE && asmRoute === 'patch' && !plannerStopReason && asmEscalate('tech_lead_stop')) continue;
     if (plannerStopReason === 'all_directions_filtered_unknown_peaks') {
       log(`Round ${round}: harness stopped after all directions were filtered because calibrated peaks are unknown.`);
     } else {
@@ -3434,6 +3470,7 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
       // Built inline, not via roleAgent(), so the injection has to be appended here too (and, for a
       // UT-module multi-GPU task only, the multi-GPU block).
       expertSkillsBlock(isDeep ? 'deep_engineer' : 'engineer') +
+      asmBlock(isDeep ? 'deep_engineer' : 'engineer') +
       (UT_MR ? multiGpuBlock(isDeep ? 'deep_engineer' : 'engineer') : '') +
       (EVO ? `\n\nAlso Read ${WORKFLOW_DIR}/../evo/roles/engineer.md for the selected-parent and donor contract.` : '') +
       fastModeEngineerBlock(d.out_dir),
@@ -3933,6 +3970,7 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
   // is OFF, `installed === improved` (every improved round advances), so this reduces to the legacy
   // `madeProgress || improved` and the default non-routed behavior is preserved exactly.
   if (madeProgress || installed) { noImprove = 0; } else { noImprove++; }
+  if (ASM_MODE && asmRoute === 'patch' && noImprove >= ASM_PATCH_STALL) asmEscalate('no_improve');
   if (EIKOS_SHADOW_ON) {
     // Measured facts only. The commit agent's own return is not captured by the lane, so a commit is
     // recorded as "not_captured", never inferred from the tracked incumbent value.
@@ -4336,6 +4374,7 @@ return {
     : (dispatched >= BUDGET) ? 'budget'
     : (noImprove >= MAX_NO_IMPROVE) ? 'no_improve'
     : (plannerStopReason || 'tech_lead_stop'),
+  ...(ASM_MODE ? { asm_route_final: asmRoute, asm_escalated_at_round: asmEscalatedAt } : {}),
   deadline_hit: deadlineHit,
   // Eikos shadow pilot: one record per reached decision point, plus why the loop ended. Absent when OFF.
   eikos_shadow: EIKOS_SHADOW_ON ? {
