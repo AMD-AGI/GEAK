@@ -216,3 +216,48 @@ and A/A intervals contain 1.0). CI widths are similar: patch 0.0043 vs 0.0023 ho
 `ASM_ROUTE=patch` and `ASM_ROUTE=rebuild` `--correctness` → `realcap: 10/11 regions equivalent (need
 all)`, `GEAK_RESULT_CORRECTNESS=fail`, rc 1 (the output region is pre-filled with 0xFF, so an
 untouched output no longer matches the reference).
+Also re-checked after the sync: T4 (one changed hot-loop instruction) → `realcap: 10/11 regions
+equivalent`, `CORRECTNESS=fail`. T5 `test_asm_lane.js` → PASS.
+
+## M6 — end-to-end runs (DONE, default device restore mode)
+
+Common: `node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.js
+--args-file <run>/args.json --profile claude --result-file <run>/result.json` with node from
+`asmevo_node_kit/.../.tools/node/bin`, `GEAK_REALCAP_ITERS=100`, `gpu_ids "0,1,2,3"`, `budget 4`,
+`min_improve 0.003`, `asm_patch_stall 1`, `warm_start/update_experience off`, `use_learned_kb false`.
+Task dirs under `asm_test_tasks/` symlink the .co / kernels.txt / capture (nothing copied).
+
+T6 — `target_language=binary` (`asm_test_runs/t6_binary`, the host-mode attempt kept as
+`exp_aborted_hostmode/`): ok=true, 21 agents, 0 schema failures, 30 min.
+Round 1 (patch): winner `r1_compute_dsread_order_setprio` (ds_read order + A-load placement), verified
+1.0043x. Round 2 (patch): no gain → `[asm] escalating build route patch -> rebuild (ASM_ROUTE=auto)
+at round 2: no_improve`; the budget (4/4) was spent, so no rebuild round ran. Result:
+`final_geomean 1.0028` (director validation formal: device restore, consistent, `accepted`, A/A
+[0.99871, 1.00003]), `asm_route_final=rebuild`, `asm_escalated_at_round=2`, `stopped_by=budget`.
+
+T7 — `target_language=asm`, input = recovered `kernel.s` (`asm_test_runs/t7_asm`): ok=true, 22 agents,
+0 schema failures, 59 min. Round 1 (patch, 3 directions): no verified gain → escalation at round 1.
+Round 2 (auto/rebuild): `r2_d0` = drop `nt` from the 16 B-tile `buffer_load`s (the non-temporal hint
+defeated L2/MALL reuse of B across 16 M-tiles; ≈1.21x alone) + pipelined LDS write phase interleaved
+into the MFMA stream (+≈6%; needs `s_nop 7; s_nop 7; s_nop 3` at loop exit for MFMA→VALU wait states,
+which the engineer found through a 10/11-region correctness failure). Validation formal:
+`BUILD_ROUTE=rebuild`, correctness pass (generated-persistent, 0xFF output fill), `FORMAL_STATUS=accepted`,
+speedup 1.2812, CI95 [1.27878, 1.28164], A/A [0.99919, 1.00051], device restore consistent, not
+contaminated. `asm_route_final=rebuild`, `asm_escalated_at_round=1`, `stopped_by=budget`.
+
+T8 — non-ASM regression check on the only example task, `examples/tasks/knn` (HIP; GEAK has no small
+Triton task), with no `target_language`: Setup → Analyze (`kernel_type=hip`) → Benchmark (15 cases,
+baseline geomean 0.3047 ms, reliable=true) as before; stopped at the start of Optimize. No
+`ASM_ROUTE` / `roles/asm` text appears anywhere in its eval dir (prompt byte-identity is covered by T5).
+
+Open issues
+- T6 `r1_mem_bload_interleave` ended `invalid_measurement`: formal aborted with `infrastructure_unhealthy:
+  GPU 1 contaminated between blocks (live_busy): use=6.0%, processes=[]` (a fail-closed health gate;
+  load from outside this container). Not a restore-mode issue.
+- The lane log says "engineer return failed" when an engineer honestly returns `status=failed` (no
+  variant beat K0); existing GEAK wording, unchanged.
+- `kb:write` appended a champion record to the KB store although `update_experience=off`
+  (existing GEAK behavior; nothing was written inside the repo).
+- With `budget 4`, T6 spent its budget before running a rebuild round; T7 exercised one.
+
+STATUS: DONE
