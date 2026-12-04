@@ -1189,9 +1189,19 @@ function evalDirDivergence(override, returned) {
 const MODEL_NAME_HINT = (MODEL_PATH || KERNEL_PATH).replace(/\/+$/, '').split('/').pop();
 
 // Phase-scoped driving (so a long run survives host-session compaction): args.phases = subset of
-// {setup,config,tune,head,kernel,final}, default 'all'. State crosses phases via the return value (no
-// fs): pass the prior return back as args.state. Unrequested phases load carried state.
-const PHASES = String(A.phases || 'all').split(',').map(s => s.trim()).filter(Boolean);
+// {setup,config,tune,head,kernel,final,extract,integrate}, default 'all'. State crosses phases via
+// the return value (no fs): pass the prior return back as args.state. Unrequested phases load carried state.
+const RAW_PHASES = String(A.phases || 'all').split(',').map(s => s.trim()).filter(Boolean);
+const PHASES = (() => {
+  const expanded = new Set(RAW_PHASES);
+  if (expanded.has('extract') && !(A.state && Array.isArray(A.state.headQueue) && A.state.headQueue.length)) {
+    expanded.add('setup');
+  }
+  if (expanded.has('integrate') && !expanded.has('no_final')) {
+    expanded.add('final');
+  }
+  return Array.from(expanded);
+})();
 const RUN_ALL = PHASES.includes('all');
 // Fast mode skips ConfigSweep, TuningSkillset and Milestone: everything comes from HeadKernel within
 // the wall-clock budget.
@@ -1201,7 +1211,15 @@ const FAST_SKIP = FAST_MODE ? new Set(['config', 'tune', 'kernel']) : null;
 const DEEP_SKIP = DEEP_MODE ? new Set(['kernel']) : null;
 // AgentX prepares UTs once, then optimizes them against the same serving baseline.
 const AGENTX_SKIP = KERNEL_EXTRACT_ON ? new Set(['profile', 'config', 'tune']) : null;
-const want = (p) => (RUN_ALL || PHASES.includes(p)) && !(FAST_SKIP && FAST_SKIP.has(p)) && !(DEEP_SKIP && DEEP_SKIP.has(p)) && !(AGENTX_SKIP && AGENTX_SKIP.has(p));
+const EXPLICIT_ONLY_PHASES = new Set(['extract', 'integrate']);
+const want = (p) => (EXPLICIT_ONLY_PHASES.has(p) ? PHASES.includes(p) : (RUN_ALL || PHASES.includes(p)))
+  && !(FAST_SKIP && FAST_SKIP.has(p)) && !(DEEP_SKIP && DEEP_SKIP.has(p)) && !(AGENTX_SKIP && AGENTX_SKIP.has(p));
+const SHARED_KB_PRIOR = String(A.shared_kb_prior || '').trim();
+const EXTERNAL_CANDIDATES = Array.isArray(A.external_candidates) ? A.external_candidates.filter(Boolean) : [];
+const sharedKbPriorNote = () => SHARED_KB_PRIOR
+  ? ` Cross-model SHARED_KB prior is provided at ${SHARED_KB_PRIOR} — read it and seed SHARED_KB.md / GLOBAL_KB.md with its transferable findings and dead-ends before starting optimization.`
+  : '';
+let extractedHeads = Array.isArray((A.state || {}).extracted_heads) ? (A.state || {}).extracted_heads.slice() : [];
 const ST = A.state || {};   // carried state from a prior phase invocation
 // Hoisted: WarmStart's integrate legs reach tuningIntegrateInputs() before the TuningSkillset phase
 // runs, so `tuning` must already be declared; that phase reassigns it.
@@ -5303,6 +5321,47 @@ function tuningIntegrateInputs() {
 }
 
 // ===========================================================================
+// PHASE: Extract (staged Stage 1 for external / Forge multi-host collaborators)
+// ===========================================================================
+if (want('extract') && headQueue.length && HEAD_BUDGET > 0) {
+  phase('Extract');
+  const toExtract = headQueue.slice(0, HEAD_BUDGET).map((c, i) => ({
+    ...c, idx: i, gpu_id: GPU_LIST[i % GPU_LIST.length],
+    short_name: c.short_name || `${c.op_kind || 'op'}${i}`,
+  }));
+  log(`[extract-phase] extracting ${toExtract.length} head task(s) for external collaborator fan-out${SHARED_KB_PRIOR ? ` (SHARED_KB prior: ${SHARED_KB_PRIOR})` : ''}.`);
+  extractedHeads = [];
+  for (const h of toExtract) {
+    const ext = await extractWithBaseline(
+      'kernel_extractor', 'extract_op',
+      'Build a standalone op unittest for a head kernel (staged extract for external collaborators).' + sharedKbPriorNote(), {
+        EVAL_DIR, MODEL_PATH, GPU_ID: h.gpu_id, WORKLOAD, KERNEL: h, GEMM_SYNTH: gemmSynthFor(h),
+        ...(profile && profile.profile_workload_json ? { PROFILE_WORKLOAD_JSON: profile.profile_workload_json } : {}),
+        ...(SHARED_KB_PRIOR ? { SHARED_KB_PRIOR } : {}),
+        CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv, SKILL_DIR: WORKFLOW_DIR,
+        REQUIRE_DECODE_BUCKET: true, DECODE_M_BUCKETS: [1, CONC],
+        PREFILL_M_NOTE: 'also include the profiled large prefill M (chunk size, ~thousands) per (N,K)',
+      },
+      { phase: 'Extract', label: `extract_op ${h.short_name}`, schema: EXTRACT_OP_SCHEMA });
+    if (ext && ext.smoke === 'pass' && ext.task_dir && hasFrozenBaseline(ext)) {
+      extractedHeads.push({
+        short_name: h.short_name, task_dir: ext.task_dir, op_kind: ext.op_kind || h.op_kind || '',
+        pct_gpu_time: h.pct_gpu_time || 0,
+        roofline_pct: h.roofline_pct || 0, headroom_class: h.headroom_class || '',
+        target_callable: ext.target_callable || h.target_callable || '',
+        live_call_seam: h.live_call_seam || '', engagement_check: h.engagement_check || '',
+        workload_path: ext.workload_path || '',
+        shared_kb_path: `${ext.task_dir}/SHARED_KB.md`,
+        shapes: ext.shapes || {}, dtype: ext.dtype || '', regime: h.regime || '',
+      });
+    } else {
+      flaggedHeads.push({ short_name: h.short_name, pct_gpu_time: h.pct_gpu_time, stage: 'extract', gate: 'extract_failed', reason: extractFailWhy(ext) });
+    }
+  }
+  log(`[extract-phase] extracted ${extractedHeads.length}/${toExtract.length} head task(s).`);
+}
+
+// ===========================================================================
 // PHASE: HeadKernel — the highest-pct_gpu_time ops (GEMM / attention), optimized regardless of the
 // edit flag, via the bake-off ladder. Runs BEFORE the editable-kernel loop. The op-identity guard has
 // already tagged fused MoE/GEMM heads op_kind=moe (dense-GEMM synth off, live seam kept), so
@@ -5403,7 +5462,7 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
         `You are the ROOFLINE ANCHOR + shared-KB bootstrapper for DEEP cross-backend optimization of head op ${h.short_name} (${ext.op_kind}). ` +
         `Inputs: OP_TASK_DIR=${ext.task_dir}; shapes=${JSON.stringify(ext.shapes || {})}; dtype=${ext.dtype || '?'}; read ${EVAL_DIR}/env_report.json for the on-box device peak (FLOP/s + HBM bandwidth).${DEEP_ARCH_NOTE} ` +
         `DO: (a) mkdir -p ${deepDir}; (b) compute the ROOFLINE ceiling per case (compute- vs memory-bound, target ms/case + an overall SOTA geomean ~80-90% of roofline); ` +
-        `(c) bootstrap ${sharedKb} (markdown) with sections: Roofline target; Current best per backend (table backend|best geomean|technique|wave — empty now); Techniques that WORK (technique -> measured effect -> source); Dead-ends (scoped, evidence); Cross-backend assignments (borrow); Open hypotheses. ` +
+        `(c) bootstrap ${sharedKb} (markdown) with sections: Roofline target; Current best per backend (table backend|best geomean|technique|wave — empty now); Techniques that WORK (technique -> measured effect -> source); Dead-ends (scoped, evidence); Cross-backend assignments (borrow); Open hypotheses.` + sharedKbPriorNote() + ` ` +
         (E2E_LEARNED_KB_ENABLED
           ? `Cite relevant ${KERNEL_KNOWLEDGE_DIR} cards (read INDEX in knowledge/learned/ first) for ${ext.op_kind}. `
           : `E2E_LEARNED_KB=off: do not read or cite knowledge/learned/; derive the bootstrap from this run's measurements only. `) +
@@ -6685,6 +6744,59 @@ if (allAccepted.length) {
     integrity: { checkpoint_assets: [] },
   });
 }
+// ===========================================================================
+// PHASE: Integrate (staged Stage 3 for external / Forge collaborator candidates)
+// ===========================================================================
+if (want('integrate') && EXTERNAL_CANDIDATES.length) {
+  phase('Integrate');
+  log(`[integrate-phase] integrating ${EXTERNAL_CANDIDATES.length} external collaborator candidate(s) serially on serving slot {${SERVING_GPU}}.`);
+  const sortedExtCands = EXTERNAL_CANDIDATES.slice().sort(
+    (a, b) => ((Number(b.pct_gpu_time) || 0) * (Number(b.isolated_speedup) || 1)) - ((Number(a.pct_gpu_time) || 0) * (Number(a.isolated_speedup) || 1))
+  );
+  for (const ec of sortedExtCands) {
+    const shortName = ec.short_name || ec.name || 'ext_op';
+    const extInputs = {
+      EVAL_DIR, MODEL_PATH, GPU_ID: SERVING_GPU, WORKLOAD, NOISE_BAND_PCT: NOISE_BAND,
+      KERNEL_RESULT: {
+        short_name: shortName, task_dir: ec.task_dir || '', op_kind: ec.op_kind || '',
+        winner_kind: ec.winner_kind || 'patch', winner_backend: ec.backend || ec.language || 'triton',
+        target_callable: ec.target_callable || '', authored_language: ec.language || '',
+        authored_kernel_eval_dir: ec.kernel_eval_dir || '',
+        apply_env: ec.apply_env || '', apply_flags: ec.apply_flags || '',
+        code_patch: ec.code_patch || ec.patch || ec.final_patch || '',
+        tuning_artifact: ec.tuning_artifact || '',
+        verified_isolated_speedup: Number(ec.isolated_speedup || ec.isolated || 0),
+        pct_gpu_time: Number(ec.pct_gpu_time || 0),
+        live_call_seam: ec.live_call_seam || '', engagement_check: ec.engagement_check || '',
+        parity_note: ec.parity_note || 'expected_close',
+      },
+      CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv,
+      CURRENT_THROUGHPUT: curTput, SKILL_DIR: WORKFLOW_DIR,
+      ENGAGEMENT_CHECK: ec.engagement_check || '',
+    };
+    const integ = await runIntegrateBothLegs(
+      'Apply external collaborator candidate; gate on engagement + e2e throughput + parity.',
+      extInputs, `integrate-ext ${shortName}`, 'Integrate');
+    if (integAccepted(integ, ec.pct_gpu_time, ec.isolated_speedup || ec.isolated) && beatsCurTput(integ, curTput)) {
+      curOverlay = integ.accepted_overlay || curOverlay;
+      if (ec.apply_env) curEnv = (curEnv ? curEnv + ' ' : '') + ec.apply_env;
+      if (ec.apply_flags) curFlags = (curFlags ? curFlags + ' ' : '') + ec.apply_flags;
+      curTput = integ.e2e_throughput_tok_s;
+      bankAccepted(acceptedHeads, {
+        short_name: shortName, op_kind: ec.op_kind || '', backend: ec.backend || ec.language || 'triton',
+        kind: ec.winner_kind || 'patch', ...e2eFrom(integ), isolated: Number(ec.isolated_speedup || ec.isolated || 0),
+      }, krOf(extInputs));
+      log(`  [integrate-phase] ${shortName}: ACCEPTED. e2e now ${curTput} tok/s (+${integ.e2e_delta_pct}%).`);
+      history.ledger.push({ direction: shortName, isolated_speedup: Number(ec.isolated_speedup || ec.isolated || 0), e2e_delta_pct: integ.e2e_delta_pct, verdict: 'confirmed', lesson: integ.reason || 'external collaborator candidate accepted' });
+    } else {
+      const reason = gateRejectReason(integ, ec.pct_gpu_time, ec.isolated_speedup || ec.isolated);
+      log(`  [integrate-phase] ${shortName}: REJECTED (${reason}).`);
+      history.ledger.push({ direction: shortName, isolated_speedup: Number(ec.isolated_speedup || ec.isolated || 0), e2e_delta_pct: integ ? integ.e2e_delta_pct : 0, verdict: 'dead_end', lesson: reason || 'external candidate rejected' });
+    }
+  }
+  allAccepted = acceptedHeads.concat(acceptedKernels);
+}
+
 // The reserve boundary abandons a search agent's promise, not the agent, so detached search work may
 // still hold GPUs. Finalize and Validate each start with run_reaper.py (selects by this run's marker,
 // not by name), bounded on its own clock; a failed fence is non-fatal.
@@ -6880,6 +6992,7 @@ const carryState = {
   // AgentX candidates carry prepared_ut.result (dispatch cannot re-read it from disk), so an
   // undispatched task survives a resume (references/workflow-handoff.md).
   headQueue, kernelQueue, accepted_heads: acceptedHeads, flagged_heads: flaggedHeads, accepted_kernels: acceptedKernels,
+  ...(extractedHeads.length ? { extracted_heads: extractedHeads } : {}),
   // Full tuning result: a phase-by-phase resume neither re-runs tuning nor loses its attribution.
   ...(tuning ? { tuning } : {}),
   // Pending wins WITH their inputs, so a resumed run can finish their A/B.
@@ -7008,6 +7121,8 @@ const wfReturn = {
   final_launch_script: (validation && validation.final_launch_script) || (finalize && finalize.final_launch_script) || '',
   report_path: report ? report.report_path : `${EVAL_DIR}/architect_report.md`,
   // Conditional spread: with the feature off the key is absent.
+  ...(extractedHeads.length ? { extracted_heads: extractedHeads } : {}),
+  ...(SHARED_KB_PRIOR ? { shared_kb_prior: SHARED_KB_PRIOR } : {}),
   ...(kbWarmStart ? { kb_warm_start: kbWarmStart } : {}),
   // Independent of kb_warm_start (null without KB_DIMS, while kernel lanes may still have recalled);
   // absent when nothing was recalled on either plane.
