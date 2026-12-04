@@ -39,8 +39,10 @@ Each tool also runs alone with the `HIPEP_*` variables set:
 
 ```
 python3 bench.py run --model M --result rows.jsonl --log run.log --isl 1024 --osl 128
-python3 bench.py ab  --model M --base A --cand B --out DIR
+python3 bench.py ab  --aa --model M --base R --cand R2 --out AA   # the A/A: baseline and noise band
+python3 bench.py ab  --model M --base R --cand C  --out DIR --noise-from AA/ab.json
 python3 parity.py --model M --base A --cand B --out DIR
+python3 lut_refresh.py --model M --out DIR --arch gfx1151 --profile heads.json
 python3 kprof.py --model M --out DIR
 ```
 
