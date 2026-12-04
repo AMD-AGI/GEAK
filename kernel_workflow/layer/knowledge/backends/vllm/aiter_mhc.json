@@ -1,0 +1,384 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "aiter_mhc",
+  "identify": {
+    "op": "vllm.model_executor.layers.mhc.MHCFusedPostPreOp (CustomOp 'mhc_fused_post_pre') -> torch.ops.vllm.mhc_fused_post_pre_aiter -> aiter.ops.mhc.mhc_fused_post_pre",
+    "note": "a manifold hyper-connection (mHC) stage that fuses the previous sub-layer's post-mix with the next sub-layer's pre-mix (and its RMSNorm) on ROCm. Op hc_post_pre: template-less knowledge op (native_sources, facts, the ref block the O2 ref draft reads; the recipes' native). Op hc_stream (OT-A4): the hc_stream template's rule table (deploy_map tables.aiter_mhc.hc_stream; the recipes hc_stream_attn / hc_stream_ffn request it). Recipes cite the table by this literal id"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-16",
+    "external": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter; HIP sources in aiter_meta/csrc)"
+  },
+  "ops": {
+    "hc_post_pre": {
+      "template": null,
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/mhc.py",
+          "symbol": "MHCFusedPostPreOp.forward_hip, MHCFusedPostPreOp.forward_native, _aiter_mhc_supported",
+          "role": "when the aiter fused kernel runs (hidden % 256 == 0, hc_mult == 4, norm accepted) and vLLM's unfused fallback"
+        },
+        {
+          "file": "vllm/model_executor/kernels/mhc/aiter.py",
+          "symbol": "mhc_fused_post_pre_aiter",
+          "role": "the custom-op body (asserts hidden % 256 == 0)"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "mhc_fused_post_pre",
+          "role": "dtype asserts (x / residual bf16; fn, hc_scale, hc_base fp32), the aiter call and the output reorder to (residual, post_mix, comb_mix, layer_input)"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/model.py",
+          "symbol": "DeepseekV4DecoderLayer.__init__, DeepseekV4DecoderLayer._forward_fused_post_pre",
+          "role": "the two calls per layer, their arguments (eps, hc_post_alpha 2.0, sinkhorn iterations) and the norm folded into the call"
+        },
+        {
+          "file": "vllm/model_executor/kernels/mhc/torch.py",
+          "symbol": "mhc_pre_torch, mhc_post_torch",
+          "role": "vLLM's eager reference of the same math (rounds the new residual to bf16 before the mix GEMM, which the fused kernel does not)"
+        },
+        {
+          "external": "aiter 0.1.26:ops/mhc.py:991-1230",
+          "symbol": "mhc_fused_post_pre",
+          "role": "fused vs unfused path by token count and arch, the HIP kernel launches"
+        },
+        {
+          "external": "aiter 0.1.26:csrc/kernels/mhc_kernels.cu",
+          "symbol": "mhc_fused_post_pre_gemm_sqrsum_kernel, mhc_pre_big_fuse_rmsnorm_kernel",
+          "role": "the HIP kernels: new residual + mix GEMM + sum of squares, then the pre / post / Sinkhorn mixes, the layer input and its RMSNorm"
+        }
+      ],
+      "inputs": {},
+      "derived": {},
+      "op_params": {},
+      "ref": {
+        "note": "O2 (contract_ref_emit_hc): the reference's parameters of this op, each from the facts it cites",
+        "call_args": {
+          "value": [
+            "x",
+            "residual",
+            "post_mix",
+            "res_mix",
+            "fn",
+            "scale",
+            "base",
+            "rms_eps",
+            "pre_eps",
+            "sinkhorn_eps",
+            "post_mult",
+            "iters"
+          ],
+          "facts": [
+            "calls"
+          ]
+        },
+        "call_kwargs": {
+          "value": {
+            "norm_weight": "norm_weight",
+            "norm_eps": "norm_eps"
+          },
+          "facts": [
+            "calls",
+            "dispatch"
+          ]
+        },
+        "outputs": {
+          "value": [
+            "residual",
+            "post_mix",
+            "res_mix",
+            "layer_input"
+          ],
+          "facts": [
+            "calls"
+          ]
+        },
+        "store_round": {
+          "value": "trunc",
+          "facts": [
+            "residual_and_norm"
+          ]
+        },
+        "mix_from": {
+          "value": "unrounded",
+          "facts": [
+            "fused_mix_from_fp32_residual"
+          ]
+        },
+        "norm_var": {
+          "value": "exact",
+          "facts": [
+            "residual_and_norm"
+          ]
+        },
+        "max_tokens": {
+          "value": {
+            "gfx942": 127,
+            "gfx950": 1023,
+            "gfx1250": 1023
+          },
+          "facts": [
+            "path_by_tokens"
+          ]
+        }
+      },
+      "out_of_scope": [],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "MHCFusedPostPreOp.forward_hip runs mhc_fused_post_pre_aiter when aiter's mhc_fused_post_pre is importable, hidden_size % 256 == 0, hc_mult == 4 and (norm_weight is None or the aiter op takes norm_weight / norm_eps); else TileLang, else forward_native (mhc_post_torch + mhc_pre_torch + a separate RMSNorm). The DSv4 decoder layer passes norm_weight = attn_norm / ffn_norm weight when hidden_size is in {1280, 2560, 4096, 7168} (fuse_mhc_rmsnorm), so those norm modules are not called and the op returns the normalised sub-layer input",
+          "source": [
+            "vllm/model_executor/layers/mhc.py:31-93",
+            "vllm/model_executor/layers/mhc.py:820-905",
+            "vllm/models/deepseek_v4/amd/model.py:850-851",
+            "vllm/models/deepseek_v4/amd/model.py:938-950",
+            "vllm/models/deepseek_v4/amd/model.py:991-1057"
+          ],
+          "status": "one_model",
+          "checked": "read; the T6 r3 DeepSeek-V4-Flash captures (hidden 4096) record attn_norm / ffn_norm / mhc_pre / mhc_post with 0 calls and mhc_fused_post_pre with 2 calls per step, the call kwargs holding norm_weight (bf16) and norm_eps 1e-6"
+        },
+        {
+          "id": "calls",
+          "claim": "Per decoder layer (residual given): call 0 = post of the incoming stream (x = previous layer output, residual, post_mix, res_mix) + pre with hc_attn_fn / hc_attn_scale / hc_attn_base and attn_norm; call 1 = post of the attention output + pre with hc_ffn_* and ffn_norm. Arguments: rms_eps = config.rms_norm_eps, hc_pre_eps = hc_sinkhorn_eps = config.hc_eps, hc_post_mult_value = 2.0, sinkhorn_repeat = config.hc_sinkhorn_iters. aiter returns (post_mix, comb_mix, layer_input, next_residual); vLLM reorders to (residual [.., hc, H] bf16, post_mix [.., hc, 1] fp32, comb_mix [.., hc, hc] fp32, layer_input [.., H] bf16)",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:885-891",
+            "vllm/models/deepseek_v4/amd/model.py:991-1057",
+            "vllm/_aiter_ops.py:5106-5196"
+          ],
+          "status": "one_model",
+          "checked": "read; the csa_tp4 r3 capture's mhc_fused_post_pre call args are (x [1,4096] bf16, residual [1,4,4096] bf16, post [1,4,1] fp32, comb [1,4,4] fp32, fn [24,16384], scale [3], base [24], 1e-6, 1e-6, 1e-6, 2.0, 20) and call 1's residual is call 0's residual output"
+        },
+        {
+          "id": "path_by_tokens",
+          "claim": "aiter's mhc_fused_post_pre takes the fused HIP kernels when the token count m < MHC_FUSED_POST_PRE_M_UPPER_BOUND (128 on gfx942, 1024 on gfx950 / gfx1250), else it runs mhc_post then mhc_pre (separate kernels, different rounding points). vLLM passes neither w_preshuffle_bf16 nor res_preshuffle, so the fused GEMM is the fp32 MFMA path",
+          "external": [
+            "aiter 0.1.26:ops/mhc.py:222-226",
+            "aiter 0.1.26:ops/mhc.py:1048-1080",
+            "aiter 0.1.26:ops/mhc.py:1146-1230"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "fused_mix_from_fp32_residual",
+          "claim": "Fused path: the new residual r' (post_mix * x + the comb-weighted sum of the residual streams, fp32) is stored as bf16, but the mix GEMM against fn (fp32 MFMA 16x16x4) and the RMS sum of squares are taken over the fp32 r' before that rounding; vLLM's mhc_pre_torch reference rounds residual_cur to bf16 first (L.hc_pre(mix_stream=<unrounded hc_post>), stores truncating: fact residual_and_norm). mixes = (r' @ fn^T) * rsqrt(sumsq / (hc * H) + rms_eps); pre = sigmoid(.) + hc_pre_eps, post = sigmoid(.) * hc_post_mult_value (sigmoid via __expf), comb = softmax + Sinkhorn as in mhc_pre_torch",
+          "source": [
+            "vllm/model_executor/kernels/mhc/torch.py:48-147"
+          ],
+          "external": [
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3038-3083",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3165-3178",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:1965-2066"
+          ],
+          "status": "one_model",
+          "checked": "read; on the csa_tp4 r3 capture (rank0, steps 0 / 7 / 14, both calls) float64 post_mix / comb_mix from the fp32 r' match the captured ones to <= 1.6e-7, against 7e-6 .. 1.7e-4 when r' is rounded to bf16 first; hc_stream template bench (A4 check_op_model.py): flipping mix_from moves post_mix / comb 1.6x .. 60x the stage tol on 4 shapes"
+        },
+        {
+          "id": "residual_and_norm",
+          "claim": "Fused path: both bf16 stores TRUNCATE (round toward zero, not to nearest). residual' = trunc_bf16(post * x + comb^T residual) from the fp32 sum; the mixes (post_mix', comb') come from the unrounded fp32 r' (fact fused_mix_from_fp32_residual); layer_input = sum_h pre[h] * trunc_bf16(r'[h]) in fp32, truncated to bf16; with norm_weight the output is trunc_bf16(layer_input_bf16 * w * rsqrt(sumsq / H + norm_eps)) where sumsq is taken over the fp32 (pre-rounding) collapse. Reference: new = L.hc_post(x, res, post, comb, round_mode=\"trunc\"); L.hc_pre(new, fn, scale, base, ..., norm_weight=w, norm_eps=eps, round_mode=\"trunc\", mix_stream=L.hc_post(x, res, post, comb, out_fmt=None), norm_var=\"exact\"). The near-uniform ~0.997 factor and the 1-ulp differences seen with round-to-nearest are this truncation; round-to-nearest misses the normalised layer_input by up to 1.3e-2",
+          "external": [
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3038-3083",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2184-2192",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2255-2310"
+          ],
+          "status": "one_model",
+          "checked": "on the r3 swa_hash / hca / csa_hash / csa TP4 captures (4 ranks, steps 0/3/7/10/14/17, calls 0 and 1, all 4 outputs): byte-exact except single elements whose fp32 value sits on a truncation boundary (max_rel_err <= 7e-3; T6/c_work/validate_refs.py); check-refs of a hand-written hc_attn on the csa_hash task: max_err 8.8e-8 (round-to-nearest without mix_stream: 1.4e-2)"
+        }
+      ]
+    },
+    "hc_stream": {
+      "template": "hc_stream",
+      "about": "The same fused post + pre (+ folded RMSNorm) call as op hc_post_pre (whose `ref` block contract_ref_emit_hc reads), as rules for the op template hc_stream: deploy facts -> the template's op_params. Facts below are copied from hc_post_pre (same ids, same evidence; op_templates/hc_stream/tests/test_params.py BackendTableTest pins every shared id to be identical, so edit both copies together) plus the ones the rules add (store_round_by_arch, fused_hidden_sizes, fn_layout, norm_fold).",
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/mhc.py",
+          "symbol": "MHCFusedPostPreOp.forward_hip, MHCFusedPostPreOp.forward_native, _aiter_mhc_supported",
+          "role": "when the aiter fused kernel runs (hidden % 256 == 0, hc_mult == 4, norm accepted) and vLLM's unfused fallback"
+        },
+        {
+          "file": "vllm/model_executor/kernels/mhc/aiter.py",
+          "symbol": "mhc_fused_post_pre_aiter",
+          "role": "the custom-op body (asserts hidden % 256 == 0)"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "mhc_fused_post_pre",
+          "role": "dtype asserts (x / residual bf16; fn, hc_scale, hc_base fp32), the aiter call and the output reorder to (residual, post_mix, comb_mix, layer_input)"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/model.py",
+          "symbol": "DeepseekV4DecoderLayer.__init__, DeepseekV4DecoderLayer._forward_fused_post_pre",
+          "role": "the two calls per layer, their arguments (eps, hc_post_alpha 2.0, sinkhorn iterations) and the norm folded into the call"
+        },
+        {
+          "external": "aiter 0.1.26:ops/mhc.py:991-1230",
+          "symbol": "mhc_fused_post_pre",
+          "role": "fused vs unfused path by token count and arch, the HIP kernel launches"
+        },
+        {
+          "external": "aiter 0.1.26:csrc/kernels/mhc_kernels.cu",
+          "symbol": "mhc_fused_post_pre_gemm_sqrsum_kernel, mhc_pre_big_fuse_rmsnorm_kernel",
+          "role": "the HIP kernels: new residual + mix GEMM + sum of squares, then the pre / post / Sinkhorn mixes, the layer input and its RMSNorm"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch the Freeze capture ran on (meta.json gfx; contract_draft fact gfx)"},
+        "aiter_mhc_fused": {"how": "true when vLLM's HAS_AITER_MHC_FUSED holds on the deployment: aiter importable on a ROCm CDNA3+ device (vllm/_aiter_ops.py:203-224, is_aiter_found_and_supported; no env check) and aiter.ops.mhc exposes mhc_fused_post_pre (vllm/model_executor/layers/mhc.py:34-41), and -- when the call folds the norm (norm_weight passed) -- HAS_AITER_MHC_FUSED_NORM too (the aiter op or its _fake takes norm_weight / norm_eps: mhc.py:44-59, 73, 79-92, 839-842; else forward_hip falls back although HAS_AITER_MHC_FUSED holds). On the Freeze image: `from aiter.ops.mhc import mhc_fused_post_pre` succeeds and mhc_fused_post_pre_fake takes norm_weight / norm_eps (the T5b / T6 DeepSeek-V4 images: true)"},
+        "hidden": {"how": "config hidden_size (= the stage's x / stream last dim)"},
+        "hc_mult": {"how": "config hc_mult (= the stage's stream count, residual dim 1)"},
+        "hc_eps": {"how": "config hc_eps: the call's hc_pre_eps and hc_sinkhorn_eps (DeepseekV4DecoderLayer passes self.hc_eps twice, model.py:1016-1027)"},
+        "hc_sinkhorn_iters": {"how": "config hc_sinkhorn_iters: the call's sinkhorn_repeat (model.py:887, 1027)"},
+        "rms_norm_eps": {"how": "config rms_norm_eps: the call's rms_eps and, with the folded norm, norm_eps (attn_norm / ffn_norm.variance_epsilon, model.py:885-886, 999-1001)"},
+        "post_mult": {"how": "the captured hc_post_pre call's hc_post_mult_value (positional argument 11; the table's ref call_args name it post_mult). vLLM's DeepSeek-V4 layer passes self.hc_post_alpha = 2.0, a constant of the model source (model.py:890), not a config field"},
+        "norm_folded": {"how": "true when the captured hc_post_pre call carries a norm_weight tensor (keyword norm_weight; contract_ref_emit_hc reads it the same way). vLLM's DeepSeek-V4 layer passes it when fuse_mhc_rmsnorm: the aiter path and hidden in {1280, 2560, 4096, 7168} (model.py:851, 938-950, 999-1001)"},
+        "norm_weight_dtype": {"how": "the Freeze weight index dtype of the folded norm's weight (attn_norm.weight / ffn_norm.weight: the stage's norm weight role), e.g. bfloat16; '' without a folded norm", "default": "''"},
+        "fn_dtype": {"how": "the Freeze weight index dtype of the stage's mixing projection (hc_attn_fn / hc_ffn_fn: the stage's fn weight role), e.g. float32"},
+        "fn_stride": {"how": "the Freeze weight index strides of that projection (elements, [row, column]), e.g. [16384, 1]"},
+        "max_tokens": {"how": "the largest decode width (tokens per call) the layer task runs: max of meta.json widths"}
+      },
+      "derived": {
+        "aiter_path": "aiter_mhc_fused and hidden % 256 == 0 and hc_mult == 4",
+        "m_bound": "{'gfx942': 128, 'gfx950': 1024, 'gfx1250': 1024}.get(gfx, 1024)",
+        "fused_kernel": "aiter_path and max_tokens < m_bound"
+      },
+      "op_params": {
+        "rms_eps": {"expr": "rms_norm_eps", "facts": ["calls"]},
+        "pre_eps": {"expr": "hc_eps", "facts": ["calls"]},
+        "sinkhorn_eps": {"expr": "hc_eps", "facts": ["calls"]},
+        "post_mult": {"expr": "post_mult", "facts": ["calls"]},
+        "sinkhorn_iters": {"expr": "hc_sinkhorn_iters", "facts": ["calls"]},
+        "store_round": {"expr": "'trunc' if gfx in ['gfx940', 'gfx941', 'gfx942'] else 'rne'", "facts": ["residual_and_norm", "store_round_by_arch"]},
+        "mix_from": {"expr": "'unrounded'", "facts": ["fused_mix_from_fp32_residual"]},
+        "mix_weight_fmt": {"expr": "'fp32' if fn_dtype in ['float32', 'fp32', 'torch.float32'] else fn_dtype", "facts": ["fn_layout"]},
+        "mix_weight_strides": {"expr": "fn_stride", "facts": ["fn_layout"]},
+        "fused_norm": {"expr": "bool(norm_folded)", "facts": ["dispatch", "norm_fold"]},
+        "norm_eps": {"expr": "rms_norm_eps", "facts": ["calls", "norm_fold"]},
+        "norm_var": {"expr": "'exact'", "facts": ["residual_and_norm"]},
+        "norm_fmt": {"expr": "''", "facts": ["residual_and_norm"]},
+        "norm_weight_fmt": {"expr": "'bf16' if norm_weight_dtype in ['bfloat16', 'bf16', 'torch.bfloat16'] else ('fp32' if norm_weight_dtype in ['float32', 'fp32', 'torch.float32'] else norm_weight_dtype)", "facts": ["norm_fold"]}
+      },
+      "out_of_scope": [
+        {"when": "not aiter_path", "why": "MHCFusedPostPreOp does not run aiter's fused kernel here (aiter's mhc_fused_post_pre missing, hidden % 256 != 0 or hc_mult != 4): TileLang or the unfused torch fallback runs (round-to-nearest stores, mixes from the stored streams, a separate IR rms_norm) -- a different backend, not this table"},
+        {"when": "aiter_path and not fused_kernel", "why": "max_tokens >= aiter's MHC_FUSED_POST_PRE_M_UPPER_BOUND for the arch: aiter runs mhc_post then mhc_pre (separate kernels, different rounding points), not the fused kernels these rules describe"},
+        {"when": "gfx != 'gfx942'", "why": "the store rounding and the fused kernels' numerics are verified on gfx942 captures only (gfx950: the hardware round-to-nearest convert and vLLM's gfx950-only delayed-norm seam path, mhc.py:61-68 -- not verified, not in this round's scope)"},
+        {"when": "norm_folded and hidden not in [1280, 2560, 4096, 5120, 7168]", "why": "mhc_pre_big_fuse_rmsnorm's dispatch takes hidden 7168 / 5120 / 4096 / 2560 / 1280 only (AITER_CHECK): the call would raise"}
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "MHCFusedPostPreOp.forward_hip runs mhc_fused_post_pre_aiter when aiter's mhc_fused_post_pre is importable, hidden_size % 256 == 0, hc_mult == 4 and (norm_weight is None or the aiter op takes norm_weight / norm_eps); else TileLang, else forward_native (mhc_post_torch + mhc_pre_torch + a separate RMSNorm). The DSv4 decoder layer passes norm_weight = attn_norm / ffn_norm weight when hidden_size is in {1280, 2560, 4096, 7168} (fuse_mhc_rmsnorm), so those norm modules are not called and the op returns the normalised sub-layer input",
+          "source": [
+            "vllm/model_executor/layers/mhc.py:31-93",
+            "vllm/model_executor/layers/mhc.py:820-905",
+            "vllm/models/deepseek_v4/amd/model.py:850-851",
+            "vllm/models/deepseek_v4/amd/model.py:938-950",
+            "vllm/models/deepseek_v4/amd/model.py:991-1057"
+          ],
+          "status": "one_model",
+          "checked": "read; the T6 r3 DeepSeek-V4-Flash captures (hidden 4096) record attn_norm / ffn_norm / mhc_pre / mhc_post with 0 calls and mhc_fused_post_pre with 2 calls per step, the call kwargs holding norm_weight (bf16) and norm_eps 1e-6"
+        },
+        {
+          "id": "calls",
+          "claim": "Per decoder layer (residual given): call 0 = post of the incoming stream (x = previous layer output, residual, post_mix, res_mix) + pre with hc_attn_fn / hc_attn_scale / hc_attn_base and attn_norm; call 1 = post of the attention output + pre with hc_ffn_* and ffn_norm. Arguments: rms_eps = config.rms_norm_eps, hc_pre_eps = hc_sinkhorn_eps = config.hc_eps, hc_post_mult_value = 2.0, sinkhorn_repeat = config.hc_sinkhorn_iters. aiter returns (post_mix, comb_mix, layer_input, next_residual); vLLM reorders to (residual [.., hc, H] bf16, post_mix [.., hc, 1] fp32, comb_mix [.., hc, hc] fp32, layer_input [.., H] bf16)",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:885-891",
+            "vllm/models/deepseek_v4/amd/model.py:991-1057",
+            "vllm/_aiter_ops.py:5106-5196"
+          ],
+          "status": "one_model",
+          "checked": "read; the csa_tp4 r3 capture's mhc_fused_post_pre call args are (x [1,4096] bf16, residual [1,4,4096] bf16, post [1,4,1] fp32, comb [1,4,4] fp32, fn [24,16384], scale [3], base [24], 1e-6, 1e-6, 1e-6, 2.0, 20) and call 1's residual is call 0's residual output"
+        },
+        {
+          "id": "path_by_tokens",
+          "claim": "aiter's mhc_fused_post_pre takes the fused HIP kernels when the token count m < MHC_FUSED_POST_PRE_M_UPPER_BOUND (128 on gfx942, 1024 on gfx950 / gfx1250), else it runs mhc_post then mhc_pre (separate kernels, different rounding points). vLLM passes neither w_preshuffle_bf16 nor res_preshuffle, so the fused GEMM is the fp32 MFMA path",
+          "external": [
+            "aiter 0.1.26:ops/mhc.py:222-226",
+            "aiter 0.1.26:ops/mhc.py:1048-1080",
+            "aiter 0.1.26:ops/mhc.py:1146-1230"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "fused_mix_from_fp32_residual",
+          "claim": "Fused path: the new residual r' (post_mix * x + the comb-weighted sum of the residual streams, fp32) is stored as bf16, but the mix GEMM against fn (fp32 MFMA 16x16x4) and the RMS sum of squares are taken over the fp32 r' before that rounding; vLLM's mhc_pre_torch reference rounds residual_cur to bf16 first (L.hc_pre(mix_stream=<unrounded hc_post>), stores truncating: fact residual_and_norm). mixes = (r' @ fn^T) * rsqrt(sumsq / (hc * H) + rms_eps); pre = sigmoid(.) + hc_pre_eps, post = sigmoid(.) * hc_post_mult_value (sigmoid via __expf), comb = softmax + Sinkhorn as in mhc_pre_torch",
+          "source": [
+            "vllm/model_executor/kernels/mhc/torch.py:48-147"
+          ],
+          "external": [
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3038-3083",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3165-3178",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:1965-2066"
+          ],
+          "status": "one_model",
+          "checked": "read; on the csa_tp4 r3 capture (rank0, steps 0 / 7 / 14, both calls) float64 post_mix / comb_mix from the fp32 r' match the captured ones to <= 1.6e-7, against 7e-6 .. 1.7e-4 when r' is rounded to bf16 first; hc_stream template bench (A4 check_op_model.py): flipping mix_from moves post_mix / comb 1.6x .. 60x the stage tol on 4 shapes"
+        },
+        {
+          "id": "residual_and_norm",
+          "claim": "Fused path: both bf16 stores TRUNCATE (round toward zero, not to nearest). residual' = trunc_bf16(post * x + comb^T residual) from the fp32 sum; the mixes (post_mix', comb') come from the unrounded fp32 r' (fact fused_mix_from_fp32_residual); layer_input = sum_h pre[h] * trunc_bf16(r'[h]) in fp32, truncated to bf16; with norm_weight the output is trunc_bf16(layer_input_bf16 * w * rsqrt(sumsq / H + norm_eps)) where sumsq is taken over the fp32 (pre-rounding) collapse. Reference: new = L.hc_post(x, res, post, comb, round_mode=\"trunc\"); L.hc_pre(new, fn, scale, base, ..., norm_weight=w, norm_eps=eps, round_mode=\"trunc\", mix_stream=L.hc_post(x, res, post, comb, out_fmt=None), norm_var=\"exact\"). The near-uniform ~0.997 factor and the 1-ulp differences seen with round-to-nearest are this truncation; round-to-nearest misses the normalised layer_input by up to 1.3e-2",
+          "external": [
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3038-3083",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2184-2192",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2255-2310"
+          ],
+          "status": "one_model",
+          "checked": "on the r3 swa_hash / hca / csa_hash / csa TP4 captures (4 ranks, steps 0/3/7/10/14/17, calls 0 and 1, all 4 outputs): byte-exact except single elements whose fp32 value sits on a truncation boundary (max_rel_err <= 7e-3; T6/c_work/validate_refs.py); check-refs of a hand-written hc_attn on the csa_hash task: max_err 8.8e-8 (round-to-nearest without mix_stream: 1.4e-2)"
+        },
+        {
+          "id": "store_round_by_arch",
+          "claim": "The truncation is opus's default fp32 -> bf16 conversion (OPUS_FP32_to_BF16_DEFAULT 2 = truncate, 'valid on gfx94* and before'); on gfx950 / gfx1250 / gfx12 with clang >= 20 fp32_to_bf16 is a static_cast (the hardware convert, round to nearest even). The fused kernels store through store_vector / opus::cast, i.e. this conversion",
+          "external": [
+            "aiter 0.1.26:csrc/include/opus/opus.hpp:40-41",
+            "aiter 0.1.26:csrc/include/opus/opus.hpp:1218-1232",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2184-2192",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:3076-3083"
+          ],
+          "status": "one_model",
+          "checked": "read; gfx942 matches fact residual_and_norm (captures); gfx950 not run (out_of_scope)"
+        },
+        {
+          "id": "fused_hidden_sizes",
+          "claim": "mhc_pre_big_fuse_rmsnorm_kernel static_asserts hc_mult == 4 and its dispatch takes hidden_size 7168, 5120, 4096, 2560 or 1280 (else AITER_CHECK fails); the post / comb are computed by the last warp from the reduced mixes: post = sigmoid(m * scale[1] + base) * hc_post_mult_value; comb = softmax(m * scale[2] + base) + eps, / (column sum + eps), then (sinkhorn_repeat - 1) x (row, column) normalisations by rcp(sum + eps)",
+          "external": [
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:1940-1960",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2329-2366",
+            "aiter 0.1.26:csrc/kernels/mhc_kernels.cu:2420-2465"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "fn_layout",
+          "claim": "fn is the layer's [2 hc + hc^2, hc * H] fp32 parameter (vLLM asserts fn.dtype == float32 before the aiter call); the fused GEMM reads it row-major with the K = hc * H columns contiguous (w_preshuffle_bf16, the packed bf16 hi / lo layout, is not passed by vLLM). The Freeze weight index records its strides",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:885-905",
+            "vllm/_aiter_ops.py:5106-5196"
+          ],
+          "external": [
+            "aiter 0.1.26:ops/mhc.py:1146-1175"
+          ],
+          "status": "one_model",
+          "checked": "the T5b csa_moe Freeze index: hc_attn_fn / hc_ffn_fn [[24, 16384], float32, [16384, 1]]"
+        },
+        {
+          "id": "norm_fold",
+          "claim": "With fuse_mhc_rmsnorm the layer passes norm_weight = attn_norm.weight / ffn_norm.weight (the RMSNorm modules' weight, bf16 in the checkpoint) and norm_eps = their variance_epsilon (config rms_norm_eps) to the call, and does not call the norm modules; without it norm_weight is None and the op returns the bare collapse (mhc_pre_big_fuse, same truncating store)",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:851",
+            "vllm/models/deepseek_v4/amd/model.py:938-950",
+            "vllm/models/deepseek_v4/amd/model.py:999-1057"
+          ],
+          "external": [
+            "aiter 0.1.26:ops/mhc.py:1193-1230"
+          ],
+          "status": "one_model",
+          "checked": "the T5b csa_moe Freeze index: attn_norm.weight / ffn_norm.weight [[4096], bfloat16, [1]]; the captures' call kwargs hold norm_weight (bf16) and norm_eps 1e-6"
+        }
+      ]
+    }
+  }
+}

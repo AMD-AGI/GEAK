@@ -1,0 +1,143 @@
+{
+  "id": "linear_attn_gdn",
+  "about": "Gated-delta-rule linear attention (a recurrent per-sequence state instead of a paged KV cache): in_proj_qkvz / in_proj_ba projections, the causal conv1d update, the delta-rule recurrence with the gated RMSNorm, and the row-parallel out_proj. Standard cut (REPORT_N2 recipe_cut): each projection keeps one packed output (the [q|k|v|z] and [b|a] column blocks are interleaved per k-head group in one checkpoint layout, so they are not contiguous splits), the conv stage de-interleaves both and hands off q / k / v / z / a / b, the delta_rule stage runs the recurrence + gated norm (delta_rule_decode), out_proj_ar the projection and the tensor-parallel all-reduce. Matched by weight roles only.",
+  "match": {
+    "require_boundaries": ["linear_attn"],
+    "require_weight_roles": ["linear_attn.in_proj_qkvz", "linear_attn.in_proj_ba", "linear_attn.A_log", "linear_attn.out_proj"]
+  },
+  "frameworks": ["vllm"],
+  "order": 12,
+  "stages": [
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "!input_norm_residual"],
+      "tp": 1,
+      "native_op": "RMSNorm on the layer input (no residual: the first layer)",
+      "inputs": [{"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "input_norm",
+      "when": ["has_input_layernorm", "input_norm_residual"],
+      "tp": 1,
+      "native_op": "fused_add_rms_norm on the layer input and the residual stream",
+      "inputs": [
+        {"name": "hidden", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual_in", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["input_layernorm.weight"],
+      "consumes": ["layer_in"],
+      "produces": ["core_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "input_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "input_norm"
+    },
+    {
+      "id": "in_proj_qkvz",
+      "tp": 1,
+      "native_op": "MergedColumnParallelLinear in_proj_qkvz, one packed output (q | k | v | z column blocks, flat or interleaved per k-head group)",
+      "inputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "qkvz", "shape": "[w,$gdn_qkvz_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["linear_attn.in_proj_qkvz.weight"],
+      "consumes": ["core_in"],
+      "produces": ["qkvz"],
+      "template": {"op": "linear", "backend": "$gdn_qkvz_backend_path", "weight": "linear_attn.in_proj_qkvz"},
+      "note": "one packed output: the interleaved GQA layout's column blocks are not contiguous q / k / v / z splits, so the conv stage de-interleaves (a multi-output linear V3 cut only fits the flat layout).",
+      "native": {"backend": "$gdn_qkvz_backend", "op": "linear"},
+      "ref": "in_proj_qkvz"
+    },
+    {
+      "id": "in_proj_ba",
+      "tp": 1,
+      "native_op": "MergedColumnParallelLinear in_proj_ba, one packed output (b | a blocks, or interleaved per k-head group)",
+      "inputs": [{"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "ba", "shape": "[w,$gdn_ba_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["linear_attn.in_proj_ba.weight"],
+      "consumes": ["core_in"],
+      "produces": ["ba"],
+      "template": {"op": "linear", "backend": "$gdn_ba_backend_path", "weight": "linear_attn.in_proj_ba"},
+      "note": "one packed output, split into b / a by the conv stage (same remark as in_proj_qkvz).",
+      "native": {"backend": "$gdn_ba_backend", "op": "linear"},
+      "ref": "in_proj_ba"
+    },
+    {
+      "id": "conv",
+      "tp": 1,
+      "native_op": "split / de-interleave qkvz and ba; causal_conv1d_update + silu over the q | k | v channels with the per-sequence conv state (updated in place)",
+      "inputs": [
+        {"name": "qkvz", "shape": "[w,$gdn_qkvz_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "ba", "shape": "[w,$gdn_ba_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [
+        {"name": "q", "shape": "[w,$gdn_hk,$gdn_dk]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k", "shape": "[w,$gdn_hk,$gdn_dk]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$gdn_hv,$gdn_dv]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "z", "shape": "[w,$gdn_hv,$gdn_dv]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "a", "shape": "[w,$gdn_hv]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "b", "shape": "[w,$gdn_hv]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "weights": ["linear_attn.conv1d.weight"],
+      "kv": true,
+      "state_write": {"name": "conv_state"},
+      "consumes": ["qkvz", "ba"],
+      "produces": ["q", "k", "v", "z", "a", "b", "conv_state_written"],
+      "template": null,
+      "note": "no op template: the short-conv update is written from scratch (delta_rule_decode takes post-conv q / k / v, conv 'separate'; every vLLM decode path runs the conv as its own kernel). The conv state's dtype / strides are not recorded by Freeze: state_write numerics are a placeholder.",
+      "ref": "conv",
+      "reference_templates": ["delta_rule_decode"]
+    },
+    {
+      "id": "delta_rule",
+      "tp": 1,
+      "native_op": "gated delta rule recurrence of one decode token per row (state updated in place) + gated RMSNorm with the z output gate",
+      "inputs": [
+        {"name": "q", "shape": "[w,$gdn_hk,$gdn_dk]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "k", "shape": "[w,$gdn_hk,$gdn_dk]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "v", "shape": "[w,$gdn_hv,$gdn_dv]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "a", "shape": "[w,$gdn_hv]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "b", "shape": "[w,$gdn_hv]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "z", "shape": "[w,$gdn_hv,$gdn_dv]", "dtype": "bf16", "layout": "row", "rank": "sharded"}
+      ],
+      "outputs": [{"name": "out", "shape": "[w,$gdn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["linear_attn.A_log", "linear_attn.dt_bias", "linear_attn.norm.weight"],
+      "kv": true,
+      "state_write": {"name": "ssm_state"},
+      "consumes": ["q", "k", "v", "a", "b", "z"],
+      "produces": ["attn_partial", "ssm_state_written"],
+      "template": {"op": "delta_rule_decode", "backend": "vllm/gdn_decode", "weight": "linear_attn"},
+      "note": "delta_rule_decode (conv separate): A_log / dt_bias / the gated norm weight are read off the layer module; the state is written in place (state_write). The state's dtype / strides and the aiter GDN kernel probe are not recorded by Freeze: the draft reports them missing.",
+      "native": {"backend": "gdn_decode", "op": "delta_rule_decode"},
+      "ref": "delta_rule",
+      "reference_templates": ["delta_rule_decode"]
+    },
+    {
+      "id": "out_proj_ar",
+      "tp": "$tp",
+      "native_op": "RowParallelLinear out_proj + tensor-parallel all-reduce",
+      "inputs": [{"name": "out", "shape": "[w,$gdn_out]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "outputs": [{"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": ["linear_attn.out_proj.weight"],
+      "consumes": ["attn_partial"],
+      "produces": ["core_out"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "linear", "backend": "$gdn_out_backend_path", "weight": "linear_attn.out_proj"},
+      "native": {"backend": "$gdn_out_backend", "op": "linear"},
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref": "out_proj_ar"
+    }
+  ],
+  "checks": [
+    {"name": "input_layernorm", "when": "has_input_layernorm", "stages": ["input_norm"], "boundary": "input_layernorm"},
+    {"name": "linear_attn", "stages": ["in_proj_qkvz", "in_proj_ba", "conv", "delta_rule", "out_proj_ar"], "boundary": "linear_attn"}
+  ]
+}

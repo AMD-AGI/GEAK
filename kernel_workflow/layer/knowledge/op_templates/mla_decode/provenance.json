@@ -1,0 +1,241 @@
+{
+  "template": "mla_decode",
+  "version": 4,
+  "written": "2026-11-14 (v1, v2); 2026-11-17 (v3: kv_select index_list); 2026-11-29 (v4: K2)",
+  "changes": [
+    {
+      "version": 4,
+      "date": "2026-11-29",
+      "item": "K2",
+      "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+    }
+  ],
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in the development container; the FlyDSL source tree read below is 0.5.0 (third_party/FlyDSL). The template only uses flydsl.compiler, flydsl.expr (thread_idx, block_idx, rocdl.cvt_pk_fp8_f32 / cvt_f32_fp8 / ds_bpermute / readlane), flydsl._mlir.dialects {arith, llvm, math, scf} and flydsl.expr.typing, all present in 0.4.0 (rocdl.readlane checked by import), and it was gated against 0.4.0. An upgrade of either has to re-run template_gate. Version 2 also uses rocdl.mfma_f32_16x16x16bf16_1k, cvt_pk_f32_fp8, perm_b32, ballot and sched_barrier, and mk_runtime.device's coherent data path (load_coherent / store_coherent, load_handoff / store_handoff, drain, fence_acquire) and its realtime / sleep / abort_launch; all present in the installed 0.4.0 and gated against it.",
+    "recheck_on_upgrade": [
+      "flydsl"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "this workflow's own decode_attention template (knowledge/op_templates/decode_attention, versions 4 and 5 read 2026-11-14)",
+      "files": [
+        "stage_decode_attention.py",
+        "mk_stage.py",
+        "op_model.py",
+        "params.py",
+        "tests/test_params.py"
+      ],
+      "took": [
+        "the interface and file structure: the parameter block, the grid-stride task loop over heads, the launcher, the mk_stage argument cache, the op_model bench layout, the test layout",
+        "a wave-cooperative score with a ds_bpermute XOR butterfly (generalised here to a transposed multi-value reduction)",
+        "the tiled online softmax with a running max over whole tiles, the P_FMT numerator / fp32 denominator split and the in-loop combine of splits onto the larger max",
+        "switch names with the same meaning: kv_fmt, kv_scale (div), kv_write (fold), block_size, bt_stride, scale, tile, q_fmt, p_fmt; the fp8 arch check",
+        "version 5 (U2): the gfx942 MFMA 16x16x16 bf16 lane layouts it verified (A: row l % 16, k 4 (l / 16) ..; D: rows 4 (l / 16) ..), so the scores' D layout is the P operand of P V without a shuffle; the exact-operand rule (bf16 / fp8 values exact in bf16, an fp32 value as three exact bf16 parts); the operand packing helpers; the tile max over the four lanes of a column (XOR 16, 32); a round's values summed through LDS in a fixed wave order; the block-table entries read a round ahead"
+      ],
+      "did_not_take": [
+        "its segment rule (segments of ceil(L / (SEGMENTS * TILE)) tiles): vLLM's MLA decode splits by positions (ceil(L / n) positions, tiles restarting at each split start) and its split count is a per-step rule, so this template has splits_max / split_work instead of segments",
+        "wave-0-only compute and the striped lane-to-dim map: here all waves share a head's tiles (LDS exchange of the round's tile maxima keeps the sequential running max) and a lane owns contiguous latent dims so a position's latent row is one 8-byte load",
+        "the per-position butterfly in both passes: a chunk's partials are reduced transposed (n - 1 exchanges + readlane) and pass 2 reads pass 1's scores from LDS",
+        "the cache addressing (page, head, pos, v_offset): MLA has one latent head per position, V is the latent itself; this template's kv_strides are (page, pos, rope_offset)",
+        "sliding window and sinks: no MLA backend read here has them",
+        "version 5's positions-per-wave split with registers holding all dims' accumulators: here the waves split the latent dims (each wave its span of the score reduction and of P V), so a tile's scores are summed across waves and every wave holds the same probabilities",
+        "its query heads of one kv head per task: MLA's latent is shared by all heads, a task holds up to 16"
+      ]
+    },
+    {
+      "source": "this workflow's own delta_rule_decode template (knowledge/op_templates/delta_rule_decode, in development by another agent on 2026-11-14)",
+      "files": [
+        "stage_delta_rule_decode.py"
+      ],
+      "took": [
+        "the static LDS allocation idiom in a fused-stage device function: fx.SharedAllocator().allocate(n, alignment=16), an i32 LDS address and addrspace(3) pointers; gpu.barrier() between waves"
+      ],
+      "did_not_take": [
+        "anything of its algorithm (a recurrent state, not a paged cache)"
+      ]
+    },
+    {
+      "source": "this workflow's own rope_kv template (knowledge/op_templates/rope_kv)",
+      "files": [
+        "stage_rope_kv.py",
+        "op_model.py"
+      ],
+      "took": [
+        "the cache write through io.store with the hardware fp8 convert (cvt_pk_fp8_f32, low byte) and x / scale for KV_SCALE 'div'; slot < 0 = padding row, nothing written",
+        "the bench's kv_write verification: stage_spec kv_write, kv_reset / kv_readback, ref64 returning the expected cache after the outputs"
+      ],
+      "did_not_take": [
+        "the unrounded quotient as the expected cache: this bench's reference stores the fp32 quotient through the cache format (bit-exact expectation, same derived tolerance)"
+      ]
+    },
+    {
+      "source": "this workflow's own linear template (knowledge/op_templates/linear)",
+      "files": [
+        "params.py",
+        "stage_linear.py",
+        "mk_stage.py"
+      ],
+      "took": [
+        "port names as parameters (X_PORT style) renamed by fill, with the reserved-identifier check; the weight path parameters and mk_stage's dtype / shape / stride check of the weights it reads"
+      ],
+      "did_not_take": [
+        "its per-wave column split and 16-byte vector loads: the absorbed query and the v projection are small per-head GEMVs here, with 8-byte loads of a lane's contiguous latent dims"
+      ]
+    },
+    {
+      "source": "this workflow's own moe_experts template (knowledge/op_templates/moe_experts, read 2026-11-14)",
+      "files": [
+        "stage_moe_experts.py",
+        "mk_stage.py"
+      ],
+      "took": [
+        "the stage workspace: zeroed once per (device, width) by mk_stage (refused inside a graph capture) and left zero by every call, handed to Fuse through slot_args; agent-scope arrival counters (atomicrmw add, monotonic) announced after drain + CTA barrier; data through sc1 coherent stores / loads"
+      ],
+      "did_not_take": [
+        "its last-arriver combine and buffer_atomic_fadd accumulation: here the chunk partials are stored, and per-head finish tasks wait for the group's counter (lower task index only) and merge in a fixed order"
+      ]
+    },
+    {
+      "source": "this workflow's mk_runtime.device (runtime/mk_runtime/device.py)",
+      "files": [
+        "device.py"
+      ],
+      "took": [
+        "the bounded-wait shape of wait_until (poll relaxed, s_sleep, realtime deadline, one acquire fence after)"
+      ],
+      "did_not_take": [
+        "the error word / region (a stage device function has none): a wait past its deadline traps"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c)",
+      "files": [
+        "vllm/model_executor/layers/attention/mla_attention.py",
+        "vllm/v1/attention/backends/mla/triton_mla.py",
+        "vllm/v1/attention/ops/triton_decode_attention.py",
+        "vllm/v1/attention/backends/mla/rocm_aiter_mla.py",
+        "vllm/v1/attention/backends/mla/aiter_triton_mla.py",
+        "vllm/v1/attention/backend.py",
+        "vllm/_aiter_ops.py",
+        "vllm/_custom_ops.py",
+        "csrc/cache_kernels.cu",
+        "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh",
+        "vllm/model_executor/layers/mla.py",
+        "vllm/model_executor/models/deepseek_v2.py",
+        "vllm/model_executor/layers/quantization/utils/quant_utils.py",
+        "vllm/model_executor/utils.py",
+        "vllm/v1/worker/gpu_model_runner.py",
+        "vllm/envs.py"
+      ],
+      "took": [
+        "the semantics: absorbed decode (ql_nope = q_nope . W_UK_T, MQA over [kv_c | k_pe] with V = kv_c, o . W_UV), the cache write in the same layer forward right before the decode (fold), padding rows slot -1",
+        "the W_UK_T / W_UV layouts as the permuted / transposed views of the dequantised, transposed kv_b_proj weight (described by strides, not by name)",
+        "TRITON_MLA's numerics: bf16 absorbed query (bmm in the model dtype), bf16 query into the kernel even with an fp8 cache, fp8 element * k_scale rounded to bf16 on read (latent and rope), BLOCK_N 16 on ROCm, P rounded to bf16 for the PV dot with an fp32 denominator, splits of ceil(L / n) positions with n = min(next_pow2(max(1, max_seq_len // 512)), 2 * CUs) (1 under batch invariance, and 1 in a full decode CUDA graph captured at max_seq_len 1), o stored bf16 before the W_UV bmm",
+        "ROCM_AITER_MLA's readable facts: page-size-1 view with per-token indices from the block table, fp8 query when the cache is fp8, bf16 output; the asm stage-1 kernel is a binary",
+        "U3 comparison bench only (not the kernel): the installed vLLM 0.32.1rc1.dev602 triton_decode_attention.decode_attention_fwd(is_mla=True) and concat_and_cache_mla as TRITON_MLA's decode, and rocm_aiter_mla.py's persistent-metadata call of aiter's mla_decode_fwd as ROCM_AITER_MLA's"
+      ],
+      "did_not_take": [
+        "anything model-specific: head counts, dims, the yarn-scaled softmax scale and the cache scale are bench parameters, and params.py refuses to default any backend fact",
+        "the AITER asm kernel's numerics (tile, P rounding, split schedule): not readable, the ROCM_AITER_MLA table asks for them as measured inputs",
+        "the fp8 query path (AITER with an fp8 cache), the AITER fp8 / fp4 batched GEMMs for W_UK / W_UV, DCP, multi-token verify, sparse MLA (DeepSeek-V3.2 indexer): out of scope, rejected or out_of_scope in the tables"
+      ]
+    },
+    {
+      "source": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter)",
+      "files": [
+        "mla.py"
+      ],
+      "took": [
+        "that the decode is aiter.mla_decode_stage1_asm_fwd + a reduce, with the split count from get_meta_param or the persistent schedule: recorded as facts in ROCM_AITER_MLA.json",
+        "U3 comparison bench only: the installed aiter 2.13.0 mla_decode_fwd with get_mla_metadata_info_v1 / get_mla_metadata_v1 (page size 1, heads padded to 16, fp8 query with an fp8 cache), timed, never read for numerics"
+      ],
+      "did_not_take": [
+        "any kernel code or numerics: the stage-1 kernel is a prebuilt asm binary"
+      ]
+    },
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL, v0.5.0) -- structural reference only",
+      "files": [
+        "kernels/attention/mla_fwd_decode.py",
+        "kernels/attention/mla_fwd_decode_m16x8_fp8_fp8.py"
+      ],
+      "took": [
+        "confirmation of the structure: one KV tile serves both the score (576 = 512 + 64 dims) and the PV product (the 512 latent dims), page size 1 indexing of a flat [tokens, 576] cache"
+      ],
+      "did_not_take": [
+        "its MFMA tiling, LDS KV / Vt layouts, 8-warp persistent dispatch and fp8 x fp8 numerics (nhead 128, fp8 Q): a fused-stage slot gets its threads from the skeleton and has to publish per-head tiles; this template is a scalar (non-MFMA) version, MFMA is an Optimize step"
+      ]
+    },
+    {
+      "source": "vLLM 0.32.1rc1 ROCm sparse MLA path of GLM-5.1 (ROCMAiterMLASparseBackend), as read in <dev>/indexer_dev_v2/notes/i1_vllm_glm.md section F (paths relative to <dev>/indexer_dev_v2/src)",
+      "files": [
+        "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py",
+        "vllm/_aiter_ops.py",
+        "vllm/models/deepseek_v32/attention.py",
+        "vllm/models/deepseek_v32/amd/rocm.py"
+      ],
+      "took": [
+        "the per-token entry count min(seq_len, topk) of the index list (generate_sparse_seqlen_kernel / paged_kv_indptr, rocm_aiter_mla_sparse.py:295-347, :630-638)",
+        "position -> cache row through block_table[req, pos // block_size] * block_stride + pos % block_size (triton_convert_req_index_to_global_index, :165-292)",
+        "the decode split cap min(next_pow2(max(1, min(max_seq_len, topk) // 128)), CUs) (_sparse_decode_max_split, :572-585) -> split_work 128, splits_max CUs on min(L, N_SEL)",
+        "GLM-5.1 dims at TP4 and numerics for the bench shape: 16 heads, nope 192, rope 64, kv_lora 512, v 256, bf16 cache [blocks, 16, 576], softmax scale (192 + 64)^-0.5 with no yarn mscale (attention.py:149-164), bf16 ql_nope bmm, bf16 attn_out, bf16 W_UV bmm (rocm.py:96-163)",
+        "the index list as the indexer's logical positions in canonical order (top-k buffer int32 [T, 2048], -1 fill)"
+      ],
+      "did_not_take": [
+        "invalid entries (-1 / OOB block) mapped to physical row 0 (triton_convert_req_index_to_global_index): the template skips them (design_I2_I3.md 2.1: idx >= 0); a canonical indexer output never puts -1 inside the first min(L, topk) entries, so the two agree on every list vLLM produces",
+        "the asm stage-1 kernel's tile, numerator rounding and persistent split boundaries (binary): modelled as tile 16 (kv_granularity 16), p_fmt bf16 and splits of ceil(n / n_split) entries -- all below the stage tolerance under a bf16 numerator",
+        "the fp8 KV path (opt-in --kv-cache-dtype fp8: an fp8 query) and VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA"
+      ]
+    }
+  ],
+  "not_referenced": [
+    "vllm/models/kimi_k3/amd/ (target-model monokernel), third_party/FlyDSL/kernels/monokernel/ and kernels/mega_moe*: not opened"
+  ],
+  "verified_on": {
+    "date": "2026-11-17",
+    "arch": "gfx942 (MI300X), GPU 2 of mk-vllm-001",
+    "shapes": [
+      "dsv3_tp8_fp8_inkernel",
+      "kimi_tp8_bf16_separate_w2",
+      "dsv3_tp4_fp8_pfp8_w3",
+      "fp8raw_splits256_w1",
+      "glm51_tp4_sparse_bf16",
+      "fp8_idx64_sep_w2"
+    ],
+    "how": "version 3 (I3a): template_gate.py check (all legs) on the six bench shapes (<dev>/indexer_dev_v2/gate/i3_final, see template.md Version 3 verification); old shapes' derive params unchanged (only off-valued new keys) and their GPU outputs / written caches bit-identical before and after on every context, seeds 0 and 1 (<dev>/indexer_dev_v2/regress/bitid, I3/run_bitid.py); L1 native vs ref64 on CPU (<dev>/indexer_dev_v2/I3/check_op_model.py: every case <= 0.14 of tol, index-list counter-proofs caught); aiter's mla_decode_fwd with the sparse indptr / indices on the GLM bench inputs is 0.29-0.40 of the template's tol against its float64 reference (I3/bench_aiter.py). Version 2 (U3): gate/mla_decode_u3final1 PASS on the four version-2 shapes; version 1: gate/mla_decode_full2.",
+    "caveat": "the baseline (native) and the float64 reference are this bench's models of the backends, written from reading their source; nothing here was compared with a captured TRITON_MLA, ROCM_AITER_MLA or ROCM_AITER_MLA_SPARSE step of a served model. PASS means the kernel matches the modelled backend at the derived tolerance, not that it matches a real deployment. The bf16-level switches (p_fmt bf16, o_lat_fmt, tile and split layout under a bf16 numerator, the sparse split rule on min(L, N_SEL)) move the output by less than the stage tolerance by construction (see template.md), so the gate cannot tell a wrong value of them apart; the fp8 cache handling, the fold, the scale, the layouts, the index-list gather and q_lat_fmt (at sharp logits) are proven by counter-proofs. The aiter comparison (version 3) runs the real sparse decode kernel on synthetic bench inputs, not on a captured GLM step; the index lists are random canonical selections, not an indexer's output."
+  },
+  "known_limits": [
+    "U1 (2026-11-14): a tp > 1 stage is refused by derive (the latent cache write is always folded in) -- the multi-rank bench does not model a per-rank cache write; the attention cut is a tp 1 stage per rank",
+    "one query token per row (no speculative verify block), kv_write fold only (a cache another stage already wrote is not in it), bf16 ports only, hand-off ports only",
+    "q_fmt must be '': the fp8-query decode (ROCM_AITER_MLA with an fp8 cache) is not in the template",
+    "W_UK / W_UV must be bf16 (the dequantised kv_b_proj views); the AITER fp8 / fp4 batched-GEMM weights are not",
+    "the cache layout must have the rope part a fixed offset after the latent part of the same position (kv_strides page / pos / rope_offset); separate latent / rope planes or a shuffled page (gfx1250 kv_shuffled) need another template",
+    "ROCM_AITER_MLA: tile / p_fmt / split count are measured deployment inputs (no default) because the asm kernel is a binary; until they are supplied the table resolves to 'deploy is missing'",
+    "TRITON_MLA under a full decode CUDA graph runs one split (captured at max_seq_len 1): source_read only, not checked on a live capture",
+    "the CUDA-graph padding rows are attended against the cache as it stands (no fold), like the backend; their outputs are garbage on both sides and are compared anyway",
+    "latent and rope dims (and v with in_kernel) must be multiples of 64, the latent a multiple of 64 x waves and at most 256 x waves (1024 at 256 threads)",
+    "version 2 parallelism: one attention task per (row, head group of up to 16 heads, chunk of whole backend splits; at most 128 chunks); a split is never cut across blocks (its P_FMT grid needs the sequential running max), so a one-split rule (a full decode CUDA graph) walks a row on one CU: 0.56 ms at 8k, 8.7 ms at 128k for 8 heads (TRITON_MLA under the same rule 1.1 / 18 ms); a scores-first pass that publishes each tile's running max would lift this",
+    "a 512-position split costs ~2.5 us per 32-position round on one CU, VALU-bound (fp8 x k_scale -> bf16, exps), one wave per SIMD (51-52 KB of LDS per block: one block per CU)",
+    "fixed cost ~25 us warm / 40 us cold: absorb, attention and finish are dependent phases with coherent waits between them; ROCM_AITER_MLA's whole stage is 39 us warm at 1k",
+    "a three-part path (an fp32 query, or the fp32 read-back of a scaled fp8 element, or an fp32 numerator) runs 3-9 MFMAs per step and keeps the raw cache bytes in LDS",
+    "tile a multiple of 16 whose round (max(32, tile) positions) fits the 64 KB of LDS: 16 / 32, 64 only for an fp8 cache; above 256 threads only the converted single-part path (measured 254 VGPRs at 512 threads; the bf16-as-stored and three-part paths spill there and are refused)",
+    "a workspace of 4.3 MB per (device, width) at 16 heads / 128 chunks, shared by every layer of the stage on that device (layers run one after another); the first call per width must run eagerly (it zeroes it)",
+    "a wait that never completes (a bug, never a slow peer) traps after 2 s; the stage needs all its blocks resident (the fused skeleton's persistent launch, or the standalone grid)",
+    "FlyDSL's disk cache keys a kernel on its function sources and the launcher name (width, blocks), not on the parameter block: two shapes of the same width and block count can share a cached build unless the cache dir is per build (the gate's legs use fresh ones; a bench must too)",
+    "version 3 kv_select index_list: one int32 [rows, N_SEL] list of logical positions per row (N_SEL a multiple of 16, contiguous rows), shared by all heads; physical-slot lists, per-head lists and an fp8 query / fp8_ds_mla cache are not in it",
+    "index_list: entries outside [0, L) are skipped (vLLM attends physical row 0 for them); a row whose first min(L, N_SEL) entries are all invalid divides by zero (NaN) -- an indexer never emits such a row (L >= 1 always selects at least the current token's candidates)",
+    "index_list: every attention task waits for the whole index list (io.wait_all) and reads its entries with scalar coherent loads two rounds ahead; the walk is min(L, N_SEL) entries, so the stage time is flat in the context (48.6 us at GLM-5.1 TP4, 1k-128k)",
+    "index_list on vLLM ROCM_AITER_MLA_SPARSE: no backend table resolves kv_select yet (request R1 in <dev>/indexer_dev_v2/notes/requests_I3a.md); tile / p_fmt / split boundaries of the asm kernel are assumed (tile 16, bf16, ceil(n / splits)), below tol by construction",
+    "in_kernel at WIDTH 1 with more than 128 words of W_UV prefetch per lane (v 256 at 4 waves): the finish's early W_UV loads push the kernel past 256 arch VGPRs into AGPR spill (measured 496-506, no scratch); derive estimates 512 then"
+  ]
+}

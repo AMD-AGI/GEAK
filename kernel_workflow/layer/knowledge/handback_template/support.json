@@ -1,0 +1,11 @@
+{
+ "phases": ["target_verify"],
+ "widths": [6, 12, 18, 24, 30, 36, 42, 48],
+ "max_context": 262144,
+ "tp": [2],
+ "ep": [1],
+ "required_gpu_count": 2,
+ "dtypes": {"activations": "bf16", "attention_dense": "fp8 e4m3 block 32x32 ue8m0", "experts": "mxfp4", "kv_cache": "fp8_e4m3, page 256"},
+ "layers": "all 40 DeepseekV4PlatformDecoderLayer (every meta.layer_variants entry)",
+ "refusals": ["prefill / extend", "width > 48", "tp != 2", "dp attention", "DSpark draft layers"]
+}

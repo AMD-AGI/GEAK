@@ -1,0 +1,66 @@
+{
+  "id": "dense_mlp",
+  "about": "Dense SwiGLU MLP: post-attn RMSNorm, fused gate_up with the act-and-mul epilogue (silu*up), down projection with TP all-reduce.",
+  "match": {
+    "require_boundaries": ["mlp"],
+    "require_weight_roles": ["mlp.gate_up_proj", "mlp.down_proj"],
+    "forbid_weight_roles": ["mlp.router", "mlp.experts"]
+  },
+  "order": 20,
+  "stages": [
+    {
+      "id": "post_norm",
+      "when": "has_post_layernorm",
+      "tp": 1,
+      "native_op": "fused add + RMSNorm after attention (residual stream)",
+      "inputs": [
+        {"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["post_attention_layernorm.weight"],
+      "consumes": ["core_out"],
+      "produces": ["mlp_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "post_attention_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "post_norm"
+    },
+    {
+      "id": "gate_up",
+      "tp": 1,
+      "native_op": "ColumnParallel gate_up projection (optionally fp8 block-scaled) + the MLP's act-and-mul (mlp.act_fn) as the linear epilogue",
+      "inputs": [{"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "act", "shape": "[w,$inter]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["mlp.gate_up_proj.weight", "mlp.gate_up_proj.weight_scale_inv"],
+      "consumes": ["mlp_in"],
+      "produces": ["act"],
+      "template": {"op": "linear", "backend": "$mlp_linear_backend_path", "weight": "mlp.gate_up_proj", "act": "mlp"},
+      "native": {"backend": "$mlp_linear_backend", "op": "linear"},
+      "ref_weights": {"weight": "mlp.gate_up_proj", "scale": "mlp.gate_up_proj|weight_scale_inv"},
+      "ref": "gate_up"
+    },
+    {
+      "id": "down_ar",
+      "tp": "$tp",
+      "native_op": "RowParallel down projection + tensor-parallel all-reduce",
+      "inputs": [{"name": "act", "shape": "[w,$inter]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "outputs": [{"name": "mlp_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": ["mlp.down_proj.weight", "mlp.down_proj.weight_scale_inv"],
+      "consumes": ["act"],
+      "produces": ["layer_out"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "linear", "backend": "$mlp_linear_backend_path", "weight": "mlp.down_proj"},
+      "native": {"backend": "$mlp_linear_backend", "op": "linear"},
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref_weights": {"weight": "mlp.down_proj", "scale": "mlp.down_proj|weight_scale_inv"},
+      "ref": "down_ar"
+    }
+  ],
+  "checks": [
+    {"name": "post_attention_layernorm", "when": "has_post_layernorm", "stages": ["post_norm"], "boundary": "post_attention_layernorm"},
+    {"name": "mlp", "stages": ["gate_up", "down_ar"], "boundary": "mlp"}
+  ]
+}

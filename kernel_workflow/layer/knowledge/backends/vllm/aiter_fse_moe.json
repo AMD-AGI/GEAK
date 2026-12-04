@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "aiter_fse_moe",
+  "identify": {
+    "method": "OT-B4 (2026-11-18): vllm's AITER fused MoE with fused shared experts -- VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS on and accepted for the layer (resolve_layer_fused_shared_expert / is_model_fused_shared_expert_compatible): FusedMoEFactory(n_shared_experts=..., fuse_shared_experts=True). The model's shared MLP (moe_intermediate * n_shared wide) is loaded as n_shared extra experts appended after the routed ones in w13 / w2 (each moe_intermediate wide), and every token is routed to them with a constant weight (init_aiter_topK_meta_data shared_experts_score 1.0) or a router-injected per-token weight. Unquantized (bf16) experts on the AITER backend (AiterUnquantizedExperts -> aiter CK 2-stage) only; identify it by those structural facts (local_num_experts = routed + n_shared, the shared_experts module absent), never by a model name",
+    "log": "server.log: 'Using AiterUnquantizedExperts MoE backend' and no 'VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS is enabled but cannot be enabled' warning for the layer; meta.regime.env VLLM_ROCM_USE_AITER, VLLM_ROCM_USE_AITER_MOE, VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS",
+    "note": "the routing ports of the Contract's experts stage decide the form: when they hold the routed picks only ([rows, top_k]: the stage appends the constant shared picks itself) the template's shared_fusion 'appended' maps it; when they hold the router's combined buffer ([rows, top_k + n_shared], the shared slots written by the router) it is the plain path (shared_fusion '', top_k + n_shared picks). Not verified on a real checkpoint (none local): source-read facts only"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-18",
+    "external": "amd-aiter 0.1.26 python (aiter/fused_moe.py, aiter/ops/shuffle.py) and its aiter_meta csrc with the bundled composable_kernel headers, in the container"
+  },
+  "ops": {
+    "moe_experts": {
+      "template": "moe_experts",
+      "native_sources": [
+        {"file": "vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py", "symbol": "init_aiter_topK_meta_data, inject_shared_expert_weights, rocm_aiter_fused_experts, AiterUnquantizedExperts", "role": "the shared slots (ids, constant weight) and the AITER call"},
+        {"file": "vllm/model_executor/layers/fused_moe/expert_map_manager.py", "symbol": "ExpertMapManager._init_aiter_shared_experts_topK_buffer", "role": "shared_experts_score 1.0; local experts + n_fused_shared"},
+        {"file": "vllm/model_executor/layers/fused_moe/utils.py", "symbol": "resolve_layer_fused_shared_expert", "role": "whether the fusion is on for the layer"},
+        {"file": "vllm/model_executor/layers/fused_moe/router/aiter_shared_routed_fused_moe_router.py", "symbol": "AiterSharedRoutedFusedMoERouter", "role": "per-token sigmoid shared weights (router-injected)"},
+        {"file": "vllm/models/deepseek_v32/amd/model.py", "symbol": "load_weights (fusion shared experts)", "role": "the widened shared MLP split into n_shared expert slots after the routed ones"},
+        {"file": "vllm/model_executor/layers/fused_moe/oracle/unquantized.py", "symbol": "convert_to_unquantized_kernel_format", "role": "AITER weight shuffle"},
+        {"external": "aiter 0.1.26:fused_moe.py", "symbol": "fused_moe_2stages", "role": "the CK 2-stage path"}
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch"},
+        "tp": {"how": "tensor-parallel size"},
+        "fse_enabled": {"how": "the layer's fused shared experts are on: envs VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS (meta.regime.env) and resolve_layer_fused_shared_expert accepted it (the layer has no separate shared_experts module and local_num_experts = routed + n_shared)"},
+        "use_aiter_moe": {"how": "VLLM_ROCM_USE_AITER and VLLM_ROCM_USE_AITER_MOE (the fusion needs the AITER fused MoE: is_fusion_moe_shared_experts_enabled)", "default": "True"},
+        "experts_weight_fmt": {"how": "the experts' weight dtype after load: 'bf16' (UnquantizedFusedMoEMethod); anything else is another table's"},
+        "activation": {"how": "the layer's MoEActivation"},
+        "hidden_dtype": {"how": "hidden_states.dtype at the call as bf16 / fp16"},
+        "has_bias": {"how": "the experts have w13 / w2 biases", "default": "False"},
+        "apply_router_weight_on_input": {"how": "apply_router_weight_on_input of the call", "default": "False"},
+        "expert_parallel": {"how": "an expert_map is passed (EP; the fusion then adds a masked sentinel slot per token)", "default": "False"},
+        "routed_scaling_factor": {"how": "routed_scaling_factor the model passes to FusedMoE (None if none)", "default": "None"},
+        "apply_routed_scale_to_output": {"how": "apply_routed_scale_to_output the model passes to FusedMoE (the runner would then scale the shared slots too)", "default": "False"},
+        "topk": {"how": "config.num_experts_per_tok (the routed picks)"},
+        "n_routed_experts": {"how": "layer.global_num_experts (config.n_routed_experts + redundant): the id of the first appended shared expert"},
+        "n_fused_shared": {"how": "expert_map_manager.num_fused_shared_experts (config.n_shared_experts with the fusion on)"},
+        "shared_gate": {"how": "'none' when the shared slots' weight is init_aiter_topK_meta_data's constant shared_experts_score (1.0; grouped / fused top-k routers), 'sigmoid' when AiterSharedRoutedFusedMoERouter injects sigmoid(shared logits) per token"},
+        "ports_topk": {"how": "the k of the experts stage's [rows, k] routing ports in the Contract (op_spec topk_ids shape): topk (the stage appends the shared picks) or topk + n_fused_shared (the router's combined buffer)"},
+        "w13_stride": {"how": "layer.w13_weight.stride() after process_weights_after_loading as [e, n, k] ([E_local + n_shared, 2I, H]; the aiter shuffle keeps dense strides)"},
+        "w2_stride": {"how": "layer.w2_weight.stride() as [e, n, k]"},
+        "local_experts": {"how": "layer.local_num_experts (w13_weight.shape[0], the appended shared experts included)"},
+        "inter_per_rank": {"how": "layer.intermediate_size_per_partition (w2_weight.shape[2]; every appended shared expert is that wide)"}
+      },
+      "derived": {
+        "in_stage": "ports_topk == topk",
+        "rsf": "1.0 if routed_scaling_factor is None else float(routed_scaling_factor)"
+      },
+      "op_params": {
+        "n_experts": {"expr": "local_experts", "facts": ["fse_slots"]},
+        "inter": {"expr": "inter_per_rank", "facts": ["fse_slots"]},
+        "w_fmt": {"expr": "'bf16'", "facts": ["layout"]},
+        "w13_strides": {"expr": "{'e': w13_stride[0], 'k': w13_stride[2], 'n': w13_stride[1]}", "facts": ["layout"]},
+        "w2_strides": {"expr": "{'e': w2_stride[0], 'k': w2_stride[2], 'n': w2_stride[1]}", "facts": ["layout"]},
+        "w_tile": {"expr": "{'n': 16, 'k': 32}", "facts": ["aiter_shuffle"]},
+        "gu_fmt": {"expr": "''", "facts": ["aiter_stages"]},
+        "gate_act_fmt": {"expr": "''", "facts": ["aiter_stages"]},
+        "gate_up": {"expr": "'concat'", "facts": ["layout"]},
+        "act": {"expr": "activation", "facts": ["aiter_stages"]},
+        "act_alpha": {"expr": "1.0", "facts": ["aiter_stages"]},
+        "act_limit": {"expr": "None", "facts": ["aiter_stages"]},
+        "act_residual": {"expr": "False", "facts": ["aiter_stages"]},
+        "act_beta": {"expr": "0.0", "facts": ["aiter_stages"]},
+        "act_linear_beta": {"expr": "None", "facts": ["aiter_stages"]},
+        "acc": {"expr": "'fp32'", "facts": ["aiter_stages"]},
+        "bias_fmt": {"expr": "''", "facts": []},
+        "inter_fmt": {"expr": "'bf16'", "facts": ["aiter_stages"]},
+        "gamma_at": {"expr": "'gemm2_out'", "facts": ["aiter_stages"]},
+        "expert_out_fmt": {"expr": "'bf16'", "facts": ["aiter_stages"]},
+        "combine_fmt": {"expr": "'bf16'", "facts": ["aiter_stages", "fse_slots"]},
+        "out_fmt": {"expr": "'bf16'", "facts": ["aiter_stages"]},
+        "out_scale": {"expr": "1.0", "facts": ["fse_scale"]},
+        "addend": {"expr": "''", "facts": ["fse_slots"]},
+        "shared_fusion": {"expr": "'appended' if in_stage else ''", "facts": ["fse_slots", "fse_ports"]},
+        "shared_experts": {"expr": "n_fused_shared if in_stage else 0", "facts": ["fse_slots", "fse_load"]},
+        "shared_id0": {"expr": "n_routed_experts if in_stage else 0", "facts": ["fse_slots"]},
+        "shared_score": {"expr": "1.0", "facts": ["fse_slots"]}
+      },
+      "out_of_scope": [
+        {"when": "not fse_enabled", "why": "the fused shared experts are off: the layer is unquantized_moe.json's (with the shared output as an addend, V9)"},
+        {"when": "not use_aiter_moe", "why": "the fusion needs vLLM's AITER fused MoE (is_fusion_moe_shared_experts_enabled)"},
+        {"when": "experts_weight_fmt != 'bf16'", "why": "only the unquantized experts' AITER path is read for the fusion (fp8 / mxfp4 fused shared experts: other tables, not written)"},
+        {"when": "gfx not in ['gfx942', 'gfx950']", "why": "other archs not read"},
+        {"when": "activation != 'silu'", "why": "only the CK silu epilogue is read"},
+        {"when": "hidden_dtype != 'bf16'", "why": "bf16 activations only"},
+        {"when": "has_bias", "why": "expert biases are not covered"},
+        {"when": "apply_router_weight_on_input", "why": "routing weights on the input are not covered"},
+        {"when": "expert_parallel", "why": "EP adds a masked sentinel slot and owns the shared slots on one rank per token (init_aiter_topK_meta_data is_EP): not covered"},
+        {"when": "apply_routed_scale_to_output and rsf != 1.0", "why": "the runner would scale the experts' output, the shared slots included: not read"},
+        {"when": "n_fused_shared < 1", "why": "no fused shared expert"},
+        {"when": "in_stage and shared_gate != 'none'", "why": "per-token shared weights (sigmoid of the shared logits) are the router's: with them the routing ports must carry the shared picks (ports_topk = topk + n_fused_shared, the plain path)"},
+        {"when": "ports_topk not in [topk, topk + n_fused_shared]", "why": "the routing ports are neither the routed picks nor the router's combined buffer"}
+      ],
+      "facts": [
+        {"id": "fse_slots", "claim": "with the fusion on, the routed experts' tensors hold n_shared extra experts after the global routed ones (local_num_experts += num_fused_shared_experts); init_aiter_topK_meta_data builds a [tokens, top_k + n_shared] id buffer whose last n_shared columns are the constant ids n_routed .. n_routed + n_shared - 1 and a weight buffer whose last columns are the constant shared_experts_score (1.0 from ExpertMapManager); the router writes the first top_k columns (or the combined buffer) and the experts run all top_k + n_shared picks in one aiter fused MoE call: the shared picks take the routed picks' roundings and the same bf16 combine", "source": ["vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py:63-114", "vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py:117-163", "vllm/model_executor/layers/fused_moe/expert_map_manager.py:255-273", "vllm/model_executor/layers/fused_moe/expert_map_manager.py:440-452", "vllm/model_executor/layers/fused_moe/layer.py:80-89"], "status": "source_read", "checked": "read (2026-11-18, OT-B4); the bench shape bf16_cktile_fse_shared2 uses these values; not verified on a real checkpoint"},
+        {"id": "fse_load", "claim": "the checkpoint's widened shared MLP (moe_intermediate * n_shared) is split evenly along the intermediate into n_shared slices loaded into the appended expert slots (gate / up rows dim 0, down dim 1): the sum of the n_shared appended experts is the shared MLP", "source": ["vllm/models/deepseek_v32/amd/model.py:235-340", "vllm/model_executor/models/deepseek_v2.py:340-400"], "status": "source_read", "checked": "read (2026-11-18, OT-B4)"},
+        {"id": "fse_ports", "claim": "the routers that serve the fusion return the combined [tokens, top_k + n_shared] buffers (rocm_aiter_grouped_topk returns total_topk_weights / total_topk_ids; inject_shared_expert_weights copies the routed columns into them; AiterSharedRoutedFusedMoERouter writes sigmoid(shared logits) into the shared columns), so which picks the experts stage's ports carry is a property of the Contract cut, read off its op_spec", "source": ["vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py:166-236", "vllm/model_executor/layers/fused_moe/router/aiter_shared_routed_fused_moe_router.py:58-147"], "status": "source_read", "checked": "read (2026-11-18, OT-B4)"},
+        {"id": "fse_enable", "claim": "the fusion is requested by VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS, needs the AITER fused MoE, and is dropped per layer with a warning when the shared expert's quantization does not match the routed experts'", "source": ["vllm/envs.py:1388-1390", "vllm/_aiter_ops.py:2338-2339", "vllm/model_executor/layers/fused_moe/utils.py:55-130", "vllm/model_executor/layers/fused_moe/config.py:1373-1377"], "status": "source_read", "checked": "read (2026-11-18, OT-B4)"},
+        {"id": "fse_scale", "claim": "a model with the fusion passes routed_scaling_factor to the router (the routed weights carry it, the shared slots keep 1.0); with apply_routed_scale_to_output the runner would scale the whole experts output, shared slots included (out of scope)", "source": ["vllm/model_executor/models/deepseek_v2.py:291-420", "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:403-420"], "status": "source_read", "checked": "read (2026-11-18, OT-B4)"},
+        {"id": "layout", "claim": "w13 is [E, 2I, H] (gate rows w1 first, up rows w3 second), w2 [E, H, I], both k contiguous, in the activation dtype", "source": ["vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py:76-95", "vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py:108-116", "vllm/model_executor/layers/fused_moe/routed_experts.py:563-569"], "status": "source_read", "checked": "read (copied from unquantized_moe.json)"},
+        {"id": "aiter_shuffle", "claim": "the AITER backend zeroes the intermediate padding and shuffles w13 / w2 with aiter shuffle_weight(layout=(16, 16)): (E, n1, k1, k2, n2, k3) order with 16-byte k3 pieces, dense under the original shape", "source": ["vllm/model_executor/layers/fused_moe/oracle/unquantized.py:458-463", "vllm/_aiter_ops.py:4498-4518"], "external": ["aiter 0.1.26:ops/shuffle.py:194-211"], "status": "source_read", "checked": "read (copied from unquantized_moe.json)"},
+        {"id": "aiter_stages", "claim": "AITER: rocm_aiter_fused_experts runs aiter.fused_moe with QuantMethod NO; the gated bf16 path is the CK 2-stage MoE: stage 1 keeps gate and up in fp32 into silu(g) * u and stores bf16, stage 2 multiplies the fp32 row by the routing weight, converts to bf16 and atomically adds into the bf16 output (a bf16 sum in an unspecified order)", "source": ["vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py:357-358", "vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py:443-478"], "external": ["aiter 0.1.26:fused_moe.py:2215-2230", "aiter 0.1.26:fused_moe.py:4446-4510", "composable_kernel (aiter_meta 0.1.26):include/ck/tensor_operation/gpu/device/impl/device_moe_gemm.hpp:300-301", "composable_kernel (aiter_meta 0.1.26):include/ck/tensor_operation/gpu/grid/gridwise_moe_gemm.hpp:1470-1490"], "status": "source_read", "checked": "read (copied from unquantized_moe.json); not run"}
+      ]
+    }
+  }
+}

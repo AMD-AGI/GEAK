@@ -1,0 +1,268 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "MINIMAX_M3_SPARSE",
+  "identify": {
+    "get_name": "MINIMAX_M3_SPARSE (MiniMaxM3SparseBackend)",
+    "impl": "vllm.models.minimax_m3.common.sparse_attention.MiniMaxM3SparseTritonImpl (Path A) -> minimax_m3_sparse_attn_decode; MiniMaxM3SparseAiterPAImpl (aiter pa_decode_gluon, Paths B / C) and the MSA impl are out of scope",
+    "log": "'... sparse attention selected <Triton|AITER_SPARSE_PA|MSA> (kv_cache_dtype=..., topk_blocks=...)' (select_main_backend_and_impl_cls, logged once): contract_aliases.parse_backends reads the selected word as attend_impl",
+    "note": "block-sparse GQA decode: each kv head attends the tokens of its indexer-selected 128-token blocks (logical block ids through the request's block table), split-K over the selected blocks with a log-sum-exp merge"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-17",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout)",
+    "notes": "<dev>/indexer_dev_v2/notes/i1_vllm_minimax.md (sections A, D, F)"
+  },
+  "ops": {
+    "decode_attention": {
+      "template": "decode_attention",
+      "native_sources": [
+        {
+          "file": "vllm/models/minimax_m3/common/sparse_attention.py",
+          "symbol": "select_main_backend_and_impl_cls, MiniMaxM3SparseTritonImpl.forward",
+          "role": "which attend runs (Triton / AITER sparse PA / MSA) and the decode call"
+        },
+        {
+          "file": "vllm/models/minimax_m3/common/ops/sparse_attn.py",
+          "symbol": "minimax_m3_sparse_attn_decode, _gqa_sparse_decode_kernel, _merge_topk_attn_out_kernel",
+          "role": "the selected-block walk (page = block_table[req, blk]), base-2 online softmax, bf16 P, bf16 partials + fp32 LSE, the merge"
+        },
+        {
+          "file": "vllm/models/minimax_m3/amd/model.py",
+          "symbol": "MiniMaxM3SparseAttention.__init__ / forward",
+          "role": "softmax scale head_dim^-0.5, the per-tensor k / v scales (1.0), the fused qk-norm / rope / cache insert before the attention"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32"
+        },
+        "kv_cache_dtype": {
+          "how": "cache_config.cache_dtype: auto / bfloat16 / fp8 / fp8_e4m3"
+        },
+        "attend_impl": {
+          "how": "the word after 'sparse attention selected' in the server log ('Triton', 'AITER_SPARSE_PA', 'MSA'), else the class of layer.self_attn.impl"
+        },
+        "num_kv_heads": {
+          "how": "kv heads on this rank (layer.self_attn.num_kv_heads)"
+        },
+        "head_size": {
+          "how": "layer.self_attn.head_dim (q / k / v head dim)"
+        },
+        "sparse_block_size": {
+          "how": "config sparse_attention_config.sparse_block_size (the kernel's BLOCK_SIZE_K is SPARSE_BLOCK_SIZE 128)"
+        },
+        "topk_blocks": {
+          "how": "config sparse_attention_config.sparse_topk_blocks"
+        },
+        "softmax_scale": {
+          "how": "layer.self_attn.scaling = head_dim^-0.5"
+        },
+        "kv_cache_stride": {
+          "how": "the main cache's stride() ([blocks, kv_heads, block_size, 2 * head_dim]: K = [..., :head_dim], V = [..., head_dim:]; the captured shape, contiguous)"
+        },
+        "block_size": {
+          "how": "the main cache's block size (kv_cache.shape[2], 128)"
+        },
+        "block_table_stride": {
+          "how": "attn_metadata.decode.block_table.stride(0), int32 elements"
+        },
+        "width": {
+          "how": "decode rows per step (total_q)"
+        },
+        "max_query_len": {
+          "how": "query tokens per request in the decode step",
+          "default": "1"
+        }
+      },
+      "derived": {
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3']",
+        "chunk_target": "max(1, min(topk_blocks, 256 // max(1, width * num_kv_heads)))",
+        "topk_chunks": "256 if chunk_target >= 256 else (128 if chunk_target >= 128 else (64 if chunk_target >= 64 else (32 if chunk_target >= 32 else (16 if chunk_target >= 16 else (8 if chunk_target >= 8 else (4 if chunk_target >= 4 else (2 if chunk_target >= 2 else 1)))))))"
+      },
+      "op_params": {
+        "kv_select": {
+          "expr": "'block_list'",
+          "facts": [
+            "selection"
+          ]
+        },
+        "select_block": {
+          "expr": "sparse_block_size",
+          "facts": [
+            "selection",
+            "split_rule"
+          ]
+        },
+        "kv_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "cache_layout"
+          ]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": [
+            "cache_layout"
+          ]
+        },
+        "bt_stride": {
+          "expr": "block_table_stride",
+          "facts": [
+            "selection"
+          ]
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'head': kv_cache_stride[1], 'pos': kv_cache_stride[2], 'v_offset': head_size * kv_cache_stride[3]}",
+          "facts": [
+            "cache_layout"
+          ]
+        },
+        "scale": {
+          "expr": "softmax_scale",
+          "facts": [
+            "softmax"
+          ]
+        },
+        "tile": {
+          "expr": "sparse_block_size",
+          "facts": [
+            "split_rule"
+          ]
+        },
+        "segments": {
+          "expr": "topk_chunks",
+          "facts": [
+            "split_rule"
+          ]
+        },
+        "partial_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "split_rule"
+          ]
+        },
+        "window": {
+          "expr": "0",
+          "facts": [
+            "selection"
+          ]
+        },
+        "q_fmt": {
+          "expr": "''",
+          "facts": [
+            "softmax"
+          ]
+        },
+        "p_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "softmax"
+          ]
+        },
+        "sinks": {
+          "expr": "False",
+          "facts": [
+            "softmax"
+          ]
+        },
+        "kv_write": {
+          "expr": "'none'",
+          "facts": [
+            "cache_write"
+          ]
+        },
+        "o_gate": {
+          "expr": "''",
+          "facts": [
+            "softmax"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "attend_impl != 'Triton'",
+          "why": "only Path A (MiniMaxM3SparseTritonImpl) is described: AITER_SPARSE_PA runs aiter pa_decode_gluon over a page-16 sparse table (8 splits of the virtual sequence, fp8 P in fp8 mode) and MSA is CUDA / gfx950 only"
+        },
+        {
+          "when": "kv_fp8",
+          "why": "the fp8 main cache dequantises k.to(bf16) * k_scale per tensor or per (head, token) before the dot: not described here"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template's hand-offs are bf16"
+        },
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify block attends several query positions per request"
+        }
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "The attend is chosen once: AITER_SPARSE_PA when AITER and the shuffled KV layout are requested (and supported), MSA on supported CUDA, else Triton (MiniMaxM3SparseTritonImpl); the choice is logged once as 'sparse attention selected %s (kv_cache_dtype=%s, topk_blocks=%s)'",
+          "source": [
+            "vllm/models/minimax_m3/common/sparse_attention.py:527-591",
+            "vllm/models/minimax_m3/common/sparse_attention.py:448-524"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "selection",
+          "claim": "Each kv head's query heads attend the tokens of that kv head's selected logical blocks (topk_idx [kv_heads, total_q, topk], -1 skipped); block blk of a request is cache page block_table[req, blk], the current block masked to pos < seq_len; no window",
+          "source": [
+            "vllm/models/minimax_m3/common/ops/sparse_attn.py:240-428"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_layout",
+          "claim": "Path A's main cache is [blocks, kv_heads, 128, 2 * head_dim] with K = [..., :head_dim] and V = [..., head_dim:], in the model dtype for an auto cache",
+          "source": [
+            "vllm/models/minimax_m3/common/ops/sparse_attn.py:1-20",
+            "vllm/models/minimax_m3/common/ops/sparse_attn.py:616-640"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "softmax",
+          "claim": "Scores are q . k (bf16 operands, fp32 accumulate) times sm_scale = head_dim^-0.5 (no yarn mscale), online softmax in base 2 in fp32, P cast to bf16 before P @ V; no sinks, no query quantisation, no output gate",
+          "source": [
+            "vllm/models/minimax_m3/common/ops/sparse_attn.py:240-428",
+            "vllm/models/minimax_m3/amd/model.py:664-670",
+            "vllm/models/minimax_m3/amd/model.py:772-778"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_rule",
+          "claim": "Split-K over the selected blocks: num_topk_chunks = pow2floor(max(1, min(topk, 256 // (total_q * kv_heads)))) (16 for batch 1-4 at one kv head per rank: one 128-token block per program); each chunk stores its normalised partial O in q.dtype (bf16) and its LSE in fp32; the merge weights exp2(lse - lse_max) / sum in fp32 and stores bf16",
+          "source": [
+            "vllm/models/minimax_m3/common/ops/sparse_attn.py:662-680",
+            "vllm/models/minimax_m3/common/ops/sparse_attn.py:434-481"
+          ],
+          "status": "source_read",
+          "checked": "read; the template models the bf16 partial store as partial_fmt 'bf16' (decode_attention v8)"
+        },
+        {
+          "id": "cache_write",
+          "claim": "The current token's K / V (and index key) are written by the fused qk-norm / rope / kv-insert kernel before the attention call, not by the attend: the attention stage reads a cache that already holds the current token",
+          "source": [
+            "vllm/models/minimax_m3/amd/model.py:1180-1202"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

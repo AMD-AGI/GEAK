@@ -1,0 +1,39 @@
+{
+ "level": "L4",
+ "target_callable": "sglang.srt.models.deepseek_v4_platform_stage:forward_hc_pre_from_prev_fused_boundary",
+ "phase": "target_verify",
+ "widths": [
+  6,
+  12,
+  18,
+  24,
+  30,
+  36,
+  42,
+  48
+ ],
+ "context_buckets": [
+  204800,
+  212992,
+  221184,
+  229376,
+  245760,
+  253952
+ ],
+ "required_gpu_count": 2,
+ "member_kernels": [
+  "mfma_moe1_silu_mul_afp8_wfp4_fp8_t32x64x256_pm1_fp8q_sort_async_kw2_gui_v2out_v33",
+  "gemm2_a4w4_port_hmax8192_imax1152_bm32_bn256_bk128_nt_atomic_a8_bhoist_apf_spart4x2_bf16lds_v2_biasabi7",
+  "void aiter::ar_ll128_unroll2<std::bfloat16_t, 2, 512>(std::bfloat16_t const*, std::bfloat16_t*, std::bfloat16_t* const*,",
+  "_hc_boundary_partial_kernel",
+  "_sparse_mla_BLOCK_M_32_BLOCK_K_64_HEAD_SIZE_512_SPLIT_K_1_MAIN_FMT_FP8_DSV4_MLA_ROPE_SEPARATE_0",
+  "_rmsnorm_sinkhorn_kernel",
+  "_gemm_afp8wfp8_kernel_BLOCK_SIZE_M_64_BLOCK_SIZE_N_64_BLOCK_SIZE_K_512_GROUP_SIZE_M_1_A_SCALE_K_GROUP_32_B_SCALE_N_GROUP",
+  "__amd_rocclr_copyBuffer",
+  "_gemm_afp8wfp8_kernel_BLOCK_SIZE_M_32_BLOCK_SIZE_N_32_BLOCK_SIZE_K_512_GROUP_SIZE_M_1_A_SCALE_K_GROUP_32_B_SCALE_N_GROUP",
+  "_gemm_afp8wfp8_kernel_BLOCK_SIZE_M_64_BLOCK_SIZE_N_64_BLOCK_SIZE_K_256_GROUP_SIZE_M_1_A_SCALE_K_GROUP_32_B_SCALE_N_GROUP",
+  "bmm_a8w8_mxscale_t64x32x256_w2x2_nb4_sk2_b4_s32_32x32",
+  "pa_mqa_logits_fp4_rowgroup_kernel_0"
+ ],
+ "live_call_path": "meta.json live_call_path"
+}

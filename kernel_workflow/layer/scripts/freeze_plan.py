@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Freeze PHASE=plan, the mechanical part: device and framework identity, the run dir, a draft of
+the layer kinds, and the deployed regime parsed once for every kind.
+
+    freeze_plan.py --model M --exp-root R --tp 4 --gpu-lock GPU_LOCK --gpu-pool 4 \
+        [--framework vllm|sglang] [--framework-src S] [--image-digest D] [--expected-gfx gfx942] \
+        [--env K=V ...] -- <deployed serve flags>
+
+    freeze_plan.py from-kf <info-pack dir> --gpu-lock GPU_LOCK --gpu-pool 4 --tp-groups 4+5 [--model M] \
+        [--variant V] [--kind K] [--index N] [--out freeze_spec.json] [--steps 8] [--tol 0.02] ...
+
+``from-kf`` (a KF L4 info pack instead of the plan, see ``from_kf``) writes the ``freeze_spec.json`` that
+``freeze_layer.py init --ut-mode lite`` writes, plus the pack's own facts under ``kf``.
+
+Writes ``<eval_dir>/plan_draft.json`` and prints it:
+  eval_dir, device {gfx, target, marketing_name, physical_cu_count}, framework {name, commit,
+  src_commit, image_digest, version}, deploy {serve_flags, env, engine, unknown_flags},
+  layer_class (the decoder layer ``module:Class`` when the model module defines exactly one,
+  else ``layer_class_candidates``), draft_kinds [{draft_name, layer_indices, representative_index,
+  signature}].
+
+A draft kind groups the layers whose per-layer config values are all equal (every per-layer list of
+the config and its text / language sub-config -- length num_hidden_layers, or that plus the
+appended MTP layers --, plus ``first_k_dense_replace``, ``num_<x>_layers`` first-K counts,
+``mlp_only_layers``, ``moe_layer_freq`` and ``decoder_sparse_step``). That is what the config says, not what the forward
+does: the plan agent checks it against the model source (a code path the config does not show, a
+per-layer special case), names the kinds and writes ``layer_spec.json``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_SUBKEYS = ("text_config", "language_config", "llm_config")
+
+
+def _configs(cfg):
+    return [cfg] + [cfg[s] for s in _SUBKEYS if isinstance(cfg.get(s), dict)]
+
+
+# Integer config fields that are not "the first K layers differ" counts.
+_NOT_FIRST_K = {"num_hidden_layers", "num_nextn_predict_layers", "num_mtp_layers"}
+_FIRST_K_RE = re.compile(r"^num_\w+_layers$")
+
+
+def per_layer(v, d, n):
+    """``v[:n]`` when ``v`` is a per-decoder-layer list of the config dict ``d``: length n, or n plus
+    the MTP layers appended after the decoder layers (``num_nextn_predict_layers``, e.g. a
+    ``compress_ratios`` with one entry per layer and one for the MTP layer); else None."""
+    if not isinstance(v, list):
+        return None
+    extra = d.get("num_nextn_predict_layers")
+    if len(v) == n or (isinstance(extra, int) and extra > 0 and len(v) == n + extra):
+        return v[:n]
+    return None
+
+
+def layer_signatures(cfg):
+    """Per layer, the config values that differ between layers: {name: value}."""
+    n = next((d["num_hidden_layers"] for d in _configs(cfg) if isinstance(d.get("num_hidden_layers"), int)), None)
+    if not n:
+        raise ValueError("config has no num_hidden_layers")
+    sigs = [{} for _ in range(n)]
+    for d in _configs(cfg):
+        for key, v in d.items():
+            v = per_layer(v, d, n)
+            if v is not None:
+                vals = [json.dumps(x, sort_keys=True) for x in v]
+                if 1 < len(set(vals)) < n:
+                    for i in range(n):
+                        sigs[i][key] = v[i]
+        k = d.get("first_k_dense_replace")
+        if isinstance(k, int) and 0 < k < n:
+            for i in range(n):
+                sigs[i]["first_k_dense_replace"] = "dense" if i < k else "moe"
+        # "num_<x>_layers": the first K layers run another variant (DeepSeek-V4 num_hash_layers:
+        # hash routing in layers 0..K-1), like first_k_dense_replace.
+        for key, k in d.items():
+            if (_FIRST_K_RE.match(key) and key not in _NOT_FIRST_K and isinstance(k, int)
+                    and not isinstance(k, bool) and 0 < k < n):
+                for i in range(n):
+                    sigs[i][key] = i < k
+        mlp_only = d.get("mlp_only_layers")
+        if isinstance(mlp_only, list) and mlp_only:
+            for i in range(n):
+                sigs[i]["mlp_only_layers"] = i in mlp_only
+        # DeepSeek: MoE where layer % moe_layer_freq == 0; Qwen-MoE: where (layer + 1) % step == 0.
+        for key, off in (("moe_layer_freq", 0), ("decoder_sparse_step", 1)):
+            f = d.get(key)
+            if isinstance(f, int) and f > 1:
+                for i in range(n):
+                    sigs[i][key] = (i + off) % f == 0
+    return sigs
+
+
+def representative(idxs):
+    """The layer a kind is frozen at: its smallest index, except layer 0 when the kind has another.
+    The model calls its first decoder layer with ``residual=None`` (no residual stream yet), so layer
+    0 runs another branch of the forward (no residual add in the input norm) than every later layer
+    of its kind; an oracle captured there never tests the path the other layers run. Layer 0 alone
+    (a kind of its own) stays layer 0."""
+    later = [i for i in idxs if i > 0]
+    return min(later) if later else min(idxs)
+
+
+def draft_kinds(cfg):
+    groups = {}
+    for i, sig in enumerate(layer_signatures(cfg)):
+        groups.setdefault(json.dumps(sig, sort_keys=True), []).append(i)
+    kinds = []
+    for j, (sig, idxs) in enumerate(sorted(groups.items(), key=lambda kv: kv[1][0])):
+        kinds.append({"draft_name": f"kind{j}", "layer_indices": idxs, "representative_index": representative(idxs),
+                      "signature": json.loads(sig)})
+    return kinds
+
+
+# vLLM internals read by layer_class / deploy (format: framework_reads.py; resolved in the installed vLLM by tests/test_vllm_reads.py).
+VLLM_READS = {
+    "vllm.model_executor.models.registry": ["_VLLM_MODELS"],
+    "vllm.engine.arg_utils": ["EngineArgs", "EngineArgs.add_cli_args"],
+    "vllm.utils.argparse_utils": ["FlexibleArgumentParser"],
+}
+
+
+def layer_class(architecture, framework="vllm"):
+    """(``module:Class`` or None, candidates) of the framework's decoder layer of an architecture."""
+    import frameworks
+    if frameworks.get(framework).name == "sglang":
+        return frameworks.sglang_layer_class(architecture)
+    from vllm.model_executor.models.registry import _VLLM_MODELS
+    import torch
+    entry = _VLLM_MODELS.get(architecture)
+    if not entry:
+        return None, []
+    # Registry entries are relative to vllm.model_executor.models or already absolute ("vllm.models.x",
+    # as vLLM's own registry._resolve_module_name accepts).
+    mod_name = entry[0] if entry[0].startswith("vllm.") else f"vllm.model_executor.models.{entry[0]}"
+    mod = importlib.import_module(mod_name)
+    # A package entry can re-export the model class from a platform submodule (deepseek_v4 ->
+    # deepseek_v4.amd.model on ROCm): look where the architecture class is defined too.
+    mods = [mod]
+    arch_cls = getattr(mod, entry[1], None) if len(entry) > 1 else None
+    home = getattr(arch_cls, "__module__", None)
+    if home and home != mod_name:
+        mods.append(importlib.import_module(home))
+    cands = []
+    for m in mods:
+        cands += [f"{m.__name__}:{n}" for n, c in sorted(vars(m).items())
+                  if isinstance(c, type) and issubclass(c, torch.nn.Module) and c.__module__ == m.__name__
+                  and n.endswith("DecoderLayer")]
+    cands = sorted(set(cands))
+    return (cands[0] if len(cands) == 1 else None), cands
+
+
+def framework_info(name, src, digest):
+    import importlib.metadata as md
+    try:
+        version = md.version(name)
+    except md.PackageNotFoundError:
+        version = ""
+    m = re.search(r"\+g([0-9a-f]{7,40})", version)
+    src_commit, src_err = "", ""
+    if src:
+        # -c safe.directory=*: the image's checkout is root-owned; run as root in a container whose owner differs,
+        # plain git refuses ("dubious ownership") and src_commit came out '' silently
+        r = subprocess.run(["git", "-c", "safe.directory=*", "-C", src, "rev-parse", "HEAD"],
+                           capture_output=True, text=True)
+        src_commit = r.stdout.strip() if r.returncode == 0 else ""
+        if not src_commit:
+            src_err = (r.stderr or "").strip()[-300:] or f"exit {r.returncode}"
+    info = {"name": name, "commit": m.group(1) if m else version, "src_commit": src_commit,
+            "image_digest": digest, "version": version}
+    if src_commit and info["commit"] and not src_commit.startswith(info["commit"]):
+        info["note"] = (f"framework_src is at {src_commit[:12]} but the installed {name} is {info['commit']}: "
+                        "read the source at the installed commit")
+    if src_err:
+        info["src_commit_note"] = f"git rev-parse HEAD in {src} failed: {src_err}"
+    if version:
+        # V1: the image's aiter / triton / torch (the installed framework is the one recorded: read here)
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
+        import frameworks as FW
+        info["packages"] = FW.installed_packages()
+    return info
+
+
+def device_identity(gpu_lock, pool):
+    tool = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "scripts", "gpu_identity.py")
+    r = subprocess.run(["bash", gpu_lock, str(pool), sys.executable, tool], capture_output=True, text=True)
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("{")]
+    if r.returncode or not lines:
+        raise SystemExit(f"gpu_identity failed (exit {r.returncode}): {(r.stderr or r.stdout)[-1500:]}")
+    return json.loads(lines[-1])
+
+
+def _env_pairs(items):
+    out = {}
+    for it in items or []:
+        k, sep, v = it.partition("=")
+        if not sep:
+            raise SystemExit(f"--env wants K=V, got {it!r}")
+        out[k] = v
+    return out
+
+
+def deploy(serve_flags, env, model, framework="vllm"):
+    import frameworks
+    if frameworks.get(framework).name == "sglang":
+        eng, unknown = frameworks.sglang_engine_kwargs(serve_flags, model)
+        return {"serve_flags": list(serve_flags), "env": env, "engine": eng, "unknown_flags": unknown}
+    import freeze_layer
+    eng = freeze_layer.engine_kwargs(serve_flags, model)
+    from vllm.engine.arg_utils import EngineArgs
+    from vllm.utils.argparse_utils import FlexibleArgumentParser
+    p = FlexibleArgumentParser()
+    p = EngineArgs.add_cli_args(p) or p
+    _, unknown = p.parse_known_args(["--model", model] + list(serve_flags))
+    return {"serve_flags": list(serve_flags), "env": env, "engine": eng,
+            "unknown_flags": [u for u in unknown if u.startswith("-")]}
+
+
+def _load_json(path, what):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"KF pack: cannot read {what} ({path}): {exc}")
+
+
+def _need(meta, key, why):
+    if meta.get(key) in (None, "", [], {}):
+        raise SystemExit(f"KF pack meta.json has no {key!r} ({why})")
+    return meta[key]
+
+
+def kf_init_args(pack, a):
+    """``(freeze_layer init argv, kf facts)`` of the KF L4 info pack ``pack`` (its ``meta.json`` and, when
+    present, ``kernels/requested_kernel.json``) and the from-kf flags ``a``. What the pack does not say (this
+    machine's GPUs and lock, a model path that is not here) comes from flags or is an error; values the pack
+    gives twice must agree."""
+    meta = _load_json(os.path.join(pack, "meta.json"), "meta.json")
+    req_path = os.path.join(pack, "kernels", "requested_kernel.json")
+    req = _load_json(req_path, "kernels/requested_kernel.json") if os.path.exists(req_path) else {}
+    level = meta.get("level") or req.get("level")
+    if level != "L4":
+        raise SystemExit(f"KF pack level is {level!r}: from-kf takes an L4 (decoder layer) pack")
+    regime = _need(meta, "regime", "the deployed framework, serve flags and environment")
+    if not isinstance(regime, dict):
+        raise SystemExit("KF pack meta.regime is not an object")
+    target = _need(meta, "target_callable", "the layer callable the task freezes")
+    if req.get("target_callable") and req["target_callable"] != target:
+        raise SystemExit(f"KF pack: meta.target_callable {target!r} != requested_kernel.target_callable "
+                         f"{req['target_callable']!r}")
+    widths = [int(x) for x in _need(meta, "widths", "the decode widths")]
+    contexts = [int(x) for x in _need(meta, "context_buckets", "the context buckets")]
+    for key, mine in (("widths", widths), ("context_buckets", contexts)):
+        if req.get(key) is not None and [int(x) for x in req[key]] != mine:
+            raise SystemExit(f"KF pack: meta.{key} {mine} != requested_kernel.{key} {req[key]}")
+    cases = []
+    for c in meta.get("cases") or []:
+        if c.get("weight") is None:
+            raise SystemExit(f"KF pack: case {c.get('sig')!r} has no weight")
+        if int(c["width"]) not in widths or int(c["context"]) not in contexts:
+            raise SystemExit(f"KF pack: case {c.get('sig')!r} (width {c['width']}, context {c['context']}) is outside "
+                             "meta.widths x meta.context_buckets")
+        cases.append({k: c[k] for k in ("sig", "step_type", "width", "context", "weight") if k in c})
+    tp = int(_need(meta, "tp", "the tensor-parallel size"))
+    eng_tp = (regime.get("engine") or {}).get("tp_size")
+    if eng_tp is not None and int(eng_tp) != tp:
+        raise SystemExit(f"KF pack: meta.tp {tp} != regime.engine.tp_size {eng_tp}")
+    gpus = req.get("required_gpu_count", meta.get("required_gpu_count"))
+    if gpus is not None and int(gpus) != tp:
+        raise SystemExit(f"KF pack: required_gpu_count {gpus} != tp {tp} (the layer task runs one TP group)")
+    serve_flags = regime.get("serve_flags")
+    if not serve_flags:
+        raise SystemExit("KF pack meta.regime has no serve_flags")
+    serve_flags = shlex.split(serve_flags) if isinstance(serve_flags, str) else [str(x) for x in serve_flags]
+    fw = dict(meta.get("framework") or {})
+    name = regime.get("framework") or fw.get("name")
+    if not name:
+        raise SystemExit("KF pack names no framework (meta.regime.framework / meta.framework.name)")
+    variants = meta.get("layer_variants") or {}
+    if a.variant:
+        idxs = variants.get(a.variant)
+        if not isinstance(idxs, list) or not idxs or not all(isinstance(i, int) for i in idxs):
+            raise SystemExit(f"KF pack meta.layer_variants has no layer list {a.variant!r}: "
+                             f"{sorted(k for k, v in variants.items() if isinstance(v, list))}")
+        rep = (variants.get("representative_per_variant") or {}).get(a.variant)
+    else:
+        idxs = [int(i) for i in _need(meta, "layer_indices", "the layers of the kind (or pass --variant)")]
+        rep = meta.get("representative_index")
+    index = a.index if a.index is not None else rep
+    if index is None:
+        raise SystemExit("KF pack gives no representative layer for this kind: pass --index")
+    if int(index) not in idxs:
+        raise SystemExit(f"representative layer {index} is not one of the kind's layers {idxs}")
+    kind = a.kind or a.variant or meta.get("layer_kind")
+    if not kind:
+        raise SystemExit("KF pack meta has no layer_kind: pass --kind")
+    model = a.model or meta.get("model_path") or ""
+    if not model or not os.path.isdir(model):
+        raise SystemExit(f"model {model!r} (meta.model_path or --model) is not a directory here: pass --model")
+    gpu_lock = a.gpu_lock or os.environ.get("GPU_LOCK", "")
+    if not gpu_lock:
+        raise SystemExit("--gpu-lock (or $GPU_LOCK) is required: the pack does not name this machine's GPU lock")
+    cases, excluded, widths, contexts = decode_split(cases, widths, contexts)
+    argv = ["init", "--ut-mode", "lite", "--kind", kind, "--target", target, "--index", str(int(index)),
+            "--layer-indices", ",".join(str(int(i)) for i in idxs), "--model", model, "--tp", str(tp),
+            "--tp-groups", a.tp_groups, "--gpu-pool", a.gpu_pool, "--contexts", ",".join(map(str, contexts)),
+            "--widths", ",".join(map(str, widths)), "--steps", str(a.steps), "--tol", str(a.tol),
+            "--framework", str(name), "--framework-info", json.dumps(fw), "--gpu-lock", gpu_lock]
+    for k, v in (("--prefix", a.prefix), ("--gfx", meta.get("gfx") or ""), ("--workload", a.workload),
+                 ("--compress-ratios", a.compress_ratios)):
+        if v:
+            argv += [k, str(v)]
+    if a.random_draws is not None:
+        argv += ["--random-draws", str(a.random_draws)]
+    for k, v in (regime.get("env") or {}).items():
+        argv += ["--env", f"{k}={v}"]
+    kf = {"pack": os.path.abspath(pack), "regime": regime, "cases": cases, "target_callable": target,
+          "required_gpu_count": int(gpus) if gpus is not None else tp, "layer_variants": variants,
+          "live_call_path": meta.get("live_call_path")}
+    if excluded:
+        kf.update(excluded)
+    return argv + ["--"] + serve_flags, kf
+
+
+EXCLUDED_REASON = "the layer UT builds decode batches only (ForwardMode.DECODE / max_query_len=1)"
+
+
+def decode_split(cases, widths, contexts):
+    """K3: ``(decode cases, kf exclusion keys, widths, contexts)`` of a pack's validated ``cases``. Decode = step_type
+    absent, empty or ``decode`` (ut_manifest.is_decode); every other step type (``prefill_chunk``, ``target_verify``,
+    ``draft``) is not frozen. With exclusions the widths / contexts narrow to the ones decode cases use (meta order;
+    the raw lists stay in ``pack_widths`` / ``pack_context_buckets``); without, everything is returned unchanged and
+    no key is added. A pack with cases and no decode one is an error."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import ut_manifest
+    keep = [c for c in cases if ut_manifest.is_decode(c.get("step_type"))]
+    drop = [c for c in cases if not ut_manifest.is_decode(c.get("step_type"))]
+    if not drop:
+        return cases, {}, widths, contexts
+    types = sorted({str(c["step_type"]) for c in drop})
+    if not keep:
+        raise SystemExit(f"KF pack: no decode case (step_types {types}); the layer UT freezes decode only "
+                         f"({EXCLUDED_REASON})")
+    rec = {"excluded_cases": [{"sig": c.get("sig"), "step_type": c["step_type"], "width": c["width"],
+                               "context": c["context"], "weight": c["weight"],
+                               "reason": f"step_type {c['step_type']}: {EXCLUDED_REASON}"} for c in drop],
+           "excluded_step_types": types, "excluded_weight": sum(float(c["weight"]) for c in drop),
+           "pack_widths": list(widths), "pack_context_buckets": list(contexts)}
+    if any(c.get("step_type") in (None, "") for c in keep):
+        rec["step_type_default"] = "no step_type: decode"
+    kw, kc = {int(c["width"]) for c in keep}, {int(c["context"]) for c in keep}
+    return keep, rec, [w for w in widths if w in kw], [x for x in contexts if x in kc]
+
+
+def from_kf(argv):
+    """``freeze_plan.py from-kf <pack>``: write the pack's ``freeze_spec.json`` (``freeze_layer init --ut-mode
+    lite`` builds it, so it is the direct path's spec) plus ``kf`` = the pack's regime, cases with their weights,
+    target_callable, required_gpu_count, layer_variants and live_call_path. Without ``--workload`` the cases'
+    weights (summed per (width, context)) become the task's workload: ``<out dir>/kf_workload.json``. Decode only
+    (K3, ``decode_split``): cases of another step_type go to ``kf.excluded_cases`` / ``excluded_step_types`` /
+    ``excluded_weight``, the widths / contexts narrow to the decode cases' and the workload weights are the decode
+    weights normalized to sum 1 (+ ``normalization``, ``excluded_step_types``, ``excluded_weight``). A pack without a
+    non-decode case writes exactly what it wrote before."""
+    ap = argparse.ArgumentParser(prog="freeze_plan.py from-kf", description=from_kf.__doc__)
+    ap.add_argument("pack", help="the KF L4 info pack dir (meta.json, kernels/requested_kernel.json)")
+    ap.add_argument("--out", default="freeze_spec.json", help="where to write the spec (the task's freeze_spec.json)")
+    ap.add_argument("--variant", default="", help="a meta.layer_variants list (default: meta.layer_indices)")
+    ap.add_argument("--kind", default="", help="the kind name (default: --variant, else meta.layer_kind)")
+    ap.add_argument("--index", type=int, default=None, help="representative layer (default: the pack's)")
+    ap.add_argument("--model", default="", help="the checkpoint here (default: meta.model_path)")
+    ap.add_argument("--tp-groups", required=True, help="this machine's TP group(s), e.g. 4+5")
+    ap.add_argument("--gpu-pool", required=True)
+    ap.add_argument("--gpu-lock", default="")
+    ap.add_argument("--prefix", default="")
+    ap.add_argument("--steps", type=int, default=8)
+    ap.add_argument("--tol", type=float, default=0.02)
+    ap.add_argument("--workload", default="", help="workload JSON (default: the pack's cases[].weight)")
+    ap.add_argument("--compress-ratios", default="")
+    ap.add_argument("--random-draws", type=int, default=None)
+    a = ap.parse_args(argv)
+    init_argv, kf = kf_init_args(a.pack, a)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import contextlib
+    import io
+    import tempfile
+    import freeze_layer
+    out = os.path.abspath(a.out)
+    if not a.workload and kf["cases"]:
+        # the pack's case weights are the task's workload (summed per (width, context) signature, as
+        # ut_manifest.generate_prefix reads meta.workload.weights)
+        import ut_manifest
+        weights = {}
+        for c in kf["cases"]:
+            sig = ut_manifest.sig_of(c["width"], c["context"])
+            weights[sig] = weights.get(sig, 0.0) + float(c["weight"])
+        wl = {"weights": weights, "evidence": os.path.join(kf["pack"], "meta.json") + " cases[].weight"}
+        if kf.get("excluded_step_types"):
+            # K3: the decode cases' weights only, normalized to sum 1; the excluded weight goes to no other phase
+            total = sum(weights.values())
+            if total > 0:
+                wl["weights"] = {k: v / total for k, v in weights.items()}
+            wl.update(normalization="decode cases only, weight / sum(decode weights)" if total > 0
+                      else "none: the decode weights sum to 0",
+                      excluded_step_types=kf["excluded_step_types"], excluded_weight=kf["excluded_weight"])
+        wl_path = os.path.join(os.path.dirname(out), "kf_workload.json")
+        os.makedirs(os.path.dirname(wl_path), exist_ok=True)
+        with open(wl_path + ".tmp", "w") as fh:
+            json.dump(wl, fh, indent=2)
+            fh.write("\n")
+        os.replace(wl_path + ".tmp", wl_path)
+        i = init_argv.index("--")
+        init_argv = init_argv[:i] + ["--workload", wl_path] + init_argv[i:]
+    with tempfile.TemporaryDirectory() as tmp:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = freeze_layer.main(init_argv[:1] + ["--task", tmp] + init_argv[1:])
+        if rc:
+            raise SystemExit(f"freeze_layer init failed ({rc}): {buf.getvalue()[-1500:]}")
+        with open(os.path.join(tmp, "freeze_spec.json")) as fh:
+            spec = json.load(fh)
+    spec["kf"] = kf
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out + ".tmp", "w") as fh:
+        json.dump(spec, fh, indent=2)
+        fh.write("\n")
+    os.replace(out + ".tmp", out)
+    print(json.dumps(spec, indent=2))
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["from-kf"]:
+        return from_kf(argv[1:])
+    flags = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, flags = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--exp-root", required=True)
+    ap.add_argument("--tp", type=int, required=True)
+    ap.add_argument("--gpu-lock", required=True)
+    ap.add_argument("--gpu-pool", required=True)
+    ap.add_argument("--framework", default="", help="vllm | sglang (default: detected in this image, else vllm; "
+                    "an explicit name the image does not run is an error)")
+    ap.add_argument("--framework-src", default="")
+    ap.add_argument("--image-digest", default="")
+    ap.add_argument("--expected-gfx", default="")
+    ap.add_argument("--env", action="append", default=[], help="deployed environment K=V (repeat)")
+    ap.add_argument("--eval-dir", default="", help="reuse this run dir (a resumed plan)")
+    a = ap.parse_args(argv)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import frameworks
+    import fw_detect
+    det = fw_detect.detect(src_commit=None, framework_src=a.framework_src or None) if fw_detect.enabled() else None
+    fw = frameworks.get(fw_detect.resolve_name(a.framework, det=det))   # unknown / undetectable mismatch exits here
+    if not flags:
+        raise SystemExit("pass the deployed serve flags after --")
+
+    dev = device_identity(a.gpu_lock, a.gpu_pool)
+    if a.expected_gfx and dev.get("gfx") != a.expected_gfx:
+        raise SystemExit(f"device is {dev.get('gfx')}, EXPECTED_GFX={a.expected_gfx}: stop")
+    model = os.path.abspath(a.model)
+    eval_dir = os.path.abspath(a.eval_dir) if a.eval_dir else os.path.join(
+        os.path.abspath(a.exp_root), f"mono_{os.path.basename(model.rstrip('/'))}_{time.strftime('%Y%m%d_%H%M%S')}")
+    os.makedirs(eval_dir, exist_ok=True)
+    with open(os.path.join(model, "config.json")) as fh:
+        cfg = json.load(fh)
+    arch = (cfg.get("architectures") or [""])[0]
+    try:
+        cls, cands = layer_class(arch, fw.name)
+    except Exception as exc:  # the plan agent finds the class by hand; the rest of the draft still helps
+        cls, cands = None, [f"ERROR resolving the decoder layer class: {exc!r}"]
+    out = {"eval_dir": eval_dir, "device": dev,
+           "framework": framework_info(fw.name, a.framework_src, a.image_digest),
+           "deploy": deploy(flags, _env_pairs(a.env), model, fw.name),
+           "architecture": arch, "layer_class": cls, "layer_class_candidates": cands,
+           "draft_kinds": draft_kinds(cfg)}
+    if det is not None:
+        out["framework_detected"] = det      # fw_port A: record only
+    tmp = os.path.join(eval_dir, "plan_draft.json.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(out, fh, indent=2)
+    os.replace(tmp, os.path.join(eval_dir, "plan_draft.json"))
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, HERE)
+    sys.exit(main())

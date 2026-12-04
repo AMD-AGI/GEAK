@@ -1,0 +1,442 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "fp8_bpreshuffle_linear",
+  "identify": {
+    "call": "rocm_aiter_ops.group_fp8_quant (per 1x128) + rocm_aiter_ops.gemm_a8w8_blockscale_bpreshuffle -> aiter.gemm_a8w8_blockscale_bpreshuffle",
+    "weights": "DeepseekV4ROCMAiterMLAAttention.fused_wqa_wkv (scale _wqa_wkv_scale), .wo_b (scale _wo_b_scale, + TP all-reduce), DeepseekV4MLP.gate_up_proj of the shared expert (scale _gateup_scale)",
+    "rules_scope": "the op linear's inputs are generic (any preshuffled weight + its block scale under any attribute name), but the deploy_map rules (tables.fp8_bpreshuffle_linear.linear, OT A1 R2 as integrated) feed only the shared expert's gate_up: the scale name comes from the collect_facts key shared_gate_up_scale, and w_shuffled from the loaded weight's is_shuffled flag (weight index tensor_attrs, recorded by Freeze since the OT integration; older frozen tasks fall back to shared_gate_up_repacked). fused_wqa_wkv (_wqa_wkv_scale) and wo_b (_wo_b_scale) cannot be requested with this table until a role-keyed scale rule replaces shared_gate_up_scale (Freeze now records the scale aliases, weight index aliases, but no rule reads them yet); wo_b also needs the TP all-reduce leg.",
+    "note": "an fp8 block-scaled linear whose weight was B-preshuffled in place at load (aiter shuffle_weight layout (16, 16)); fp8_block_linear.json covers the non-preshuffled AiterFp8BlockScaledMMKernel / Triton path. Recipes cite it by this literal id. OT A1 (2026-11-18): rules for the linear template (w_preshuffle as a tile geometry, the clamped SiLU-and-mul epilogue silu_mul_clamp, the block scale under its module attribute name w_scale_attr)"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-18",
+    "external": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter; HIP sources in aiter_meta/csrc)"
+  },
+  "ops": {
+    "linear": {
+      "template": "linear",
+      "native_sources": [
+        {
+          "file": "vllm/models/deepseek_v4/amd/rocm.py",
+          "symbol": "DeepseekV4ROCMAiterMLAAttention.prepare_attn_preshuffle, _bpre_attn_gemm, _fused_wqa_wkv_gemm, _o_proj",
+          "role": "which attention weights are preshuffled, their fp32 block scales, the quant + GEMM call and the wo_b all-reduce"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/model.py",
+          "symbol": "DeepseekV4MLP.prepare_gateup_preshuffle, DeepseekV4MLP.forward",
+          "role": "the shared expert's preshuffled gate_up GEMM, its clamped SwiGLU and the plain fp8 down_proj"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "_rocm_aiter_group_fp8_quant_impl, _rocm_aiter_gemm_a8w8_blockscale_bpreshuffle_impl, shuffle_weight",
+          "role": "per-1x128 activation quant (column-major scales) and the aiter GEMM / shuffle entry points"
+        },
+        {
+          "file": "vllm/model_executor/layers/quantization/utils/w8a8_utils.py",
+          "symbol": "normalize_e4m3fn_to_e4m3fnuz",
+          "role": "checkpoint e4m3fn -> e4m3fnuz on gfx942: same bits (0x80 -> 0), scales doubled"
+        },
+        {
+          "file": "vllm/model_executor/layers/activation.py",
+          "symbol": "SiluAndMulWithClamp",
+          "role": "the shared expert's activation (ROCm: the _C silu_and_mul_with_clamp kernel)"
+        },
+        {
+          "external": "aiter 0.1.26:ops/shuffle.py:149-211",
+          "symbol": "shuffle_weight",
+          "role": "the (16, 16) B-preshuffle layout"
+        },
+        {
+          "external": "aiter 0.1.26:ops/gemm_op_a8w8.py:1165-1380",
+          "symbol": "gemm_a8w8_blockscale_bpreshuffle",
+          "role": "kernel choice from the tuned CSV (ck / cktile / asm / opus / triton) and the fallbacks"
+        },
+        {
+          "external": "aiter 0.1.26:ops/quant.py:447-510",
+          "symbol": "per_group_quant_hip",
+          "role": "the per-1x128 fp8 activation quant entry"
+        },
+        {
+          "external": "aiter 0.1.26:csrc/kernels/quant_kernels.cu",
+          "symbol": "dynamic_per_group_scaled_quant_kernel",
+          "role": "the activation quant kernel: fp32 scale = amax / dtype max, value * (1 / scale)"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch (meta.gfx)"
+        },
+        "use_aiter": {
+          "how": "envs.VLLM_ROCM_USE_AITER of the process that produced the golden (meta.regime.env): rocm_aiter_ops.is_enabled() gates the post-load preshuffle (model.py:141, 148-149; rocm.py:1071-1072)",
+          "default": "False"
+        },
+        "w_shuffled": {
+          "how": "the loaded weight was B-preshuffled in place after load. Read from the loaded module, never from a model name: the weight tensor's is_shuffled attribute (aiter shuffle.py:206, carried onto the Parameter by replace_parameter, model_executor/utils.py:86-88) when the Freeze weight index records tensor attributes; for a Freeze without them, the projection's block scale is no longer under its own name but a tensor of the parent module (collect_facts shared_gate_up_repacked: the repack's scale tensor registered first, so the index lists the shared tensor under the module's name)"
+        },
+        "weight_shape": {
+          "how": "the Freeze weight index shape of the (preshuffled) weight, [rows, K] (layer_weights/rank0.json params '<proj>.weight'[0]); shuffle_weight keeps the shape (shuffle.py:204-205)"
+        },
+        "weight_stride": {
+          "how": "the Freeze weight index stride of that weight ([2] of the entry, else rank0.pt), in elements; the shuffled tensor is a contiguous [rows, K]"
+        },
+        "weight_dtype": {
+          "how": "the Freeze weight index dtype of that weight as a format name (fp8_e4m3fnuz on gfx942)"
+        },
+        "scale_attr": {
+          "how": "the attribute name of the block scale the GEMM reads, on its module: the last component of its tensor name in the Freeze weight index (the repack's module tensor, e.g. '<mlp>._gateup_scale' -> '_gateup_scale'; 'weight_scale_inv' when the projection keeps it)"
+        },
+        "scale_shape": {
+          "how": "the Freeze weight index shape of that scale tensor ([ceil(rows / 128), K / 128])"
+        },
+        "scale_stride": {
+          "how": "the Freeze weight index stride of that scale tensor, in elements"
+        },
+        "scale_dtype": {
+          "how": "the Freeze weight index dtype of that scale tensor (fp32: the repack upcasts e8m0 scales, model.py:171-172, rocm.py:1093-1094)"
+        },
+        "weight_block": {
+          "how": "quant_config.weight_block_size, [bn, bk] (config.json quantization_config.weight_block_size)"
+        },
+        "out_dtype": {
+          "how": "the model dtype the GEMM writes (output_dtype=x.dtype, model.py:182-188): bf16 / fp16"
+        },
+        "epilogue_act": {
+          "how": "the act-and-mul the module applies to this GEMM's output when the stage absorbs it: 'silu' (DeepseekV4MLP: hidden_act must be 'silu', model.py:132-135; act_fn SiluAndMulWithClamp or SiluAndMul, model.py:136-139); '' = the stage is the projection alone (fused_wqa_wkv, wo_b)",
+          "default": "''"
+        },
+        "act_limit": {
+          "how": "the clamp limit of that act-and-mul: DeepseekV4MLP builds SiluAndMulWithClamp(swiglu_limit) when swiglu_limit is not None, else SiluAndMul (model.py:136-139); the MoE block passes config.swiglu_limit to its shared expert (model.py:608, 703-711). None = no clamp (SiluAndMul). Only read with an epilogue; 'not_recorded' = not given (out of scope, never guessed)",
+          "default": "'not_recorded'"
+        },
+        "act_alpha": {
+          "how": "the alpha of the module's SiluAndMulWithClamp(swiglu_limit, alpha=1.0, beta=0.0) constructor call, read from the layer's model source (activation.py:222-233: a keyword or the 2nd positional argument; not passed = the signature default 1.0, activation.py:225). Only needed when the epilogue clamps; 'not_recorded' = not read (out of scope, never assumed)",
+          "default": "'not_recorded'"
+        },
+        "act_beta": {
+          "how": "the beta of that constructor call (keyword or the 3rd positional argument; not passed = the signature default 0.0, activation.py:226). Only needed when the epilogue clamps; 'not_recorded' = not read (out of scope, never assumed)",
+          "default": "'not_recorded'"
+        },
+        "act_custom_op": {
+          "how": "whether the act-and-mul CustomOp runs its C op (CustomOp.enabled(): compilation_config.custom_ops has 'all' and not '-silu_and_mul_with_clamp' / '-silu_and_mul', or '+<name>'; custom_op.py:269-306) rather than forward_native. Only read with an epilogue; None = not recorded (out of scope)",
+          "default": "None"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "rows": "weight_shape[0]",
+        "kdim": "weight_shape[1]",
+        "elem_bytes": "1 if weight_dtype in ['fp8_e4m3fnuz', 'fp8_e4m3'] else 2",
+        "shuffle_n": "16",
+        "shuffle_kp": "16 // elem_bytes",
+        "clamped": "epilogue_act == 'silu' and act_limit not in [None, 'not_recorded']",
+        "epi": "'' if epilogue_act == '' else ('silu_mul_clamp' if clamped else 'silu_mul')"
+      },
+      "op_params": {
+        "weight_fmt": {
+          "expr": "weight_dtype",
+          "facts": ["fnuz_weights"]
+        },
+        "w_strides": {
+          "expr": "{'row': weight_stride[0], 'col': weight_stride[1]}",
+          "facts": ["layout"]
+        },
+        "w_preshuffle": {
+          "expr": "{'n': shuffle_n, 'k': shuffle_kp, 'n_tile': shuffle_n * kdim, 'k_tile': shuffle_n * shuffle_kp, 'n_in': shuffle_kp, 'k_in': 1}",
+          "facts": ["which_weights", "layout", "preshuffle_detect"]
+        },
+        "block": {
+          "expr": "{'n': weight_block[0], 'k': weight_block[1]}",
+          "facts": ["gemm"]
+        },
+        "scale_strides": {
+          "expr": "{'row': scale_stride[0], 'col': scale_stride[1]}",
+          "facts": ["which_weights", "scale_alias"]
+        },
+        "w_scale_attr": {
+          "expr": "'' if scale_attr in ['weight_scale_inv', 'weight_scale'] else scale_attr",
+          "facts": ["scale_alias"]
+        },
+        "act_fmt": {
+          "expr": "arch_fp8",
+          "facts": ["act_quant"]
+        },
+        "act_group": {
+          "expr": "128",
+          "facts": ["act_quant"]
+        },
+        "act_scale": {
+          "expr": "'fp32'",
+          "facts": ["act_quant"]
+        },
+        "act_eps": {
+          "expr": "1e-10",
+          "facts": ["act_quant"]
+        },
+        "act_scale_op": {
+          "expr": "'mul_recip'",
+          "facts": ["act_quant"]
+        },
+        "act_q_op": {
+          "expr": "'mul_recip'",
+          "facts": ["act_quant"]
+        },
+        "act_max": {
+          "expr": "240.0 if arch_fp8 == 'fp8_e4m3fnuz' else 448.0",
+          "facts": ["act_quant"]
+        },
+        "acc": {
+          "expr": "'fp32'",
+          "facts": ["gemm"]
+        },
+        "epilogue": {
+          "expr": "'' if epilogue_act == '' else ('silu_mul_clamp' if clamped else 'silu_mul')",
+          "facts": ["call_sites", "gated_epilogue", "act_class_choice"]
+        },
+        "gate_up_layout": {
+          "expr": "'concat'",
+          "facts": ["gated_epilogue"]
+        },
+        "epi_in_fmt": {
+          "expr": "out_dtype if epilogue_act else ''",
+          "facts": ["gemm", "gated_epilogue"]
+        },
+        "epi_act_fmt": {
+          "expr": "out_dtype if epilogue_act else ''",
+          "facts": ["clamp_kernel_rounding", "act_custom_op_dispatch"]
+        },
+        "epi_limit": {
+          "expr": "float(act_limit) if epi == 'silu_mul_clamp' else 0.0",
+          "facts": ["act_class_choice", "clamp_kernel_rounding"]
+        }
+      },
+      "ref": {
+        "note": "O2 (contract_ref_emit families): the float64 reference's parameters of this op, each from the facts it cites. Per-gfx values are keyed by gfx prefix; a gfx not listed has no reference parameters (the stage stays a stub).",
+        "w_layout": {"value": [16, 16], "facts": ["which_weights", "layout"]},
+        "w_fmt": {"value": {"gfx942": "fp8_e4m3fnuz"}, "facts": ["fnuz_weights"]},
+        "block": {"value": [128, 128], "facts": ["gemm"]},
+        "act_group": {"value": 128, "facts": ["act_quant"]},
+        "act_fmt": {"value": {"gfx942": "fp8_e4m3fnuz"}, "facts": ["act_quant"]},
+        "act_scale_op": {"value": "mul_recip", "facts": ["act_quant"]},
+        "act_q_op": {"value": "mul_recip", "facts": ["act_quant"]},
+        "act_eps": {"value": 1e-10, "facts": ["act_quant"]},
+        "acc": {"value": "fp32", "facts": ["gemm"]},
+        "out_fmt": {"value": "bf16", "facts": ["gemm"]},
+        "out_round": {"value": "rne", "facts": ["gemm"]},
+        "epilogues": {"value": {"shared_gate_up": {"act": "silu", "gate_up": "concat", "clamp": "swiglu_limit", "inner_round": "bf16", "out_fmt": "bf16"}}, "facts": ["call_sites", "gated_epilogue"], "note": "per call site (the recipe stage id): the activation epilogue that call site runs on this GEMM's output; the GEMM parameters above are call-site independent"}
+      },
+      "out_of_scope": [
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch with a known fp8 format"
+        },
+        {
+          "when": "not use_aiter",
+          "why": "with aiter disabled nothing is preshuffled (model.py:141, 148-149): the weight is the plain fp8 block linear (vllm/fp8_block_linear)"
+        },
+        {
+          "when": "not w_shuffled",
+          "why": "the loaded weight is not B-preshuffled (no is_shuffled tensor, the projection keeps its own block scale): vllm/fp8_block_linear describes it"
+        },
+        {
+          "when": "weight_dtype != arch_fp8",
+          "why": "the preshuffled weight is not the arch's fp8 (the template's hardware convert would decode another format)"
+        },
+        {
+          "when": "rows % shuffle_n != 0 or kdim % 128 != 0",
+          "why": "the repack skips weights with N % 16 or K % 128 (model.py:166-168, rocm.py:1087-1089): such a weight is not preshuffled"
+        },
+        {
+          "when": "scale_dtype != 'fp32'",
+          "why": "the GEMM reads an fp32 block scale (e8m0 scales are upcast at load); another dtype is not this backend"
+        },
+        {
+          "when": "weight_block != [128, 128]",
+          "why": "the 1x128 activation quant and the 128 x 128 block-scaled GEMM are the only shapes of this call (group_fp8_quant asserts group 128, _aiter_ops.py:4366-4374)"
+        },
+        {
+          "when": "scale_shape != [(rows + 127) // 128, kdim // 128]",
+          "why": "the block scale's shape does not match a 128 x 128 blocking of the weight"
+        },
+        {
+          "when": "out_dtype != 'bf16'",
+          "why": "the template stores bf16"
+        },
+        {
+          "when": "epilogue_act not in ['', 'silu']",
+          "why": "an act-and-mul this backend's modules do not use (DeepseekV4MLP raises for anything but silu, model.py:132-135)"
+        },
+        {
+          "when": "epilogue_act == 'silu' and act_limit == 'not_recorded'",
+          "why": "whether the shared expert clamps (SiluAndMulWithClamp(swiglu_limit)) and at which limit was not recorded (act_limit): never guessed"
+        },
+        {
+          "when": "clamped and (act_alpha != 1.0 or act_beta != 0.0)",
+          "why": "SiluAndMulWithClamp with alpha != 1 or beta != 0 runs forward_native on ROCm (activation.py:252-257), whose rounding points are not this table's; alpha / beta not read from the module ('not_recorded') is out of scope too, never assumed"
+        },
+        {
+          "when": "epilogue_act == 'silu' and act_custom_op is not True",
+          "why": "the act-and-mul does not run (or was not recorded to run) its element-type C kernel; forward_native's rounding points (Inductor / eager torch) are not modelled by this table"
+        }
+      ],
+      "facts": [
+        {
+          "id": "which_weights",
+          "claim": "When aiter is enabled and the arch is not gfx1250, after weight loading fused_wqa_wkv, wo_b and the shared expert's gate_up_proj (each 2-D fp8 with K % 128 == 0 and N % 16 == 0 and a block scale) are replaced in place by rocm_aiter_ops.shuffle_weight(w, layout=(16, 16)) and their block scales kept as fp32 (_wqa_wkv_scale, _wo_b_scale, _gateup_scale; e8m0 scales upcast). wq_b / indexer.wq_b / wo_a / shared down_proj stay unshuffled",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1068-1109",
+            "vllm/models/deepseek_v4/amd/model.py:146-177",
+            "vllm/models/deepseek_v4/amd/model.py:1594-1601"
+          ],
+          "status": "one_model",
+          "checked": "read; the frozen DeepSeek-V4-Flash tasks hold attn._wqa_wkv_scale fp32 [12, 32], attn._wo_b_scale fp32 [32, 16], ffn.shared_experts._gateup_scale fp32 [8, 32] and no weight_scale_inv for those three weights"
+        },
+        {
+          "id": "layout",
+          "claim": "shuffle_weight(layout=(16, 16)) on 1-byte elements views W [N, K] as [N/16, 16, K/32, 2, 16] and permutes to (0, 2, 3, 1, 4): out[n0, k0, kk, nn, k] = W[16 n0 + nn, 32 k0 + 16 kk + k]. The inverse is W = S.view(N/16, K/32, 2, 16, 16).permute(0, 3, 1, 2, 4).reshape(N, K). As element strides (OT A1): with kp = 16 / element size, W[n, k] sits at (n // 16) * 16 K + (k // kp) * 16 kp + (n % 16) * kp + k % kp (the K/32 and 2 levels collapse into one run index of stride 16 kp): the template's w_preshuffle {n: 16, k: kp, n_tile: 16 K, k_tile: 16 kp, n_in: kp, k_in: 1}",
+          "external": [
+            "aiter 0.1.26:ops/shuffle.py:193-211"
+          ],
+          "status": "one_model",
+          "checked": "verified on the csa_tp4 r3 frozen task (rank0, layer 4): the inverse applied to attn.fused_wqa_wkv.weight, ffn.shared_experts.gate_up_proj.weight and attn.wo_b.weight gives the checkpoint's wq_a | wkv, w1[:512] | w3[:512] and wo_b[:, :2048] bytes exactly (T6/c_work/c2_scripts/check_bpreshuffle.py); the stride form is checked against shuffle.py's view / permute index arithmetic (linear tests/test_params.py PreshuffleTest) and against ref_stage_lib.unshuffle_bpreshuffle on the template bench (op_model.native reads through the strides, ref64 through the inverse)"
+        },
+        {
+          "id": "preshuffle_detect",
+          "claim": "Whether a loaded weight is preshuffled is a property of the loaded tensor: shuffle_weight sets is_shuffled = True on its result (shuffle.py:206) and replace_parameter carries custom tensor attributes onto the kept Parameter (model_executor/utils.py:86-88). The repack also stores the block scale as a module tensor (self._gateup_scale = ws, model.py:177; self._wqa_wkv_scale / _wo_b_scale, rocm.py:1106-1107) whose forward condition is the preshuffled GEMM (model.py:180, rocm.py:1254, 1392)",
+          "source": [
+            "vllm/model_executor/utils.py:71-98",
+            "vllm/models/deepseek_v4/amd/model.py:177-193",
+            "vllm/models/deepseek_v4/amd/rocm.py:1106-1107"
+          ],
+          "external": [
+            "aiter 0.1.26:ops/shuffle.py:193-211"
+          ],
+          "status": "one_model",
+          "checked": "read; on the T5b / T6 frozen tasks the index has the module scale (ffn.shared_experts._gateup_scale) and no gate_up_proj.weight_scale_inv (collect_facts shared_gate_up_repacked true); the index does not record is_shuffled (SHARED_REQUESTS A1 asks Freeze to)"
+        },
+        {
+          "id": "scale_alias",
+          "claim": "The repack's module scale and the projection's weight_scale_inv are the same tensor (ws = get_fp8_block_weight_scale(gate_up_proj), fp8_utils.py:53-65, assigned as self._gateup_scale; a new fp32 tensor only when e8m0 is upcast). An nn.Parameter assigned to a module attribute registers as a parameter of that module, and layer_capture.layer_tensors records each tensor id once, walking parent modules first, so the Freeze index lists the scale under the module's name (ffn.shared_experts._gateup_scale) and not under gate_up_proj.weight_scale_inv. The GEMM reads it by the module attribute; its shape / strides are the index entry of that name",
+          "source": [
+            "vllm/model_executor/layers/quantization/utils/fp8_utils.py:53-65",
+            "vllm/models/deepseek_v4/amd/model.py:158-177"
+          ],
+          "status": "one_model",
+          "checked": "read (and this workflow's monokernel_workflow/scripts/layer_capture.py:1174-1206, layer_tensors: one name per tensor id, parent modules first); the T5b csa_moe frozen index (rank0.json params) lists ffn.shared_experts._gateup_scale [[8, 32], float32, [32, 1]] and no gate_up_proj scale"
+        },
+        {
+          "id": "fnuz_weights",
+          "claim": "On gfx942 the fp8 checkpoint weights become e4m3fnuz by reusing the e4m3fn bits (0x80 set to 0) and the scales are doubled (the same bits are half the value in e4m3fnuz); the preshuffled weights and their fp32 scales carry this",
+          "source": [
+            "vllm/model_executor/layers/quantization/utils/w8a8_utils.py:109-130"
+          ],
+          "status": "one_model",
+          "checked": "verified on the csa_tp4 r3 frozen task: attn._wqa_wkv_scale == 2 x the checkpoint's wq_a / wkv UE8M0 scales; weight bytes equal the checkpoint's with 0x80 -> 0"
+        },
+        {
+          "id": "act_quant",
+          "claim": "The activation is quantised per row and per 128 columns by aiter per_group_quant_hip (group_fp8_quant, transpose_scale=True: the scale tensor is written column-major): fp32 scale = amax * (1 / dtype max) with amax starting at 1e-10 and dtype max 240 for e4m3fnuz (finfo, not 224), values multiplied by 1 / scale and converted to e4m3fnuz",
+          "source": [
+            "vllm/_aiter_ops.py:1623-1634",
+            "vllm/_aiter_ops.py:4366-4374"
+          ],
+          "external": [
+            "aiter 0.1.26:ops/quant.py:447-510",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:222-236",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:355-404",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:288",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:406-416"
+          ],
+          "status": "source_read",
+          "checked": "read (OT A1 re-read: absMax = 1e-10f at :288, inverted_scale = absMax * (1 / finfo max) at :381, inverted_scale = 1.0f / inverted_scale before the multiply at :413-415; scale_type fp32 by default, quant.py:455)"
+        },
+        {
+          "id": "gemm",
+          "claim": "gemm_a8w8_blockscale_bpreshuffle(x_fp8, W_shuffled, x_scale, w_scale, dtype=bf16) dispatches on the tuned CSV row for (M, N, K) (ck / cktile / asm / opus / triton, CK default when untuned); every variant computes sum over 128-wide K blocks of (x_fp8 . w_fp8) * x_scale[row, kb] * w_scale[n // 128, kb] with fp32 accumulation and one bf16 rounding; the in-block accumulation order and split-K are kernel-specific (binary / tuned, not read)",
+          "external": [
+            "aiter 0.1.26:ops/gemm_op_a8w8.py:1165-1380"
+          ],
+          "source": [
+            "vllm/_aiter_ops.py:1072-1082",
+            "vllm/models/deepseek_v4/amd/rocm.py:1236-1258"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 server logs show aiter merging dsv4_a8w8_blockscale_bpreshuffle_tuned_gemm.csv and warning 'not found tuned config ... will use default config' for M 8192 profile shapes"
+        },
+        {
+          "id": "call_sites",
+          "claim": "fused_wqa_wkv: _bpre_attn_gemm(reduce_tp=False) on the bf16 hidden states, output [tokens, q_lora_rank + head_dim] bf16. wo_b: _bpre_attn_gemm(reduce_tp=True) on the flattened wo_a output, then tensor_model_parallel_all_reduce of the bf16 GEMM output. shared gate_up: same quant + GEMM in DeepseekV4MLP.forward, then SiluAndMulWithClamp(swiglu_limit) (ROCm: _C silu_and_mul_with_clamp with gate clamped above at L, up clamped to [-L, L], silu(gate) rounded to bf16 before the product, product rounded to bf16), then the unshuffled fp8 down_proj (reduce_results=False; the MoE runner adds it to the routed output before the all-reduce)",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1236-1258",
+            "vllm/models/deepseek_v4/amd/rocm.py:1352-1394",
+            "vllm/models/deepseek_v4/amd/model.py:130-137",
+            "vllm/models/deepseek_v4/amd/model.py:179-193",
+            "vllm/model_executor/layers/activation.py:208-257",
+            "csrc/activation_kernels.cu:30-58",
+            "csrc/activation_kernels.cu:163-168"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "gated_epilogue",
+          "claim": "The shared expert's epilogue on the gate_up GEMM output (SiluAndMulWithClamp, ROCm _C silu_and_mul_with_clamp): gate = the first half of the columns, up = the second half (concat, not interleaved); gate clamped above at the swiglu limit, up clamped both ways; silu(gate) stored bf16 before the product, the product stored bf16. The act kernel reads the GEMM's stored bf16 output (epi_in_fmt bf16)",
+          "source": [
+            "vllm/model_executor/layers/activation.py:208-257",
+            "csrc/activation_kernels.cu:30-58",
+            "csrc/activation_kernels.cu:163-168"
+          ],
+          "status": "one_model",
+          "checked": "read; measured on the frozen tasks: interleaved gate | up misses the captured shared output by 2.06 (T6/c_work/c3_reflib.md section 5); the mlp check on t5b_csa_moe steps 0-5 (o2_dev_v3/rev_moe_num_ablate, check.json per variant) gives 0.0034 with silu stored bf16 before the product and 0.047 without it"
+        },
+        {
+          "id": "clamp_kernel_rounding",
+          "claim": "silu_and_mul_with_clamp launches act_and_mul_kernel<silu_kernel, act_first=true, HAS_CLAMP=true> (activation_kernels.cu:306-315). Scalar path compute<>: gate = (scalar_t)fminf((float)gate, limit); up = (scalar_t)fmaxf(fminf((float)up, limit), -limit); return (scalar_t)(silu_kernel(gate, alpha) * ((float)up + beta)), and silu_kernel returns (T)(x / (1 + expf(-x * alpha))): the activated gate is rounded to the element type before the fp32 product, the product rounded once. The packed (vector) path packed_compute<> clamps in fp32, casts the clamped gate back to the packed type, keeps the clamped up in fp32 and rounds silu and the product at the same points; with a limit on the bf16 grid (10.0) both paths are identical",
+          "source": [
+            "csrc/activation_kernels.cu:28-58",
+            "csrc/activation_kernels.cu:60-105",
+            "csrc/activation_kernels.cu:163-168",
+            "csrc/activation_kernels.cu:306-315"
+          ],
+          "status": "source_read",
+          "checked": "read (OT A1); the template refuses an epi_limit off the bf16 grid (the two paths would round the clamped up differently)"
+        },
+        {
+          "id": "act_class_choice",
+          "claim": "DeepseekV4MLP raises unless hidden_act is 'silu' and uses SiluAndMulWithClamp(swiglu_limit) when swiglu_limit is not None, else SiluAndMul (no clamp); the MoE block's shared expert gets swiglu_limit = config.swiglu_limit. alpha / beta are not passed (1.0 / 0.0)",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:97-139",
+            "vllm/models/deepseek_v4/amd/model.py:608",
+            "vllm/models/deepseek_v4/amd/model.py:703-711",
+            "vllm/model_executor/layers/activation.py:224-237"
+          ],
+          "status": "one_model",
+          "checked": "read; DeepSeek-V4-Flash config.json swiglu_limit 10.0 (collect_facts moe_act_limit 10.0 on t5b_csa_moe)"
+        },
+        {
+          "id": "act_custom_op_dispatch",
+          "claim": "A CustomOp runs forward_hip on ROCm when enabled: (custom_ops has 'all' (default without Inductor) or '+<name>') and not '-<name>'; SiluAndMulWithClamp.forward_hip calls the _C op only for alpha == 1 and beta == 0, else forward_native",
+          "source": [
+            "vllm/model_executor/custom_op.py:172-197",
+            "vllm/model_executor/custom_op.py:269-306",
+            "vllm/model_executor/layers/activation.py:245-257"
+          ],
+          "status": "source_read",
+          "checked": "read; the T5b csa_moe capture server.log compilation_config custom_ops lists 'all' (collect_facts golden.custom_ops)"
+        },
+        {
+          "id": "wo_a_neighbour",
+          "claim": "Not preshuffled but adjacent: on gfx942 wo_a runs rocm_inv_rope_einsum: the fp8 wo_a weight is dequantised once to a cached bf16 [groups, o_lora_rank, d] tensor and applied as torch.einsum('tgd,grd->tgr') in bf16 on the (already de-rotated) attention output",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1707-1752",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1755-1789",
+            "vllm/models/deepseek_v4/amd/rocm.py:1379-1391"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

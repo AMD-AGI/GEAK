@@ -1,0 +1,46 @@
+[freeze_layer] scaffold: running
+[freeze_layer] scaffold: ok vendored; baseline_ref/model.py.orig; stub generated
+[freeze_layer] capture: running
+[freeze_layer] capture: FAIL prefix capture failed: ['synth_ref build exit 1: see /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/capture_csa_moe.out']
+$ bash /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/freeze_snap/kernel_workflow/scripts/gpu_lock.sh 4 /usr/bin/python3 /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py build --task /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task
+Traceback (most recent call last):
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py", line 563, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py", line 547, in main
+    r = build(task, force=getattr(a, "force", False), timeout=a.timeout)
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py", line 271, in build
+    pool.wait_ready()
+    ~~~~~~~~~~~~~~~^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/mp_harness.py", line 393, in wait_ready
+    self.ready = self._wait(names, "setup")
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/mp_harness.py", line 378, in _wait
+    self._fail(what)
+    ~~~~~~~~~~^^^^^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/mp_harness.py", line 371, in _fail
+    raise RuntimeError(f"pool {self.label}: {what}; rank {r} exited {self.procs[r].returncode}:\n{tail}")
+RuntimeError: pool synth_ref: setup; rank 0 exited 1:
+vllm.py", line 746, in build
+    self.vllm_config = EngineArgs(model=model or meta["model_path"], **engine).create_engine_config()
+                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/engine/arg_utils.py", line 2295, in create_engine_config
+    model_config = self.create_model_config()
+  File "/usr/local/lib/python3.14/dist-packages/quark/online_quantization/vllm/plugin.py", line 193, in patched_create_model_config
+    return orig_create_model_config(self, *args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/vllm/engine/arg_utils.py", line 2009, in create_model_config
+    return ModelConfig(
+        model=self.model,
+    ...<71 lines>...
+        renderer_num_workers=self.renderer_num_workers,
+    )
+  File "/usr/local/lib/python3.14/dist-packages/pydantic/_internal/_dataclasses.py", line 121, in __init__
+    s.__pydantic_validator__.validate_python(ArgsKwargs(args, kwargs), self_instance=s)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+  Value error, Model architectures ['DeepseekV4ForCausalLM'] failed to be inspected. Please check the logs for more details. [type=value_error, input_value=ArgsKwargs((), {'model': ...rer_num_workers': None}), input_type=ArgsKwargs]
+    For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+[freeze_layer] run records: failed
+FREEZE_EXIT 1 wall_s 60
+UT_FREEZE_DONE 2026-11-26T10:26:04Z

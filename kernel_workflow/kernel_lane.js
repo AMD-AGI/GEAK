@@ -2734,7 +2734,7 @@ if (!hasBaseline) {
 if (MODE === 'author') {
   phase('Author');
   const authored = await agentT(
-    roleAgent('author_engineer', 'author', 'Write the simplest correct baseline in the target language.', {
+    roleAgent('author_engineer', 'author', 'Write a correct and efficient implementation in the target language.', {
       TARGET_LANGUAGE, OP_SPEC, WORKSPACE: CANONICAL, TASK_DIR: KERNEL_PATH_ORIG,
       GPU_ID: GPU_POOL, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, KERNEL_KNOWLEDGE_DIR,
       // The author engineer reads the learned index too, so the switch has to reach it. It is the

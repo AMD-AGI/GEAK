@@ -19,14 +19,15 @@ nothing about the task's.
 
 A GPU count the task itself declares comes first: `required_gpu_count` in run/requested_kernel.json
 or run/RETURN.json (kernel extraction), `capabilities.multi_rank.world_size` in meta.json (a generated
-UT). The task dir is each directory argument, or the dir holding a file argument. A declared count
+UT), `required_gpu_count` in support.json (a layer handback dir, kernel_workflow/layer/docs/handback.md;
+kernel and frozen tasks have none). The task dir is each directory argument, or the dir holding a file argument. A declared count
 above 1 is returned as `fixed` (the largest if they disagree), since dispatch sizes the job by that
 declaration; a declared 1 only settles a scan that found distributed code but no count. Everything
 else is the source scan, as before.
 
 --declaration reads only what the task declares and prints deterministic JSON
   {"required_gpu_count": <largest declared count, or null>, "ut_total_s": <seconds>, "evidence": [...]}
-required_gpu_count comes from the three declarations above (the largest if they disagree, as in the
+required_gpu_count comes from the four declarations above (the largest if they disagree, as in the
 scan). ut_total_s is the whole-UT time limit, computed like ut_runner.py `timeouts(meta, world)["total_s"]`
 with world = the declared count; when that is not a positive number (meta.timeouts.total_s absent, null,
 not a number, or not above 0, e.g. ut_runner's 0 = "no limit" of a single-GPU task) it is the multi-rank
@@ -79,6 +80,7 @@ DECLARATIONS = (
     (("run", "requested_kernel.json"), ("required_gpu_count",)),
     (("run", "RETURN.json"), ("required_gpu_count",)),
     (("meta.json",), ("capabilities", "multi_rank", "world_size")),
+    (("support.json",), ("required_gpu_count",)),  # a layer handback dir (handback.py world_size)
 )
 
 
