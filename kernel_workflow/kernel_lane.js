@@ -2786,10 +2786,18 @@ const MEGA_STRATEGY = {
   // same gate is fast-forwarded into CANONICAL, and the lane's own Report and Validate run on it.
   afterLoop: async () => {
     if (!(await megaCalOk())) { cumulative = 1.0; finalWinner = null; log('Mega final: calibration failed; nothing installed.'); return null; }
-    // Delivery: the most fused rung that beats the baseline, else the fastest verified head; finalists re-measured.
-    const rungs = Object.entries(megaLadder).map(([n, r]) => ({ ...r, n: +n, l: megaLanes.find((x) => x.id === r.lane) })).filter((r) => r.beats && r.l);
+    // Delivery: the fastest verified head is installed; the most fused rung that beats the baseline, if another head,
+    // ships beside it as final_fused_patch.diff (measured by the same fixed script first, against the same base).
+    const rungs = Object.entries(megaLadder).map(([n, r]) => ({ ...r, n: +n, l: megaLanes.find((x) => x.id === r.lane) })).filter((r) => r.beats && r.l)
+      .sort((a, b) => a.n - b.n || b.score - a.score);
     const fast = megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score).map((x) => ({ l: x, head: x.verified_head, score: x.score }));
-    const cands = [...rungs.sort((a, b) => a.n - b.n || b.score - a.score), ...fast].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
+    const fu = rungs[0], ed = megaEditable().map(shq).join(' ');
+    if (fu && !(fast[0] && fast[0].head === fu.head)) {
+      const g = megaGate(await megaFinal(fu.l, fu.head), 2 * MEGA_PAIRS);
+      const w = g.pass && await megaRun(`git -C ${fu.l.tree} diff --binary $(git -C ${CANONICAL} rev-parse HEAD) ${fu.head}${ed ? ` -- ${ed}` : ''} > ${EVAL_DIR}/final_fused_patch.diff`, 'mega:fused');
+      log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ${w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${EVAL_DIR}/final_fused_patch.diff` : `not shipped (${g.why || 'patch'})`}.`);
+    }
+    const cands = [...fast, ...rungs].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
     for (const { l, head } of cands.slice(0, 2)) {
       const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }

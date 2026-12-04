@@ -206,12 +206,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(none.state().cumulative === 1 && none.state().finalWinner === null, 'no holding lane leaves the baseline');
 
   const lad = (ladder) => { const t = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final': () => ({ ...good(), pairs: [...pairs('t64', 208, 180, 8)] }),
-    'mega:install': { ok: true, out: 'x' } } });
+    'mega:install': { ok: true, out: 'x' }, 'mega:fused': { ok: true, out: '' } } });
     t.lanes().push({ id: 'a', tree: '/t', verified_head: 'fast', score: 1.30 }); t.setLadder(ladder); return t; };
   const t1 = lad({ 1: { lane: 'a', head: 'one', score: 1.15, beats: true }, 3: { lane: 'a', head: 'fast', score: 1.30, beats: true } });
   await t1.MEGA_STRATEGY.beforeRound(1); await t1.MEGA_STRATEGY.afterLoop();
   const finals = (t) => t.calls.filter((c) => c.label === 'mega:final a').map((c) => (c.prompt.match(/"CAND_HEAD":"(\w+)"/) || [])[1]);
-  ok(finals(t1)[0] === "one" && finals(t1).length === 1, 'the most fused rung that beats the baseline is delivered, even if a less fused head is faster');
+  ok(finals(t1).join() === 'one,fast' && t1.state().finalWinner && Math.abs(t1.state().cumulative - 208 / 180) < 1e-9 &&
+    t1.calls.some((c) => c.label === 'mega:fused' && /diff --binary \$\(git -C \/e\/workspace rev-parse HEAD\) one > \/e\/final_fused_patch\.diff/.test(c.prompt)),
+    'the fastest head is delivered; the most fused rung that beats the baseline ships beside it as final_fused_patch.diff (user, 12-04)');
   const t2 = lad({ 1: { lane: 'a', head: 'one', score: 0.95, beats: false }, 3: { lane: 'a', head: 'fast', score: 1.30, beats: true } });
   await t2.MEGA_STRATEGY.beforeRound(1); await t2.MEGA_STRATEGY.afterLoop();
   ok(finals(t2)[0] === "fast", 'a fused stone slower than the baseline is not delivered; the fastest is');
@@ -259,7 +261,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 270, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 280, `the mega block stays small (${block.split('\n').length} lines)`);
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
   process.exit(failed ? 1 : 0);
