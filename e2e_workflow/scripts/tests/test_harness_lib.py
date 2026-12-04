@@ -3001,6 +3001,16 @@ class TestCandidateGates(unittest.TestCase):
 
 
 class TestMeasureLegs(_LegTestCase):
+    def test_every_row_names_the_source_it_timed(self):
+        """A UT that restores a pristine copy before timing times baseline-vs-baseline; the hash shows it."""
+        import hashlib
+        self._legs()
+        with open(os.path.join(self.task, self.meta["candidate_bind"]["file"]), "rb") as fh:
+            want = hashlib.sha256(fh.read()).hexdigest()
+        per = hl.measure_legs(self.task, self.meta)
+        self.assertTrue(per)
+        self.assertEqual({c["candidate_sha256"] for c in per}, {want})
+
     def test_fresh_mode_times_every_bucket_in_a_fresh_subprocess_per_leg(self):
         """The reference mode: a cold interpreter per (bucket, leg)."""
         self._legs()

@@ -178,6 +178,36 @@ export async function packStandaloneTasks(evalDir, manifestPath, outputPath, { e
       throw new Error(`RETURN.json task_dir differs from its declared task: ${task}`);
     delivery.tasks.push({ kernel, phase: row.phase, result_path: path.relative(root, resultPath) });
   }
+  const promoted = [];
+  for (const row of manifest.deferred_tasks || []) {
+    if (!row || row.mega !== true || !(Number(row.required_gpu_count) > 1) || !row.task_dir) continue;
+    try {
+      const task = await within(root, row.task_dir);
+      const requestPath = await within(root, path.join(task, 'run/requested_kernel.json'));
+      const resultPath = await within(root, path.join(task, 'run/RETURN.json'));
+      const kernel = JSON.parse(await fs.readFile(requestPath, 'utf8'));
+      const result = JSON.parse(await fs.readFile(resultPath, 'utf8'));
+      if (await fs.realpath(result.task_dir) !== task) continue;
+      kernel.mega ??= true;
+      kernel.required_gpu_count ??= Number(row.required_gpu_count);
+      const phase = ['extract', 'extract_op'].includes(row.phase) ? row.phase
+        : (result.unittest_smoke !== undefined ? 'extract' : 'extract_op');
+      const entry = { kernel, phase,
+        result_path: path.relative(root, resultPath) };
+      const trial = await readPreparedDocument(root,
+        { ...manifest, tasks: [entry], failed_tasks: [], deferred_tasks: [] }, destination);
+      if (trial.failed_tasks.length || trial.deferred_tasks.length ||
+          trial.head_candidates.length + trial.kernel_candidates.length !== 1) continue;
+      protectedFiles.add(requestPath);
+      protectedFiles.add(resultPath);
+      delivery.tasks.push(entry);
+      promoted.push(row);
+    } catch { /* not packable as a lane task: it stays deferred with its own reason */ }
+  }
+  if (promoted.length) {
+    delivery.deferred_tasks = (manifest.deferred_tasks || []).filter(row => !promoted.includes(row));
+    delivery.promoted_mega_tasks = promoted.map(row => row.short_name || row.task_dir);
+  }
   if (protectedFiles.has(destination)) throw new Error('handoff output would overwrite source evidence');
   // Refuse symlinks as output: never follow a link out of the evaluation root or
   // replace a referenced input through an alias.

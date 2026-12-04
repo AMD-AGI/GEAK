@@ -6,7 +6,8 @@ earlier path entry FULLY shadows the install — Python does not merge regular p
 entries, so every sibling submodule disappears and `import sglang` breaks. The correct, reversible
 mechanism is a `sitecustomize.py` (auto-run by Python at interpreter startup, before anything imports
 the target) that either (a) injects a PATCHED submodule file into sys.modules under its dotted name,
-or (b) imports the real module and REBINDS one attribute (monkeypatch), or (c) installs a capture
+or (b) REBINDS one attribute of a real module, or of a class in it, when that module is first
+imported (monkeypatch), or (c) installs a capture
 hook, or (d) registers a deferred installer for a multi-seam package. All are driven by a manifest
 so multiple overlays COMPOUND (each accepted kernel appends).
 
@@ -23,7 +24,9 @@ Commands:
                 (--patched-file F  |  --patch D  [--src-file S])   # S defaults to the install's file
                 If O already patches the module, D applies to that copy, and F is 3-way merged onto it
                 (git merge-file) with S, then required, as F's base. A clash exits non-zero.
-  add-rebind    rebind module:attr -> impl_module.impl_attr (single function/kernel swap; the default)
+  add-rebind    rebind module:attr or module:Class.attr -> impl_module.impl_attr (single function/kernel
+                swap; the default). Applied when the target module is first imported; a rebind that
+                cannot be applied exits the process (code 70) instead of running the stock code.
                 --overlay O --target sglang.srt.layers.activation:silu_and_mul
                 --impl-module fast_act --impl-attr fast_silu_and_mul [--impl-file fast_act.py]
   add-capture   install a shape/IO capture hook on module:attr (uses capture_shapes.py)
@@ -130,15 +133,81 @@ for _e in _m.get("installers", []):
             os._exit(70)
 
 # (b) rebind single attributes (monkeypatch).
-for _e in _m.get("rebinds", []):
+# The target is `module:attr` or `module:Class.attr` -- a dotted path below the module, so a live class
+# method (e.g. a model's `Attention.forward`) is rebound in place instead of through a stand-in module
+# the server never calls. The rebind is applied right after the target module first executes, not by
+# importing it here at interpreter start: an eager import at startup runs the serving stack's imports
+# in a different order and from whatever sys.path the interpreter starts with (a task dir holding
+# `unittest.py` then shadows the stdlib module the model import needs). A module that is already
+# imported is rebound now. A rebind that cannot be applied stops the process: a candidate leg or server
+# silently running the stock code would be measured and reported as the candidate.
+def _rebind_apply(_e):
     try:
-        _modname, _attr = _e["target"].split(":")
-        _t = importlib.import_module(_modname)
+        _modname, _path = _e["target"].split(":", 1)
+        _owner = sys.modules[_modname]
+        _parts = _path.split(".")
+        for _p in _parts[:-1]:
+            _owner = getattr(_owner, _p)
+        if not hasattr(_owner, _parts[-1]):
+            raise AttributeError("%s has no attribute %r" % (_e["target"], _parts[-1]))
         _impl = importlib.import_module(_e["impl_module"])
-        setattr(_t, _attr, getattr(_impl, _e["impl_attr"]))
+        setattr(_owner, _parts[-1], getattr(_impl, _e["impl_attr"]))
         sys.stderr.write("[overlay] rebound %s -> %s.%s\n" % (_e["target"], _e["impl_module"], _e["impl_attr"]))
     except Exception as _ex:
         sys.stderr.write("[overlay] rebind FAILED %r: %r\n" % (_e, _ex))
+        sys.stderr.flush()
+        os._exit(70)
+
+
+_REBINDS = {}
+for _e in _m.get("rebinds", []):
+    try:
+        _REBINDS.setdefault(_e["target"].split(":", 1)[0], []).append(_e)
+    except Exception as _ex:
+        sys.stderr.write("[overlay] bad rebind entry %r: %r\n" % (_e, _ex))
+        sys.stderr.flush()
+        os._exit(70)
+
+
+class _RebindLoader(importlib.abc.Loader):
+    def __init__(self, loader, name):
+        self._loader, self._name = loader, name
+
+    def create_module(self, spec):
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module):
+        self._loader.exec_module(module)
+        for _e in _REBINDS.pop(self._name, []):
+            _rebind_apply(_e)
+
+    def __getattr__(self, attr):
+        return getattr(self._loader, attr)
+
+
+class _RebindFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, _name, _path=None, _target=None):
+        if _name not in _REBINDS:
+            return None
+        for _f in sys.meta_path:
+            if _f is self or not hasattr(_f, "find_spec"):
+                continue
+            _spec = _f.find_spec(_name, _path, _target)
+            if _spec is not None:
+                break
+        else:
+            return None
+        if _spec.loader is not None and hasattr(_spec.loader, "exec_module"):
+            _spec.loader = _RebindLoader(_spec.loader, _name)
+        return _spec
+
+
+for _modname in list(_REBINDS):
+    if _modname in sys.modules:
+        for _e in _REBINDS.pop(_modname):
+            _rebind_apply(_e)
+if _REBINDS:
+    sys.meta_path.insert(0, _RebindFinder())
 
 # (c) capture hooks (shape/IO oracle recording) go on FIRST, so the capture wrapper is the innermost
 # stand-in and is already bound before any marker install imports a module that does
@@ -160,11 +229,21 @@ for _e in _m.get("markers", []):
 '''
 
 
+# The runtime before rebinds became deferred and dotted (`module:Class.attr`). Every generation is
+# driven by the same manifest, so an overlay built by it is still accepted on merge and upgraded in place.
+_PREV_REBIND_BLOCK = '# (b) rebind single attributes (monkeypatch).\nfor _e in _m.get("rebinds", []):\n    try:\n        _modname, _attr = _e["target"].split(":")\n        _t = importlib.import_module(_modname)\n        _impl = importlib.import_module(_e["impl_module"])\n        setattr(_t, _attr, getattr(_impl, _e["impl_attr"]))\n        sys.stderr.write("[overlay] rebound %s -> %s.%s\\n" % (_e["target"], _e["impl_module"], _e["impl_attr"]))\n    except Exception as _ex:\n        sys.stderr.write("[overlay] rebind FAILED %r: %r\\n" % (_e, _ex))\n\n'
+_NEW_REBIND_BLOCK = '# (b) rebind single attributes (monkeypatch).\n# The target is `module:attr` or `module:Class.attr` -- a dotted path below the module, so a live class\n# method (e.g. a model\'s `Attention.forward`) is rebound in place instead of through a stand-in module\n# the server never calls. The rebind is applied right after the target module first executes, not by\n# importing it here at interpreter start: an eager import at startup runs the serving stack\'s imports\n# in a different order and from whatever sys.path the interpreter starts with (a task dir holding\n# `unittest.py` then shadows the stdlib module the model import needs). A module that is already\n# imported is rebound now. A rebind that cannot be applied stops the process: a candidate leg or server\n# silently running the stock code would be measured and reported as the candidate.\ndef _rebind_apply(_e):\n    try:\n        _modname, _path = _e["target"].split(":", 1)\n        _owner = sys.modules[_modname]\n        _parts = _path.split(".")\n        for _p in _parts[:-1]:\n            _owner = getattr(_owner, _p)\n        if not hasattr(_owner, _parts[-1]):\n            raise AttributeError("%s has no attribute %r" % (_e["target"], _parts[-1]))\n        _impl = importlib.import_module(_e["impl_module"])\n        setattr(_owner, _parts[-1], getattr(_impl, _e["impl_attr"]))\n        sys.stderr.write("[overlay] rebound %s -> %s.%s\\n" % (_e["target"], _e["impl_module"], _e["impl_attr"]))\n    except Exception as _ex:\n        sys.stderr.write("[overlay] rebind FAILED %r: %r\\n" % (_e, _ex))\n        sys.stderr.flush()\n        os._exit(70)\n\n\n_REBINDS = {}\nfor _e in _m.get("rebinds", []):\n    try:\n        _REBINDS.setdefault(_e["target"].split(":", 1)[0], []).append(_e)\n    except Exception as _ex:\n        sys.stderr.write("[overlay] bad rebind entry %r: %r\\n" % (_e, _ex))\n        sys.stderr.flush()\n        os._exit(70)\n\n\nclass _RebindLoader(importlib.abc.Loader):\n    def __init__(self, loader, name):\n        self._loader, self._name = loader, name\n\n    def create_module(self, spec):\n        return self._loader.create_module(spec)\n\n    def exec_module(self, module):\n        self._loader.exec_module(module)\n        for _e in _REBINDS.pop(self._name, []):\n            _rebind_apply(_e)\n\n    def __getattr__(self, attr):\n        return getattr(self._loader, attr)\n\n\nclass _RebindFinder(importlib.abc.MetaPathFinder):\n    def find_spec(self, _name, _path=None, _target=None):\n        if _name not in _REBINDS:\n            return None\n        for _f in sys.meta_path:\n            if _f is self or not hasattr(_f, "find_spec"):\n                continue\n            _spec = _f.find_spec(_name, _path, _target)\n            if _spec is not None:\n                break\n        else:\n            return None\n        if _spec.loader is not None and hasattr(_spec.loader, "exec_module"):\n            _spec.loader = _RebindLoader(_spec.loader, _name)\n        return _spec\n\n\nfor _modname in list(_REBINDS):\n    if _modname in sys.modules:\n        for _e in _REBINDS.pop(_modname):\n            _rebind_apply(_e)\nif _REBINDS:\n    sys.meta_path.insert(0, _RebindFinder())\n\n'
+PREV_SITECUSTOMIZE = SITECUSTOMIZE.replace(_NEW_REBIND_BLOCK, _PREV_REBIND_BLOCK)
+
 # Previous generic runtime, accepted when upgrading an existing manifest-based overlay.
 _INSTALLER_START = "# Manifest installers register deferred hooks"
 _INSTALLER_END = "# (b) rebind single attributes (monkeypatch)."
-LEGACY_SITECUSTOMIZE = (SITECUSTOMIZE.split(_INSTALLER_START)[0]
-                       + _INSTALLER_END + SITECUSTOMIZE.split(_INSTALLER_END)[1])
+LEGACY_SITECUSTOMIZE = (PREV_SITECUSTOMIZE.split(_INSTALLER_START)[0]
+                       + _INSTALLER_END + PREV_SITECUSTOMIZE.split(_INSTALLER_END)[1])
+# Every generic runtime this tool has written. Any of them can be merged and is upgraded to the current one
+# when an entry is added, so an overlay seeded from an older stack never keeps a runtime that cannot apply
+# the entries it now carries (an old runtime would skip a `module:Class.attr` rebind).
+KNOWN_SITECUSTOMIZE = (SITECUSTOMIZE, PREV_SITECUSTOMIZE, LEGACY_SITECUSTOMIZE)
 
 
 def installer_module_manifest(overlay, manifest):
@@ -225,7 +304,7 @@ def cmd_add_installer(a):
     man = _ensure_overlay(a.overlay, getattr(a, "base", ""))
     runtime = os.path.join(a.overlay, "sitecustomize.py")
     with open(runtime) as handle:
-        if handle.read() not in (SITECUSTOMIZE, LEGACY_SITECUSTOMIZE):
+        if handle.read() not in KNOWN_SITECUSTOMIZE:
             raise SystemExit("cannot add an installer to a custom sitecustomize; preserve its hooks first")
     m = _load_man(man)
     entry = {"id": a.id, "module": a.module, "callable": a.callable,
@@ -270,7 +349,7 @@ def merge_overlays(output, sources):
         if not isinstance(manifest, dict):
             raise ValueError("overlay manifest must be an object: " + source)
         with open(os.path.join(source, "sitecustomize.py")) as handle:
-            if handle.read() not in (SITECUSTOMIZE, LEGACY_SITECUSTOMIZE):
+            if handle.read() not in KNOWN_SITECUSTOMIZE:
                 raise ValueError("custom sitecustomize cannot be merged automatically: " + source)
         manifest = installer_module_manifest(source, manifest)
         for kind, entries in manifest.items():
@@ -354,7 +433,13 @@ def _ensure_overlay(overlay, base=""):
             shutil.copytree(base, overlay, dirs_exist_ok=True)
     os.makedirs(overlay, exist_ok=True)
     sc = os.path.join(overlay, "sitecustomize.py")
-    if not os.path.exists(sc):
+    if os.path.exists(sc):
+        with open(sc) as fh:
+            current = fh.read()
+        if current != SITECUSTOMIZE and current in KNOWN_SITECUSTOMIZE:
+            with open(sc, "w") as fh:
+                fh.write(SITECUSTOMIZE)
+    else:
         with open(sc, "w") as fh:
             fh.write(SITECUSTOMIZE)
     man = os.path.join(overlay, "_overlay_manifest.json")
@@ -534,7 +619,7 @@ def main():
     for name in ("add-rebind", "monkeypatch"):
         p = sub.add_parser(name)
         p.add_argument("--overlay", required=True)
-        p.add_argument("--target", required=True, help="module:attr to rebind")
+        p.add_argument("--target", required=True, help="module:attr or module:Class.attr to rebind")
         p.add_argument("--impl-module", required=True, dest="impl_module")
         p.add_argument("--impl-attr", required=True, dest="impl_attr")
         p.add_argument("--impl-file", default="", dest="impl_file")
