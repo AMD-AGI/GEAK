@@ -3007,6 +3007,65 @@ async function reviewSpeedup(integ, inputs, label, phaseName) {
   SPEEDUP_REVIEW_RESULTS.set(key, result);
   return result;
 }
+const ENGAGEMENT_PRECHECK_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  properties: {
+    engaged: { type: 'boolean' },
+    rebind_applied: { type: 'boolean' },
+    live_calls_observed: { type: 'number' },
+    fallback_detected: { type: 'boolean' },
+    cand_overlay_dir: { type: 'string' },
+    evidence: { type: 'string' },
+    reason: { type: 'string' },
+  },
+  required: ['engaged'],
+};
+function shouldRunEngagementPrecheck(inputs) {
+  const enabled = String(A.early_engagement_check != null ? A.early_engagement_check : 'true') === 'true';
+  if (!enabled || !inputs) return false;
+  if (inputs.RESUME_AB || inputs.FORCE_FRESH_AB || inputs.SKIP_ENGAGEMENT_PRECHECK || inputs.ENGAGEMENT_PRECHECK_PASSED) {
+    return false;
+  }
+  const kr = inputs.KERNEL_RESULT || {};
+  return Boolean(
+    inputs.ENGAGEMENT_CHECK || kr.engagement_check || kr.live_call_seam ||
+    kr.code_patch || kr.final_patch || kr.target_callable || kr.winner_kind === 'patch'
+  );
+}
+async function runEngagementPrecheck(withTuning, label, phaseName) {
+  const kr = withTuning.KERNEL_RESULT || {};
+  const pre = await safeAgent(
+    roleAgent('e2e_integrator', 'engagement_check',
+      'EARLY REBIND ENGAGEMENT PRE-CHECK (before full A/B): build the candidate overlay, launch a single ' +
+      'short warmup probe on the candidate server (NO reference server, NO timed A/B, NO parity suite), ' +
+      'and verify BOTH that (1) the rebind took effect AND (2) the custom kernel actually executed on the ' +
+      'live serving path (live_calls_observed > 0) without delegating back to a stock fallback ' +
+      '(e.g. torch._C._nn.linear -> fallback_detected: true). Return cand_overlay_dir so the subsequent ' +
+      'A/B can reuse the built overlay.',
+      { ...withTuning, MEASUREMENT_PURPOSE: 'engagement_precheck', REPLICAS: 0 }),
+    { phase: phaseName, label: `${label} (engagement_precheck)`, schema: ENGAGEMENT_PRECHECK_SCHEMA });
+  if (!pre) {
+    log(`  ${label}: engagement pre-check returned null; falling through to full A/B.`);
+    return { rejected: null, precheck: null };
+  }
+  if (pre.engaged === false || pre.fallback_detected === true) {
+    const why = pre.reason || (pre.fallback_detected
+      ? 'no_engagement: rebind loaded but delegated back to stock fallback path'
+      : 'no_engagement: rebind did not execute on live serving path');
+    log(`  ${label}: FAST-REJECT at early engagement pre-check (${why}) — skipping full A/B.`);
+    return {
+      rejected: {
+        short_name: kr.short_name || '', gate: 'rejected', ab_complete: true,
+        engagement_verified: false, engagement_precheck: pre,
+        output_parity: 'n/a', e2e_delta_pct: 0, e2e_throughput_tok_s: 0,
+        reason: why,
+      },
+      precheck: pre,
+    };
+  }
+  log(`  ${label}: early engagement pre-check PASSED (rebind_applied=${pre.rebind_applied !== false}, live_calls=${pre.live_calls_observed ?? '?'}). Proceeding to A/B.`);
+  return { rejected: null, precheck: pre };
+}
 async function runIntegrateBothLegs(intro, inputs, label, phaseName) {
   // Incomplete, so callers keep it PENDING, not rejected.
   if (abWindowShort(abLegs(inputs), label)) {
@@ -3020,6 +3079,16 @@ async function runIntegrateBothLegs(intro, inputs, label, phaseName) {
     PROFILE_TOPN_JSON: (profile && profile.profile_topN_json) || '',
     ...ACCURACY_INPUTS, ...tuningIntegrateInputs(), ...inputs,
   };
+  if (shouldRunEngagementPrecheck(withTuning)) {
+    const { rejected, precheck } = await runEngagementPrecheck(withTuning, label, phaseName);
+    if (rejected) return rejected;
+    if (precheck) {
+      withTuning.ENGAGEMENT_PRECHECK_PASSED = true;
+      if (precheck.cand_overlay_dir && !withTuning.CAND_OVERLAY_DIR) {
+        withTuning.CAND_OVERLAY_DIR = precheck.cand_overlay_dir;
+      }
+    }
+  }
   let integ = await adoptAbandonedVerdict(await safeAgent(
     roleAgent('e2e_integrator', 'integrate', intro, withTuning),
     { phase: phaseName, label, schema: INTEGRATE_SCHEMA }), label);
