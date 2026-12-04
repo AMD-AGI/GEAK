@@ -59,10 +59,13 @@ preserve the inputs and evidence of in-flight calls.
    representative complete layer in [UT](../stages/ut/README.md) or [Optimize](../stages/optimize/README.md)
    against the serving implementation on the same inputs and execution mode, including
    cache updates and cross-rank dependencies.
-   When a launch policy such as admission or prefill scheduling could materially change served
-   shapes, queueing or tokens per step for the requests driving the objective, a low-cost test
-   of permitted policies on ordinary execution can run alongside kernel design. Match offered
-   traffic and measurement windows.
+   Use slow-request traces to distinguish admission, work per batch and which phase runs next.
+   Test the most consequential explanation and say when to revisit plausible alternatives.
+   Trace launcher options, environment and effective defaults into the scheduler to see when
+   waiting work can advance. If flags cannot express the proposed policy, consider a scoped
+   runtime change within the brief. At fixed kernel code, offered traffic and window, check
+   whether widths, phase overlap or tokens per step changed as predicted. Cheap policy
+   probes on ordinary execution can run alongside kernel design.
    Use the observed throughput, interactivity and time to first token to choose which
    operating conditions and layer widths to optimize together.
    Estimate the joint gain from same-input layer savings over critical calls at each width,
