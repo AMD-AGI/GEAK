@@ -68,8 +68,11 @@ preserve the inputs and evidence of in-flight calls.
    probes on ordinary execution can run alongside kernel design.
    Use the observed throughput, interactivity and time to first token to choose which
    operating conditions and layer widths to optimize together.
-   Estimate the joint gain from same-input layer savings over critical calls at each width,
-   accounting for target and draft coverage, ordinary fallback and lost batching efficiency.
+   When implementations cover different calls, compare time per hit on shared inputs
+   against the deployed path. Estimate the serving gain from those savings and the observed
+   target and draft hits on slow requests, including fallback and lost batching efficiency.
+   Broaden a faster path where coverage matters. For slower hits, change the implementation
+   or test a specific saving across calls that could make expansion worthwhile.
    A joint trial can pay off even when the policy alone loses. Locate avoidable work in
    the ordinary path and compare a slow prototype's stages on the same inputs.
    Use [Apply back](../stages/applyback/README.md) to verify the effective policy and layer
