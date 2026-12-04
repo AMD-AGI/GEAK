@@ -2582,6 +2582,10 @@ let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
+const megaLaunch = (x) => megaNum((String(x ?? '').match(/\d+/) || [])[0]);   // verify may write "7 (+1 memcpy)"
+// The deliverable = the editable paths (Analyze's modifiable_files, globs cut to their directory); dev files elsewhere are not judged or shipped.
+const megaEditable = () => [...new Set(((analysis && analysis.modifiable_files) || []).map((x) => String(x).split(/\s/)[0].split('*')[0].replace(/\/+$/, ''))
+  .filter((x) => x && !/^\.*$/.test(x) && !x.startsWith('/') && !x.includes('..')))];
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed, note, next }) =>
   ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
@@ -2610,7 +2614,7 @@ function megaGate(ver, pairsNeeded) {
   const noise = megaNoise((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms)).map((p) => p.a_ms / p.b_ms - 1));   // one pair in 5 may lose
   if (!(ver.null_pairs || []).length) return { pass: false, why: 'no null pairs' };
   for (const l of ver.launches || []) {
-    if ((megaNum(megaBaseLaunches[l.case]) || megaNum(l.base) || Infinity) < megaNum(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches` };
+    if ((megaLaunch(megaBaseLaunches[l.case]) || megaLaunch(l.base) || Infinity) < megaLaunch(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches` };
   }
   const t = ratios(target);
   const per_case = cases.map((c) => ({ name: c, speedup: megaMedian(ratios(c)), pairs: ratios(c).length }));
@@ -2638,7 +2642,7 @@ async function megaCheck(l, head, round) {
   const ver = await megaVerify(l, head, `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
   const g = megaGate(ver, MEGA_PAIRS);
   log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
-  const n = Math.max(0, ...(ver && ver.launches || []).map((x) => megaNum(x.cand) || 0)) || null;   // launches per call per rank
+  const n = Math.max(0, ...(ver && ver.launches || []).map((x) => megaLaunch(x.cand) || 0)) || null;   // launches per call per rank
   if (g.valid && n && !(megaLadder[n] && megaLadder[n].score >= g.score)) megaLadder[n] = { lane: l.id, head, score: g.score, beats: g.pass, per_case: g.per_case };
   if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head });
 }
@@ -2646,7 +2650,7 @@ function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
     TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs, OUTPUT_DIR: outDir,
     TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
-    SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
+    SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, EDITABLE: megaEditable(),
   }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 2 * MEGA_TURN_S * 1000, timeout_marker: true });
 }
 
@@ -2656,7 +2660,8 @@ const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
 async function megaFinal(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
   if (!(bench && bench.ab_perf_cmd)) return megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`);
   const r = await megaRun(`cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/` +
-    `scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} --correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab`, `mega:final ${l.id}`);
+    `scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} --correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab` +
+    (megaEditable().length ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : ''), `mega:final ${l.id}`);
   const [j, s] = String(r && r.out || '').trim().split('\n').slice(-2);
   return j && Number(String(s).split(' ')[1]) === [...j].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0) ? { ...JSON.parse(j), constraints: 'pass' } : null;
 }
@@ -2745,7 +2750,7 @@ const MEGA_STRATEGY = {
       }
       l.rewind_to = '';
       Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
-        launches: megaNum(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
+        launches: megaLaunch(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
       const fr = megaFrontier(), key = `${l.head}`;   // a new best, a new lowest rung at any speed, or a faster stone on the lowest rung
       if (says(eng.correctness, 'pass') && key !== l.sent_key && (l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0) * 1.005 ||
           (l.launches && (l.launches < fr || (l.launches === fr && l.author_score > megaLadder[fr].score * 1.02))))) {
@@ -2789,7 +2794,9 @@ const MEGA_STRATEGY = {
       const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
-        `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && git -C ${CANONICAL} merge -q --ff-only "$H" && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
+        `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && ` + (megaEditable().length ? `git -C ${CANONICAL} diff --binary HEAD "$H" -- ${megaEditable().map(shq).join(' ')} | ` +   // ship the deliverable only
+        `git -C ${CANONICAL} apply --index --allow-empty && git -C ${CANONICAL} commit -q --allow-empty -m "mega: ${l.id} $H (editable paths)"` : `git -C ${CANONICAL} merge -q --ff-only "$H"`) +
+        ` && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
       if (!r || !r.ok) { log(`Mega final: installing ${l.id} failed: ${r && r.out}`); continue; }
       cumulative = g.score; bestPerCase = g.per_case; finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
       log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed. Ladder: ${JSON.stringify(megaLadder)}. Fastest: ${fast[0] ? fast[0].score : '-'}x.`);

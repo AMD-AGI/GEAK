@@ -7,7 +7,8 @@ Run from the frozen baseline directory, inside ONE GPU lease (gpu_lock.sh wraps 
         --perf 'python3 scripts/task_runner.py performance' --correct 'python3 scripts/task_runner.py correctness' \
         --pairs 8 --nulls 4 --scratch DIR
 
-It checks out the candidate head into a scratch clone, runs the correctness command there (exit code 0 = pass),
+It checks out the candidate head into a scratch clone (with --base-rev/--only: the base plus the head's changes
+under the editable paths, i.e. exactly the deliverable; other changed files are listed, not measured), runs the correctness command there (exit code 0 = pass),
 then alternates base/cand performance runs in ABBA order plus base/base null pairs, parses every timing line of
 the UT's own output with --regex (default: the region UT's 'Perf: <ms> ms (<case>)'), and prints one JSON line
 followed by 'SUM <n>', a checksum of that line the lane recomputes, so a transcription can not alter a number.
@@ -44,6 +45,8 @@ def main():
     ap.add_argument('--nulls', type=int, default=4)
     ap.add_argument('--scratch', required=True)
     ap.add_argument('--timeout', type=int, default=1800)
+    ap.add_argument('--base-rev', default='', help='commit the candidate grew from (the canonical tree head)')
+    ap.add_argument('--only', default='', help='comma pathspecs of the deliverable (editable files); the rest stays at --base-rev')
     a = ap.parse_args()
     base = os.getcwd()
     rx = re.compile(a.regex, re.M)
@@ -52,7 +55,16 @@ def main():
     subprocess.run(['git', 'clone', '-q', a.cand_tree, a.scratch], check=True)
     subprocess.run(['git', '-C', a.scratch, 'checkout', '-q', a.cand_head], check=True)
     head = subprocess.run(['git', '-C', a.scratch, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
-    res = {'cand_head': head, 'correctness': 'none', 'pairs': [], 'null_pairs': [], 'launches': [],
+    outside = []
+    if a.only and a.base_rev:   # measure the deliverable: base-rev plus the head's changes under the editable paths only
+        only = [x for x in a.only.split(',') if x]
+        outside = [f for f in subprocess.run(['git', '-C', a.scratch, 'diff', '--name-only', a.base_rev, head], capture_output=True,
+                   text=True, check=True).stdout.split() if not any(f == o or f.startswith(o.rstrip('/') + '/') for o in only)]
+        d = subprocess.run(['git', '-C', a.scratch, 'diff', '--binary', a.base_rev, head, '--', *only], capture_output=True, check=True).stdout
+        subprocess.run(['git', '-C', a.scratch, 'checkout', '-q', a.base_rev], check=True)
+        if d:
+            subprocess.run(['git', '-C', a.scratch, 'apply', '--index', '-'], input=d, check=True)
+    res = {'cand_head': head, 'outside_deliverable': outside[:50], 'correctness': 'none', 'pairs': [], 'null_pairs': [], 'launches': [],
            'graph_replay': 'none', 'errors': []}
     if a.correct:
         rc, out = run(a.correct, a.scratch, a.timeout)

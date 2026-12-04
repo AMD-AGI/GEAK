@@ -34,14 +34,14 @@ function sandbox(opts = {}) {
     const cfg = (o) => JSON.stringify(o), expertSkillsBlock = () => '', multiGpuBlock = () => '';
     const log = (m) => opts.logs.push(m);
     const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
-    const bench = opts.bench || null;
+    const bench = opts.bench || null, analysis = opts.analysis || null;
     ${block}
     return { MEGA_STRATEGY, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
   return { ...env(opts.args || { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 } }, agentT,
-    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench }), calls, logs };
+    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench, analysis: opts.analysis }), calls, logs };
 }
 const pairs = (c, base, cand, n = 4) => Array.from({ length: n }, () => ({ case: c, base_ms: base, cand_ms: cand }));
 const good = () => ({ correctness: 'pass', graph_replay: 'pass',
@@ -235,6 +235,21 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await badsum.MEGA_STRATEGY.afterLoop();
   ok(badsum.state().finalWinner === null, 'a transcription that fails the checksum installs nothing');
 
+  console.log('# the deliverable and launch counts (attn batch 12-04)');
+  const ed = sandbox({ analysis: { modifiable_files: ['kernel_src/region.py', 'kernel_src/* (new helper .py / .hip may be added)'] },
+    bench: { ab_perf_cmd: 'p' }, replies: { 'mega:calibrate': CAL, 'mega:final': { ok: true, out: `${abj}\nSUM ${sum}` }, 'mega:install': { ok: true, out: 'x' } } });
+  ed.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
+  await ed.MEGA_STRATEGY.beforeRound(1); await ed.MEGA_STRATEGY.afterLoop();
+  const efc = ed.calls.find((c) => c.label === 'mega:final a'), ein = ed.calls.find((c) => c.label === 'mega:install a');
+  ok(/--base-rev \$\(git -C \/e\/workspace rev-parse HEAD\) --only 'kernel_src\/region\.py,kernel_src'/.test(efc.prompt),
+    'the finalist is measured as the base plus its editable-path changes only (dev/ scripts in the lane tree do not count)');
+  ok(/diff --binary HEAD "\$H" -- 'kernel_src\/region\.py' 'kernel_src' \| git -C \/e\/workspace apply --index/.test(ein.prompt) && !/merge -q --ff-only/.test(ein.prompt),
+    'only the deliverable is installed, so the final patch carries no dev files');
+  const lc = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:verify': () => ({ ...good(), launches: [{ case: 't64', base: '13 kernels', cand: '6 kernels + 1 DtoD memcpy (both ranks)' }] }) } });
+  ok(lc.megaGate({ ...good(), launches: [{ case: 't64', base: '8', cand: '9 (+1 memcpy)' }] }, 4).why === 't64: 9 (+1 memcpy) launches',
+    'a launch count written as text is still read (first integer) and judged');
+  ok(lc.megaGate({ ...good(), launches: [{ case: 't64', base: '8', cand: '7 (+1 memcpy)' }] }, 4).pass, 'a text launch count under the baseline passes');
+
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
   ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');
@@ -244,7 +259,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 260, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 270, `the mega block stays small (${block.split('\n').length} lines)`);
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
   process.exit(failed ? 1 : 0);
