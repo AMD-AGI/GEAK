@@ -118,6 +118,9 @@ except (TypeError, ValueError):
 
 BASELINE_ALIGNMENT_BEGIN = "<!-- GEAK_BASELINE_ALIGNMENT_BEGIN -->"
 BASELINE_ALIGNMENT_END = "<!-- GEAK_BASELINE_ALIGNMENT_END -->"
+SHARED_KB_PRIOR_BEGIN = "<!-- GEAK_SHARED_KB_PRIOR_BEGIN -->"
+SHARED_KB_PRIOR_END = "<!-- GEAK_SHARED_KB_PRIOR_END -->"
+EXTRACT_MANIFEST_FILE = "extract_manifest.json"
 
 # interface/ is a sibling of e2e_workflow/ under the repo root.
 INTERFACE_DIR = Path(__file__).resolve().parent
@@ -959,12 +962,119 @@ def _eikos_reachable(url: str, timeout_s: float = 3.0) -> bool:
         return False
 
 
+def seed_shared_kb(
+    target_path: Path | str,
+    *,
+    prior_path: Path | str | None = None,
+    prior_text: str | None = None,
+) -> Path | None:
+    """Idempotently seed a SHARED_KB.md / GLOBAL_KB.md file with a cross-model prior block."""
+    content = ""
+    if prior_text and str(prior_text).strip():
+        content = str(prior_text).strip()
+    elif prior_path:
+        p = Path(prior_path)
+        if p.is_file():
+            content = p.read_text(encoding="utf-8", errors="replace").strip()
+    if not content:
+        return None
+    block = f"{SHARED_KB_PRIOR_BEGIN}\n{content}\n{SHARED_KB_PRIOR_END}\n"
+    target = Path(target_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+    if SHARED_KB_PRIOR_BEGIN in existing and SHARED_KB_PRIOR_END in existing:
+        pattern = re.compile(
+            re.escape(SHARED_KB_PRIOR_BEGIN) + r".*?" + re.escape(SHARED_KB_PRIOR_END) + r"\n?",
+            re.DOTALL,
+        )
+        updated = pattern.sub(lambda _: block, existing, count=1)
+    elif existing:
+        updated = block + "\n" + existing.lstrip("\n")
+    else:
+        updated = block
+    target.write_text(updated, encoding="utf-8")
+    return target
+
+
+def _resolve_shared_kb_prior(
+    h: dict,
+    eval_dir: str,
+    cli_opts: dict[str, Any] | None = None,
+    *,
+    dry_run: bool = False,
+) -> str:
+    opts = cli_opts or {}
+    prior_path = str(
+        opts.get("shared_kb_prior_path")
+        or h.get("shared_kb_prior_path")
+        or h.get("shared_kb_prior")
+        or os.environ.get("GEAK_SHARED_KB_PRIOR", "")
+    ).strip()
+    prior_text = str(h.get("shared_kb_prior_text") or "").strip()
+    if prior_path:
+        resolved = str(Path(prior_path).expanduser())
+        if not dry_run and eval_dir and Path(resolved).is_file():
+            seed_shared_kb(Path(eval_dir) / "deep_head" / "GLOBAL_KB.md", prior_path=resolved)
+        return resolved
+    if prior_text:
+        dest = Path(eval_dir) / "shared_kb_prior.md"
+        if not dry_run:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(prior_text + "\n", encoding="utf-8")
+            seed_shared_kb(Path(eval_dir) / "deep_head" / "GLOBAL_KB.md", prior_text=prior_text)
+        return str(dest)
+    return ""
+
+
+def _load_external_candidates(
+    h: dict,
+    cli_opts: dict[str, Any] | None = None,
+) -> list[dict]:
+    opts = cli_opts or {}
+    cands_path = str(opts.get("candidates_json") or h.get("candidates_json") or "").strip()
+    raw: Any = None
+    if cands_path:
+        p = Path(cands_path).expanduser()
+        if p.is_file():
+            raw = _read_json(p)
+    if raw is None:
+        raw = h.get("external_candidates") or h.get("collaborator_results")
+    if isinstance(raw, dict):
+        raw = raw.get("candidates") or raw.get("external_candidates") or raw.get("results") or []
+    if not isinstance(raw, list):
+        return []
+    return [c for c in raw if isinstance(c, dict)]
+
+
+def _write_extract_manifest(eval_dir: Path, wf: dict) -> str:
+    """Persist extract_manifest.json for Forge Stage 2 collaborators and Stage 3 --phase integrate."""
+    extracted = wf.get("extracted_heads") or []
+    if not extracted:
+        return ""
+    manifest_path = eval_dir / EXTRACT_MANIFEST_FILE
+    payload = {
+        "schema_version": 1,
+        "eval_dir": str(eval_dir),
+        "model_name": wf.get("model_name") or "",
+        "extracted_heads": extracted,
+        "shared_kb_prior": wf.get("shared_kb_prior") or "",
+        "state": wf.get("state") or {},
+    }
+    try:
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        return str(manifest_path)
+    except OSError:
+        return ""
+
+
 def map_args(
     h: dict,
     timeout_s: int | None = None,
     *,
     artifact_cutoff_ts: float | None = None,
     dry_run: bool = False,
+    cli_opts: dict[str, Any] | None = None,
 ) -> dict:
     workload = h.get("workload") or {}
     if h.get("optimizer") is not None and not isinstance(h["optimizer"], str):
@@ -1240,8 +1350,10 @@ def map_args(
     # finish-all-pending logic) drives every incomplete A/B on disk to a complete
     # ref+cand measurement WITHOUT re-running Setup/Profile/Kernel. General: any
     # subset of {setup,profile,config,tune,head,kernel,final} (default unset => "all").
-    if h.get("phases"):
-        ps_args["phases"] = str(h["phases"])
+    _cli = cli_opts or {}
+    _phase_val = str(_cli.get("phase") or h.get("phase") or h.get("phases") or "").strip()
+    if _phase_val:
+        ps_args["phases"] = _phase_val
     # Recall policy is independent of the workload's measurement/acceptance contract.
     kb_basis = str(h.get("e2e_kb_metric_basis")
                    or os.environ.get("GEAK_E2E_KB_METRIC_BASIS", "")).strip()
@@ -1300,6 +1412,18 @@ def map_args(
         run_id = uuid.uuid4().hex[:8]
         eval_dir = str(Path(h["exp_root"]) / f"e2e_{model_name}_{ts}_{run_id}Z")
     ps_args["eval_dir"] = eval_dir
+    _shared_kb_prior = _resolve_shared_kb_prior(h, eval_dir, _cli, dry_run=dry_run)
+    if _shared_kb_prior:
+        ps_args["shared_kb_prior"] = _shared_kb_prior
+    _ext_cands = _load_external_candidates(h, _cli)
+    if _ext_cands:
+        ps_args["external_candidates"] = _ext_cands
+    if "state" not in ps_args and _phase_val and "integrate" in [p.strip() for p in _phase_val.split(",")]:
+        _manifest_file = Path(eval_dir) / EXTRACT_MANIFEST_FILE
+        if _manifest_file.is_file():
+            _m = _read_json(_manifest_file)
+            if isinstance(_m, dict) and isinstance(_m.get("state"), dict) and _m["state"]:
+                ps_args["state"] = _m["state"]
     # Keep the JS live-path implausible-speedup guard and THIS runner's recovery
     # path on ONE margin: forward the (validated) Python value so the workflow's
     # A.implausible_speedup_margin can never silently drift from the constant the
@@ -5394,6 +5518,13 @@ def normalize_result(h: dict, wf: dict) -> dict:
     tuning_section = _tuning_skillset_section(wf, eval_dir)
     if tuning_section is not None:
         result["tuning_skillset"] = tuning_section
+    if wf.get("extracted_heads"):
+        result["extracted_heads"] = wf["extracted_heads"]
+        manifest_path = _write_extract_manifest(eval_dir, wf)
+        if manifest_path:
+            result["extract_manifest_path"] = manifest_path
+    if wf.get("shared_kb_prior"):
+        result["shared_kb_prior"] = wf["shared_kb_prior"]
     return result
 
 
@@ -8687,12 +8818,47 @@ def _resolve_timeout_s(argv: list[str]) -> tuple[list[str], set[str], int]:
     return positional, flags, budget
 
 
+def _resolve_cli_options(argv: list[str]) -> tuple[list[str], set[str], int, dict[str, Any]]:
+    """Split argv into positionals, flags, timeout_s, and staged phase/prior CLI options."""
+    cli_opts: dict[str, Any] = {}
+    passthrough: list[str] = []
+    value_flags = {
+        "--phase": "phase",
+        "--shared-kb-prior": "shared_kb_prior_path",
+        "--candidates-json": "candidates_json",
+    }
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        matched = False
+        for flag, key in value_flags.items():
+            if tok == flag and i + 1 < len(argv):
+                raw_val = argv[i + 1]
+                i += 2
+                matched = True
+            elif tok.startswith(flag + "="):
+                raw_val = tok.split("=", 1)[1]
+                i += 1
+                matched = True
+            else:
+                continue
+            if raw_val.strip():
+                cli_opts[key] = raw_val.strip()
+            break
+        if not matched:
+            passthrough.append(tok)
+            i += 1
+    positional, flags, budget = _resolve_timeout_s(passthrough)
+    return positional, flags, budget, cli_opts
+
+
 def main(argv: list[str]) -> int:
-    args, flags, timeout_s = _resolve_timeout_s(argv)
+    args, flags, timeout_s, cli_opts = _resolve_cli_options(argv)
     if len(args) < 2:
         sys.stderr.write(
             "usage: run_e2e.py <handoff.json> <result.json> "
-            "[--timeout-s N] [--dry-run]\n"
+            "[--timeout-s N] [--phase extract|integrate|all] "
+            "[--shared-kb-prior PATH] [--candidates-json PATH] [--dry-run]\n"
         )
         return 2
     handoff_path, result_path = Path(args[0]), Path(args[1])
@@ -8701,6 +8867,7 @@ def main(argv: list[str]) -> int:
     if not h:
         sys.stderr.write(f"empty/invalid handoff: {handoff_path}\n")
         return 2
+
     try:
         artifact_cutoff_ts = handoff_path.stat().st_mtime
     except OSError:
@@ -8711,6 +8878,7 @@ def main(argv: list[str]) -> int:
         timeout_s,
         artifact_cutoff_ts=artifact_cutoff_ts,
         dry_run=is_dry_run,
+        cli_opts=cli_opts,
     )
     if ps_args.get("effective_config_digest"):
         os.environ["EFFECTIVE_CONFIG_DIGEST"] = str(
