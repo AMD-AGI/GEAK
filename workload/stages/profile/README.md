@@ -53,9 +53,11 @@ the ranking, map, selector and arguments; changed inputs need a fresh output pat
 When using the native capture orchestrator, pass the same configured scope through its
 `--select-arg` interface.
 
-For each selected operator, record from source the switches that choose its implementation
-and their effective values, including image environment, and which adjacent operators
-exchange intermediates (`evidence/adjacency.json`) as fusion leads.
+For each selected operator, record from source the switches and tuned-configuration entries
+that choose its implementation, their effective values (including image environment) and
+whether the served shapes hit a tuned entry, and which adjacent operators exchange
+intermediates (`evidence/adjacency.json`) as fusion leads. Record phase-level settings that
+change launches or recomputation, such as graph capture and cache/state policy.
 
 `selection_candidates.json` is the broad inventory, not one UT per row. Preserve every
 selected identity, whole-workload shares, phase leaders and deferred work in
