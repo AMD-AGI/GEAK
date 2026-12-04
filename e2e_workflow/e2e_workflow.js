@@ -2884,6 +2884,7 @@ const e2eFrom = (integ) => ({
   e2e_delta_pct: integ.e2e_delta_pct,
   base_tput: integ.ref_med,
   new_tput: integ.cand_med,
+  ...(integ.accepted_overlay ? { accepted_overlay: integ.accepted_overlay } : {}),
 });
 // The KERNEL_RESULT a given integrate A/B gated. Call sites read both patch spellings
 // (head=code_patch, milestone=final_patch; tryCorrectiveReauthor sets both).
@@ -6519,7 +6520,7 @@ while (want('kernel') && !TIME_DEADLINE_HIT && dispatched < BUDGET && (dispatche
 // PHASE: Finalize + Report + Validate  (gated)
 // ===========================================================================
 let allAccepted = acceptedHeads.concat(acceptedKernels);
-let finalize = null, report = null, validation = null;
+let finalize = null, report = null, validation = null, parityBisect = null;
 let finalTput = curTput, finalSpeedup = BASELINE_TPUT ? curTput / BASELINE_TPUT : 1.0;
 let validatedOk = false;   // did the independent Validate produce a usable (positive) number?
 let validateSkip = '', finalFromAb = false;
@@ -6685,6 +6686,121 @@ if (allAccepted.length) {
     integrity: { checkpoint_assets: [] },
   });
 }
+// ---- Final full-stack accuracy/parity bisect fallback ----
+const PARITY_BISECT_ENABLED = String(A.parity_bisect != null ? A.parity_bisect : 'true') === 'true';
+const PARITY_BISECT_MAX_PROBES = parseInt(A.parity_bisect_max_probes != null ? A.parity_bisect_max_probes : 8, 10);
+
+function isFinalAccuracyOrParityFail(val) {
+  if (!val || typeof val !== 'object') return false;
+  const parity = String(val.output_parity || '').trim().toLowerCase();
+  const status = String(val.validation_status || '').trim().toLowerCase();
+  return parity === 'fail' || status === 'accuracy_failed' || status === 'parity_failed';
+}
+
+function isValidationParityPass(val) {
+  if (!val || typeof val !== 'object') return false;
+  const parity = String(val.output_parity || '').trim().toLowerCase();
+  const status = String(val.validation_status || '').trim().toLowerCase();
+  if (parity === 'fail' || status === 'accuracy_failed' || status === 'parity_failed') return false;
+  return parity === 'pass' || (status === 'confirmed' && parity !== 'fail');
+}
+
+function patchKey(p, idx) {
+  return String((p && (p.short_name || p.name)) || `patch_${idx}`);
+}
+
+async function bisectAcceptedPatches(patches, evaluateSubset, opts = {}) {
+  const list = Array.isArray(patches) ? patches.filter(Boolean) : [];
+  const maxProbes = Math.max(1, Number.isFinite(opts.maxProbes) ? opts.maxProbes : PARITY_BISECT_MAX_PROBES);
+  const shouldStop = typeof opts.shouldStop === 'function' ? opts.shouldStop : () => false;
+  if (list.length <= 1) {
+    return {
+      triggered: true, recovered: false, strategy: 'single_patch_failed',
+      initial_count: list.length, kept: [], dropped: list.slice(), probes: [], best: null,
+    };
+  }
+  const ordered = list.slice().sort((a, b) => (Number(b.e2e_delta_pct) || 0) - (Number(a.e2e_delta_pct) || 0));
+  const probes = [];
+  const cache = new Map();
+  const sigOf = (sub) => sub.map((p, i) => patchKey(p, i)).join('|');
+
+  async function probe(sub, tag) {
+    if (!sub.length) return null;
+    const sig = sigOf(sub);
+    if (cache.has(sig)) return cache.get(sig);
+    if (probes.length >= maxProbes || shouldStop()) return null;
+    const res = await evaluateSubset(sub, tag);
+    const norm = res ? {
+      passed: !!res.passed,
+      throughput: Number(res.throughput) || 0,
+      speedup: Number(res.speedup) || 0,
+      validation: res.validation || null,
+      finalize: res.finalize || null,
+    } : { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
+    probes.push({ tag, subset: sub.map((p, i) => patchKey(p, i)), passed: norm.passed, throughput: norm.throughput, speedup: norm.speedup });
+    cache.set(sig, norm);
+    return norm;
+  }
+
+  async function findPassing(group, depth) {
+    if (!group.length || probes.length >= maxProbes || shouldStop()) return [];
+    if (group.length === 1) {
+      const r = await probe(group, `solo_${patchKey(group[0], depth)}`);
+      return (r && r.passed) ? [{ subset: group, res: r }] : [];
+    }
+    const mid = Math.ceil(group.length / 2);
+    const left = group.slice(0, mid);
+    const right = group.slice(mid);
+    const winners = [];
+    const rLeft = await probe(left, left.length === 1 ? `solo_${patchKey(left[0], depth)}` : `bisect_L${depth}`);
+    if (rLeft && rLeft.passed) winners.push({ subset: left, res: rLeft });
+    else if (left.length > 1) winners.push(...(await findPassing(left, depth + 1)));
+    const rRight = await probe(right, right.length === 1 ? `solo_${patchKey(right[0], depth)}` : `bisect_R${depth}`);
+    if (rRight && rRight.passed) winners.push({ subset: right, res: rRight });
+    else if (right.length > 1) winners.push(...(await findPassing(right, depth + 1)));
+    return winners;
+  }
+
+  const winners = await findPassing(ordered, 0);
+  if (!winners.length) {
+    return {
+      triggered: true, recovered: false, strategy: 'bisect_all_failed',
+      initial_count: list.length, kept: [], dropped: list.slice(), probes, best: null,
+    };
+  }
+  const better = (a, b) => {
+    if (a.res.throughput !== b.res.throughput) return b.res.throughput - a.res.throughput;
+    if (a.res.speedup !== b.res.speedup) return b.res.speedup - a.res.speedup;
+    return b.subset.length - a.subset.length;
+  };
+  winners.sort(better);
+  let best = winners[0];
+  const inBest = new Set(best.subset.map((p, i) => patchKey(p, i)));
+  const extras = [];
+  for (const w of winners.slice(1)) {
+    for (const p of w.subset) {
+      const k = patchKey(p, 0);
+      if (!inBest.has(k)) { extras.push(p); inBest.add(k); }
+    }
+  }
+  for (const extra of extras) {
+    if (best.subset.length + 1 >= ordered.length) break;
+    const candidate = best.subset.concat([extra]);
+    const r = await probe(candidate, `combine_${candidate.length}`);
+    if (r && r.passed && r.throughput >= best.res.throughput) {
+      best = { subset: candidate, res: r };
+    }
+  }
+  const keptKeys = new Set(best.subset.map((p, i) => patchKey(p, i)));
+  const dropped = list.filter((p, i) => !keptKeys.has(patchKey(p, i)));
+  return {
+    triggered: true, recovered: true,
+    strategy: best.subset.length > 1 ? 'bisect_subset' : 'bisect_single',
+    initial_count: list.length, kept: best.subset, dropped, probes, best: best.res,
+  };
+}
+// ---- End parity bisect fallback ----
+
 // The reserve boundary abandons a search agent's promise, not the agent, so detached search work may
 // still hold GPUs. Finalize and Validate each start with run_reaper.py (selects by this run's marker,
 // not by name), bounded on its own clock; a failed fence is non-fatal.
@@ -6811,6 +6927,68 @@ if (want('final')) {
       ...(await validateDeadlineArgs()),
     }),
     { phase: 'Validate', label: 'director:validate', schema: VALIDATE_SCHEMA });
+  if (PARITY_BISECT_ENABLED && isFinalAccuracyOrParityFail(validation) && allAccepted.length > 0) {
+    log(`[parity-bisect] full-stack Validate failed (${validation.output_parity}/${validation.validation_status}) with ${allAccepted.length} accepted patch(es); starting per-patch independent verification / bisect rollback.`);
+    const bisectRes = await bisectAcceptedPatches(allAccepted, async (subset, tag) => {
+      const subFlags = subset.map((k) => k.apply_flags).filter(Boolean).join(' ') || INIT_FLAGS;
+      const subEnv = subset.map((k) => k.apply_env).filter(Boolean).join(' ') || INIT_ENV;
+      const subFin = await safeAgent(
+        roleAgent('e2e_integrator', 'finalize',
+          `Assemble a bisect-rollback bundle (${tag}) containing ONLY the ${subset.length} listed accepted kernel(s) on top of BASELINE_OVERLAY (exclude all other patches).` + agentxFinalizeNote(), {
+          EVAL_DIR, FINAL_OVERLAY: INIT_BASE_OVERLAY, ACCEPTED_FLAGS: subFlags, ACCEPTED_ENV: subEnv,
+          ACCEPTED_KERNELS: subset, BASELINE_THROUGHPUT: BASELINE_TPUT, SKILL_DIR: WORKFLOW_DIR,
+          BISECT_SUBSET_TAG: tag, ...TUNING_FINALIZE_INPUTS,
+        }),
+        { phase: 'Validate', label: `e2e_integrator:bisect_finalize:${tag}`, schema: FINALIZE_SCHEMA });
+      if (!subFin) return { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
+      const subClaimed = subFin.final_throughput_tok_s || BASELINE_TPUT;
+      const subVal = await safeAgent(
+        roleAgent('director', 'validate',
+          `Bisect probe (${tag}): independently re-measure throughput + parity for this ${subset.length}-patch subset vs baseline.` +
+          agentxClaimNote(subClaimed, BASELINE_TPUT), {
+          EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
+          BASELINE_OVERLAY: INIT_BASE_OVERLAY,
+          FINAL_OVERLAY: subFin.final_overlay || INIT_BASE_OVERLAY,
+          FINAL_FLAGS: { flags: subFlags, env: subEnv },
+          CLAIMED_THROUGHPUT: subClaimed, WORKLOAD, APPLY_TO_ORIGINAL,
+          MEASUREMENT_MODE: VALIDATION_MEASUREMENT_MODE,
+          MEASUREMENT_PURPOSE: 'validation', REPLICAS: VALIDATION_SAMPLES,
+          SKILL_DIR: WORKFLOW_DIR, ...ACCURACY_INPUTS, BISECT_PROBE: tag,
+          ARCHITECT_REPORT: (report && report.report_path) || `${EVAL_DIR}/architect_report.md`,
+          FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
+          ...(await validateDeadlineArgs()),
+        }),
+        { phase: 'Validate', label: `director:bisect_validate:${tag}`, schema: VALIDATE_SCHEMA });
+      const passed = isValidationParityPass(subVal);
+      const tput = (subVal && subVal.director_verified_throughput_tok_s > 0)
+        ? subVal.director_verified_throughput_tok_s : (subFin.final_throughput_tok_s || 0);
+      const spd = (subVal && subVal.throughput_speedup > 0)
+        ? subVal.throughput_speedup : (BASELINE_TPUT && tput ? tput / BASELINE_TPUT : 0);
+      return { passed, throughput: tput, speedup: spd, validation: subVal, finalize: subFin };
+    }, {
+      maxProbes: PARITY_BISECT_MAX_PROBES,
+      shouldStop: () => TIME_BUDGET_MS != null && remainingMs() < 300000,
+    });
+    parityBisect = {
+      triggered: bisectRes.triggered, recovered: bisectRes.recovered, strategy: bisectRes.strategy,
+      initial_count: bisectRes.initial_count,
+      kept: bisectRes.kept.map((p, i) => patchKey(p, i)),
+      dropped: bisectRes.dropped.map((p, i) => patchKey(p, i)),
+      probes: bisectRes.probes,
+    };
+    if (bisectRes.recovered && bisectRes.best) {
+      const keptSet = new Set(parityBisect.kept);
+      acceptedHeads = acceptedHeads.filter((p, i) => keptSet.has(patchKey(p, i)));
+      acceptedKernels = acceptedKernels.filter((p, i) => keptSet.has(patchKey(p, i)));
+      allAccepted = acceptedHeads.concat(acceptedKernels);
+      if (bisectRes.best.finalize) finalize = bisectRes.best.finalize;
+      if (bisectRes.best.validation) validation = bisectRes.best.validation;
+      finalTput = bisectRes.best.throughput || finalTput;
+      log(`[parity-bisect] RECOVERED ${parityBisect.kept.length}/${parityBisect.initial_count} patch(es) [${parityBisect.kept.join(', ')}]; dropped [${parityBisect.dropped.join(', ')}] after ${parityBisect.probes.length} probe(s).`);
+    } else {
+      log(`[parity-bisect] no passing subset found (${parityBisect.strategy}; dropped [${parityBisect.dropped.join(', ')}]).`);
+    }
+  }
   // Trust the Director's number only when it is a real positive measurement; a Validate with no
   // usable number never erases the accepted A/B win carried in finalTput.
   validatedOk = !!(validation && validation.director_verified_throughput_tok_s > 0 && validation.throughput_speedup > 0);
@@ -7008,6 +7186,7 @@ const wfReturn = {
   final_launch_script: (validation && validation.final_launch_script) || (finalize && finalize.final_launch_script) || '',
   report_path: report ? report.report_path : `${EVAL_DIR}/architect_report.md`,
   // Conditional spread: with the feature off the key is absent.
+  ...(parityBisect ? { parity_bisect: parityBisect } : {}),
   ...(kbWarmStart ? { kb_warm_start: kbWarmStart } : {}),
   // Independent of kb_warm_start (null without KB_DIMS, while kernel lanes may still have recalled);
   // absent when nothing was recalled on either plane.
