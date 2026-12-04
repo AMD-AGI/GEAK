@@ -89,7 +89,9 @@ preserve the inputs and evidence of in-flight calls.
    inputs; investigate missing prerequisites or observed defects within the affected call,
    rather than adding a separate readiness stage to every route.
    Before a costly rewrite, look for the same bottleneck in the installed stack and
-   permitted external implementations, including other workloads. Record what the mechanism
+   permitted external implementations, including other workloads. When the brief permits
+   configuration changes, [Recipe](../stages/recipe/README.md) lists the opt-in switches and
+   launch options the installed code already offers against the effective recipe. Record what the mechanism
    saves, when it applies, and a local test that could rule it out. Weigh reuse, porting
    and new code by caller semantics, backend, license and delivery cost. Give Optimize the
    pinned source, necessary adaptations and test inputs. Use matched whole-layer timing to

@@ -84,6 +84,9 @@ jobs:
       - name: vLLM AgentX extraction compatibility (CPU)
         run: python3 workload/stages/profile/kernel-profile/tests/test_vllm_profile.py
 
+      - name: Recipe discovery scan (CPU)
+        run: python3 -I workload/stages/recipe/tests/test_discover.py
+
       - name: unit tests (no GPU)
         run: |
           python -m pytest -q --cov --cov-report=term --cov-fail-under=0 \
