@@ -89,6 +89,17 @@ def _rebuild_fidelity_error(work: str, cand: str, ref: str) -> str:
     with open(kernel_ir, "rb") as f1, open(ref_ir, "rb") as f2:
         if f1.read() != f2.read():
             return ""
+    # GEAK: the HIP route may fall back to dropping every uselistorder line
+    # (ir2co/hip_lower); an unedited rebuild must be faithful without it.
+    try:
+        with open(cand + ".asm.json") as f:
+            uselist = json.load(f).get("uselistorder")
+    except (OSError, ValueError):
+        uselist = None
+    if uselist == "all_stripped":
+        return ("IR rebuild is not faithful: the unedited kernel.ir only lowers after "
+                "dropping every uselistorder directive (hip_lower fallback), so llc no "
+                "longer reproduces the task build's register allocation.")
     try:
         from capture_provider import hip_isa_equal
         if hip_isa_equal(cand, ref):
@@ -118,8 +129,11 @@ def build_candidate(work: str, arch: str, meta: dict) -> tuple[str, str]:
     elif lang == "triton":
         _co, _s, ck = triton_lower.lower(ir, cand, cand_s, arch=arch, meta=meta)
         _check_dynamic_lds(int(getattr(getattr(ck, "metadata", None), "shared", 0) or 0), meta)
+    elif lang == "flydsl":
+        from ir2co import flydsl_lower
+        flydsl_lower.lower(ir, cand, cand_s, arch=arch, meta=meta)
     else:
-        raise RuntimeError(f"unknown meta.lang={lang!r} (expected hip|triton)")
+        raise RuntimeError(f"unknown meta.lang={lang!r} (expected hip|triton|flydsl)")
     return cand, lang
 
 
@@ -574,6 +588,15 @@ def main(argv=None) -> int:
             # their ISA and ROCm kernel metadata are identical.
             ref_sha = code_object_semantic_sha256(ref)
             cap_sha = code_object_semantic_sha256(capture_hsaco)
+            if ref_sha != cap_sha and str(m.get("lang", "")).lower() in ("hip", "flydsl"):
+                # HIP/FlyDSL rebuild routes (llc / FlyDSL MLIR) differ from the
+                # captured binary only in per-compile symbols (__hip_cuid,
+                # symbol tables); the executable specialization is the ISA.
+                from capture_provider import hip_isa_equal
+                if hip_isa_equal(ref, capture_hsaco):
+                    print("ir: ref.co is ISA-identical to capture kernel.hsaco "
+                          "(symbol-table-only difference accepted)", file=sys.stderr)
+                    cap_sha = ref_sha
             if ref_sha != cap_sha:
                 print("FAIL")
                 print(

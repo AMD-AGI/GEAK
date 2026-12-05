@@ -77,12 +77,42 @@ def _write_harness(work: str) -> None:
         f.write(hdr)
 
 
+def _resolve_kernel_symbol(ref_co: str, kernel: str | None) -> str | None:
+    """Map a configured (demangled prefix) HIP kernel name to one code-object
+    symbol. Exact symbols win; otherwise a unique substring match. Ambiguous
+    prefixes (template instantiations) keep the configured name: the capture
+    later binds the dispatched instantiation."""
+    if not kernel:
+        return kernel
+    try:
+        symbols = P._kernel_names(ref_co)
+    except Exception:  # noqa: BLE001
+        symbols = []
+    if kernel in symbols:
+        return kernel
+    hits = [s for s in symbols if kernel in s]
+    return hits[0] if len(hits) == 1 else kernel
+
+
 def prepare_hip(src: str, work: str, *, kernel=None, arch=None, shapes=None,
-                seeds=None, iters=100, cos=0.9999, pack=None) -> dict:
+                seeds=None, iters=100, cos=0.9999, pack=None,
+                task_dir: str | None = None, task_source: str | None = None) -> dict:
     os.makedirs(work, exist_ok=True)
     arch = arch or "gfx942"
     ir = os.path.join(work, "kernel.ir")
-    _emit_hip_llvm_ir(src, ir, arch)
+    build_info: dict = {}
+    if task_dir:
+        # GEAK torch-extension task: reproduce the task build and emit the
+        # exact device IR it compiles (see hip_task_build).
+        import hip_task_build
+        rel = task_source or os.path.relpath(os.path.abspath(src), os.path.abspath(task_dir))
+        if rel.startswith(".."):
+            raise RuntimeError(
+                f"--task-source is required when {src} is outside --task-dir")
+        build_info = hip_task_build.lower_task_source(
+            task_dir, src, rel, __import__("pathlib").Path(ir), arch=arch)
+    else:
+        _emit_hip_llvm_ir(src, ir, arch)
     # Freeze a pristine copy of the ORIGINAL IR as the baseline (kernel.ir becomes the
     # optimized IR once edited; ref.ir is the unedited reference for diffing/finalize).
     shutil.copyfile(ir, os.path.join(work, "ref.ir"))
@@ -90,7 +120,7 @@ def prepare_hip(src: str, work: str, *, kernel=None, arch=None, shapes=None,
     ref_co = os.path.join(work, "ref.co")
     ref_s = os.path.join(work, "ref.s")
     hip_lower.lower(ir, ref_co, ref_s, arch=arch, meta={})
-    kernel = kernel or P._first_kernel(ref_co)
+    kernel = _resolve_kernel_symbol(ref_co, kernel) or P._first_kernel(ref_co)
     if pack is None:
         try:
             import kerneldb_assist
@@ -106,6 +136,13 @@ def prepare_hip(src: str, work: str, *, kernel=None, arch=None, shapes=None,
         "iters": int(iters), "cos": float(cos), "oracle": "diff",
         "src": "kernel.src",
     }
+    if build_info:
+        meta["hip_build"] = {
+            "task_dir": os.path.abspath(task_dir),
+            "task_source": build_info["task_source"],
+            "task_copy": build_info["task_copy"],
+            "device_ir_command": build_info["device_ir_command"],
+        }
     with open(os.path.join(work, "meta.json"), "w") as f:
         json.dump(meta, f, indent=2)
     _write_harness(work)
@@ -170,6 +207,36 @@ def _kernel_identity(ck):
     return getattr(ck, "name", ""), bytes(hsaco) if hsaco else id(ck)
 
 
+# GEAK: case passed to the source's ``warmup(case)`` hook (``--case``; the
+# GEAK task's ir_capture.json "case"). None keeps the hook's own default.
+_WARMUP_CASE: str | None = None
+
+
+def _call_warmup(mod):
+    return mod.warmup(_WARMUP_CASE) if _WARMUP_CASE else mod.warmup()
+
+
+def _require_flydsl_02() -> str:
+    """GEAK: FlyDSL v0.2 task kernels need flydsl>=0.2 (PipelineConfig, fx.struct);
+    /opt/venv ships 0.1.x. Fail with an explicit message instead of a deep error."""
+    try:
+        import flydsl
+    except ImportError as exc:
+        raise RuntimeError(
+            "flydsl is not importable; put a private flydsl>=0.2 install on PYTHONPATH "
+            "(ir_capture.json \"env\")") from exc
+    version = str(getattr(flydsl, "__version__", "0"))
+    try:
+        major, minor = (int(x) for x in version.split(".")[:2])
+    except ValueError:
+        major, minor = 0, 0
+    if (major, minor) < (0, 2):
+        raise RuntimeError(
+            f"flydsl>=0.2 is required, found {version} at {getattr(flydsl, '__file__', '?')}; "
+            "put the private flydsl>=0.2 install on PYTHONPATH (ir_capture.json \"env\")")
+    return version
+
+
 def _warmup_compiled_kernel(mod, jit_cls=None):
     """Run ``mod.warmup()`` and return the one kernel it compiled.
 
@@ -192,7 +259,7 @@ def _warmup_compiled_kernel(mod, jit_cls=None):
             return ck
         jit_cls.warmup = recording
     try:
-        ret = mod.warmup()
+        ret = _call_warmup(mod)
     finally:
         if original is not None:
             jit_cls.warmup = original
@@ -214,7 +281,7 @@ def _warmup_compiled_kernel(mod, jit_cls=None):
 
 
 def prepare_triton(src: str, work: str, *, arch=None, seeds=None, iters=100,
-                   cos=0.9999) -> dict:
+                   cos=0.9999, source_lang: str = "triton") -> dict:
     """Import the Triton source module, run its ``warmup()`` to JIT-compile once, and
     snapshot the TTGIR (editable) + hsaco/amdgcn (reference) + compile metadata."""
     os.makedirs(work, exist_ok=True)
@@ -255,6 +322,123 @@ def prepare_triton(src: str, work: str, *, arch=None, seeds=None, iters=100,
         "shapes": [0], "seeds": seeds or [1, 2], "iters": int(iters),
         "cos": float(cos), "oracle": "triton_source", "src": "kernel.src",
     }
+    if source_lang and source_lang != "triton":
+        # The IR route stays "triton" (TTGIR re-lower); remember the Source
+        # language so finalize/feedback can address the right adapter.
+        meta["source_lang"] = str(source_lang)
+    with open(os.path.join(work, "meta.json"), "w") as f:
+        json.dump(meta, f, indent=2)
+    _write_harness(work)
+    return meta
+
+
+def _flydsl_dump_dirs(root: str) -> list[str]:
+    out = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        d = os.path.join(root, name)
+        if os.path.isdir(d) and any(f.endswith("_reconcile_unrealized_casts.mlir")
+                                    for f in os.listdir(d)):
+            out.append(d)
+    return out
+
+
+def _stage_file(d: str, suffix: str) -> str | None:
+    hits = sorted(f for f in os.listdir(d) if f.endswith(suffix))
+    return os.path.join(d, hits[-1]) if hits else None
+
+
+def prepare_flydsl(src: str, work: str, *, kernel=None, arch=None, seeds=None,
+                   iters=100, cos=0.9999) -> dict:
+    """Import a FlyDSL source, run its ``warmup()`` with FlyDSL IR dumping on,
+    and snapshot the LLVM-dialect MLIR (editable), the embedded code object
+    (reference) and the binary-serialization pass options."""
+    os.makedirs(work, exist_ok=True)
+    dump_root = os.path.join(os.path.abspath(work), "flydsl_dump")
+    shutil.rmtree(dump_root, ignore_errors=True)
+    os.environ["FLYDSL_DUMP_IR"] = "1"
+    os.environ["FLYDSL_DUMP_DIR"] = dump_root
+    import importlib.util
+    _require_flydsl_02()
+    import flydsl.compiler.jit_function as jf
+    fragments: list = []
+    # flydsl >= 0.2 returns a PipelineConfig; 0.1.x a (fragments, llvm_opts) tuple.
+    hook = ("_pipeline_fragments_for_mode"
+            if hasattr(jf, "_pipeline_fragments_for_mode") else "_pipeline_fragments")
+    original = getattr(jf, hook)
+
+    def recording(backend):
+        result = original(backend)
+        if isinstance(result, tuple):
+            fragments.append((list(result[0]), result[1]))
+        else:
+            fragments.append((list(result.fragments), result.llvm_opts))
+        return result
+
+    setattr(jf, hook, recording)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(src)))
+    try:
+        spec = importlib.util.spec_from_file_location("geak_ir_flydsl_src", src)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if not hasattr(mod, "warmup"):
+            raise RuntimeError(
+                "flydsl source must define warmup() that builds and launches the "
+                "representative case once (FlyDSL compiles on first call)")
+        _call_warmup(mod)
+    finally:
+        setattr(jf, hook, original)
+        os.environ.pop("FLYDSL_DUMP_IR", None)
+    dirs = _flydsl_dump_dirs(dump_root)
+    if kernel:
+        dirs = [d for d in dirs if kernel in os.path.basename(d)] or dirs
+    if len(dirs) != 1:
+        raise RuntimeError(
+            f"flydsl warmup() must compile exactly one kernel (or pass --kernel); "
+            f"dumped {[os.path.basename(d) for d in dirs]}")
+    d = dirs[0]
+    llvm_mlir = _stage_file(d, "_reconcile_unrealized_casts.mlir")
+    binary_mlir = _stage_file(d, "_gpu_module_to_binary.mlir")
+    if not (llvm_mlir and binary_mlir):
+        raise RuntimeError(f"incomplete FlyDSL dump in {d}")
+    from ir2co import flydsl_lower
+    binary = flydsl_lower.extract_binary_from_mlir(binary_mlir)
+    fragment = flydsl_lower.DEFAULT_FRAGMENT
+    llvm_options: dict = {}
+    for frags, llvm_opts in fragments:
+        for frag in frags:
+            if str(frag).strip().startswith("gpu-module-to-binary"):
+                fragment = str(frag).strip()
+                llvm_options = dict(llvm_opts or {})
+    for name in ("kernel.ir", "ref.ir"):
+        shutil.copyfile(llvm_mlir, os.path.join(work, name))
+    with open(os.path.join(work, "ref.co"), "wb") as f:
+        f.write(binary)
+    isa = _stage_file(d, "_final_isa.s")
+    if isa:
+        shutil.copyfile(isa, os.path.join(work, "ref.s"))
+    llvm_ll = _stage_file(d, "_llvm_ir.ll")
+    if llvm_ll:
+        shutil.copyfile(llvm_ll, os.path.join(work, "ref.ll"))
+    shutil.copyfile(src, os.path.join(work, "kernel.src"))
+    kernel_name = kernel or os.path.basename(d)
+    try:
+        kernel_name = _resolve_kernel_symbol(os.path.join(work, "ref.co"), kernel_name) \
+            or kernel_name
+    except Exception:  # noqa: BLE001
+        pass
+    meta = {
+        "lang": "flydsl", "ir_tier": "llvm_mlir", "kernel": kernel_name,
+        "arch": arch or "gfx942", "shapes": [0], "seeds": seeds or [1, 2],
+        "iters": int(iters), "cos": float(cos), "oracle": "diff",
+        "src": "kernel.src", "flydsl_binary_fragment": fragment,
+        "flydsl_llvm_options": llvm_options,
+        "flydsl_dump": os.path.basename(d),
+    }
+    try:
+        import flydsl
+        meta["flydsl_version"] = str(getattr(flydsl, "__version__", ""))
+    except Exception:  # noqa: BLE001
+        pass
     with open(os.path.join(work, "meta.json"), "w") as f:
         json.dump(meta, f, indent=2)
     _write_harness(work)
@@ -280,8 +464,9 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="geak_ir_preprocess")
     p.add_argument("src", help="HIP source (.hip/.cpp) or Triton module (.py)")
     p.add_argument("-o", "--work", default=os.environ.get("GEAK_WORK_DIR"))
-    p.add_argument("--lang", default=None, choices=["hip", "triton"],
-                   help="default: infer from extension")
+    p.add_argument("--lang", default=None, choices=["hip", "triton", "gluon", "flydsl"],
+                   help="default: infer from extension. gluon reuses the Triton "
+                        "TTGIR route (Gluon kernels compile through Triton's backend)")
     p.add_argument("-k", "--kernel", default=None, help="(hip) kernel symbol; default first")
     p.add_argument("--arch", default=None, help="target arch (default gfx942 / triton target)")
     p.add_argument("--pack", type=int, default=None, help="(hip) buffer pack multiplier")
@@ -289,18 +474,40 @@ def main(argv=None) -> int:
     p.add_argument("--seeds", default="1,2")
     p.add_argument("--iters", type=int, default=100)
     p.add_argument("--cos", type=float, default=0.9999)
+    p.add_argument("--task-dir", default=None,
+                   help="(hip) GEAK task dir whose compile_command/build.ninja "
+                        "defines the exact device compile")
+    p.add_argument("--case", default=None,
+                   help="(GEAK) case passed to the source's warmup(case) hook")
+    p.add_argument("--task-source", default=None,
+                   help="(hip) task-relative path of the source file")
     a = p.parse_args(argv)
     if not a.work:
         print("need --work / GEAK_WORK_DIR", file=sys.stderr); return 2
     lang = _detect_lang(a.src, a.lang)
+    global _WARMUP_CASE
+    _WARMUP_CASE = a.case or None
+    if a.task_dir and lang != "hip":
+        # Python Sources import task-local helpers; expose the task dir both
+        # on sys.path and to the source's warmup() (ML_SOURCE_TASK_DIR).
+        task_dir = os.path.abspath(a.task_dir)
+        os.environ["ML_SOURCE_TASK_DIR"] = task_dir
+        sys.path.insert(0, task_dir)
+        scripts = os.path.join(task_dir, "scripts")
+        if os.path.isdir(scripts):
+            sys.path.insert(1, scripts)
     shapes = [int(x) for x in str(a.shapes).split(",") if x.strip()]
     seeds = [int(x) for x in str(a.seeds).split(",") if x.strip()]
-    if lang == "hip":
+    if lang == "flydsl":
+        meta = prepare_flydsl(a.src, a.work, kernel=a.kernel, arch=a.arch,
+                              seeds=seeds, iters=a.iters, cos=a.cos)
+    elif lang == "hip":
         meta = prepare_hip(a.src, a.work, kernel=a.kernel, arch=a.arch, pack=a.pack,
-                           shapes=shapes, seeds=seeds, iters=a.iters, cos=a.cos)
+                           shapes=shapes, seeds=seeds, iters=a.iters, cos=a.cos,
+                           task_dir=a.task_dir, task_source=a.task_source)
     else:
         meta = prepare_triton(a.src, a.work, arch=a.arch, seeds=seeds,
-                              iters=a.iters, cos=a.cos)
+                              iters=a.iters, cos=a.cos, source_lang=lang)
     print(f"prepared {a.work}: lang={meta['lang']} ir_tier={meta['ir_tier']} "
           f"kernel={meta['kernel']} arch={meta['arch']} oracle={meta['oracle']} "
           f"(edit kernel.ir; ref.co is the oracle)")

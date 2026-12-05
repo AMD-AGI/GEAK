@@ -587,7 +587,10 @@ class TestTritonSpecializationAlignment(unittest.TestCase):
                 root, work, lambda cache: self.fail("no cache for HIP"),
                 environ={"TRITON_CACHE_DIR": "/user/cache"})
             self.assertEqual(seen["cache"], "/user/cache")
-            self.assertNotIn("specialization_alignment", result)
+            # HIP workspaces get code-object (not Triton-cache) alignment; this
+            # fixture has no ref.co, so nothing is rebased.
+            self.assertEqual(
+                result["specialization_alignment"], {"status": "no_reference"})
 
     def test_relower_option_names_match_preprocess(self):
         import geak_ir_preprocess

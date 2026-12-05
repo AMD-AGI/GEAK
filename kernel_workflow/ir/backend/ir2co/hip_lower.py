@@ -18,10 +18,20 @@ by ``amdclang ... -emit-llvm`` for the device side). To realize an edit we:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 
 import co2s.toolchain as tc  # asm-workflow backend (on PYTHONPATH)
+
+_USELIST_ASM = re.compile(r"^\s*uselistorder\s+ptr\s+asm\b.*$", re.M)
+_USELIST_ANY = re.compile(r"^\s*uselistorder(_bb)?\b.*$", re.M)
+
+# GEAK: which use-list variant the last llc_to_asm() call compiled:
+# "none" (no directives), "kept" (only inline-asm directives dropped; they never
+# parse) or "all_stripped" (fallback; scheduling ties may differ from hipcc).
+LAST_USELIST_MODE = "none"
 
 _LLC_CANDIDATE_DIRS = ["/opt/rocm/llvm/bin", "/opt/rocm/lib/llvm/bin"]
 
@@ -41,11 +51,39 @@ def llc_to_asm(ir_path: str, out_s: str, arch: str = "gfx942",
                opt_level: str = "-O3", extra: list[str] | None = None) -> str:
     """Lower textual LLVM IR -> AMDGCN ``.s`` with ``llc``. Returns ``out_s``."""
     llc = find_llc()
-    cmd = [llc, "-mtriple=amdgcn-amd-amdhsa", f"-mcpu={arch}", opt_level,
-           "-filetype=asm", str(ir_path), "-o", str(out_s)]
-    if extra:
-        cmd[5:5] = list(extra)
-    cp = subprocess.run(cmd, capture_output=True, text=True)
+
+    def run(path: str):
+        cmd = [llc, "-mtriple=amdgcn-amd-amdhsa", f"-mcpu={arch}", opt_level,
+               "-filetype=asm", str(path), "-o", str(out_s)]
+        if extra:
+            cmd[5:5] = list(extra)
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    global LAST_USELIST_MODE
+    text = open(ir_path, encoding="utf-8", errors="surrogateescape").read()
+    if "uselistorder" not in text:
+        cp = run(ir_path)
+        LAST_USELIST_MODE = "none"
+    else:
+        # Use-list order directives (``-emit-llvm-uselists``) make llc
+        # reproduce hipcc's ISA exactly. Inline-asm directives never parse,
+        # and an IR edit can invalidate the others; fall back to dropping
+        # them (codegen stays correct, only scheduling ties may differ).
+        variants = (("kept", _USELIST_ASM.sub("", text)),
+                    ("all_stripped", _USELIST_ANY.sub("", text)))
+        cp = None
+        for mode, variant in variants:
+            LAST_USELIST_MODE = mode
+            fd, tmp = tempfile.mkstemp(suffix=".ll", prefix="hip_lower_")
+            os.close(fd)
+            try:
+                with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+                    f.write(variant)
+                cp = run(tmp)
+            finally:
+                os.unlink(tmp)
+            if cp.returncode == 0:
+                break
     if cp.returncode != 0:
         raise RuntimeError(f"llc failed: {cp.stderr.strip()}")
     return out_s
@@ -69,4 +107,28 @@ def lower(ir_path: str, out_co: str, out_s: str, *, arch: str = "gfx942",
     obj = str(out_co) + ".o"
     tc.assemble(chain, str(out_s), obj, arch)
     tc.link_shared(chain, obj, str(out_co))
+    # GEAK: record whether use-list orders survived (Setup step 4 requires the
+    # unedited rebuild to be faithful WITHOUT the all-stripped fallback).
+    write_asm_sidecar(out_co, out_s, uselistorder=LAST_USELIST_MODE)
     return str(out_co), str(out_s)
+
+
+def _sha256(path: str) -> str:
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def write_asm_sidecar(out_co: str, out_s: str, **extra) -> str:
+    """Record that ``out_s`` is the compiler assembly ``out_co`` was built from.
+
+    The ASM level edits compiler-emitted assembly for HIP (disassembling a
+    multi-kernel code object does not round-trip byte-exactly); consumers
+    verify both digests before trusting the pairing."""
+    import json
+    sidecar = str(out_co) + ".asm.json"
+    payload = {"asm": os.path.basename(str(out_s)), "asm_sha256": _sha256(out_s),
+               "co_sha256": _sha256(out_co), **extra}
+    with open(sidecar, "w") as f:
+        json.dump(payload, f, indent=2, sort_keys=True)
+    return sidecar

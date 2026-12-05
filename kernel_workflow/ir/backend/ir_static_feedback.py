@@ -196,12 +196,74 @@ def _known_pattern_flags(ir_before: str | None, ir_after: str | None, asm_delta:
     return flags
 
 
+def _llvm_function(text: str | None, symbol: str) -> str | None:
+    """``define ... @symbol(`` .. closing ``}`` of one function in textual LLVM IR."""
+    if text is None:
+        return None
+    lines = text.splitlines()
+    needle = f"@{symbol}("
+    for index, line in enumerate(lines):
+        if line.startswith("define ") and needle in line:
+            for end in range(index + 1, len(lines)):
+                if lines[end] == "}":
+                    return "\n".join(lines[index:end + 1]) + "\n"
+            return None
+    return None
+
+
+_NEXT_FUNCTION = re.compile(r"^\s*(\.globl\s|\.type\s+\S+\s*,\s*@function|\.amdgpu_metadata\b)")
+
+
+def _asm_kernel(text: str | None, symbol: str) -> str | None:
+    """One kernel of a multi-kernel compiler ``.s``: from its label through its
+    body, ``; Kernel info`` comments and ``.amdhsa_kernel`` block, up to the next
+    function (or the code-object metadata)."""
+    if text is None:
+        return None
+    lines = text.splitlines()
+    label = symbol + ":"
+    start = next((i for i, line in enumerate(lines)
+                  if line.split(";", 1)[0].split("//", 1)[0].strip() == label), None)
+    if start is None:
+        return None
+    end = next((j for j in range(start + 1, len(lines)) if _NEXT_FUNCTION.match(lines[j])),
+               len(lines))
+    return "\n".join(lines[start:end]) + "\n"
+
+
+def _hip_kernel_scope(work_path: Path, ir_before, ir_after, asm_before, asm_after):
+    """GEAK (design §3.1): a HIP ``kernel.ir`` is a whole TU; only ``meta.kernel``
+    is replayed and timed. Scope IR counts/diff to that function and ISA
+    counts/diff/resources to its symbol, so other kernels cannot pollute the
+    "IR changed but ASM did not" decision. Returns None when not applicable."""
+    try:
+        meta = json.loads((work_path / "meta.json").read_text())
+    except (OSError, ValueError):
+        return None
+    symbol = str(meta.get("kernel") or "")
+    if str(meta.get("lang") or "").lower() != "hip" or not symbol:
+        return None
+    scoped = (_llvm_function(ir_before, symbol), _llvm_function(ir_after, symbol),
+              _asm_kernel(asm_before, symbol), _asm_kernel(asm_after, symbol))
+    if scoped[0] is None or scoped[2] is None or scoped[3] is None:
+        return None
+    return symbol, scoped
+
+
 def analyze(work: str | os.PathLike[str]) -> dict[str, Any]:
     work_path = Path(work)
     ir_before = _read(work_path / "ref.ir") or _read(work_path / "ref.ttgir")
     ir_after = _read(work_path / "kernel.ir")
     asm_before = _read(work_path / "ref.s")
     asm_after = _read(work_path / "candidate.s")
+    whole_ir_changed = _sha(ir_before) != _sha(ir_after)
+    scope = _hip_kernel_scope(work_path, ir_before, ir_after, asm_before, asm_after)
+    scope_info = {"kind": "whole_file"}
+    if scope is not None:
+        symbol, (ir_before, ir_after, asm_before, asm_after) = scope
+        scope_info = {"kind": "kernel", "kernel": symbol,
+                      "whole_ir_changed": whole_ir_changed,
+                      "kernel_ir_found_after_edit": ir_after is not None}
 
     ir_counts_before = _op_counts(ir_before, TTGIR_PATTERNS)
     ir_counts_after = _op_counts(ir_after, TTGIR_PATTERNS)
@@ -238,6 +300,7 @@ def analyze(work: str | os.PathLike[str]) -> dict[str, Any]:
         },
         "risk_flags": _risk_flags(resources_after, resource_delta),
         "known_pattern_flags": _known_pattern_flags(ir_before, ir_after, asm_delta),
+        "scope": scope_info,
         "gate": {
             "decision": "allow",
             "reason": "",
@@ -245,6 +308,10 @@ def analyze(work: str | os.PathLike[str]) -> dict[str, Any]:
     }
 
     ir_changed = feedback["ir"]["changed"] is True
+    if scope is not None:
+        # Any edit of the TU counts as an IR change (an edit of another kernel or
+        # of a helper is still an edit); only the captured kernel's ISA counts.
+        ir_changed = whole_ir_changed
     isa_changed = feedback["isa"]["changed"] is True
     if ir_changed and not isa_changed:
         feedback["gate"] = {

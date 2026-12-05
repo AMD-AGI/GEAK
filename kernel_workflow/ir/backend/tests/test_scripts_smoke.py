@@ -104,6 +104,36 @@ class TestWrappers(unittest.TestCase):
             self.assertIn("synthetic inputs are not allowed", p.stderr)
             self.assertFalse(os.path.exists(os.path.join(td, "ws", "meta.json")))
 
+    def test_multilang_task_without_capture_source_aborts_before_lowering(self):
+        with tempfile.TemporaryDirectory() as td:
+            task = os.path.join(td, "task")
+            os.makedirs(os.path.join(task, "src"))
+            with open(os.path.join(task, "config.yaml"), "w") as f:
+                f.write("source_file_path:\n- src/k.cu\ntask_type: hip2hip\n")
+            with open(os.path.join(task, "src", "k.cu"), "w") as f:
+                f.write("__global__ void k() {}\n")
+            p = self._run("ir_preprocess.sh", task, os.path.join(td, "ws"),
+                          env={"GEAK_CAPTURE_DIR": ""})
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("GEAK_IR_BASELINE_FROZEN=0", p.stdout)
+            self.assertIn("lang=hip", p.stderr)
+            self.assertIn("synthetic inputs are not allowed", p.stderr)
+            self.assertFalse(os.path.exists(os.path.join(td, "ws", "meta.json")))
+
+    def test_invalid_capture_spec_aborts(self):
+        with tempfile.TemporaryDirectory() as td:
+            task = os.path.join(td, "task")
+            os.mkdir(task)
+            with open(os.path.join(task, "kernel.py"), "w") as f:
+                f.write("def warmup():\n    raise SystemExit('must not run')\n")
+            with open(os.path.join(task, "ir_capture.json"), "w") as f:
+                json.dump({"application_command": ["python3", "{bogus}"], "kernel_name": "k"}, f)
+            p = self._run("ir_preprocess.sh", task, os.path.join(td, "ws"),
+                          env={"GEAK_CAPTURE_DIR": ""})
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("GEAK_IR_BASELINE_FROZEN=0", p.stdout)
+            self.assertIn("unknown placeholder", p.stderr)
+
 
 class TestHarnessCliContract(unittest.TestCase):
     def test_missing_workdir_returns_2(self):

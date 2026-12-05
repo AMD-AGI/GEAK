@@ -73,3 +73,60 @@ IR formal attempts on GPU 1 (`live_busy 6%`, then `fclk drift 500 MHz`) and GPU 
 failed closed in the GPU-health preflight (`infrastructure_unhealthy`, the phase-1 open issue); no gate was
 relaxed. (A first IR run overlapped with M1 edits of the backend; the IR S result above was re-run on a
 clean M0 tree.)
+
+## M1 — IR backend multi-language routes + T1 (DONE)
+
+Ported (upstream `35193b4`, applied as `git diff 5304212 35193b4 | patch -N`, then compared with the
+upstream file; the d90ead2 hunk that `patch` re-applied with fuzz was removed again):
+- new verbatim: `ir/backend/hip_task_build.py`, `ir/backend/ir2co/flydsl_lower.py`.
+- `ir2co/hip_lower.py` (uselistorder variants + `write_asm_sidecar`), `ir2co/triton_lower.py` (launch
+  sidecar), `geak_ir_preprocess.py` (`prepare_hip(task_dir, task_source)`, `_resolve_kernel_symbol`,
+  `prepare_flydsl`, gluon `--lang`/`source_lang`, `--task-dir`), `capture_provider.py`
+  (`_is_hip_workspace`, `_function_line_span`, `align_hip_code_object`, alignment call in
+  `prepare_capture`): identical to upstream `35193b4` before the GEAK additions below.
+- `geak_ir_harness.py` hand-merged: flydsl route in `build_candidate` (Triton branch keeps
+  `_check_dynamic_lds`), HIP/FlyDSL ISA-equal acceptance in the oracle check. GEAK guards present
+  (`_check_dynamic_lds`, `kernarg_abi`, `abi_mismatch`, `oracle_capture_mismatch`).
+- drivers `ir/drivers/{hip_task_driver,flydsl_task_driver,gemm_a16w16_driver}.py` (HIP driver imports
+  `hip_task_build` from `kernel_workflow/ir/backend`).
+- tests: `test_hip_task_build.py`, `test_flydsl_route.py` + `fixtures_flydsl/`, `test_capture_provider.py` hunk.
+
+GEAK additions
+- `hip_lower`: records the use-list variant (`none|kept|all_stripped`) in the `.asm.json` sidecar;
+  `_rebuild_fidelity_error` rejects an unedited rebuild that needed `all_stripped` (design §3.1).
+- `geak_ir_preprocess.py`: `--case` → `warmup(case)` (task hooks take a case; upstream always used the
+  default), `_require_flydsl_02()` (explicit "flydsl>=0.2 is required, found 0.1.5 …").
+- `ir_static_feedback.py`: HIP kernel scope (§3.1) — IR counts/diff over `define … @meta.kernel(`, ISA
+  counts/diff/resources over the kernel's `.s` range (label → next `.globl`/`.type @function`/
+  `.amdgpu_metadata`, so `; Kernel info` and `.amdhsa_kernel` are included); the gate uses "whole TU
+  IR changed" vs "captured kernel ISA changed" (an edit of another kernel is a `lowering_noop`).
+  Feedback JSON gains `scope`.
+- new `ir/backend/ir_task.py`: task resolution (`config.yaml`, `ir_capture.json` validation, language
+  priority, placeholders `{case} {kernel_path} {task_dir} {task_source} {work}`, env with `"X:"` = prepend).
+  `triton2triton` defers to the source (the Gluon task keeps `task_type: triton2triton`).
+- `ir_preprocess.sh` rewritten in place (steps 0–5 of the guide): lang-aware lowering, kerncap capture from
+  `ir_capture.json` (reused as existing when `--capture-dest` exists), HIP/FlyDSL ISA alignment, **Step 4
+  rebuild fidelity for every language** (identity build + ABI + `_rebuild_fidelity_error` + `hip_isa_equal`
+  → `rebuild_not_faithful`), HIP `kernel.focus.ll` (read-only, captured function). Prints `GEAK_IR_LANG`
+  (triton|gluon|hip|flydsl), `GEAK_IR_SOURCE_LANG`, `GEAK_IR_ROUTE` (meta.lang), `GEAK_IR_KERNEL`,
+  `GEAK_IR_KERNEL_IR_LINES` (HIP), `GEAK_IR_REBUILD_FIDELITY`. Caches: Triton warmup cache
+  `<work>/.triton_warmup_cache` (removed), `ML_HIP_TASK_CACHE=<work>/../hip_task_cache`, FlyDSL
+  `FLYDSL_RUNTIME_CACHE_DIR=<work>/.flydsl_cache` for lowering and a separate `.flydsl_capture_cache` for
+  the capture (a FlyDSL cache hit would skip the IR dump; the capture is an independent compile).
+- `ir_verify.sh`: exports `meta.runtime_env` (merged with `ir_task.merge_env`), `TRITON_CACHE_DIR` default
+  `<work>/.triton_cache`.
+- tests: `test_ir_task.py` (9), fidelity/uselist tests in `test_build_route.py`, 2 new smoke tests
+  (HIP task without capture source aborts before lowering; invalid `ir_capture.json` aborts).
+
+T1
+```
+bash tools/kerncap/ensure_kerncap.sh --check-only                       # KERNCAP_READY=1
+cd kernel_workflow/ir/backend
+PYTHONPATH=$PWD:$PWD/../../asm/backend:/home/liuji/ml_avo_multilang/pydeps/flydsl022 $KPY -m pytest tests -q
+                                                                         # 88 passed (FlyDSL rebuild fidelity runs)
+PYTHONPATH=$PWD:$PWD/../../asm/backend $KPY -m pytest tests -q          # 87 passed, 1 skipped (needs flydsl>=0.2)
+$KPY -c "import hip_task_build, ir_task; from ir2co import hip_lower, triton_lower, flydsl_lower"  # ok
+HIP_VISIBLE_DEVICES=0 bash ir_preprocess.sh ir_test_tasks/_gemm_a16_w16_kernel $R/m1/triton_ws
+  # phase-1 regression: lang=triton (source features), aligned, GEAK_IR_REBUILD_FIDELITY=isa_identical, FROZEN=1
+bash ir_verify.sh $R/m1/triton_ws --build-only /tmp/m1_t.co             # OK
+```

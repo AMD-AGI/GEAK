@@ -108,6 +108,15 @@ class TestRebuildFidelity(unittest.TestCase):
         err = H._rebuild_fidelity_error(d, os.path.join(d, "candidate.co"), os.path.join(d, "ref.co"))
         self.assertIn("not ISA-faithful", err)
 
+    def test_unedited_hip_rebuild_needing_uselist_fallback_is_unfaithful(self):
+        d = self._ws(edited=False, same_isa=True)
+        cand = os.path.join(d, "candidate.co")
+        for mode, bad in (("kept", False), ("none", False), ("all_stripped", True)):
+            with open(cand + ".asm.json", "w") as f:
+                json.dump({"uselistorder": mode}, f)
+            err = H._rebuild_fidelity_error(d, cand, os.path.join(d, "ref.co"))
+            self.assertEqual(bool(err), bad, mode)
+
     def test_unedited_faithful_and_edited_pass(self):
         for edited, same in ((False, True), (True, False)):
             d = self._ws(edited=edited, same_isa=same)

@@ -37,6 +37,18 @@ export PYTHONPATH="$IR_BACKEND:$ASM_BACKEND:${PYTHONPATH:-}"
 export GEAK_IR_SRC="$IR_BACKEND"
 export GEAK_ASM_SRC="$ASM_BACKEND"
 export TRITON_ALWAYS_COMPILE=1
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$(cd "$WORK" && pwd)/.triton_cache}"
+# Task environment recorded by ir_preprocess (ir_capture.json "env", e.g. the private
+# flydsl>=0.2 PYTHONPATH the FlyDSL rebuild needs); "X:" prepends to the current value.
+RUNTIME_ENV="$(python3 - "$WORK/meta.json" <<'PY'
+import json, shlex, sys
+import ir_task
+env = json.load(open(sys.argv[1])).get("runtime_env") or {}
+for k, v in ir_task.merge_env(env).items():
+    print(f"export {k}={shlex.quote(v)}")
+PY
+)" || fail "cannot read meta.json runtime_env"
+eval "$RUNTIME_ENV"
 
 CAPTURE="${GEAK_CAPTURE_DIR:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("capture") or "")' "$WORK/meta.json")}"
 [ -n "$CAPTURE" ] && [ -f "$CAPTURE/capture_complete" ] && [ -f "$CAPTURE/kernel.hsaco" ] \

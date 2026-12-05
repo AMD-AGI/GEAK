@@ -75,4 +75,23 @@ def lower(ir_path: str, out_co: str, out_s: str, *, arch: str = "gfx942",
     amdgcn = ck.asm.get("amdgcn", "")
     with open(out_s, "w") as f:
         f.write(amdgcn if isinstance(amdgcn, str) else amdgcn.decode("utf-8", "ignore"))
+    _write_launch_sidecar(out_co, ck)
     return str(out_co), str(out_s), ck
+
+
+def _write_launch_sidecar(out_co: str, ck) -> None:
+    """Launch metadata Triton keeps OUTSIDE the code object (dynamic LDS size,
+    warps). A TTGIR edit can change ``shared``; the binary-set deploy hook needs
+    it to launch the rebuilt hsaco correctly."""
+    import json
+    md = getattr(ck, "metadata", None)
+    record = {}
+    for name in ("shared", "num_warps", "num_stages", "warp_size", "name"):
+        value = getattr(md, name, None)
+        if isinstance(value, (int, str)):
+            record[name] = value
+    try:
+        with open(str(out_co) + ".triton.json", "w") as f:
+            json.dump(record, f, indent=2, sort_keys=True)
+    except OSError:
+        pass

@@ -707,6 +707,105 @@ def hip_isa_equal(left: str | os.PathLike[str], right: str | os.PathLike[str]) -
         a.get(".text") is not None)
 
 
+def _is_hip_workspace(work: Path) -> bool:
+    """HIP and FlyDSL workspaces rebuild through a different (but ISA-exact)
+    route than the captured binary, so they share ISA-section alignment."""
+    try:
+        return _read_meta(work).get("lang") in ("hip", "flydsl")
+    except CaptureProviderError:
+        return False
+
+
+def _function_line_span(path: Path, symbol: str) -> list[int] | None:
+    """1-based [define, closing brace] lines of ``symbol`` in textual LLVM IR."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    needle = f"@{symbol}("
+    for index, line in enumerate(lines):
+        if line.startswith("define ") and needle in line:
+            for end in range(index + 1, len(lines)):
+                if lines[end] == "}":
+                    return [index + 1, end + 1]
+            return None
+    return None
+
+
+def align_hip_code_object(
+        work: str | os.PathLike[str], capture: str | os.PathLike[str]) -> dict:
+    """Rebase an unedited HIP IR workspace onto the captured code object.
+
+    ``ref.co`` is ``llc`` applied to the task build's device IR. When its ISA
+    sections equal the captured HSACO's, the capture *is* the baseline binary
+    and becomes ``ref.co`` (removing the cuid-only semantic hash difference).
+    The dispatched mangled kernel replaces a configured demangled prefix.
+    Edited workspaces or real ISA differences are left untouched (the harness
+    still rejects them).
+    """
+    workspace = Path(work).expanduser().resolve()
+    capture_dir = validate_capture(capture)
+    hsaco = capture_dir / "kernel.hsaco"
+    capture_sha = code_object_semantic_sha256(hsaco)
+    try:
+        dispatch = json.loads((capture_dir / "dispatch.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        dispatch = {}
+    mangled = str(dispatch.get("mangled_name") or "")
+    with _meta_lock(workspace):
+        ref_co = workspace / "ref.co"
+        if not ref_co.is_file():
+            return {"status": "no_reference"}
+        previous_sha = code_object_semantic_sha256(ref_co)
+        meta = _read_meta(workspace)
+        changed = False
+        if mangled and meta.get("kernel") != mangled:
+            meta["configured_kernel"] = meta.get("kernel")
+            meta["kernel"] = mangled
+            changed = True
+        if mangled and meta.get("lang") == "hip":
+            span = _function_line_span(workspace / "kernel.ir", mangled)
+            if span and meta.get("kernel_ir_lines") != span:
+                meta["kernel_ir_lines"] = span
+                changed = True
+        status = "aligned" if previous_sha == capture_sha else ""
+        if not status:
+            kernel_ir = workspace / "kernel.ir"
+            ref_ir = workspace / "ref.ir"
+            if (not kernel_ir.is_file() or not ref_ir.is_file()
+                    or kernel_ir.read_bytes() != ref_ir.read_bytes()):
+                status = "kernel_ir_edited"
+            elif not hip_isa_equal(ref_co, hsaco):
+                status = "isa_mismatch"
+            else:
+                _write_atomic(workspace / "ref.llc.co", ref_co.read_bytes())
+                _write_atomic(ref_co, hsaco.read_bytes())
+                ref_s = workspace / "ref.s"
+                if ref_s.is_file():
+                    sidecar = {
+                        "asm": "ref.s", "isa_equal": True,
+                        "asm_sha256": hashlib.sha256(ref_s.read_bytes()).hexdigest(),
+                        "co_sha256": hashlib.sha256(ref_co.read_bytes()).hexdigest(),
+                    }
+                    _write_atomic(workspace / "ref.co.asm.json", (
+                        json.dumps(sidecar, indent=2, sort_keys=True) + "\n").encode())
+                meta["specialization_source"] = "kerncap_hip_isa_equal"
+                meta["specialization_replaced_ref_co_semantic_sha256"] = previous_sha
+                changed = True
+                status = "realigned"
+        if changed:
+            _write_atomic(
+                workspace / "meta.json",
+                (json.dumps(meta, indent=2, sort_keys=True) + "\n").encode())
+    result = {"status": status, "previous_ref_co_semantic_sha256": previous_sha,
+              "ref_co_semantic_sha256": capture_sha if status in (
+                  "aligned", "realigned") else previous_sha,
+              "capture_semantic_sha256": capture_sha}
+    if mangled:
+        result["kernel"] = mangled
+    return result
+
+
 def _update_meta_locked(
         work: Path, meta_path: Path, capture: Path, identity: str,
         quality: dict) -> None:
@@ -809,6 +908,8 @@ def prepare_capture(
         identity = capture_identity(capture)
         if triton_cache is not None:
             alignment = align_triton_specialization(workspace, capture, triton_cache)
+        elif _is_hip_workspace(workspace):
+            alignment = align_hip_code_object(workspace, capture)
     finally:
         if triton_cache is not None:
             shutil.rmtree(triton_cache, ignore_errors=True)
