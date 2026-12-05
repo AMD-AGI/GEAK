@@ -119,3 +119,35 @@ T4 negatives (all fail closed as required)
 | syntax error (`amdg.buffer_store` → `amdg.buffer_storx`) | `--build-only`: "custom op 'amdg.buffer_storx' is unknown … Parse MLIR file failed", `FAIL`, rc 1 |
 | output store deleted (TTGIR line 198) | builds (static gate allow, isa_diff 1816, 0 buffer_store); `--correctness` (GPU 1): `realcap: 10/11 regions equivalent`, `GEAK_RESULT_CORRECTNESS=fail`, rc 1 |
 | no capture, no workload.json (`ir_test_tasks/t4_no_capture`) | "no kerncap capture … synthetic inputs are not allowed", `GEAK_IR_BASELINE_FROZEN=0`, rc 1, no work dir |
+
+## M3 — `roles/ir/*.md` (DONE)
+
+Seven overlays, same shape as `roles/asm/` (condensed from `ir-workflow/roles/ir_*_addendum.md` +
+`skills/ir`; triton_source / diff oracle, `IR_SEED_WORKSPACE`, AVO formal orchestration, `ir_profile.sh`
+runtime profiling removed; paths → `$WORKFLOW_DIR/ir`, `$SKILL_DIR/scripts/gpu_lock.sh`):
+`ir_lowerer` (director: kerncap gate → `ir_preprocess.sh` (steps 1–4, must end `GEAK_IR_BASELINE_FROZEN=1`;
+`oracle_capture_mismatch` → `baseline_frozen:false`, never bypassed) → GPU-free identity re-lowering smoke
+(`--build-only`) → git tracks only `kernel.ir` / `kernel.src`; returns `ir_lang`, `specialization_status`;
+validate = fresh preprocess + `git apply` + `--formal` + `--build-only optimized/<kernel>.co` +
+`<kernel>.ttgir`/`.s`), `ir_benchmark` (COMMANDMENT = `ir_verify.sh` modes, PARSE treats every
+`GEAK_RESULT_INFRA_STATUS` other than healthy as no timing, A/A baseline), `ir_engineer` (edit only
+`kernel.ir`; frozen signature / num-warps / triton_options; LDS budget; expected vs observed lowering delta
+from `ir_static_feedback.json`; one transform at a time), `ir_verify` (one backgrounded formal; build error /
+static_reject / abi_mismatch / oracle_capture_mismatch / non generated-persistent → `correctness_failed`;
+`verified` only with `FORMAL_STATUS=accepted`), `ir_profile` (`--build-only` → `ir_probe combine` +
+`ir_static_feedback.json` + `asm_static_profile.py` on the comment-stripped `.s`), `ir_tech_lead` (TTGIR
+levers per specialty, no escalation, no host_runtime/deep_explore), `ir_integrator` (stack `kernel.ir`
+diffs; TTGIR conflicts → keep the single best).
+
+Deviations / additions found while writing the roles
+- Setup has no `GPU_ID` in GEAK's director prompt, so the design's Step 4 "identity smoke" is split: GPU-free
+  re-lowering smoke in Setup, GPU identity correctness = the Benchmark baseline CORRECTNESS (as in the ASM lane).
+- `asm_static_profile.py` cannot find the kernel label in Triton `.s` (`_gemm_a16_w16_kernel:  ; @...`
+  trailing comment), so `ir_profile.md` strips `;` comments first (asm backend left unchanged). Its occupancy
+  is wrong for Triton (dynamic LDS, reports 0 waves): the role takes VGPRs from `ir_static_feedback.json`,
+  occupancy from the `; Occupancy:` line, LDS from `dispatch.json`.
+- New fail-closed guard in `geak_ir_harness.build_candidate` (`_check_dynamic_lds`): Triton LDS is dynamic
+  (KD `group_segment_fixed_size 0`) and the replay grants max(KD, captured `group_segment_size`=49152 B),
+  so a TTGIR edit needing more shared memory (e.g. deeper buffering) would run under-allocated. The build now
+  fails when `CompiledKernel.metadata.shared` > the captured `group_segment_size`. Unit test added
+  (`test_build_route.py`, 62 tests pass); baseline `shared` = 49152 → identity still builds.

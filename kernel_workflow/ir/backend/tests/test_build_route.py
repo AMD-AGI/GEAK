@@ -58,6 +58,22 @@ class TestBuildRoute(unittest.TestCase):
         self.assertEqual(route, "triton")
         ml.assert_called_once()
 
+    def test_triton_lds_beyond_the_captured_dispatch_fails(self):
+        d, meta = _work("triton")
+        cap = os.path.join(d, "capture")
+        os.mkdir(cap)
+        with open(os.path.join(cap, "dispatch.json"), "w") as f:
+            json.dump({"group_segment_size": 49152}, f)
+        meta["capture"] = cap
+        for shared, ok in ((49152, True), (65536, False)):
+            ck = mock.Mock(metadata=mock.Mock(shared=shared))
+            with mock.patch("ir2co.triton_lower.lower", return_value=("c", "s", ck)):
+                if ok:
+                    H.build_candidate(d, "gfx942", meta)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "LDS"):
+                        H.build_candidate(d, "gfx942", meta)
+
 
 if __name__ == "__main__":
     unittest.main()

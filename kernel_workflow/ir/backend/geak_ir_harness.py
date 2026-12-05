@@ -64,6 +64,21 @@ def _meta(work: str) -> dict:
         return json.load(f)
 
 
+def _check_dynamic_lds(shared: int, meta: dict) -> None:
+    """Triton LDS is dynamic: the replay launches with the captured dispatch's
+    group_segment_size, so a candidate needing more would run under-allocated."""
+    capture = meta.get("capture") or os.environ.get("GEAK_CAPTURE_DIR")
+    path = os.path.join(capture, "dispatch.json") if capture else ""
+    if not os.path.isfile(path):
+        return
+    with open(path) as f:
+        granted = int(json.load(f).get("group_segment_size") or 0)
+    if shared > granted:
+        raise RuntimeError(
+            f"candidate needs {shared} B of LDS but the captured dispatch grants "
+            f"{granted} B (group_segment_size); shrink local_alloc / num_stages")
+
+
 def build_candidate(work: str, arch: str, meta: dict) -> tuple[str, str]:
     """Recompile the edited ``kernel.ir`` into ``candidate.co`` (+ ``candidate.s``).
 
@@ -79,7 +94,8 @@ def build_candidate(work: str, arch: str, meta: dict) -> tuple[str, str]:
     if lang == "hip":
         hip_lower.lower(ir, cand, cand_s, arch=arch, meta=meta)
     elif lang == "triton":
-        triton_lower.lower(ir, cand, cand_s, arch=arch, meta=meta)
+        _co, _s, ck = triton_lower.lower(ir, cand, cand_s, arch=arch, meta=meta)
+        _check_dynamic_lds(int(getattr(getattr(ck, "metadata", None), "shared", 0) or 0), meta)
     else:
         raise RuntimeError(f"unknown meta.lang={lang!r} (expected hip|triton)")
     return cand, lang
