@@ -65,3 +65,57 @@ cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend \
    ../../../tools/kerncap/.venv/bin/python3 -m pytest tests -q   # 61 passed (0 skipped)
 cd kernel_workflow/asm/backend && ../../../tools/kerncap/.venv/bin/python3 -m pytest tests -q  # 8 passed
 ```
+
+## M2 — `_gemm_a16_w16_kernel` IR task, specialization alignment, T2–T4 (DONE)
+
+Task dir `/home/liuji/GEAK_lowlevel_dev/ir_test_tasks/_gemm_a16_w16_kernel/`: `kernel.py` +
+`capture -> asmevo_seeds/.../_gemm_a16_w16_kernel/capture_artifact/capture` (symlink, nothing copied).
+- Kernel body = `capture/triton_sources/triton__gemm_a16_w16_kernel.py` verbatim. That file references
+  `remap_xcd` / `pid_grid` without defining them (the shipped `reproducer.py` cannot JIT it as is).
+- First attempt (helpers from aiter `pid_preprocessing.py`, launch `{num_warps 4, num_stages 2,
+  waves_per_eu 2}` from `name_map.json`): `oracle_capture_mismatch` (ref 214 VGPRs vs capture 206; ISA
+  differs from the prologue on). The capture's DWARF line table names a third file, `harness_run.py`
+  (`.../source_task/scripts`); its copy (`ml_avo_multilang/kernels/_gemm_a16_w16_kernel/scripts/
+  harness_run.py`, md5 identical to AgentKernelArena's) injects its own un-annotated `remap_xcd` /
+  `pid_grid` and launches with `matrix_instr_nonkdim=16` (absent from `name_map.json` launch attrs and
+  from `reproducer.py`, which also omits `waves_per_eu`). Using those helpers verbatim + that option:
+- `warmup()` = `_gemm_a16_w16_kernel.fn.warmup(...)` (bypasses `@triton.heuristics`; EVEN_K=False,
+  GRID_MN=1280 passed explicitly) with real-size bf16 tensors (B as the transposed view, stride [1, K]),
+  scalars from `kernarg_raw.bin` (M 2048, N 5120, K 2880, strides 2880/1/1/2880/0/5120/1), constexprs from
+  `name_map.json`, `num_warps=4, num_stages=2, waves_per_eu=2, matrix_instr_nonkdim=16, grid=(1280,1,1)`.
+  → `specialization_status=aligned` (semantic sha equal without the cache); `triton_options =
+  {kpack 1, matrix_instr_nonkdim 16, num_stages 2, num_warps 4, waves_per_eu 2}`.
+  No Triton cache / reproducer run was needed. `capture_quality`: no hook for this kernel, nothing is
+  written into the (read-only) capture.
+
+Commands (`V=GEAK/kernel_workflow/ir/scripts`, `L=GEAK/kernel_workflow/scripts/gpu_lock.sh`)
+```
+HIP_VISIBLE_DEVICES=0 bash $V/ir_preprocess.sh ir_test_tasks/_gemm_a16_w16_kernel ir_test_runs/m2/t2_ws
+  # GEAK_IR_SPECIALIZATION_STATUS=aligned ... GEAK_IR_BASELINE_FROZEN=1
+bash $V/ir_verify.sh t2_ws --build-only /tmp/ir_t2.co       # 1 s; candidate.co byte-identical to ref.co
+cd t2_ws && bash $L 0 bash $V/ir_verify.sh . --correctness  # pass, generated-persistent
+            bash $L 0 bash $V/ir_verify.sh . --formal       # 96 s
+```
+
+T2 (identity kernel.ir, re-lowered, GPU 0): the re-lowered `candidate.co` is byte-identical to `ref.co`
+(semantically identical to K0), so no systematic bias is possible from re-lowering (design §7 risk
+does not materialise for this kernel; baseline stays K0).
+| correctness | FORMAL_STATUS | speedup | CI95 | A/A noise interval | CV | restore | wall |
+|---|---|---|---|---|---|---|---|
+| pass (generated-persistent) | no_significant_gain | 0.99987 | [0.99833, 1.00020] ∋ 1.0 | [0.99885, 1.00086] | 0.00068 | device, consistent, 0 contaminated | 96 s |
+A/A calibration passed, A/A slot bias 0.9990, A/B slot bias 1.0001, latency 0.3755 ms.
+
+T3 (static): `ir_probe parse --lang triton` on kernel.ir → ok, tier ttgir, num_warps 4, convert_layout 0,
+mma_used true. SSA rename (`%accumulator_92` → `%k_iv_renamed`, 4 uses) → `--build-only`:
+`GEAK_IR_STATIC_FEEDBACK=decision=reject reason=lowering_noop ir_diff=8 isa_diff=0`, `FAIL`,
+`GEAK_RESULT_INFRA_STATUS=static_reject`, rc 1 (no GPU used).
+
+T4 negatives (all fail closed as required)
+| test | result |
+|---|---|
+| wrong specialization (`num_warps=8` in warmup, task `ir_test_tasks/t4_wrong_spec`) | `ir_preprocess`: `GEAK_RESULT_INFRA_STATUS=oracle_capture_mismatch`, `GEAK_IR_BASELINE_FROZEN=0`, rc 1 |
+| same, `ir_verify.sh --correctness` on that (capture-bound) work dir | harness `oracle_capture_mismatch`, rc 2, before any build/GPU |
+| same + `--triton-cache` holding the captured binary (cache from the correct warmup) | `GEAK_IR_SPECIALIZATION_STATUS=realigned`, kernel.ir == the aligned TTGIR, `specialization_source=kerncap_triton_cache`, num_warps 4 |
+| syntax error (`amdg.buffer_store` → `amdg.buffer_storx`) | `--build-only`: "custom op 'amdg.buffer_storx' is unknown … Parse MLIR file failed", `FAIL`, rc 1 |
+| output store deleted (TTGIR line 198) | builds (static gate allow, isa_diff 1816, 0 buffer_store); `--correctness` (GPU 1): `realcap: 10/11 regions equivalent`, `GEAK_RESULT_CORRECTNESS=fail`, rc 1 |
+| no capture, no workload.json (`ir_test_tasks/t4_no_capture`) | "no kerncap capture … synthetic inputs are not allowed", `GEAK_IR_BASELINE_FROZEN=0`, rc 1, no work dir |
