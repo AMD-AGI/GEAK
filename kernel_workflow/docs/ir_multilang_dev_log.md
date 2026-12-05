@@ -322,3 +322,75 @@ CIs contain 1.0 (one rmsnorm CI [0.99582, 0.99967] does not, in an `unstable` se
 [0.99583, 1.00557], i.e. the noise is ±0.5 %). The harness refuses a verdict, which is the required
 fail-closed behaviour; a clean `no_significant_gain` identity session was obtained only for the large
 kernels (Gluon GEMM 385 µs, Triton GEMM 375 µs, ASM). Nothing was relaxed (deviation D8 in the guide).
+
+## M6 — T6 end-to-end `target_language=ir` + T7 regressions (DONE)
+
+### T6 (three concurrent runs, one GPU each, each serialized by `gpu_lock.sh`)
+Run dirs `ir_test_runs/t6_{gluon,hip,flydsl}`; args (`budget` 4, `min_improve` 0.003, `warm_start/update_experience`
+off, `use_learned_kb` false; HIP/FlyDSL also pass `"ir_lang"` to exercise the lane's `IR_LANG` line):
+```
+cd ir_test_runs/<run> && node GEAK/interface/runtime/engine/run_workflow.mjs GEAK/kernel_workflow/kernel_workflow.js \
+  --args-file <run>/args.json --profile claude --result-file <run>/result.json
+```
+| run | GPU | wall | agents | Setup | kernel_type | rounds | outcome |
+|---|---|---|---|---|---|---|---|
+| Gluon `gemm_a16w16_gluon` | 0 | 40 min | 23, 0 schema fail | lang `gluon` from `ir_capture.json`, `aligned`, `isa_identical`, capture into EVAL_DIR | `ir:gluon:latency(lds-occupancy+exposed-vmem)` | 2 (budget 4/4) | **validated 1.4306x**, formal `accepted`, CI [1.4300, 1.4313] |
+| HIP `wvSplitK` c2 | 1 | 69 min | 20, 0 | lang `hip` via `IR_LANG` (`--lang`), `realigned`, fresh task build in `EVAL_DIR/hip_task_cache` | `ir:hip:latency` | 2 | validated no-op (1.0): no candidate reached `accepted` |
+| FlyDSL `rmsnorm` m32n4096 | 3 | 38 min | 20, 0 | lang `flydsl` via `IR_LANG`, `aligned`, `isa_identical` | `ir:flydsl:latency-bound-row-reduction` | 2 | validated no-op (1.0) |
+All three: `ok=true`, `stopped_by=budget`, result carries `ir_lang` + `specialization_status`; COMMANDMENTs use
+only `ir_verify.sh` (`--build-only/--correctness/--benchmark/--full-benchmark/--formal`); Benchmark
+`reliable=true` (Gluon baseline 0.38339 ms). No new files in `~/.flydsl/cache`; HIP task cache and captures
+under the run dirs.
+
+Gating observed
+- Gluon: r1_d1 (`#shared1` vec=8) verified 1.0063; r1_d2 (GROUP_M tile order, screening 1.37) and r1_d0 hit
+  `invalid_measurement` (GPU-0 fclk preflight); kWidth=8 (1.015 screening) failed the byte-exact oracle; r2_d0
+  stacked GROUP_M=8 order after the XCD remap + K-half LDS ping-pong + vec=8 → `accepted`. Validate (fresh
+  preprocess + `git apply`): correctness pass (generated-persistent), `accepted` 1.4306. Same store/MFMA counts as
+  K0 (8 / 128), LDS 49152 B (= captured), −35 VGPR. **Independent re-check** (`ir_test_runs/t6_audit`: my own
+  fresh `ir_preprocess.sh` + `git apply final_patch.diff`, GPU 2): correctness pass, `accepted` **1.4313x CI
+  [1.4287, 1.4348]**. The gain is the tile order (L2 reuse of B panels within each XCD); like phase 1 it is
+  measured on the single captured dispatch.
+- HIP: r1_d1 correct, 1.032x but formal `unstable`; r1_d0/r1_d2 `infrastructure_unhealthy` (preflight); r2_d0
+  correct, **1.110x with CI [1.1090, 1.1119] but `unstable`** → not committed (`verified` requires `accepted`).
+  Static feedback ran kernel-scoped (`ir_diff` 967/1047 lines of the captured function).
+- FlyDSL: three round-1 candidates `invalid_measurement`; r2_d0 (single-barrier reduce + DPP + gamma hoist)
+  correct, ≈1.046x, formal `unstable` → not committed. Fast-math flags were stripped by the engineer to keep the
+  byte-exact oracle.
+Real speedup was not required; every gate fired as designed (byte-exact oracle, static gate, formal
+`accepted`-only commit, infra fail-closed). The cost is that ≈15 µs kernels cannot be certified on this node
+(see open issues).
+
+### T7 regressions
+| check | result |
+|---|---|
+| IR Triton phase-1 task (`ir_test_runs/t7_ml/ir_ws`, GPU 2): preprocess / correctness / benchmark / formal | FROZEN=1 (`aligned`, `isa_identical`); pass; 0.39179 ms; `no_significant_gain` 0.99980, CI [0.99929, 1.00048] |
+| ASM identity (patch route, `t7_ml/asm_ws`, GPU 2, regenerated harness with the new runner) | correctness pass, `no_significant_gain` 0.99988, CI [0.99847, 1.00072] |
+| `examples/tasks/knn` workflow (no `target_language`, budget 1, GPU 2, `t7_knn`) | Setup 26 s → Analyze `kernel_type=hip` → Benchmark 15 cases, baseline geomean 0.3055 ms (phase 1: 0.30526), `reliable=true` → stopped by me at Optimize (own processes only); no `roles/ir`, `roles/asm`, `ASM_ROUTE`, `ir_verify`, `IR_LANG` text in its exp dir |
+| `test_asm_lane.js` + 13 other lane tests + `test_lane_stop.mjs` | PASS |
+
+Final checks
+```
+bash tools/kerncap/ensure_kerncap.sh --check-only                                   # KERNCAP_READY=1
+cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend:/home/liuji/ml_avo_multilang/pydeps/flydsl022 $KPY -m pytest tests -q   # 90 passed
+cd kernel_workflow/asm/backend && $KPY -m pytest tests -q                            # 30 passed
+cd tools/kerncap && PYTHONPATH=. .venv/bin/python3 -m pytest tests/unit -q            # 225 passed
+node kernel_workflow/scripts/test_asm_lane.js                                        # PASS
+git diff d9286dcf -- kernel_workflow/kernel_workflow.js                              # empty
+```
+
+## Open issues
+- **Small kernels cannot be certified on this node.** Every formal session of the ≈13–19 µs kernels (FlyDSL
+  rmsnorm m32, preshuffle m512, HIP wvSplitK c2) ends `unstable` (`environment`: `median_to_min` batch
+  discards) or `infrastructure_unhealthy` (fclk drift preflight), including real candidates with tight CIs
+  (HIP 1.110x [1.109, 1.112], FlyDSL ≈1.046x). Fail-closed by design; nothing was relaxed. Options for a later
+  change (not done here): more iterations per block for short kernels, or a cleaner/isolated node.
+- GPU-health preflight (`fclk drift`) fails frequently on GPUs 0–3 (phase-1 issue, still present).
+- The oracle is one captured dispatch (all languages); IR winners may specialize to it.
+- The generated-runner fix (pooled input/output regions, D4) lives in GEAK's `tools/kerncap`; upstream
+  `PerfSkills-avo` has the same hole.
+- HIP `kernel_name` is a prefix; kerncap binds the first matching dispatch (c2 → `wvSplitK_hf_sml_`). A task that
+  needs a specific instantiation must name it more precisely in `ir_capture.json`.
+- `fused_moe` schedule_hint end-to-end check (design optional) not run (int `warmup(B)`, specialised driver).
+
+STATUS: DONE
