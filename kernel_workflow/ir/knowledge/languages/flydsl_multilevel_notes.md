@@ -55,5 +55,7 @@ status: measured
   rejects a candidate whose KD static + launcher dynamic size exceeds the captured size.
 - **Caches**: FlyDSL caches compiled kernels (`FLYDSL_RUNTIME_CACHE_DIR`, default `~/.flydsl/cache`); a
   cache hit skips the IR dump, so `ir_preprocess.sh` points it at a fresh directory under the work dir.
-- **Measurement**: rmsnorm m32n4096 runs ~13 µs in replay; formal sessions on this node end `unstable`
-  (environment noise, `median_to_min` batch discards) — IR gains below ~1 % cannot be certified.
+- **Measurement**: rmsnorm m32n4096 runs ~13 µs in replay. The formal judges batch spread by median/p5
+  calibrated on the session's A/A (median/min is dominated by a fixed ~5 µs launch fast-tail here), so
+  identity ends `no_significant_gain` and real gains are certified (r2 candidate: `accepted` 1.046x,
+  e2e 1.043x). The margin floor is ≈1.5 % for this kernel; smaller gains are not certifiable.

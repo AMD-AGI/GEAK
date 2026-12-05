@@ -54,6 +54,8 @@ command; `parse_hint` summarises PARSE above.
 Languages: the commands are identical for every `ir_lang`; `ir_verify.sh` injects the task environment
 (`meta.runtime_env`, e.g. FlyDSL's private `PYTHONPATH`) itself — do not add environment variables. HIP
 builds re-run `llc` on the whole TU (~10 s per build). Small kernels (≈10–20 µs: wvSplitK, FlyDSL rmsnorm)
-often give `GEAK_RESULT_FORMAL_STATUS=unstable` (environment noise) — that is no timing evidence, not a
+are measured normally: the formal calibrates its batch-spread check on the session's own A/A, so an
+identity baseline ends `no_significant_gain`. `GEAK_RESULT_FORMAL_STATUS=unstable` now means a real
+disturbance during the session (co-tenant GPU load, clock change) — that is no timing evidence, not a
 failure of the workspace. `rebuild_not_faithful` / `oracle_capture_mismatch` on the baseline mean the
 workspace is invalid: report `reliable:false`.

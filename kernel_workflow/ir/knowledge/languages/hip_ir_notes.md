@@ -41,5 +41,5 @@ Sources: PerfSkills-avo@35193b4 `ir-workflow/backend/hip_task_build.py`, `roles/
 - Levers: vector width / alignment of global loads, `!llvm.loop` unroll metadata, fast-math flags only where
   the byte-exact oracle can hold, function attributes (`amdgpu-waves-per-eu`), scheduling intrinsics
   (`llvm.amdgcn.sched.barrier`, `s.setprio`), LDS staging.
-- The timed kernel is tiny (~17 µs): formal sessions are often `unstable`; expect only large deltas to be
-  certifiable.
+- The timed kernel is tiny (~17 µs). The formal certifies it (A/A-calibrated median/p5 spread check):
+  measured `accepted` 1.115x and 1.036x; gains below the ≈1.1 % margin floor end `no_significant_gain`.

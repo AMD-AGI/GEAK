@@ -52,7 +52,7 @@ As in `tech_lead.md`; `final_patch.diff` is the `kernel.ir` diff from the root c
   `s.setprio` / `s.waitcnt` placement. Directions touching other kernels of the TU are dead by construction.
 - **flydsl**: LLVM-dialect ops only — `rocdl.raw.ptr.buffer.load/store` width / count, MFMA intrinsics,
   loop structure and unrolling in the `llvm.func` CFG, vectorized `llvm.load/store`, `rocdl.sched.barrier`.
-  Fixed: kernel signature, launcher, dynamic LDS ≤ captured `group_segment_size`. Small FlyDSL kernels
-  (≈10–20 µs) are noise-limited in the formal (sessions often end `unstable`); prefer levers with a large
-  expected delta.
+  Fixed: kernel signature, launcher, dynamic LDS ≤ captured `group_segment_size`. Small kernels
+  (≈10–20 µs) are certifiable, but the formal margin has an absolute floor (≈0.2 µs, i.e. ≈1.1–1.5 % of a
+  13–19 µs kernel): plan levers whose expected gain clears it; smaller gains end `no_significant_gain`.
 
