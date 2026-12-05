@@ -383,3 +383,47 @@ def test_generated_correctness_isolates_concurrent_capture_outputs(
     assert all(result["status"] == "pass" for result in results)
     assert all(result["backend"] == "generated-persistent" for result in results)
     assert (shared_output / "sentinel").read_text() == "shared"
+
+
+def test_output_span_inside_a_pooled_input_region_is_poisoned(tmp_path, monkeypatch):
+    """GEAK: x (input) and y (output) share one captured pooled region, and the
+    capture already holds y = f(x). Whole-region probing cannot poison it (that
+    breaks x); the per-pointer span probe must find y's span, so a candidate that
+    writes nothing no longer matches."""
+    capture, reference, optimized = make_capture(tmp_path)
+    base, size = 0x10000, 8
+    name = f"region_{base:x}.bin"
+    for old in (capture / "memory").iterdir():
+        old.unlink()
+    x = bytes([1, 2, 3, 4])
+    (capture / "memory" / name).write_bytes(x + bytes(v + 1 for v in x))
+    (capture / "memory_regions.json").write_text(json.dumps(
+        {"regions": [{"base": base, "size": size}]}))
+    (capture / "kernarg.bin").write_bytes(
+        base.to_bytes(8, "little") + (base + 4).to_bytes(8, "little"))
+    meta = json.loads((capture / "metadata.json").read_text())
+    meta["kernarg_slots"] = [
+        {"offset": 0, "size": 8, "value_kind": "global_buffer"},
+        {"offset": 8, "size": 8, "value_kind": "global_buffer"}]
+    (capture / "metadata.json").write_text(json.dumps(meta))
+    (capture / "dispatch.json").write_text(json.dumps({
+        "mangled_name": "kernel", "grid": [64, 1, 1], "block": [64, 1, 1],
+        "kernarg_size": 16, "group_segment_size": 0}))
+    output = tmp_path / "generated"
+    generate_pair_harness(str(capture), str(reference), str(optimized), str(output),
+                          capture_mode="symlink")
+    runner = load_generated_runner(output)
+
+    def fake_run(_binary, extra, private_capture=runner.CAPTURE, _timeout=300):
+        data = bytearray((private_capture / "memory" / name).read_bytes())
+        if "--hsaco" not in extra:  # reference: y[i] = x[i] + 1 (0xFF + 1 wraps)
+            data[4:8] = bytes((v + 1) & 0xFF for v in data[0:4])
+        produced = private_capture / "output"
+        produced.mkdir(exist_ok=True)
+        (produced / name).write_bytes(bytes(data))
+        return {}
+
+    monkeypatch.setattr(runner, "run", fake_run)
+    assert runner.output_regions(Path("/fake"), tmp_path / "probe", 30) == ((name, 4, 8),)
+    result = runner.correctness(Path("/fake/binary"), 30)
+    assert result["status"] == "fail"

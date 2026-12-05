@@ -322,24 +322,45 @@ def snapshot_output(capture: Path, destination: Path) -> None:
     shutil.move(str(source), str(destination))
 
 
-def isolated_capture_view(parent: Path, poison: tuple[str, ...] = ()) -> Path:
+def _poison_spans(poison) -> dict:
+    """Region file name -> [(start, end)] byte ranges to fill with 0xFF.
+
+    A plain name poisons the whole region; ``(name, start, end)`` poisons one
+    byte range (an output tensor sharing a pooled region with inputs)."""
+    spans = {}
+    for item in poison:
+        if isinstance(item, str):
+            spans.setdefault(item, []).append((0, None))
+        else:
+            name, start, end = item
+            spans.setdefault(name, []).append((int(start), int(end)))
+    return spans
+
+
+def isolated_capture_view(parent: Path, poison=()) -> Path:
     """Create a private writable output namespace over immutable capture assets.
 
-    Memory regions named in ``poison`` are replaced by 0xFF-filled copies.
+    Memory regions named in ``poison`` are replaced by 0xFF-filled copies;
+    ``(name, start, end)`` entries fill only that byte range of a copy.
     """
     view = parent / "capture_view"
     view.mkdir(parents=True)
+    spans = _poison_spans(poison)
     for source in CAPTURE.resolve().iterdir():
         if source.name == "output":
             continue
         if source.name == "memory" and poison:
             (view / "memory").mkdir()
             for region in source.iterdir():
-                if region.name in poison:
-                    (view / "memory" / region.name).write_bytes(
-                        b"\xff" * region.stat().st_size)
-                else:
+                ranges = spans.get(region.name)
+                if not ranges:
                     (view / "memory" / region.name).symlink_to(region)
+                    continue
+                data = bytearray(region.read_bytes())
+                for start, end in ranges:
+                    end = len(data) if end is None else min(end, len(data))
+                    data[start:end] = b"\xff" * max(0, end - start)
+                (view / "memory" / region.name).write_bytes(bytes(data))
             continue
         (view / source.name).symlink_to(
             source, target_is_directory=source.is_dir())
@@ -365,6 +386,7 @@ def output_regions(binary: Path, parent: Path, timeout: int) -> tuple[str, ...]:
     kernarg = (CAPTURE / "kernarg.bin").read_bytes()
     regions = json.loads((CAPTURE / "memory_regions.json").read_text())["regions"]
     names = []
+    pointers = {}  # region name -> (region size, sorted pointer offsets into it)
     for slot in metadata.get("kernarg_slots", []):
         if slot["value_kind"] != "global_buffer":
             continue
@@ -372,12 +394,15 @@ def output_regions(binary: Path, parent: Path, timeout: int) -> tuple[str, ...]:
             kernarg[slot["offset"]:slot["offset"] + 8], "little")
         for region in regions:
             name = f"region_{int(region['base']):x}.bin"
-            if (not region.get("contains_kernarg") and name not in names
+            if (not region.get("contains_kernarg")
                     and int(region["base"]) <= address
                     < int(region["base"]) + int(region["size"])):
-                names.append(name)
+                if name not in names:
+                    names.append(name)
+                size, offsets = pointers.setdefault(name, (int(region["size"]), set()))
+                offsets.add(address - int(region["base"]))
 
-    def reference(poison: tuple[str, ...], tag: str) -> Path:
+    def reference(poison, tag: str) -> Path:
         view = isolated_capture_view(parent / tag, poison)
         run(binary, ["--hip-launch", "--dump-output"], view, timeout)
         return view / "output"
@@ -400,6 +425,37 @@ def output_regions(binary: Path, parent: Path, timeout: int) -> tuple[str, ...]:
         if (int.from_bytes(filled, "little")
                 ^ int.from_bytes(clean, "little")) & mask == 0:
             outputs.append(name)
+    # Pooled allocators (e.g. PyTorch's caching allocator) place small inputs
+    # and outputs in ONE captured region. Filling the whole region then breaks
+    # the inputs, so the region is (rightly) not an output, yet it already
+    # holds the reference answer and a candidate that writes nothing matches.
+    # Probe each pointer's byte span [pointer, next pointer or region end)
+    # inside such regions the same way; matching spans are poisoned too.
+    for name, (size, offsets) in pointers.items():
+        if name in outputs or len(offsets) < 2:
+            continue
+        cuts = sorted(offsets) + [size]
+        for index, (start, end) in enumerate(zip(cuts, cuts[1:])):
+            if end <= start:
+                continue
+            try:
+                probe = reference(((name, start, end),), f"span-{name}-{index}")
+            except RuntimeError:
+                continue
+            if any(sha256_file(path) != sha256_file(base / path.name)
+                   for path in probe.iterdir() if path.name != name):
+                continue
+            filled = (probe / name).read_bytes()
+            clean = (base / name).read_bytes()
+            if filled[:start] != clean[:start] or filled[end:] != clean[end:]:
+                continue  # the span feeds other bytes of the region: an input
+            span, clean_span = filled[start:end], clean[start:end]
+            if span.count(0xFF) == len(span):
+                continue
+            mask = int.from_bytes(span.translate(_WRITTEN_MASK), "little")
+            if (int.from_bytes(span, "little")
+                    ^ int.from_bytes(clean_span, "little")) & mask == 0:
+                outputs.append((name, start, end))
     return tuple(outputs)
 
 
