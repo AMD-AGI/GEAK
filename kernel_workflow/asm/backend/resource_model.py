@@ -81,6 +81,13 @@ def _metadata_block(source: str) -> list[int] | None:
     return [int(match.group(index)) for index in range(1, 4)] if match else None
 
 
+def _kernel_descriptor_block(source: str, kernel: str) -> str:
+    """``.amdhsa_kernel <kernel>`` .. ``.end_amdhsa_kernel`` of one kernel ('' if absent)."""
+    match = re.search(r"^\s*\.amdhsa_kernel\s+" + re.escape(kernel) + r"\s*$(.*?)^\s*\.end_amdhsa_kernel",
+                      source, re.M | re.S)
+    return match.group(1) if match else ""
+
+
 def analyze_resources(source: str, meta: dict[str, Any]) -> dict[str, Any]:
     """Return raw resource facts plus a conservative gfx942 threshold opportunity."""
     if _regenerate is None:
@@ -92,12 +99,20 @@ def analyze_resources(source: str, meta: dict[str, Any]) -> dict[str, Any]:
     if kernel is None and len(regenerated.kernels) == 1:
         kernel = regenerated.kernels[0]
 
+    # Multi-kernel compiler assembly (a HIP translation unit): read the
+    # descriptor of the named kernel, not the first one in the file.
+    decl_source = source
+    if kernel is not None and len(regenerated.kernels) > 1:
+        scoped = _kernel_descriptor_block(source, kernel_name)
+        if scoped:
+            decl_source = scoped
+
     block = _capture_block(meta) or _metadata_block(source)
     wavefront = int(meta.get("wavefront_size", _GFX942["wavefront_size"]))
     threads = math.prod(block) if block else 0
     waves_per_workgroup = math.ceil(threads / wavefront) if threads else 0
-    lds = _first_int(_DECL["lds_bytes"], source)
-    scratch = _first_int(_DECL["scratch_bytes_per_workitem"], source)
+    lds = _first_int(_DECL["lds_bytes"], decl_source)
+    scratch = _first_int(_DECL["scratch_bytes_per_workitem"], decl_source)
     vgpr = int(kernel.vgpr_count) if kernel else 0
     sgpr = int(kernel.sgpr_count) if kernel else 0
     agpr = int(kernel.agpr_count) if kernel else 0
@@ -106,13 +121,13 @@ def analyze_resources(source: str, meta: dict[str, Any]) -> dict[str, Any]:
     # Recovered patch baselines commonly declare 256 VGPR while using ~236.
     declared_vgpr = max(
         vgpr,
-        _first_int(_DECL["next_free_vgpr"], source),
-        _first_int(_DECL["metadata_vgpr"], source),
+        _first_int(_DECL["next_free_vgpr"], decl_source),
+        (_first_int(_DECL["metadata_vgpr"], source) if decl_source is source else 0),
     )
     declared_sgpr = max(
         sgpr,
-        _first_int(_DECL["next_free_sgpr"], source),
-        _first_int(_DECL["metadata_sgpr"], source),
+        _first_int(_DECL["next_free_sgpr"], decl_source),
+        (_first_int(_DECL["metadata_sgpr"], source) if decl_source is source else 0),
     )
 
     result: dict[str, Any] = {

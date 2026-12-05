@@ -235,3 +235,45 @@ T4
 | `flydsl>=0.2` missing (task copy without `env`, `/opt/venv` flydsl 0.1.5) | "RuntimeError: flydsl>=0.2 is required, found 0.1.5 at /opt/venv/…; put the private flydsl>=0.2 install on PYTHONPATH (ir_capture.json "env")", `FROZEN=0`, rc 1 |
 | no capture source (copy without `ir_capture.json`) | lang `flydsl` (`task_type=flydsl2flydsl`), "synthetic inputs are not allowed", `FROZEN=0`, rc 1 |
 | dynamic LDS over the captured grant | build error (above) |
+
+## M4 — HIP (`wvSplitK` c2) T2–T4 (DONE)
+
+Task `ir_test_tasks/wvSplitK` (copied without `build/`; still contains a stale hipify `skinny_gemms.hip`,
+which `hip_task_build.materialize_task` strips) + `ir_capture.json`:
+```json
+{"ir_lang": "hip", "kernel_name": "wvSplitK_hf_", "case": "c2", "dispatch_index": 0,
+ "application_command": ["python3", "<GEAK>/kernel_workflow/ir/drivers/hip_task_driver.py",
+                         "{case}", "{kernel_path}", "{task_dir}", "{task_source}"], "timeout_s": 900}
+```
+```
+cd $R/ml_m4 && bash $L 1 bash $V/ir_preprocess.sh ir_test_tasks/wvSplitK $R/ml_m4/hip_ws --capture-dest $R/ml_m4/hip_capture
+```
+T2: 2 min 6 s (task build in `ml_m4/hip_task_cache/wvSplitK-0189faf297176d2c`, device IR emit, `llc`,
+kerncap capture through the same copy). `kernel.ir` 12.1 MB / 342 functions, `ref.s` 9.8 MB, `ref.co` 1.97 MB.
+kerncap's first `wvSplitK_hf_*` dispatch for c2 is `wvSplitK_hf_sml_<bf16,64,1,16,8,4,2>` (grid 19456×16,
+block 64×16, 64 KiB LDS); `meta.kernel` = `_Z16wvSplitK_hf_sml_I14__hip_bfloat16Li64ELi1ELi16ELi8ELi4ELi2EEviiiiiiPKT_S3_S3_PS1_ii`
+(`configured_kernel` `wvSplitK_hf_`), `kernel_ir_lines` 118637–118969, read-only `kernel.focus.ll`.
+**`realigned`** (`specialization_source=kerncap_hip_isa_equal`: llc rebuild ISA sections == capture; capture
+became `ref.co`), rebuild fidelity `isa_identical` with `uselistorder: kept` (no fallback). `--build-only`
+9.4 s, scoped feedback: kernel VGPR 68 (arch) / LDS 65536. Correctness (identity) pass.
+
+GEAK changes found necessary
+- `asm/backend/resource_model.py` (`asm_static_profile.py` resources): in a multi-kernel `.s` it read the FIRST
+  `.amdhsa_*` descriptor in the file (wvSplitK: LDS 512 B, 6 waves — another kernel). Now, only when the `.s`
+  has more than one kernel, LDS / scratch / `next_free_*` come from the named kernel's
+  `.amdhsa_kernel … .end_amdhsa_kernel` block → LDS 65536, VGPR 97 (= 68 arch + 29 AGPR, `accum_offset 68`),
+  4 waves/SIMD, 1 WG/CU. Single-kernel (ASM lane, Triton, FlyDSL) results unchanged (checked on the M0 ASM
+  work dir: 208 VGPR / 0 LDS / 2 waves as before). Unit test `tests/test_resource_model_scope.py`.
+
+T3 (static, no GPU)
+| edit | result |
+|---|---|
+| comment line inside the captured function | `static_reject` (`lowering_noop`), ir_diff 1, isa_diff 0 |
+| `icmp ult → uge` in a DIFFERENT kernel (`_Z12wvSplitK_hf_…`, line 118979) | whole `candidate.s` differs from `ref.s`, but the captured kernel's slice does not → `static_reject`; feedback `scope = {kind: kernel, whole_ir_changed: true}`, `isa.changed: false` |
+
+T4
+| test | result |
+|---|---|
+| both `store bfloat … addrspace(1)` of the captured kernel deleted | builds (allow, isa_diff 332); `realcap: 5/6 regions equivalent`, `CORRECTNESS=fail`, rc 1 |
+| different compile options (task copy `t4_hip_O1`: `extra_cuda_cflags + ["-O1"]`) vs the original capture | `GEAK_RESULT_INFRA_STATUS=oracle_capture_mismatch` (`alignment=isa_mismatch`), `FROZEN=0`, rc 1 (58 s) |
+| no capture source (copy without `ir_capture.json`) | "synthetic inputs are not allowed", `FROZEN=0`, rc 1 |
