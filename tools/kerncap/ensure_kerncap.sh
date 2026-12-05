@@ -109,6 +109,21 @@ ready() {
     exit 0
 }
 
+# When the base interpreter is itself a venv, --system-site-packages skips its
+# packages; append them after the private site-packages. addsitedir also runs the
+# base .pth files, so editable installs there (e.g. triton for the IR lane) resolve.
+base_site_pth() {
+    local base_site vsite line
+    base_site="$("$BASE_PY" -c 'import sys, sysconfig; print(sysconfig.get_paths()["purelib"] if sys.prefix != sys.base_prefix else "")')"
+    [ -n "$base_site" ] || return 0
+    vsite="$("$VPY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || return 1
+    line="import site; site.addsitedir('$base_site')"
+    [ "$(cat "$vsite/zz_geak_base_site.pth" 2>/dev/null)" = "$line" ] && return 0
+    [ "$CHECK_ONLY" -eq 1 ] && return 1
+    echo "$line" > "$vsite/zz_geak_base_site.pth"
+}
+
+[ -x "$VPY" ] && { base_site_pth || not_ready "base site-packages link in $KERNCAP_VENV is stale"; }
 OUT="$(selftest 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && [ "$FORCE" -eq 0 ] && ready "$OUT"
 [ "$CHECK_ONLY" -eq 1 ] && not_ready "kerncap in $KERNCAP_VENV is missing, foreign or stale vs $KERNCAP_SRC: $OUT"
@@ -119,14 +134,8 @@ if [ ! -x "$VPY" ]; then
     echo "ensure_kerncap: creating venv $KERNCAP_VENV" >&2
     "$BASE_PY" -m venv --system-site-packages "$KERNCAP_VENV" >&2 \
         || not_ready "cannot create venv $KERNCAP_VENV"
-    # When the base interpreter is itself a venv, --system-site-packages skips its
-    # packages; append them after the private site-packages.
-    BASE_SITE="$("$BASE_PY" -c 'import sys, sysconfig; print(sysconfig.get_paths()["purelib"] if sys.prefix != sys.base_prefix else "")')"
-    if [ -n "$BASE_SITE" ]; then
-        VSITE="$("$VPY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-        echo "$BASE_SITE" > "$VSITE/zz_geak_base_site.pth"
-    fi
 fi
+base_site_pth || not_ready "cannot link base site-packages into $KERNCAP_VENV"
 
 echo "ensure_kerncap: installing from $KERNCAP_SRC into $KERNCAP_VENV" >&2
 PIP_ARGS=()
