@@ -219,11 +219,12 @@ retry while the wait is permitted. Resume from the last accepted delivery once r
 A failed observation leaves the worker's outcome unknown.
 Check current resource authority even when the worker or its cached lease appears live.
 
-At the user's cadence, otherwise `report.interval_sec`, send **Plan / Finish**: running
-and next work, blockers and verified completions with evidence. Say when nothing new has
-finished. Record the next inspection/report times; background logs are not conversation
-updates. A status reply is an interim update, not a handoff: keep the controlling
-conversation active unless a verified mechanism will resume Brain for the next decision.
+At the user's cadence, otherwise `report.interval_sec`, send **Plan / Finish** with current
+work, verified results, blockers and next steps, even when no module has finished.
+Record when the update was sent in the user conversation and when the next inspection and report
+are due. Keep Brain active until a verified wakeup covers both deadlines and survives
+the notifier ending its turn. If a report is overdue, check the last user-facing update
+and restore delivery.
 Verify that a failed return reaches the controlling agent as well as a successful one.
 If either return would only be logged, stay with the handle through its return and act on it.
 Dispatch the next permitted work on completion, failure or deadline without waiting for a user prompt.
