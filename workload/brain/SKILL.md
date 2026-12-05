@@ -82,7 +82,9 @@ preserve the inputs and evidence of in-flight calls.
    A joint trial can pay off even when the policy alone loses. Locate avoidable work in
    the ordinary path and compare a slow prototype's stages on the same inputs.
    Use [Apply back](../stages/applyback/README.md) to verify the effective policy and layer
-   hits. For a promising combination, compare ordinary and optimized execution under that
+   hits. If a candidate has an internal fast path, compare its dispatch inputs in UT and
+   serving, and verify which branch ran when both share a completion counter.
+   For a promising combination, compare ordinary and optimized execution under that
    policy, reusing matched controls. Use [Evaluate](../stages/evaluate/README.md) to verify
    the combination against the serving reference under the brief's protocol and quality criteria.
    Keep user/native requirements and their owners distinct from optional investigations;
