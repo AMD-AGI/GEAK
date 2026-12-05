@@ -90,7 +90,8 @@ escalate(why):
   asmRoute = 'rebuild'; noImprove = 0; asmEscalatedAt = round
 ```
 
-- `ASM_PATCH_STALL` = `args.asm_patch_stall`，默认等于 `max_no_improve`（2）。
+- `ASM_PATCH_STALL` = `args.asm_patch_stall`，默认等于 `max_no_improve`（2），并截断到不超过 `max_no_improve`（更大的值永远不会触发）。
+- budget 已用完时不升级（无 rebuild 轮可跑，避免 `asm_route_final=rebuild` 误导）。
 - 升级只发生一次，单向。
 - 升级时 `noImprove` 清零，避免 patch 停滞恰好触发 `max_no_improve` 直接结束 run。
 - rebuild 阶段使用 `ASM_ROUTE=auto`：harness 检测到声明层变化或 `.text` 增长时走 rebuild，否则仍走 patch，使 patch 期收益与结构性改动可组合。

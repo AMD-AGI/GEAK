@@ -165,6 +165,23 @@ const routeOf = (prompt) => (prompt.match(/ASM_ROUTE=(\w+)/) || [])[1];
   ok(noStall.result.stopped_by === 'no_improve' && noStall.result.asm_escalated_at_round === null, 'ends on no_improve');
   ok(noStall.logs.filter((l) => l.includes('rebuild_unavailable')).length === 1, 'rebuild_unavailable logged once');
 
+  console.log('\n# E) no escalation once the budget is spent');
+  const spent = await run(current, { target_language: 'binary', asm_patch_stall: 1, max_no_improve: 2, budget: 1 },
+    { rebuildCapable: true });
+  ok(planPrompts(spent).map((p) => routeOf(p.prompt)).join(',') === 'patch', 'one patch round',
+    planPrompts(spent).map((p) => routeOf(p.prompt)).join(','));
+  ok(spent.result.stopped_by === 'budget', 'ends on budget', spent.result.stopped_by);
+  ok(spent.result.asm_route_final === 'patch' && spent.result.asm_escalated_at_round === null,
+    'route stays patch when no rebuild round can run', `${spent.result.asm_route_final}@${spent.result.asm_escalated_at_round}`);
+  ok(!spent.logs.some((l) => l.includes('escalating build route')), 'no escalation logged');
+
+  console.log('\n# F) asm_patch_stall above max_no_improve is capped');
+  const capped = await run(current, { target_language: 'binary', asm_patch_stall: 5, max_no_improve: 2, budget: 4 },
+    { rebuildCapable: true });
+  ok(planPrompts(capped).map((p) => routeOf(p.prompt)).join(',') === 'patch,patch,auto,auto',
+    'escalates after max_no_improve patch rounds', planPrompts(capped).map((p) => routeOf(p.prompt)).join(','));
+  ok(capped.result.asm_escalated_at_round === 2, 'escalated at round 2', String(capped.result.asm_escalated_at_round));
+
   console.log(failures ? `\nFAILED: ${failures}` : '\nPASS: ASM lane overlay is gated and escalates exactly once.');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

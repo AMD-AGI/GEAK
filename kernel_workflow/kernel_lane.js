@@ -2498,7 +2498,9 @@ const ASM_MODE = TARGET_LANGUAGE === 'asm' || TARGET_LANGUAGE === 'binary';
 const ASM_ROLE = { director: 'asm_reconstructor', benchmark_engineer: 'asm_benchmark',
   engineer: 'asm_engineer', deep_engineer: 'asm_engineer', verify_engineer: 'asm_verify',
   profile_engineer: 'asm_profile', tech_lead: 'asm_tech_lead', integrator: 'asm_integrator' };
-const ASM_PATCH_STALL = Math.max(1, parseInt(A.asm_patch_stall != null ? A.asm_patch_stall : MAX_NO_IMPROVE, 10) || MAX_NO_IMPROVE);
+// Capped at MAX_NO_IMPROVE: a larger stall would never fire, the loop ends on no_improve first.
+const ASM_PATCH_STALL = Math.min(MAX_NO_IMPROVE,
+  Math.max(1, parseInt(A.asm_patch_stall != null ? A.asm_patch_stall : MAX_NO_IMPROVE, 10) || MAX_NO_IMPROVE));
 const ASM_CAPTURE_DIR = String(A.capture_dir || '').trim();
 let asmRoute = 'patch';
 let asmEscalatedAt = null;
@@ -3970,7 +3972,10 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
   // is OFF, `installed === improved` (every improved round advances), so this reduces to the legacy
   // `madeProgress || improved` and the default non-routed behavior is preserved exactly.
   if (madeProgress || installed) { noImprove = 0; } else { noImprove++; }
-  if (ASM_MODE && asmRoute === 'patch' && noImprove >= ASM_PATCH_STALL) asmEscalate('no_improve');
+  // No escalation once the budget is spent: no rebuild round could run, and asm_route_final would claim one.
+  if (ASM_MODE && asmRoute === 'patch' && noImprove >= ASM_PATCH_STALL && dispatched < BUDGET) {
+    asmEscalate('no_improve');
+  }
   if (EIKOS_SHADOW_ON) {
     // Measured facts only. The commit agent's own return is not captured by the lane, so a commit is
     // recorded as "not_captured", never inferred from the tracked incumbent value.
