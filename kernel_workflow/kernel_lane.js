@@ -2523,7 +2523,8 @@ function lowLevelBlock(role) {
   return `\n\n## IR mode (TARGET_LANGUAGE=ir)\n` +
     `Also Read ${WORKFLOW_DIR}/roles/ir/${IR_ROLE[role]}.md and follow it; where it conflicts with the ` +
     `role file above, it WINS.` +
-    (role === 'director' && ASM_CAPTURE_DIR ? ` CAPTURE_DIR=${ASM_CAPTURE_DIR}.` : '');
+    (role === 'director' && ASM_CAPTURE_DIR ? ` CAPTURE_DIR=${ASM_CAPTURE_DIR}.` : '') +
+    (role === 'director' && A.ir_lang ? ` IR_LANG=${String(A.ir_lang).trim()}.` : '');
 }
 // Called only from the optimize loop, after Setup (`setup`, `round`, `noImprove` exist by then).
 function asmEscalate(why) {

@@ -14,10 +14,11 @@ Applies when `TARGET_LANGUAGE` is `ir`; replaces steps 2–6 of `verify_engineer
    then `sleep 60; tail -5 "$VERIFY_DIR/formal.log"` until `FORMAL_EXIT=` appears. Run it once; rerun
    only after an infrastructure failure (`GEAK_RESULT_INFRA_STATUS=infrastructure_unhealthy`).
 3. Fail closed:
-   - build error (Triton verifier / lowering), `GEAK_RESULT_INFRA_STATUS=static_reject` (IR changed, ASM
-     did not) or `abi_mismatch` → `correctness_failed` (say which);
-   - `oracle_capture_mismatch` (ref.co is not the captured specialization) → `correctness_failed`, and say
-     the workspace is invalid;
+   - build error (Triton verifier / `llc` / FlyDSL MLIR / lowering), `GEAK_RESULT_INFRA_STATUS=static_reject`
+     (IR changed, the captured kernel's ASM did not) or `abi_mismatch` → `correctness_failed` (say which);
+   - `oracle_capture_mismatch` (ref.co is not the captured specialization) or `rebuild_not_faithful` (an
+     unedited `kernel.ir` no longer rebuilds to the captured ISA) → `correctness_failed`, and say the
+     workspace is invalid;
    - `GEAK_RESULT_CORRECTNESS` not `pass`, or `GEAK_RESULT_CORRECTNESS_BACKEND` / `GEAK_RESULT_PERF_BACKEND`
      not `generated-persistent` → `correctness_failed`, no speedup;
    - infra failure twice → `invalid_measurement`, `correctness:"not_checked"`.

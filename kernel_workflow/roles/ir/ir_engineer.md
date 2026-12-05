@@ -10,7 +10,8 @@ tracks only `kernel.ir` / `kernel.src`):
 cd $KERNEL_PATH && export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
 git init -q && git -c user.email=e@w -c user.name=e add -A && git -c user.email=e@w -c user.name=e commit -qm base
 ```
-Edit only `kernel.ir` (Triton TTGIR). Save the patch with `git diff > $OUTPUT_DIR/best_patch.diff`.
+Edit only `kernel.ir` (its tier depends on `meta.json` `ir_lang`; see "Languages" below). Save the patch
+with `git diff > $OUTPUT_DIR/best_patch.diff`.
 
 ## Read first
 - `$IR/knowledge/ir_skill.md` — the IR loop, signal routing, generated-ASM evidence, architecture gates.
@@ -22,7 +23,7 @@ Edit only `kernel.ir` (Triton TTGIR). Save the patch with `git diff > $OUTPUT_DI
 - `$IR/knowledge/ir_static_feedback_playbook.md` + `ir_anti_patterns.yaml` — how to read
   `ir_static_feedback.json`; check them before repeating a failed direction.
 
-The input TTGIR is the output of the default Triton pipeline. SSA renaming, reordering independent ops
+Triton/Gluon: the input TTGIR is the output of the default Triton pipeline. SSA renaming, reordering independent ops
 or attribute churn the backend re-canonicalizes is a no-op and is rejected by the static gate. Spend the
 attempt on a transform the compiler did not make: remove `convert_layout` round trips, change MFMA /
 dot-operand layouts (`kWidth`), shared-memory swizzle / `local_alloc` shape, global/local prefetch and
@@ -56,3 +57,33 @@ software-pipeline order, `amdg.buffer_load` cache modifiers / vector width, `roc
 (from `ir_static_feedback.json`: `isa.counts_delta`, `resources.delta`, `risk_flags`,
 `known_pattern_flags`) and `static_gate` (allow/reject). Report which TTGIR region you changed and which
 similar sites remain.
+
+## Languages (`meta.json`: `ir_lang`, `lang`, `ir_tier`, `source_lang`)
+- **Triton** (`ir_lang=triton`, `ir_tier=ttgir`): everything above.
+- **Gluon** (`ir_lang=gluon`, `lang=triton`, `source_lang=gluon`): TTGIR produced from explicit Gluon
+  layouts; edit it exactly like Triton TTGIR (same verifier, options, LDS budget). `num_stages` has no
+  effect (the overlap is authored in the TTGIR); never add AMDGPU BlockPingpong scheduling.
+  Notes: `$IR/knowledge/languages/gluon_multilevel_notes.md`.
+- **HIP** (`ir_lang=hip`, `ir_tier=llvm`): `kernel.ir` is the device LLVM IR of the WHOLE translation unit
+  (task build flags; ~12 MB / 300+ functions for wvSplitK). Only the captured kernel `meta.kernel` (mangled)
+  is replayed and timed; `meta.kernel_ir_lines` = its `define … {` .. `}` lines and `kernel.focus.ll` is a
+  read-only copy of it. Never `cat` / fully read `kernel.ir`: use `sed -n 'A,Bp'`, `grep -n`. Edit that
+  function and only the helpers it calls (an edit elsewhere cannot change the timed kernel; the static gate
+  rejects it as `lowering_noop`, because ISA feedback is scoped to `meta.kernel`). `uselistorder` lines
+  only pin register-allocation tie-breaks: keep them, or delete the ones of the function you edit (the
+  build falls back to dropping all of them if they no longer parse; the unedited baseline never needs that).
+  Levers: `fast`/`contract`/`reassoc` flags on FP ops (only where the byte-exact oracle still holds),
+  explicit vector loads/stores (`<8 x bfloat>`, `align`), `!llvm.loop` metadata (unroll counts),
+  `amdgpu-waves-per-eu` / `amdgpu-flat-work-group-size` function attributes, LDS staging and
+  `llvm.amdgcn.s.waitcnt`/`sched.barrier`/`s.setprio` intrinsics. The kernel signature and LDS declared in
+  the KD are part of the ABI/launch: keep the signature. Notes: `$IR/knowledge/languages/hip_ir_notes.md`.
+- **FlyDSL** (`ir_lang=flydsl`, `ir_tier=llvm_mlir`): `kernel.ir` is the LLVM-dialect MLIR module right
+  before `gpu-module-to-binary` (`gpu.module` with the `llvm.func` kernel `<name>_<n>`, `rocdl.*` /
+  `llvm.intr.*` ops) plus the host launcher. It is rebuilt with FlyDSL's own MLIR — ROCm `opt`/`llc`
+  cannot parse FlyDSL's LLVM, so never validate with them; `ir_verify.sh --build-only` is the check.
+  Edit LLVM-dialect ops (Fly-level ops are already lowered): `rocdl.raw.ptr.buffer.load/store` width,
+  MFMA intrinsics, loop structure (`llvm.br`/`llvm.cond_br` blocks), vectorized `llvm.load/store`,
+  `rocdl.sched.barrier`. Do not change the kernel signature or the launcher's `gpu.launch_func`;
+  dynamic LDS (`@__dynamic_shared_*`, launcher `dynamic_shared_memory_size`) must stay ≤ the captured
+  `group_segment_size` (the build fails otherwise). Notes: `$IR/knowledge/languages/flydsl_multilevel_notes.md`.
+

@@ -277,3 +277,33 @@ T4
 | both `store bfloat … addrspace(1)` of the captured kernel deleted | builds (allow, isa_diff 332); `realcap: 5/6 regions equivalent`, `CORRECTNESS=fail`, rc 1 |
 | different compile options (task copy `t4_hip_O1`: `extra_cuda_cflags + ["-O1"]`) vs the original capture | `GEAK_RESULT_INFRA_STATUS=oracle_capture_mismatch` (`alignment=isa_mismatch`), `FROZEN=0`, rc 1 (58 s) |
 | no capture source (copy without `ir_capture.json`) | "synthetic inputs are not allowed", `FROZEN=0`, rc 1 |
+
+## M5 — roles / knowledge / lane (DONE)
+
+- `roles/ir/ir_lowerer.md`: inputs = GEAK task dir (`config.yaml`, `ir_capture.json`) or the phase-1 layout;
+  `IR_LANG` from the prompt → `--lang`; script outputs `GEAK_IR_LANG/SOURCE_LANG/KERNEL_IR_LINES/
+  REBUILD_FIDELITY`; stop on `oracle_capture_mismatch`, `rebuild_not_faithful`, `abi_mismatch`; return
+  `ir_lang` = `GEAK_IR_LANG`; deliverable extension per language; "Languages" table.
+- `ir_engineer.md`: Languages section (Gluon TTGIR; HIP whole-TU rules: `kernel_ir_lines`, `kernel.focus.ll`,
+  never read the whole file, scoped static gate, `uselistorder` rule, levers; FlyDSL LLVM-dialect ops,
+  no ROCm `opt/llc`, launcher/dynamic LDS frozen).
+- `ir_tech_lead.md`: `kernel_type = ir:<ir_lang>:<family>`, per-language lever lists (Gluon, HIP, FlyDSL).
+- `ir_profile.md`: `.s` source per language, `asm_static_profile --meta meta.json` selects `meta.kernel`,
+  occupancy validity (HIP static LDS valid; dynamic LDS not).
+- `ir_benchmark.md` / `ir_verify.md` / `ir_integrator.md`: language-neutral wording, `rebuild_not_faithful`
+  handled as an invalid workspace, note that ≈10–20 µs kernels often end `unstable`.
+- knowledge `ir/knowledge/languages/{gluon,flydsl}_multilevel_notes.md` (upstream `35193b4`, deploy part
+  trimmed, GEAK measurements added) and new `hip_ir_notes.md`.
+- `kernel_lane.js` (design §4.3, optional): inside `lowLevelBlock`'s IR branch, director prompts get
+  ` IR_LANG=<args.ir_lang>.` when `args.ir_lang` is set (+2/−1 lines: the existing `CAPTURE_DIR` line gained a
+  `+`). Only reachable under `IR_MODE`. `kernel_workflow.js` unchanged (it forwards `...A`).
+
+T5
+```
+PATH=<node-v22.23.2>/bin:$PATH node kernel_workflow/scripts/test_asm_lane.js
+  # PASS; G (default/triton/hip/binary/asm prompts byte-identical to bf4c2c79) still passes;
+  # new: no IR_LANG without args.ir_lang; IR_LANG=hip in every director prompt and only there;
+  #      asm with args.ir_lang has no IR_LANG; triton has none
+for t in kernel_workflow/scripts/test_*.js; do node $t; done   # 14/14 PASS
+node interface/runtime/engine/test_lane_stop.mjs              # rc 0
+```

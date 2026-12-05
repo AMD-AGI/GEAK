@@ -245,7 +245,16 @@ const routeOf = (prompt) => (prompt.match(/ASM_ROUTE=(\w+)/) || [])[1];
   const irStop = await run(current, { target_language: 'ir', max_no_improve: 3 },
     { ...irSetup, plan: () => ({ stop: true, reasoning: 'done', directions: [] }) });
   ok(planPrompts(irStop).length === 1 && irStop.result.stopped_by === 'tech_lead_stop', 'ir: a TechLead stop ends the run');
+  ok(!ir.prompts.some((p) => p.prompt.includes('IR_LANG=')), 'ir: no IR_LANG without args.ir_lang');
+  const irLang = await run(current, { target_language: 'ir', max_no_improve: 1, ir_lang: 'hip' }, irSetup);
+  ok(irLang.prompts.filter((p) => p.label.startsWith('director:')).every((p) => p.prompt.includes('IR_LANG=hip.')),
+    'ir: args.ir_lang -> IR_LANG in every director prompt');
+  ok(!irLang.prompts.filter((p) => !p.label.startsWith('director:')).some((p) => p.prompt.includes('IR_LANG=')),
+    'ir: IR_LANG only in director prompts');
+  const asmLang = await run(current, { target_language: 'asm', max_no_improve: 1, ir_lang: 'hip' }, {});
+  ok(!asmLang.prompts.some((p) => p.prompt.includes('IR_LANG=')), 'asm: args.ir_lang is ignored outside IR_MODE');
   const triton = await run(current, { target_language: 'triton', max_no_improve: 2 }, irSetup);
+  ok(!triton.prompts.some((p) => p.prompt.includes('IR_LANG=')), 'triton: no IR_LANG');
   ok(!('ir_lang' in triton.result), 'triton: no ir_* return keys even if setup reports them');
 
   console.log(failures ? `\nFAILED: ${failures}` : '\nPASS: ASM lane overlay is gated and escalates exactly once; IR overlay is gated.');
