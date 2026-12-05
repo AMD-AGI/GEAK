@@ -307,3 +307,18 @@ PATH=<node-v22.23.2>/bin:$PATH node kernel_workflow/scripts/test_asm_lane.js
 for t in kernel_workflow/scripts/test_*.js; do node $t; done   # 14/14 PASS
 node interface/runtime/engine/test_lane_stop.mjs              # rc 0
 ```
+
+## M3/M4 formal identity sessions (small kernels)
+
+`ir_verify.sh . --formal` on the unedited work dirs (candidate == ref.co), via `gpu_lock.sh`, retried across
+GPUs 0–3 (`ir_test_runs/ml_m3/formal_retry.sh`):
+| kernel (replay median) | sessions | status | speedup CI95 per session |
+|---|---|---|---|
+| FlyDSL rmsnorm m32n4096 (≈13–14 µs) | 6 measured + 4 infra (fclk drift) | all `unstable` (environment: `median_to_min` batch discards / contaminated observations) | [0.99688, 1.00209], [0.99771, 1.00139], [0.99771, 1.00621], [0.99776, 1.00531], [0.99582, 0.99967], [0.99465, 1.00528] |
+| HIP wvSplitK_hf_sml c2 (≈17 µs) | 3 measured + 1 infra | all `unstable` (environment) | [0.99868, 1.00032], [0.99999, 1.00304], 1 more (0.99972, CI not logged; A/A [0.99781, 1.00117]) |
+| FlyDSL preshuffle m512 (≈19 µs) | 2 measured + 2 infra | all `unstable` (environment) | [0.99779, 1.00163], [0.99717, 1.00559] |
+Every session: correctness pass, never `accepted`/`no_significant_gain`. 5 of the 6 rmsnorm and all HIP/preshuffle
+CIs contain 1.0 (one rmsnorm CI [0.99582, 0.99967] does not, in an `unstable` session whose A/A interval is
+[0.99583, 1.00557], i.e. the noise is ±0.5 %). The harness refuses a verdict, which is the required
+fail-closed behaviour; a clean `no_significant_gain` identity session was obtained only for the large
+kernels (Gluon GEMM 385 µs, Triton GEMM 375 µs, ASM). Nothing was relaxed (deviation D8 in the guide).
