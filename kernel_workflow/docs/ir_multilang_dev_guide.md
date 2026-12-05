@@ -188,3 +188,18 @@ cd $ASM/backend && $KPY -m pytest tests -q
   did correctly for `capture_provider.py`).
 - **D2** `d90ead2`'s `_rebuild_fidelity_error` needs `capture_provider.hip_isa_equal` (upstream `922452f`);
   without it the check silently passes, so `elf_sections`/`hip_isa_equal` are ported in M0.
+- **D3** `triton2triton` does not imply Triton: the Gluon task keeps that `task_type`, so `ir_task.py` lets the
+  source features (gluon import + `@gluon.jit`) decide inside the Triton family.
+- **D4** (M3) the generated-persistent correctness was blind to "writes nothing" when outputs share a pooled
+  capture region with inputs (FlyDSL rmsnorm). `tools/kerncap/kerncap/pair_harness.py` runner now also
+  poisons per-pointer output spans; strictly additive (`ee50bf20`). Not in the original plan; required by
+  the fail-closed rule.
+- **D5** (M3) FlyDSL can use dynamic LDS (preshuffle); `_check_flydsl_lds` added to the FlyDSL build route
+  (KD static + launcher `dynamic_shared_memory_size` ≤ captured `group_segment_size`).
+- **D6** (M4) `asm/backend/resource_model.py` read the first kernel descriptor of a multi-kernel `.s`; now the
+  named kernel's block (only when the `.s` has >1 kernel). Part of the "asm_static_profile kernel label" item.
+- **D7** `ir_preprocess.sh` prints `GEAK_IR_ROUTE` (meta.lang) in addition to the planned outputs, and runs the
+  Step-4 identity rebuild for Triton/Gluon too (cheap, catches dropped post-TTGIR options at Setup).
+- **D8** the formal identity criterion (CI ∋ 1.0) is only reachable with a clean session; ≈10–20 µs kernels
+  (rmsnorm m32, preshuffle m512, wvSplitK c2) end `unstable` (environment noise) on this node in every session
+  tried. They were never `accepted`; the CIs reported in those sessions are recorded in the dev log.
