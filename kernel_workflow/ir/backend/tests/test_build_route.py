@@ -124,5 +124,26 @@ class TestRebuildFidelity(unittest.TestCase):
                 d, os.path.join(d, "candidate.co"), os.path.join(d, "ref.co")), "")
 
 
+class TestFlydslLds(unittest.TestCase):
+    """GEAK (design §3.2): FlyDSL dynamic LDS declared by the module's launcher."""
+    IR = """  llvm.func @launch(%arg0: !llvm.ptr) {
+    %3 = llvm.mlir.constant(32768 : i32) : i32 loc(#l)
+    gpu.launch_func <%arg0 : !llvm.ptr> @kernels::@kernel_gemm_0 blocks in (%3, %3, %3) threads in (%3, %3, %3) : i64 dynamic_shared_memory_size %3 args()
+  }
+"""
+
+    def test_dynamic_size_resolved_and_absent(self):
+        self.assertEqual(H._flydsl_dynamic_lds(self.IR, "kernel_gemm_0"), 32768)
+        no_dyn = self.IR.replace(" dynamic_shared_memory_size %3", "")
+        self.assertEqual(H._flydsl_dynamic_lds(no_dyn, "kernel_gemm_0"), 0)
+
+    def test_unresolvable_or_missing_launch_fails_closed(self):
+        with self.assertRaises(RuntimeError):
+            H._flydsl_dynamic_lds(self.IR.replace("%3 = llvm.mlir.constant", "%3 = llvm.add"),
+                                  "kernel_gemm_0")
+        with self.assertRaises(RuntimeError):
+            H._flydsl_dynamic_lds(self.IR, "other_kernel_0")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,3 +179,59 @@ test copies delete `generated_persistent_harness/` (the lane never copies work d
 Optional `fused_moe_kernel` (schedule_hint) not run: its `warmup(B=2)` takes an int (the shared `case` is
 "c2") and it needs the specialised `fused_moe_kernel_driver.py` (design: generic drivers only). The
 schedule_hint replay itself is covered by `test_relower_extra.py`, the fidelity guard by the cases above.
+
+## M3 — FlyDSL (`rmsnorm_kernel` m32n4096; + optional `preshuffle_gemm_v2` m512) T2–T4 (DONE)
+
+Tasks (copied without `build/`, `__pycache__`): `ir_test_tasks/rmsnorm_flydsl`, `ir_test_tasks/preshuffle_flydsl`:
+```json
+{"ir_lang": "flydsl", "kernel_name": "rmsnorm_kernel", "case": "m32n4096", "dispatch_index": 0,
+ "application_command": ["python3", "<GEAK>/kernel_workflow/ir/drivers/flydsl_task_driver.py",
+                         "{case}", "{kernel_path}", "{task_dir}"], "timeout_s": 900,
+ "env": {"PYTHONPATH": "/home/liuji/ml_avo_multilang/pydeps/flydsl022:"}}
+```
+(preshuffle: `kernel_name` `kernel_gemm`, `case` `m512`.)
+```
+cd $R/ml_m3 && bash $L 0 bash $V/ir_preprocess.sh ir_test_tasks/rmsnorm_flydsl $R/ml_m3/flydsl_ws --capture-dest $R/ml_m3/flydsl_capture
+env -u PYTHONPATH bash $V/ir_verify.sh flydsl_ws --build-only /tmp/ml_fly.co   # meta.runtime_env injected
+```
+T2
+| task | kernel | status | fidelity | identity build | correctness | LDS |
+|---|---|---|---|---|---|---|
+| rmsnorm m32n4096 (18 s) | `rmsnorm_kernel_0` (grid 8192/256 → 32 WGs) | `aligned` | `isa_identical` | byte-identical to ref.co | pass | static: KD 32 B = dispatch 32 B |
+| preshuffle m512 (24 s) | `kernel_gemm_0` (grid 1024×4) | `aligned` | `isa_identical` | ok | pass | **dynamic**: KD 0 B, launcher `dynamic_shared_memory_size` 32768 = dispatch 32768 |
+`meta`: `flydsl_version 0.2.2`, `runtime_env` {PYTHONPATH: "…/flydsl022:"}, fragment
+`gpu-module-to-binary{format=fatbin opts=""}`, no LLVM options. FlyDSL's embedded binary was already
+semantic-sha-equal to the independent compile the capture saw (separate FlyDSL cache dirs), hence `aligned`.
+
+Formal identity (rmsnorm ≈13 µs, preshuffle ≈19 µs in replay): see the table in "M4/M3 formal sessions".
+
+Findings / changes
+- **Correctness oracle hole (fixed in `tools/kerncap`, commit `ee50bf20`)**: deleting both output
+  `rocdl.raw.ptr.buffer.store`s (0 global stores in `candidate.s`) still gave `CORRECTNESS=pass`. Cause: the
+  capture is taken after the kernel ran, and the generated runner finds outputs by 0xFF-filling *whole
+  regions*; x, gamma and y are 256 KB tensors in ONE 2 MB caching-allocator region, so filling it breaks the
+  inputs, the region is (rightly) not an output, and its captured bytes already hold y (checked: max
+  |y − rmsnorm(x,γ)| = 0.0033). The runner now additionally probes each pointer's byte span
+  `[pointer, next pointer | region end)` inside multi-pointer regions and poisons spans that behave as pure
+  outputs (other bytes unchanged, written bytes equal to the unpoisoned run). Strictly additive (whole-region
+  outputs unchanged), so no existing check got weaker. kerncap unit test added (fails on the old runner);
+  kerncap reinstalled non-editable (`ensure_kerncap.sh`, stamp change), `KERNCAP_READY=1`; generated harnesses
+  regenerate by themselves (the runner source is part of their identity). Upstream has the same hole.
+  After the fix: no-store candidate → `realcap: 4/5 regions equivalent`, `CORRECTNESS=fail`; identity still passes.
+- **FlyDSL dynamic LDS (design §3.2)**: preshuffle uses dynamic LDS, so `geak_ir_harness.build_candidate`
+  now runs `_check_flydsl_lds` for FlyDSL: KD static LDS of `meta.kernel` + the dynamic size the module's
+  own launcher declares (`gpu.launch_func @kernels::@<kernel> … dynamic_shared_memory_size %N`, `%N` an
+  `llvm.mlir.constant`) must be ≤ captured `group_segment_size`; an unresolvable size fails closed. The
+  replay grants max(KD, captured size) (`replay.cpp`), so static-only kernels (rmsnorm) are safe anyway.
+  Check: launcher constant edited 32768 → 65536 → build error "needs 0 B static + 65536 B dynamic LDS but the
+  captured dispatch grants 32768 B". Unit tests added.
+
+T3: rename `%27` → `%wg_id_renamed` (2 uses) → `static_reject` (`lowering_noop`, ir_diff 4, isa_diff 0), rc 1.
+
+T4
+| test | result |
+|---|---|
+| both output stores deleted (kernel.ir lines 270, 282) | builds (isa_diff 360); after the kerncap fix `4/5 regions equivalent`, `CORRECTNESS=fail` (before the fix: pass — see above) |
+| `flydsl>=0.2` missing (task copy without `env`, `/opt/venv` flydsl 0.1.5) | "RuntimeError: flydsl>=0.2 is required, found 0.1.5 at /opt/venv/…; put the private flydsl>=0.2 install on PYTHONPATH (ir_capture.json "env")", `FROZEN=0`, rc 1 |
+| no capture source (copy without `ir_capture.json`) | lang `flydsl` (`task_type=flydsl2flydsl`), "synthetic inputs are not allowed", `FROZEN=0`, rc 1 |
+| dynamic LDS over the captured grant | build error (above) |

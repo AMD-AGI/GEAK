@@ -79,6 +79,57 @@ def _check_dynamic_lds(shared: int, meta: dict) -> None:
             f"{granted} B (group_segment_size); shrink local_alloc / num_stages")
 
 
+def _flydsl_dynamic_lds(ir_text: str, kernel: str) -> int:
+    """Dynamic LDS bytes the FlyDSL module's own host launcher requests for
+    ``kernel`` (``gpu.launch_func ... dynamic_shared_memory_size %N`` with ``%N``
+    an ``llvm.mlir.constant`` of the same function); 0 without that clause."""
+    import re
+    lines = ir_text.splitlines()
+    for index, line in enumerate(lines):
+        if "gpu.launch_func" not in line or f"@{kernel} " not in line:
+            continue
+        m = re.search(r"dynamic_shared_memory_size\s+(%[\w.]+)", line)
+        if not m:
+            return 0
+        value = re.escape(m.group(1))
+        for prev in range(index - 1, -1, -1):
+            if re.match(r"\s*llvm\.func\b", lines[prev]):
+                break
+            c = re.match(rf"\s*{value}\s*=\s*llvm\.mlir\.constant\((-?\d+)\s*:", lines[prev])
+            if c:
+                return int(c.group(1))
+        raise RuntimeError(
+            f"cannot resolve dynamic_shared_memory_size {m.group(1)} of {kernel} to a constant")
+    raise RuntimeError(f"no gpu.launch_func of {kernel} in kernel.ir")
+
+
+def _check_flydsl_lds(work: str, cand: str, meta: dict) -> None:
+    """GEAK (design §3.2): FlyDSL kernels may use dynamic LDS (KD fixed size 0,
+    size passed by the launcher). The replay grants max(KD, captured
+    group_segment_size), so the candidate's KD static LDS plus the dynamic size
+    its launcher declares must fit the captured dispatch."""
+    capture = meta.get("capture") or os.environ.get("GEAK_CAPTURE_DIR")
+    path = os.path.join(capture, "dispatch.json") if capture else ""
+    if not os.path.isfile(path):
+        return
+    with open(path) as f:
+        granted = int(json.load(f).get("group_segment_size") or 0)
+    kernel = str(meta.get("kernel") or "")
+    import co2s.elf as elfmod
+    import co2s.metadata as metamod
+    with open(cand, "rb") as handle:
+        md = metamod.find_metadata(elfmod.parse(handle.read()))
+    static = max((int(k.get(".group_segment_fixed_size") or 0)
+                  for k in (metamod.kernels(md) if md else [])
+                  if k.get(".name") == kernel), default=0)
+    with open(os.path.join(work, "kernel.ir"), encoding="utf-8", errors="replace") as f:
+        dynamic = _flydsl_dynamic_lds(f.read(), kernel)
+    if static + dynamic > granted:
+        raise RuntimeError(
+            f"candidate needs {static} B static + {dynamic} B dynamic LDS but the captured "
+            f"dispatch grants {granted} B (group_segment_size)")
+
+
 def _rebuild_fidelity_error(work: str, cand: str, ref: str) -> str:
     """Non-empty when an unedited kernel.ir rebuilds to a different ISA."""
     kernel_ir = os.path.join(work, "kernel.ir")
@@ -132,6 +183,7 @@ def build_candidate(work: str, arch: str, meta: dict) -> tuple[str, str]:
     elif lang == "flydsl":
         from ir2co import flydsl_lower
         flydsl_lower.lower(ir, cand, cand_s, arch=arch, meta=meta)
+        _check_flydsl_lds(work, cand, meta)
     else:
         raise RuntimeError(f"unknown meta.lang={lang!r} (expected hip|triton|flydsl)")
     return cand, lang
