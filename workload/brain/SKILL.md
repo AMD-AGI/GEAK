@@ -90,6 +90,9 @@ preserve the inputs and evidence of in-flight calls.
    README states the inputs its call needs, and Brain writes them. Reuse qualified
    inputs; investigate missing prerequisites or observed defects within the affected call,
    rather than adding a separate readiness stage to every route.
+   Match prior campaign trials by the operation, change and measured outcome. When a
+   proposed trial overlaps, give the module the closest permitted result and state
+   what the new comparison would establish.
    Before a costly rewrite, look for the same bottleneck in the installed stack and
    permitted external implementations, including other workloads. Record what the mechanism
    saves, when it applies, and a local test that could rule it out. Weigh reuse, porting
