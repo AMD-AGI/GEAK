@@ -1,8 +1,8 @@
 export const meta = {
   name: 'e2e-workflow',
 
-  description: 'End-to-end LLM inference-throughput optimizer for AMD Instinct MI-series GPUs (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201, vLLM or SGLang only), RDNA 3.5 gfx115x (Strix Halo; validated only on a gfx1151 Radeon 8060S; vLLM only), and the RDNA3 Radeon Pro W7900 (gfx1100, vLLM only, no FP8 WMMA). Generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. The serving stack is pluggable via scripts/adapters/<backend>.sh (sglang + vllm + ATOM shipped on Instinct; R9700 is vLLM or SGLang only; gfx115x and W7900 are vLLM-only). A system layer (e2e Director / System Architect / Profiler / Config Tuner / Kernel Extractor / e2e Integrator) wraps the UNCHANGED single-kernel kernel_workflow: it preflights the env, profiles a running server, triages hot kernels by Amdahl, tunes config/backends, extracts hot editable kernels into standalone unittests, recursively optimizes them with kernel_workflow.js, overlays them back, and re-validates serving throughput. Also still optimizes a single kernel (pass-through).',
-  whenToUse: 'Optimize the serving throughput of an LLM on AMD Instinct MI GPUs, on Radeon AI PRO R9700 with vLLM or SGLang, or on gfx115x (Strix Halo) or Radeon Pro W7900 with vLLM. Use interface/run_e2e.py for structured auto-detection; a direct model-mode call must pass expected_gfx and expected_target before backend/knowledge policy is selected. Pass args.model_path (required) + optional args.backend (sglang|vllm|atom on Instinct, default sglang; vllm or sglang only on confirmed R9700; vllm only on gfx115x or confirmed W7900) + args.launch_script (optional). For a single kernel, pass args.kernel_path instead and it delegates straight to the kernel layer.',
+  description: 'End-to-end LLM inference-throughput optimizer for AMD Instinct MI-series GPUs (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201, vLLM or SGLang only), RDNA 3.5 gfx115x (Strix Halo; validated only on a gfx1151 Radeon 8060S; vLLM only), and the RDNA3 Radeon Pro W7900 (gfx1100, vLLM or SGLang only, no FP8 WMMA). Generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. The serving stack is pluggable via scripts/adapters/<backend>.sh (sglang + vllm + ATOM shipped on Instinct; R9700 and W7900 are vLLM or SGLang only; gfx115x is vLLM-only). A system layer (e2e Director / System Architect / Profiler / Config Tuner / Kernel Extractor / e2e Integrator) wraps the UNCHANGED single-kernel kernel_workflow: it preflights the env, profiles a running server, triages hot kernels by Amdahl, tunes config/backends, extracts hot editable kernels into standalone unittests, recursively optimizes them with kernel_workflow.js, overlays them back, and re-validates serving throughput. Also still optimizes a single kernel (pass-through).',
+  whenToUse: 'Optimize the serving throughput of an LLM on AMD Instinct MI GPUs, on Radeon AI PRO R9700 or Radeon Pro W7900 with vLLM or SGLang, or on gfx115x (Strix Halo) with vLLM. Use interface/run_e2e.py for structured auto-detection; a direct model-mode call must pass expected_gfx and expected_target before backend/knowledge policy is selected. Pass args.model_path (required) + optional args.backend (sglang|vllm|atom on Instinct, default sglang; vllm or sglang only on confirmed R9700 or W7900; vllm only on gfx115x) + args.launch_script (optional). For a single kernel, pass args.kernel_path instead and it delegates straight to the kernel layer.',
 
   phases: [
     { title: 'Setup', detail: 'e2e Director builds the isolated eval dir + records baseline throughput' },
@@ -157,7 +157,7 @@ const MATRIX_CORE_NAME = GPU_FAMILY.matrixCore;
 // E2E-only facts per GPU family (GPU_FAMILIES name). A family with no entry gets none of them, so its
 // prompts are unchanged.
 //   vllmOnly         vLLM is the only serving backend validated on the family: it is the default,
-//                    and model mode refuses any other (the R9700 / R9600D rule below is product policy)
+//                    and model mode refuses any other (the R9700 / R9600D / W7900 rules below are product policy)
 //   noFp8Matrix      no fp8 matrix instruction: the fused-fp8 prompts name an in-register upcast
 //   archConstraints  what the MI-series role files and e2e knowledge get wrong on the family, given
 //                    to every E2E role (ARCH_CONSTRAINTS) and the three hand-built DEEP prompts
@@ -178,7 +178,7 @@ const E2E_FAMILY = {
       `(${KERNEL_WF_DIR}/knowledge/amd_ryzen.md §2).`,
   },
   // gfx1100 WMMA has no FP8 input type (kernel_workflow/knowledge/amd_rdna3.md §3).
-  W7900: { vllmOnly: true, noFp8Matrix: true },
+  W7900: { noFp8Matrix: true },
 }[GPU_FAMILY.name] || {};
 const ARCH_CONSTRAINTS = E2E_FAMILY.archConstraints || '';
 const DEEP_ARCH_NOTE = ARCH_CONSTRAINTS ? ` ARCH_CONSTRAINTS: ${ARCH_CONSTRAINTS} ` : '';
@@ -312,15 +312,15 @@ if (MODEL_PATH && RDNA4_ISA && !RDNA4_PRODUCT_E2E) {
     `${RDNA4_SERVING_PRODUCTS.join('/')}; refusing the product-scoped serving ` +
     'policy for an unknown gfx1201 product.');
 }
-// Any other isolated family needs its E2E serving policy (E2E_FAMILY vllmOnly) before model mode runs;
+// An isolated family without product-level policy needs a family-level serving policy before model mode runs;
 // without one it would start with the global backend and MI-series advice. A pass-through is fine.
-if (MODEL_PATH && GPU_FAMILY.isolate && !RDNA4_ISA && !E2E_FAMILY.vllmOnly) {
+if (MODEL_PATH && GPU_FAMILY.isolate && !RDNA4_ISA && !W7900_E2E && !E2E_FAMILY.vllmOnly) {
   throw new Error(`${EXPECTED_GFX} E2E is not supported yet: no serving policy is validated for ` +
     `${GPU_FAMILY.name}; use the kernel workflow (args.kernel_path) for single-kernel work`);
 }
 
 const LAUNCH_SCRIPT = A.launch_script || '';
-const VLLM_DEFAULT = RDNA4_PRODUCT_E2E || !!E2E_FAMILY.vllmOnly;
+const VLLM_DEFAULT = RDNA4_PRODUCT_E2E || W7900_E2E || !!E2E_FAMILY.vllmOnly;
 const BACKEND = String(A.backend != null ? A.backend : (VLLM_DEFAULT ? 'vllm' : 'sglang')).trim()
   || (VLLM_DEFAULT ? 'vllm' : 'sglang');  // serving adapter
 if (RDNA4_PRODUCT_E2E && !R9700_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
@@ -329,8 +329,8 @@ if (RDNA4_PRODUCT_E2E && !R9700_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
 if (R9700_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
   throw new Error(`R9700 E2E is vLLM or SGLang only (got backend=${BACKEND}): there is no validated R9700 image for it; pass args.backend=vllm or args.backend=sglang`);
 }
-if (W7900_E2E && BACKEND !== 'vllm') {
-  throw new Error(`W7900 E2E is vLLM-only (got backend=${BACKEND}): there is no validated W7900 image for it; pass args.backend=vllm`);
+if (W7900_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
+  throw new Error(`W7900 E2E is vLLM or SGLang only (got backend=${BACKEND}); pass args.backend=vllm or args.backend=sglang`);
 }
 // Model mode only: a single-kernel pass-through never starts a server.
 if (MODEL_PATH && E2E_FAMILY.vllmOnly
