@@ -1,6 +1,7 @@
 """In-batch GPU telemetry for formal sessions.
 
-Block-boundary health snapshots only see an idle GPU (132 MHz sclk, 0% use),
+Block-boundary health snapshots only see an idle GPU (132 MHz sclk, 0% use,
+idle DPM fclk/mclk),
 so they cannot explain a batch whose medians shift by 30% while it runs. This
 sampler polls cheap amdgpu sysfs counters on a background thread *during* the
 measured batch: own-GPU clock, power, temperature and busy%, plus the busy%
@@ -58,6 +59,13 @@ def read_sysfs_sample(bdf: str, *, pci_root: str = SYSFS_PCI,
         "busy_pct": _number(_read(os.path.join(device, "gpu_busy_percent"))),
         "sclk_mhz": _current_sclk_mhz(
             _read(os.path.join(device, "pp_dpm_sclk"))),
+        # Fabric / memory clock the batch actually runs at (DPM level marked
+        # with '*'); the formal session compares their in-batch medians with
+        # the A/A calibration's.
+        "fclk_mhz": _current_sclk_mhz(
+            _read(os.path.join(device, "pp_dpm_fclk"))),
+        "mclk_mhz": _current_sclk_mhz(
+            _read(os.path.join(device, "pp_dpm_mclk"))),
         "power_w": None,
         "temp_c": None,
     }
@@ -108,6 +116,8 @@ def summarize(samples: list[dict], elapsed_s: float) -> dict:
         "samples": len(samples),
         "elapsed_s": round(elapsed_s, 3),
         "sclk_mhz": _stats([s.get("sclk_mhz") for s in samples]),
+        "fclk_mhz": _stats([s.get("fclk_mhz") for s in samples]),
+        "mclk_mhz": _stats([s.get("mclk_mhz") for s in samples]),
         "busy_pct": _stats([s.get("busy_pct") for s in samples]),
         "power_w": _stats([s.get("power_w") for s in samples]),
         "temp_c": _stats([s.get("temp_c") for s in samples]),

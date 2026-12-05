@@ -125,3 +125,50 @@ baseline-drift check.
 - Warm-up must cover the ≈340-launch start-up artifact in formal sessions (finding 5).
 - The fclk gate should check the clock *policy* at idle, and clocks *under load* during each batch, instead of
   exact equality of an idle DPM level.
+
+## Step 2 — fix (harness + gpu_lock only; the kerncap runner is unchanged)
+
+1. **Calibrated batch spread detector** (`geak_asm_harness._batch_spread_policy`, `_batch_environment_shift`).
+   Per observation the harness now also computes p5 from the runner's `raw_ns` (`timing.p5`, nearest rank
+   `sorted[ceil(0.05 n) − 1]`, same convention as the runner's p95). After the A/A calibration:
+   - every A/A observation has median/min ≤ `GEAK_REALCAP_MAX_BATCH_MEDIAN_TO_MIN` (1.15, long kernels) or
+     per-launch samples are missing → **legacy rule, unchanged**: batch median/min > 1.15 is a shift;
+   - otherwise (the kernel's own A/A already exceeds 1.15: the fast-tail regime) → **median/p5 rule**: a batch
+     is shifted when any observation's median/p5 > min(`GEAK_REALCAP_MAX_BATCH_MEDIAN_TO_P5` = 1.20,
+     A/A worst median/p5 + `GEAK_REALCAP_BATCH_SPREAD_EXCESS` = 0.05). An observation without samples is judged
+     by its median/min (fail closed). An A/A observation above 1.20 marks the session `unstable`
+     (`environment`) — the calibration itself was disturbed (new; the old code did not check A/A spread).
+   Defaults from the data: quiet per-observation median/p5 1.05–1.13 (diagnosis + the first formal sessions:
+   one quiet rmsnorm batch at 1.127 was discarded by a first-try ceiling of 1.12, so 1.12/0.03 was too tight);
+   full co-tenant matmul 1.32–1.41 (+ doubled median → also `baseline_drift`). A 30 %-duty co-tenant (1.10–1.12,
+   no median shift) is not separable from quiet noise by spread; it also did not move the median.
+   Baseline drift (`GEAK_REALCAP_MAX_BATCH_BASELINE_DRIFT` 0.1), re-measure budget, cooldown unchanged.
+2. **Formal warm-up floor** `GEAK_HIP_ABI_FORMAL_MIN_WARMUP` = 200 pairs (400 launches) in `_hip_abi_persistent_run`
+   when `formal=True` (screening keeps `GEAK_HIP_ABI_WARMUP` = 20; a larger `GEAK_HIP_ABI_WARMUP` still wins).
+   Covers the ≈340-launch start-up artifact so the first observation is no longer `contaminated`. Inputs are
+   still restored before every launch (warm-up included); no repetition inside a timed window was added, so
+   in-place kernels keep exact semantics (an inner repetition loop would time a kernel on its own outputs
+   unless a restore — itself a GPU operation — sat inside the window; rejected for that reason).
+3. **Clock gates measure what matters.**
+   - `gpu_lock.formal_health_snapshot`, `GEAK_GPU_FORMAL_CLOCK_GATE=policy` (default): the sysfs clock *policy*
+     (`power_dpm_force_performance_level` + the fclk/mclk DPM level tables) must equal the session reference
+     (`clock policy changed` → hard `infrastructure_unhealthy`, not retried). Under `auto` the idle fclk/mclk level
+     is recorded but no longer equality-gated; under any other level (fixed clocks expected), if the policy
+     cannot be read, or with `GEAK_GPU_FORMAL_CLOCK_GATE=idle_level`, the legacy exact equality applies.
+   - In-batch: `realcap.telemetry` now samples fclk/mclk (sysfs, under load, every 0.2 s). The A/A batches'
+     median fclk/mclk become the session's clock reference; an A/B batch whose median differs is a shift
+     (`clock_under_load`, re-measured, then `unstable`); A/A batches that disagree → `unstable`. Without
+     telemetry there is no reference and nothing changes. Observed: every batch median 1800/1300 MHz.
+   Not changed: busy/process gate, temperature gates, stale-KFD handling, pre-session `preflight_gpu`.
+
+Reported in `measurement_contract.batch_environment_policy.{spread_policy,clock_policy}`, the shift dicts
+(`worst_median_to_p5`, `median_to_p5_ceiling`, `clock_reference_mhz`, `batch_clocks_mhz`) and batch telemetry.
+
+Unit tests: `kernel_workflow/asm/backend/tests/test_small_kernel_formal.py` (20): long-kernel legacy rule kept
+(with and without policy), short-kernel p5 rule (quiet passes, the old rule rejects the same batch, 30 %/100 %
+loads flagged), absolute cap, disturbed A/A, missing samples fail closed, clock-under-load gate, synthetic
+formal sessions (identity → `no_significant_gain`, 1.10x → `accepted`, 0.95x regression → not accepted,
+persistent disturbance → `unstable/environment`, one disturbed batch re-measured, disturbed A/A → `unstable`),
+formal warm-up floor and p5 robustness, health clock gate (idle DPM excursion under `auto` passes, policy
+change fails, fixed level / unreadable policy / `idle_level` keep exact equality, invalid gate rejected),
+telemetry fclk/mclk parsing.

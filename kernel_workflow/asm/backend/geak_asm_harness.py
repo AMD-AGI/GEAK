@@ -1577,6 +1577,18 @@ def _hip_abi_persistent_run(capture: str, candidate: str, iters: int,
                             start_index: int = 0) -> dict:
     """Run all alternating blocks with both HIP modules resident in one process."""
     warmup = max(0, int(os.environ.get("GEAK_HIP_ABI_WARMUP", "20")))
+    if formal:
+        # GEAK_HIP_ABI_FORMAL_MIN_WARMUP (warm-up *pairs*, default 200 = 400
+        # launches): floor for formal sessions. Every runner process has a
+        # count-based start-up artifact -- every 16th launch takes 40-60 us for
+        # the first ~330-340 launches (measured on MI300X/ROCm 7.2 for FlyDSL
+        # rmsnorm and HIP wvSplitK, independent of the idle gap). With the
+        # screening default of 20 pairs it lands in the first timed observation
+        # and pushes p95/median of a ~15 us kernel past 3 (contaminated). 200
+        # pairs cover it with margin; long kernels are unaffected either way.
+        # See docs/small_kernel_formal_dev_log.md.
+        warmup = max(warmup, int(os.environ.get(
+            "GEAK_HIP_ABI_FORMAL_MIN_WARMUP", "200")))
     replay_args = [_capture_asset_dir(capture) if binary else capture]
     if baseline:
         replay_args.extend(["--hsaco", baseline])
@@ -1646,6 +1658,7 @@ def _hip_abi_persistent_run(capture: str, candidate: str, iters: int,
             raw_us = [float(value) / 1000.0 for value in raw_ns]
             avg = float(observation["average_us"])
             timing_min = min(raw_us) if raw_us else avg
+            timing_p5 = _lower_quantile(raw_us, 0.05) if raw_us else None
             timing_median = float(observation.get(
                 "median_us",
                 statistics.median(raw_us) if raw_us else avg))
@@ -1663,6 +1676,7 @@ def _hip_abi_persistent_run(capture: str, candidate: str, iters: int,
                 "timing": {
                     "avg": avg,
                     "min": timing_min,
+                    "p5": timing_p5,
                     "max": max(raw_us) if raw_us else avg,
                     "median": timing_median,
                     "p95": observation.get("p95_us"),
@@ -1953,11 +1967,93 @@ def _aa_baseline_reference_us(aa_blocks: list[dict]) -> dict:
     return reference
 
 
+def _lower_quantile(values: list[float], q: float) -> float:
+    """Nearest-rank lower quantile (``sorted[ceil(q*n)-1]``, as replay.cpp's p95)."""
+    ordered = sorted(values)
+    index = max(0, math.ceil(q * len(ordered)) - 1)
+    return float(ordered[min(index, len(ordered) - 1)])
+
+
+def _observation_spread(obs: dict, statistic: str) -> float | None:
+    """median/min or median/p5 of one observation; ``None`` without timing."""
+    timing = obs.get("timing") or {}
+    median = timing.get("median")
+    low = timing.get("p5" if statistic == "median_to_p5" else "min")
+    if median and low and low > 0:
+        return float(median) / float(low)
+    return None
+
+
+def _batch_spread_policy(aa_blocks: list[dict], max_median_to_min: float,
+                         max_median_to_p5: float, spread_excess: float) -> dict:
+    """Choose the within-observation spread statistic from the A/A calibration.
+
+    A short (~10-20 us) kernel's per-launch distribution has a sparse fast tail
+    of fixed absolute size: 1-4 % of launches finish 3-6 us early at random
+    positions, on a quiet GPU, in every batch and with any restore/idle/flush
+    setting (MI300X, ROCm 7.2; docs/small_kernel_formal_dev_log.md). The min is
+    the extreme order statistic of that tail, so median/min reads 1.13-1.80 for
+    A/A on an idle GPU and the same 1.6-1.75 under a full co-tenant matmul:
+    for such kernels the fixed 1.15 ceiling both always fires and is blind.
+
+    * ``median_to_min`` (unchanged legacy rule): used whenever every A/A
+      observation already satisfies ``max_median_to_min`` (long kernels: A/A
+      1.02-1.04), or when per-launch samples are unavailable.
+    * ``median_to_p5``: used only when this session's own A/A calibration
+      shows median/min above the ceiling. The 5th percentile is immune to a
+      < 5 % tail. Quiet: 1.048-1.084 (diagnostic A/A runs), up to 1.127 in
+      formal sessions; under a co-tenant matmul: 1.10-1.12 at 30 % duty (no
+      median shift), 1.32-1.41 at 100 % (median doubled). The batch ceiling
+      is calibrated: the A/A's own worst median/p5 plus ``spread_excess``,
+      never above the absolute ``max_median_to_p5``. An A/A observation above
+      the absolute ceiling means the calibration itself was disturbed.
+    """
+    observations = [obs for block in aa_blocks
+                    for obs in block.get("observations", [])]
+    aa_min = [_observation_spread(obs, "median_to_min") for obs in observations]
+    aa_p5 = [_observation_spread(obs, "median_to_p5") for obs in observations]
+    worst_min = max((v for v in aa_min if v is not None), default=None)
+    policy = {
+        "aa_worst_median_to_min": (
+            round(worst_min, 6) if worst_min is not None else None),
+        "max_median_to_min": max_median_to_min,
+        "max_median_to_p5": max_median_to_p5,
+        "spread_excess": spread_excess,
+        "aa_violation": False,
+    }
+    if (worst_min is None or worst_min <= max_median_to_min
+            or not aa_p5 or any(v is None for v in aa_p5)):
+        policy.update(statistic="median_to_min", ceiling=max_median_to_min,
+                      aa_worst_median_to_p5=None)
+        return policy
+    worst_p5 = max(aa_p5)
+    policy.update(
+        statistic="median_to_p5",
+        aa_worst_median_to_p5=round(worst_p5, 6),
+        ceiling=min(max_median_to_p5, worst_p5 + spread_excess),
+        aa_violation=worst_p5 > max_median_to_p5,
+    )
+    return policy
+
+
+def _telemetry_clocks(telemetry: dict | None) -> dict:
+    """Median fclk/mclk a batch actually ran at (in-batch sysfs telemetry)."""
+    clocks = {}
+    for name in ("fclk", "mclk"):
+        stats = (telemetry or {}).get(f"{name}_mhz") or {}
+        if stats.get("median") is not None:
+            clocks[name] = float(stats["median"])
+    return clocks
+
+
 def _batch_environment_shift(forward_blocks: list[dict],
                              reverse_blocks: list[dict],
                              reference: dict,
                              max_baseline_drift: float,
-                             max_median_to_min: float) -> dict | None:
+                             max_median_to_min: float,
+                             spread_policy: dict | None = None,
+                             clock_reference: dict | None = None,
+                             batch_clocks: dict | None = None) -> dict | None:
     """Detect a whole-batch environmental shift; ``None`` when the batch is clean.
 
     Both checks are blind to the candidate's own effect, so a genuine
@@ -1968,9 +2064,18 @@ def _batch_environment_shift(forward_blocks: list[dict],
     miss these shifts because every launch in the batch slows together. The
     drift ceiling matches ``GEAK_HIP_ABI_MAX_SLOT_BIAS_DRIFT`` so slot-bias
     drift the margin already absorbs is not double-counted.
+
+    ``spread_policy`` (from ``_batch_spread_policy``) selects median/min or the
+    A/A-calibrated median/p5 rule; without it the legacy median/min ceiling
+    applies. ``clock_reference``/``batch_clocks`` are the median fclk/mclk the
+    A/A calibration and this batch ran at (sysfs, under load): a batch that ran
+    at a different fabric/memory clock than the calibration is a shift.
     """
+    statistic = (spread_policy or {}).get("statistic", "median_to_min")
+    spread_ceiling = float((spread_policy or {}).get("ceiling", max_median_to_min))
     worst_drift = 0.0
     worst_spread = 1.0
+    worst_robust = 1.0
     for blocks, label in ((forward_blocks, "A"), (reverse_blocks, "B")):
         for block in blocks:
             order = str(block.get("order", "")).upper()
@@ -1983,23 +2088,47 @@ def _batch_environment_shift(forward_blocks: list[dict],
                         worst_drift, float(obs["point_us"]) / expected - 1.0)
     for block in (*forward_blocks, *reverse_blocks):
         for obs in block.get("observations", []):
-            timing = obs.get("timing") or {}
-            median, minimum = timing.get("median"), timing.get("min")
-            if median and minimum and minimum > 0:
-                worst_spread = max(worst_spread, float(median) / float(minimum))
+            spread = _observation_spread(obs, "median_to_min")
+            if spread is not None:
+                worst_spread = max(worst_spread, spread)
+            if statistic == "median_to_p5":
+                robust = _observation_spread(obs, "median_to_p5")
+                # Fail closed: an observation without per-launch samples is
+                # judged by its median/min instead.
+                worst_robust = max(
+                    worst_robust, robust if robust is not None
+                    else (spread if spread is not None else float("inf")))
+    clock_drift = {}
+    if clock_reference:
+        for name, expected in clock_reference.items():
+            actual = (batch_clocks or {}).get(name)
+            if actual is None or actual != expected:
+                clock_drift[name] = actual
     reasons = []
     if worst_drift > max_baseline_drift:
         reasons.append("baseline_drift")
-    if worst_spread > max_median_to_min:
+    if statistic == "median_to_p5":
+        if worst_robust > spread_ceiling:
+            reasons.append("median_to_p5")
+    elif worst_spread > spread_ceiling:
         reasons.append("median_to_min")
+    if clock_drift:
+        reasons.append("clock_under_load")
     if not reasons:
         return None
-    return {
+    shift = {
         "reasons": reasons,
         "baseline_reference_us": reference.get("all"),
         "worst_baseline_drift": round(worst_drift, 6),
         "worst_median_to_min": round(worst_spread, 6),
     }
+    if statistic == "median_to_p5":
+        shift["worst_median_to_p5"] = round(worst_robust, 6)
+        shift["median_to_p5_ceiling"] = round(spread_ceiling, 6)
+    if clock_drift:
+        shift["clock_reference_mhz"] = dict(clock_reference)
+        shift["batch_clocks_mhz"] = dict(batch_clocks or {})
+    return shift
 
 
 def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
@@ -2122,17 +2251,21 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
         return BatchTelemetrySampler(
             telemetry_bdf, interval_s=telemetry_interval).start()
 
-    def record_batch(sampler, phase: str, start: int, attempt: int,
-                     shift: dict | None = None) -> None:
-        if sampler is None:
+    def stop_batch(sampler) -> dict | None:
+        return sampler.stop() if sampler is not None else None
+
+    def record_batch(telemetry: dict | None, phase: str, start: int,
+                     attempt: int, shift: dict | None = None) -> None:
+        if telemetry is None:
             return
         entry = {"phase": phase, "index": start, "attempt": attempt,
-                 "telemetry": sampler.stop()}
+                 "telemetry": telemetry}
         if shift is not None:
             entry["environment_shift"] = shift
         batch_telemetry.append(entry)
 
     aa = []
+    aa_clocks = []
     for start, count in batches(aa_blocks):
         before = health_before()
         sampler = sample_batch()
@@ -2140,15 +2273,61 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
             capture, baseline_hsaco, iters, count, timeout, deadline,
             formal=True, baseline=explicit_baseline, binary=binary,
             start_index=start)
-        record_batch(sampler, "aa_slot_calibration", start, 0)
+        telemetry = stop_batch(sampler)
+        record_batch(telemetry, "aa_slot_calibration", start, 0)
+        if telemetry is not None:
+            aa_clocks.append(_telemetry_clocks(telemetry))
         run_results.append(result)
         aa.extend(result["blocks"])
         health_after("aa_slot_calibration", start, before)
 
     max_baseline_drift = float(os.environ.get(
         "GEAK_REALCAP_MAX_BATCH_BASELINE_DRIFT", "0.1"))
+    # Legacy within-observation ceiling; still the rule for every kernel whose
+    # A/A median/min stays below it (see _batch_spread_policy).
     max_median_to_min = float(os.environ.get(
         "GEAK_REALCAP_MAX_BATCH_MEDIAN_TO_MIN", "1.15"))
+    # GEAK_REALCAP_MAX_BATCH_MEDIAN_TO_P5 (default 1.20): absolute ceiling of
+    # the robust median/p5 rule, between quiet short kernels (1.05-1.13
+    # per observation in formal sessions on MI300X) and a full co-tenant
+    # matmul (1.32-1.41, with a doubled median). GEAK_REALCAP_BATCH_SPREAD_EXCESS
+    # (default 0.05): how far a batch's worst median/p5 may exceed this
+    # session's own A/A worst (quiet batch-vs-A/A worst differed by <= 0.03).
+    max_median_to_p5 = float(os.environ.get(
+        "GEAK_REALCAP_MAX_BATCH_MEDIAN_TO_P5", "1.20"))
+    spread_excess = float(os.environ.get(
+        "GEAK_REALCAP_BATCH_SPREAD_EXCESS", "0.05"))
+    spread_policy = _batch_spread_policy(
+        aa, max_median_to_min, max_median_to_p5, spread_excess)
+    # Clocks under load: fclk/mclk follow DPM ("auto"), so their idle level at
+    # a batch boundary says nothing about the timed launches, which always run
+    # at the level the replay itself drives (1800/1300 MHz on MI300X). The
+    # gate that matters is that every A/B batch ran at the same in-batch
+    # median fclk/mclk as the A/A calibration. Without telemetry for every A/A
+    # batch, or when the A/A batches disagree, there is no reference.
+    clock_reference = None
+    aa_clocks_disagree = False
+    if aa_clocks and all(aa_clocks):
+        if all(clocks == aa_clocks[0] for clocks in aa_clocks):
+            clock_reference = dict(aa_clocks[0])
+        else:
+            aa_clocks_disagree = True
+    clock_policy = {
+        "aa_batch_clocks_mhz": aa_clocks,
+        "reference_mhz": clock_reference,
+    }
+    environment_unstable = False
+    if spread_policy["aa_violation"]:
+        # The calibration itself ran on a disturbed GPU; nothing measured
+        # against it can be trusted.
+        environment_unstable = True
+        print("realcap: A/A calibration spread "
+              f"{spread_policy['aa_worst_median_to_p5']:.3f} (median/p5) > "
+              f"{max_median_to_p5:g}; environment unstable", file=sys.stderr)
+    if aa_clocks_disagree:
+        environment_unstable = True
+        print(f"realcap: A/A batches ran at different clocks {aa_clocks}; "
+              "environment unstable", file=sys.stderr)
     remeasure_budget = math.ceil(blocks * float(os.environ.get(
         "GEAK_REALCAP_MAX_REMEASURE_FRACTION", "0.3")))
     remeasure_cooldown = float(os.environ.get(
@@ -2156,7 +2335,6 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
     aa_reference_us = _aa_baseline_reference_us(aa)
     remeasured_blocks = 0
     discarded_batches = []
-    environment_unstable = False
     forward = []
     reverse = []
     for start, count in batches(blocks):
@@ -2171,10 +2349,14 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
             reverse_result = _hip_abi_persistent_run(
                 capture, baseline_hsaco, iters, count, timeout, deadline,
                 formal=True, baseline=cand, binary=binary, start_index=start)
+            telemetry = stop_batch(sampler)
             shift = _batch_environment_shift(
                 forward_result["blocks"], reverse_result["blocks"],
-                aa_reference_us, max_baseline_drift, max_median_to_min)
-            record_batch(sampler, "ab_reciprocal", start, attempt, shift)
+                aa_reference_us, max_baseline_drift, max_median_to_min,
+                spread_policy=spread_policy,
+                clock_reference=clock_reference,
+                batch_clocks=_telemetry_clocks(telemetry))
+            record_batch(telemetry, "ab_reciprocal", start, attempt, shift)
             health_after("ab_reciprocal", start, before)
             if shift is None:
                 break
@@ -2195,7 +2377,9 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
             attempt += 1
             print(f"realcap: batch {start} shifted ({','.join(shift['reasons'])}: "
                   f"baseline drift {shift['worst_baseline_drift']:.3f}, "
-                  f"median/min {shift['worst_median_to_min']:.3f}); "
+                  f"median/min {shift['worst_median_to_min']:.3f}, "
+                  f"median/p5 {shift.get('worst_median_to_p5', 'n/a')}, "
+                  f"clocks {shift.get('batch_clocks_mhz', 'ok')}); "
                   f"re-measuring on the same GPU after {remeasure_cooldown:g}s",
                   file=sys.stderr)
             if remeasure_cooldown > 0:
@@ -2392,6 +2576,8 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
             "batch_environment_policy": {
                 "max_baseline_drift_vs_aa": max_baseline_drift,
                 "max_median_to_min": max_median_to_min,
+                "spread_policy": spread_policy,
+                "clock_policy": clock_policy,
                 "max_remeasured_blocks": remeasure_budget,
                 "remeasure_cooldown_s": remeasure_cooldown,
                 "on_exhausted": "unstable (unstable_cause=environment)",

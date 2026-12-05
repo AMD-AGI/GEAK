@@ -510,14 +510,62 @@ def wait_for_kfd_idle(
         time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
 
 
+_SYSFS_PCI = "/sys/bus/pci/devices"
+
+
+def _clock_policy(bdf: str, root: str | None = None) -> dict | None:
+    """DPM policy of fclk/mclk from sysfs; ``None`` when it cannot be read.
+
+    The policy is the forced performance level plus the fclk/mclk DPM level
+    tables (without the '*' marking the current level). Pinning clocks, a
+    deterministic/profile performance level or a narrowed DPM range all change
+    it; the current idle level under ``auto`` does not.
+    """
+    device = os.path.join(root or _SYSFS_PCI, str(bdf).strip().lower())
+    policy = {}
+    try:
+        with open(os.path.join(device, "power_dpm_force_performance_level"),
+                  encoding="utf-8") as stream:
+            policy["performance_level"] = stream.read().strip()
+        for name in ("fclk", "mclk"):
+            with open(os.path.join(device, f"pp_dpm_{name}"),
+                      encoding="utf-8") as stream:
+                levels = [line.replace("*", "").strip()
+                          for line in stream.read().splitlines()
+                          if line.strip()]
+            if not levels:
+                return None
+            policy[f"{name}_levels"] = levels
+    except OSError:
+        return None
+    return policy if policy.get("performance_level") else None
+
+
 def formal_health_snapshot(
         device=None, *, reference: dict | None = None,
         deadline: float | None = None) -> dict:
     """Fail-closed health sample between formal paired blocks.
 
-    fclk/mclk are expected to remain fixed for a formal session. sclk/socclk are
-    recorded but not equality-gated because normal power management changes them
-    between an active replay and the idle sampling point.
+    sclk/socclk are recorded but not equality-gated because normal power
+    management changes them between an active replay and the idle sampling
+    point.
+
+    fclk/mclk (``GEAK_GPU_FORMAL_CLOCK_GATE``):
+    * ``policy`` (default): the sysfs clock policy (performance level and the
+      fclk/mclk DPM tables, see ``_clock_policy``) must equal the session
+      reference. Under the ``auto`` performance level the *idle* fclk/mclk
+      level is DPM state, not policy: on MI300X it is 1300/900 MHz idle,
+      1550/1800 for ~0.3 s after any activity, and 1800/1300 during every
+      replay batch (the timed launches never run at the idle level), and
+      transient co-tenant activity on the node raises it on every GPU at once.
+      Equality of that idle sample made ~1/3 of small-kernel formal sessions
+      `infrastructure_unhealthy` while saying nothing about the measurement.
+      It is recorded, and the clocks the batch actually ran at are gated
+      in-batch against the A/A calibration (geak_asm_harness). With any
+      non-``auto`` level (fixed clocks expected) the legacy exact equality of
+      the current fclk/mclk level still applies.
+    * ``idle_level``: legacy -- exact fclk/mclk equality of the idle sample.
+    If the sysfs policy cannot be read, the legacy rule applies (fail closed).
     """
     try:
         max_use = float(os.environ.get("GEAK_GPU_PREFLIGHT_MAX_USE", "5"))
@@ -526,6 +574,11 @@ def formal_health_snapshot(
             "GEAK_GPU_FORMAL_MAX_TEMP_DRIFT_C", "5"))
         max_clock_drift = float(os.environ.get(
             "GEAK_GPU_FORMAL_MAX_CLOCK_DRIFT_MHZ", "0"))
+        clock_gate = os.environ.get(
+            "GEAK_GPU_FORMAL_CLOCK_GATE", "policy").strip().lower()
+        if clock_gate not in ("policy", "idle_level"):
+            raise ValueError(
+                "GEAK_GPU_FORMAL_CLOCK_GATE must be policy or idle_level")
         stale_wait = _default_stale_kfd_wait_seconds(formal=True)
         stale_interval = float(os.environ.get(
             "GEAK_GPU_FORMAL_STALE_KFD_INTERVAL", "0.5"))
@@ -564,6 +617,10 @@ def formal_health_snapshot(
         raise GpuPreflightError(
             f"GPU {snap['device']} temperature {junction}C > {max_temp}C")
     checks = {"junction_temp_c": junction, "clocks_mhz": clocks}
+    policy = None
+    if clock_gate == "policy":
+        policy = _clock_policy(snap.get("identity", {}).get("bdf", ""))
+        checks["clock_policy"] = policy
     if reference is not None:
         ref = reference.get("formal_checks") or {}
         ref_temp = float(ref.get("junction_temp_c", junction))
@@ -571,8 +628,17 @@ def formal_health_snapshot(
             raise GpuPreflightError(
                 f"GPU {snap['device']} temperature drift "
                 f"{junction - ref_temp:+.1f}C > {max_temp_drift}C")
+        ref_policy = ref.get("clock_policy")
+        if policy is not None and ref_policy is not None:
+            if policy != ref_policy:
+                raise GpuPreflightError(
+                    f"GPU {snap['device']} clock policy changed: "
+                    f"{ref_policy} -> {policy}")
+        exact_idle_clocks = (
+            policy is None or ref_policy is None
+            or policy.get("performance_level") != "auto")
         ref_clocks = ref.get("clocks_mhz") or {}
-        for name in ("fclk", "mclk"):
+        for name in ("fclk", "mclk") if exact_idle_clocks else ():
             if name not in ref_clocks:
                 raise GpuPreflightError(f"reference missing stable clock {name}")
             drift = abs(clocks[name] - float(ref_clocks[name]))
