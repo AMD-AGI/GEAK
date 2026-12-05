@@ -2512,6 +2512,19 @@ function asmBlock(role) {
     `role file above, it WINS. ASM_ROUTE=${asmRoute === 'patch' ? 'patch' : 'auto'}` +
     (role === 'director' && ASM_CAPTURE_DIR ? `; CAPTURE_DIR=${ASM_CAPTURE_DIR}` : '') + '.';
 }
+// IR lane (kernel_workflow/docs/ir_lane_design.md): role overlay only; one build route, no escalation.
+const IR_MODE = TARGET_LANGUAGE === 'ir';
+const IR_ROLE = { director: 'ir_lowerer', benchmark_engineer: 'ir_benchmark',
+  engineer: 'ir_engineer', deep_engineer: 'ir_engineer', verify_engineer: 'ir_verify',
+  profile_engineer: 'ir_profile', tech_lead: 'ir_tech_lead', integrator: 'ir_integrator' };
+function lowLevelBlock(role) {
+  if (ASM_MODE) return asmBlock(role);
+  if (!IR_MODE || !IR_ROLE[role]) return '';
+  return `\n\n## IR mode (TARGET_LANGUAGE=ir)\n` +
+    `Also Read ${WORKFLOW_DIR}/roles/ir/${IR_ROLE[role]}.md and follow it; where it conflicts with the ` +
+    `role file above, it WINS.` +
+    (role === 'director' && ASM_CAPTURE_DIR ? ` CAPTURE_DIR=${ASM_CAPTURE_DIR}.` : '');
+}
 // Called only from the optimize loop, after Setup (`setup`, `round`, `noImprove` exist by then).
 function asmEscalate(why) {
   if (setup.asm_rebuild_capable === false) {
@@ -2591,7 +2604,7 @@ Do all filesystem/shell work yourself (Bash/Read/Write). ${intro}
 ## Inputs
 ${cfg(inputs)}
 
-Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).` + asmBlock(role);
+Return ONLY the structured JSON the role file specifies (a StructuredOutput tool is forced).` + lowLevelBlock(role);
   return base + expertSkillsBlock(role) + multiGpuBlock(role);
 }
 
@@ -3472,7 +3485,7 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
       // Built inline, not via roleAgent(), so the injection has to be appended here too (and, for a
       // UT-module multi-GPU task only, the multi-GPU block).
       expertSkillsBlock(isDeep ? 'deep_engineer' : 'engineer') +
-      asmBlock(isDeep ? 'deep_engineer' : 'engineer') +
+      lowLevelBlock(isDeep ? 'deep_engineer' : 'engineer') +
       (UT_MR ? multiGpuBlock(isDeep ? 'deep_engineer' : 'engineer') : '') +
       (EVO ? `\n\nAlso Read ${WORKFLOW_DIR}/../evo/roles/engineer.md for the selected-parent and donor contract.` : '') +
       fastModeEngineerBlock(d.out_dir),
@@ -4380,6 +4393,7 @@ return {
     : (noImprove >= MAX_NO_IMPROVE) ? 'no_improve'
     : (plannerStopReason || 'tech_lead_stop'),
   ...(ASM_MODE ? { asm_route_final: asmRoute, asm_escalated_at_round: asmEscalatedAt } : {}),
+  ...(IR_MODE ? { ir_lang: setup.ir_lang || null, specialization_status: setup.specialization_status || null } : {}),
   deadline_hit: deadlineHit,
   // Eikos shadow pilot: one record per reached decision point, plus why the loop ended. Absent when OFF.
   eikos_shadow: EIKOS_SHADOW_ON ? {

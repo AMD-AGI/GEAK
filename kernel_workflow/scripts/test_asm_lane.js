@@ -10,6 +10,9 @@
 //   B) patch stall (noImprove >= asm_patch_stall) escalates once to rebuild, with ASM_ROUTE=auto after.
 //   C) a TechLead stop in the patch route escalates instead of ending the run; a stop in auto ends it.
 //   D) asm_rebuild_capable=false never escalates.
+//   G) the IR change (kernel_workflow/docs/ir_lane_design.md §4.1) leaves asm|binary and every other language
+//      byte-identical to the last kernel_lane.js without it (GEAK_IR_BASELINE_REF overrides).
+//   H) target_language=ir gets the roles/ir overlays, no ASM_ROUTE, no escalation, and returns ir_lang.
 //
 // Run:  node kernel_workflow/scripts/test_asm_lane.js
 'use strict';
@@ -26,6 +29,19 @@ let failures = 0;
 const ok = (cond, msg, detail) => {
   if (!cond) { console.error('  FAIL:', msg, detail ? `-> ${detail}` : ''); failures++; } else console.log('  ok:', msg);
 };
+
+function preIrSource() {
+  const git = (...a) => execFileSync('git', a, { cwd: geakRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    const refs = process.env.GEAK_IR_BASELINE_REF ? [process.env.GEAK_IR_BASELINE_REF]
+      : git('log', '--format=%H', '--', 'kernel_workflow/kernel_lane.js').split('\n');
+    for (const ref of refs) {
+      const src = strip(git('show', `${ref}:kernel_workflow/kernel_lane.js`));
+      if (!src.includes('const IR_MODE')) return { ref, src };
+    }
+  } catch (e) { /* fall through */ }
+  return { ref: null, src: null };
+}
 
 function baselineSource() {
   const git = (...a) => execFileSync('git', a, { cwd: geakRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -70,7 +86,7 @@ async function run(body, argsExtra, scenario = {}) {
           physical_cu_count: 304, baseline_frozen: true, source_files: ['kernel.s'],
           task_declaration: { required_gpu_count: null, ut_total_s: 600, evidence: [] } };
         if (scenario.rebuildCapable !== undefined) s.asm_rebuild_capable = scenario.rebuildCapable;
-        return s;
+        return Object.assign(s, scenario.setupExtra || {});
       }
       if (label === 'tech_lead:analyze') return { kernel_type: 'k', roadmap_summary: 'r', modifiable_files: ['k'] };
       if (label === 'benchmark_engineer') {
@@ -182,6 +198,56 @@ const routeOf = (prompt) => (prompt.match(/ASM_ROUTE=(\w+)/) || [])[1];
     'escalates after max_no_improve patch rounds', planPrompts(capped).map((p) => routeOf(p.prompt)).join(','));
   ok(capped.result.asm_escalated_at_round === 2, 'escalated at round 2', String(capped.result.asm_escalated_at_round));
 
-  console.log(failures ? `\nFAILED: ${failures}` : '\nPASS: ASM lane overlay is gated and escalates exactly once.');
+  console.log('\n# G) asm|binary and other languages byte-identical to the pre-IR lane');
+  const preIr = preIrSource();
+  if (!preIr.src) {
+    ok(false, 'pre-IR kernel_lane.js available from git (set GEAK_IR_BASELINE_REF)');
+  } else {
+    const cases = [
+      ['default', {}, {}], ['triton', { target_language: 'triton' }, {}], ['hip', { target_language: 'hip' }, {}],
+      ['binary stall', { target_language: 'binary', asm_patch_stall: 1, max_no_improve: 2 }, { rebuildCapable: true }],
+      ['asm stop', { target_language: 'asm', max_no_improve: 2 }, { rebuildCapable: true,
+        plan: (r, prompt) => (routeOf(prompt) === 'patch' || r >= 3 ? { stop: true, reasoning: 'done', directions: [] }
+          : { stop: false, directions: [{ id: `r${r}_d0`, title: 't', specialty: 'compute', focus_files: ['k'], prompt: 'p' }] }) }],
+      ['binary no-rebuild', { target_language: 'binary', asm_patch_stall: 1, max_no_improve: 2 }, { rebuildCapable: false }],
+    ];
+    for (const [name, extra, scen] of cases) {
+      const before = await run(preIr.src, extra, scen);
+      const after = await run(current, extra, scen);
+      ok(JSON.stringify(before.prompts) === JSON.stringify(after.prompts) && before.prompts.length > 8,
+        `${name}: all ${after.prompts.length} prompts byte-identical to ${preIr.ref.slice(0, 12)}`);
+      ok(JSON.stringify(before.result) === JSON.stringify(after.result), `${name}: return identical`);
+      ok(JSON.stringify(before.logs) === JSON.stringify(after.logs), `${name}: logs identical`);
+      ok(!after.prompts.some((p) => p.prompt.includes('roles/ir/')), `${name}: no IR overlay`);
+    }
+  }
+
+  console.log('\n# H) target_language=ir: roles/ir overlay, no ASM_ROUTE, no escalation');
+  const irRoles = { 'director:': 'ir_lowerer', 'benchmark_engineer': 'ir_benchmark', 'eng ': 'ir_engineer',
+    'verify ': 'ir_verify', 'tech_lead:': 'ir_tech_lead', 'profile_engineer': 'ir_profile', 'integrator': 'ir_integrator' };
+  const irSetup = { setupExtra: { ir_lang: 'triton', specialization_status: 'aligned', source_files: ['kernel.ir'] } };
+  const ir = await run(current, { target_language: 'ir', max_no_improve: 2, min_improve: 0.003,
+    capture_dir: '/tmp/cap', asm_patch_stall: 1 }, irSetup);
+  ok(ir.prompts.length > 8 && ir.prompts.some((p) => p.label.startsWith('eng ')), `ir: reaches the optimize loop (${ir.prompts.length} prompts)`);
+  for (const [prefix, file] of Object.entries(irRoles)) {
+    const ps = ir.prompts.filter((p) => p.label.startsWith(prefix));
+    if (!ps.length) continue;
+    ok(ps.every((p) => p.prompt.includes(`roles/ir/${file}.md`)), `ir: ${prefix.trim()} prompts (${ps.length}) carry roles/ir/${file}.md`);
+  }
+  ok(!ir.prompts.some((p) => /ASM_ROUTE|roles\/asm\//.test(p.prompt)), 'ir: no ASM_ROUTE / roles/asm in any prompt');
+  ok(ir.prompts.find((p) => p.label === 'director:setup').prompt.includes('CAPTURE_DIR=/tmp/cap.'), 'ir: director gets CAPTURE_DIR');
+  ok(!ir.prompts.filter((p) => !p.label.startsWith('director:')).some((p) => p.prompt.includes('CAPTURE_DIR=')),
+    'ir: CAPTURE_DIR only in director prompts');
+  ok(!ir.logs.some((l) => /escalat|rebuild_unavailable/.test(l)), 'ir: no escalation logged (asm_patch_stall ignored)');
+  ok(ir.result.stopped_by === 'no_improve', 'ir: ends on max_no_improve', ir.result.stopped_by);
+  ok(ir.result.ir_lang === 'triton' && ir.result.specialization_status === 'aligned', 'ir: returns ir_lang + specialization_status');
+  ok(!('asm_route_final' in ir.result) && !('asm_escalated_at_round' in ir.result), 'ir: no asm_* return keys');
+  const irStop = await run(current, { target_language: 'ir', max_no_improve: 3 },
+    { ...irSetup, plan: () => ({ stop: true, reasoning: 'done', directions: [] }) });
+  ok(planPrompts(irStop).length === 1 && irStop.result.stopped_by === 'tech_lead_stop', 'ir: a TechLead stop ends the run');
+  const triton = await run(current, { target_language: 'triton', max_no_improve: 2 }, irSetup);
+  ok(!('ir_lang' in triton.result), 'triton: no ir_* return keys even if setup reports them');
+
+  console.log(failures ? `\nFAILED: ${failures}` : '\nPASS: ASM lane overlay is gated and escalates exactly once; IR overlay is gated.');
   process.exit(failures ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

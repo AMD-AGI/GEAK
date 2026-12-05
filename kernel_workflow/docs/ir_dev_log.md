@@ -151,3 +151,31 @@ Deviations / additions found while writing the roles
   so a TTGIR edit needing more shared memory (e.g. deeper buffering) would run under-allocated. The build now
   fails when `CompiledKernel.metadata.shared` > the captured `group_segment_size`. Unit test added
   (`test_build_route.py`, 62 tests pass); baseline `shared` = 49152 → identity still builds.
+
+## M4 — `kernel_lane.js` overlay generalisation + T5 (DONE)
+
+`kernel_lane.js`: +14 lines, 2 changed, exactly design §4.1: `IR_MODE` (`target_language === 'ir'`),
+`IR_ROLE` map, `lowLevelBlock(role)` (`ASM_MODE` → the unchanged `asmBlock`; `IR_MODE` → "Also Read
+roles/ir/<role>.md …", director also gets `CAPTURE_DIR` from `args.capture_dir` (the existing
+`ASM_CAPTURE_DIR` constant is reused, not renamed); '' otherwise). The two hooks (`roleAgent()` and the inline
+engineer prompt) call `lowLevelBlock` instead of `asmBlock`. The return gains
+`ir_lang` + `specialization_status` (from Setup) only under `IR_MODE` (conditional spread). The ASM escalation
+controller is untouched and still gated on `ASM_MODE`, so `ir` has no `ASM_ROUTE` and never escalates.
+`kernel_workflow.js` unchanged. Deviation: the return also carries `specialization_status` (design lists only
+`ir_lang`), so the alignment verdict is visible in the lane result.
+
+T5: extended `kernel_workflow/scripts/test_asm_lane.js` (same stubbed-globals harness):
+- G) `default`, `triton`, `hip`, `binary` (patch stall → escalation), `asm` (TechLead stop → escalation),
+  `binary` with `asm_rebuild_capable=false`: prompts, return and logs byte-identical to the last
+  kernel_lane.js without `const IR_MODE` (found via `git log`, here bf4c2c79; `GEAK_IR_BASELINE_REF` overrides),
+  and no `roles/ir/` text anywhere.
+- H) `ir`: director/benchmark/engineer/verify/tech_lead prompts carry their `roles/ir/*.md`; no `ASM_ROUTE` /
+  `roles/asm/`; `CAPTURE_DIR` only in director prompts; `asm_patch_stall=1` causes no escalation; ends on
+  `no_improve`; a TechLead stop ends the run; return has `ir_lang`/`specialization_status` and no `asm_*` keys;
+  a triton run returns no `ir_*` keys.
+- Mutation check: `IR_MODE = TARGET_LANGUAGE !== 'asm'` → 18 failures.
+```
+PATH=<node-v22.23.2>/bin:$PATH node kernel_workflow/scripts/test_asm_lane.js     # PASS (A–H, 75 ok)
+for t in kernel_workflow/scripts/test_*.js; do node $t; done                      # all 14 PASS
+node interface/runtime/engine/test_lane_stop.mjs                                  # pass, rc 0
+```
