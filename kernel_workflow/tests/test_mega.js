@@ -129,6 +129,16 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const r3b = await idle.MEGA_STRATEGY.plan(3, 10, { left: Infinity });
   ok(r3b.directions.map((d) => d.lane.id).join() === 'y', 'the idle lane is not dispatched while another can run');
 
+  console.log('# calibration pools its leases');
+  let calN = 0;
+  const cp = sandbox({ replies: { 'mega:calibrate': () => (++calN === 1
+    ? { positive_control: { control_pairs_pct: [-2.5, -3.4, -5.6, -9.9], null_pairs_pct: [-0.6, 3.6, -0.4, 5.2] } }
+    : { positive_control: { control_pairs_pct: [-6, -6.5, -5.5, -6.2], null_pairs_pct: [0.3, -0.2, 0.4, -0.5] } }),
+    'mega:verify': good() } });
+  await cp.MEGA_STRATEGY.beforeRound(1);
+  const cpr2 = await cp.MEGA_STRATEGY.beforeRound(2);
+  ok(calN === 2 && !(cpr2 && cpr2.stop), 'a calibration that 4 noisy null pairs fail is pooled with a second lease and passes (MoE v7, 12-05)');
+
   console.log('# calibration beside round 1; verify inside the window, only above the best');
   const CAL = { positive_control: pc };
   const auth = (scores) => () => { const x = scores.shift(); return { lane_id: 'a', tree: '/e/lanes/a', head: x[0], correctness: 'pass', author_score: x[1] }; };
@@ -261,7 +271,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 280, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 290, `the mega block stays small (${block.split('\n').length} lines)`);
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
   process.exit(failed ? 1 : 0);

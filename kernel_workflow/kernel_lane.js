@@ -2679,9 +2679,19 @@ const MEGA_STRATEGY = {
         megaBest = megaLanes.find((l) => l.id === s.best) || null; log(`Mega: resumed ${megaLanes.length} lane(s).`);
       } catch (e) { log('Mega: no state to resume.'); }
     }
-    megaCal = megaCal || agentT(roleAgent('benchmark_engineer', 'calibrate', 'Prove the measurement sees a known change.', {
-      WORKSPACE: `${EVAL_DIR}/baseline`, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: megaGpus(), POSITIVE_CONTROL: MEGA_CONTROL, TARGET_GUARDS, COMMANDMENT,
-    }), { phase: 'Benchmark', label: 'mega:calibrate', schema: obj({ positive_control: { type: 'object' } }, ['positive_control']) });
+    // Up to 3 calibration leases, pairs pooled: 4 null pairs on 8 ranks can set the noise alone (MoE v7, 12-05).
+    megaCal = megaCal || (async () => {
+      const pool = { control_pairs_pct: [], null_pairs_pct: [] };
+      for (let i = 1; i <= 3 && !(i > 1 && megaCalibrated(pool)); i++) {
+        const r = await agentT(roleAgent('benchmark_engineer', 'calibrate', 'Prove the measurement sees a known change.', {
+          WORKSPACE: `${EVAL_DIR}/baseline`, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: megaGpus(), POSITIVE_CONTROL: MEGA_CONTROL, TARGET_GUARDS, COMMANDMENT,
+          ...(i > 1 ? { POOLED_SO_FAR: pool } : {}),
+        }), { phase: 'Benchmark', label: i > 1 ? `mega:calibrate ${i}` : 'mega:calibrate', schema: obj({ positive_control: { type: 'object' } }, ['positive_control']) });
+        for (const k of Object.keys(pool)) pool[k].push(...((r && r.positive_control && r.positive_control[k]) || []));
+        if (!megaCalibrated(pool)) log(`Mega: calibration ${i}: control median ${megaMedian(pool.control_pairs_pct.map(Number))}%, noise ${megaNoise(pool.null_pairs_pct.map(Number))}%; pooling another lease.`);
+      }
+      return { positive_control: pool };
+    })();
     if (round > 1 && !(await megaCalOk())) { stopReason = 'the positive control did not separate from the null arm'; return { stop: true }; }
     const left = DEADLINE_EPOCH ? await secondsLeft(`mega-r${round}`) : Infinity;
     if (left < MEGA_RESERVE_S + 600) { stopReason = `${Math.round(left / 60)} min left, kept for the final verify`; return { stop: true }; }
