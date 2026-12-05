@@ -20,7 +20,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
   a measured number with its setup, a dead end and why, a bound, a bug. Entries start with `## <lane id> <title>`.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says what makes a
   number survive it. Optional references under `knowledge/mega/`: `tile_task_graph.md`, `fusion_preconditions.md`,
-  `resource_partition.md`, `overlap_instrument.md`, `distributed_fusion.md`, `crash_bisection.md`.
+  `resource_partition.md`, `overlap_instrument.md`, `distributed_fusion.md`, `crash_bisection.md`. A verified one-launch
+  multi-rank kernel from another operator, with its sync helpers: `library/megakernel_mi300x/README.md`.
 
 ## Outputs
 
