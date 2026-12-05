@@ -179,3 +179,69 @@ PATH=<node-v22.23.2>/bin:$PATH node kernel_workflow/scripts/test_asm_lane.js    
 for t in kernel_workflow/scripts/test_*.js; do node $t; done                      # all 14 PASS
 node interface/runtime/engine/test_lane_stop.mjs                                  # pass, rc 0
 ```
+
+## M5 — end-to-end + regressions
+
+### T6 — `target_language=ir`, `_gemm_a16_w16_kernel` (PASS)
+Run dir `ir_test_runs/t6_ir`; args `{"mode":"optimize","target_language":"ir","kernel_path":
+".../ir_test_tasks/_gemm_a16_w16_kernel","gpu_ids":"0,1,2,3","budget":6,"min_improve":0.003,
+"warm_start":"off","update_experience":"off","use_learned_kb":"false"}`, `GEAK_REALCAP_ITERS=100`,
+```
+node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.js \
+  --args-file ir_test_runs/t6_ir/args.json --profile claude --result-file ir_test_runs/t6_ir/result.json
+```
+ok=true, 31 agents, 0 schema failures, 52 min (01:14:53 → 02:07:07), `stopped_by=budget` (6/6, 3 rounds),
+`ir_lang=triton`, `specialization_status=aligned`.
+- Setup (39 s): `ir_preprocess.sh` → `GEAK_IR_BASELINE_FROZEN=1`; workspace git tracks only `kernel.ir`,
+  `kernel.src`. Analyze: `kernel_type=ir:triton:lds`. Benchmark: COMMANDMENT uses only `ir_verify.sh`
+  (`--build-only/--correctness/--benchmark/--full-benchmark/--formal`), baseline 0.37228 ms, A/A screening
+  1.00025, reliable.
+- Round 1: `r1_d1_lds_double_buffer_k64` (BLOCK_K 128→64 with two LDS buffers per operand inside the
+  captured 48 KiB, one barrier per tile, global prefetch) — formal `accepted` 1.0386, CI [1.0360, 1.0393].
+  `r1_d2` (kWidth 4→8) failed the byte-exact oracle (MFMA K-reduction order changes); `r1_d3`
+  invalid_measurement (formal infra, see below).
+- Round 2: `r2_d1_dbuf_first_half_mfma_overlap` (`rocdl.sched.barrier` / `sched.group.barrier` pinning) — 1.121x.
+- Round 3: `r3_d1_full_group_schedule_reads_vmem_tail` — 1.147x. Final candidate: 168 VGPRs (from 206),
+  `; Occupancy: 2`, +151/−67 TTGIR lines.
+- Validate (fresh `ir_preprocess.sh` + `git apply final_patch.diff`): first formal `infrastructure_unhealthy`
+  (GPU-health preflight: "GPU 0 fclk drift 250 MHz"), retry: static gate allow (ir_diff 218, isa_diff 2521),
+  `GEAK_RESULT_CORRECTNESS=pass` (generated-persistent), `FORMAL_STATUS=accepted`, **speedup 1.14632,
+  CI95 [1.14473, 1.14701]**, A/A noise [0.99876, 0.99925], CV 0.00076, device restore consistent, not
+  contaminated. `validation_status=accepted`; `optimized/_gemm_a16_w16_kernel.{ttgir,s,co}` written.
+Real speedup was not required; the point is that every gate fired as designed (static gate, byte-exact
+correctness rejecting kWidth reordering, formal CI gate, infra fail-closed + single retry).
+
+### T7 — ASM regression (PASS)
+`test_asm_lane.js` passes (see M4). ASM identity smoke on a fresh `asm_preprocess.sh` work dir
+(`ir_test_runs/t7/asm_ws`, `_gemm_a16_w16_kernel.co` + the same capture, GPU 3):
+`ASM_ROUTE=patch gpu_lock.sh 3 asm_verify.sh . --formal` → correctness pass (generated-persistent),
+`FORMAL_STATUS=no_significant_gain`, speedup 0.99965, CI95 [0.99938, 1.00069] ∋ 1.0, FORMAL_EXIT=0.
+(The first attempt exited 127 from a typo in my command path, not a lane issue.)
+
+### T8 — non-low-level regression, `examples/tasks/knn` (PASS)
+Same args as the ASM lane's T8 (no `target_language`, budget 1), run dir `ir_test_runs/t8_knn`:
+Setup (22 s) → Analyze (`kernel_type=hip`) → Benchmark (15 cases, baseline geomean 0.30526 ms, reliable=true;
+ASM-era run: 15 cases, 0.3047 ms) → stopped by me at the start of Optimize (only my own node/claude processes).
+No `roles/ir/`, `roles/asm/`, `ASM_ROUTE`, `ir_verify` or `TARGET_LANGUAGE=ir` text anywhere in its eval dir
+(prompt byte-identity for other languages is covered by T5/G).
+
+Final checks
+```
+cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend ../../../tools/kerncap/.venv/bin/python3 -m pytest tests -q  # 62 passed
+node kernel_workflow/scripts/test_asm_lane.js   # PASS;  node interface/runtime/engine/test_lane_stop.mjs  # pass
+bash tools/kerncap/ensure_kerncap.sh --check-only   # KERNCAP_READY=1
+```
+
+## Open issues
+- Formal sessions on this node sometimes fail the GPU-health preflight ("GPU 0 fclk drift 250 MHz", 3 of ~8
+  formal runs in T6). It fails closed and the roles retry once; shared ASM infrastructure, not IR-specific.
+- The oracle is one captured dispatch, so winners may specialize to it: T6's final TTGIR drops the K masks and
+  hard-codes 45 K-tiles (K=2880). Correct for the capture (byte-exact), wrong for other K. Same limitation as the
+  ASM lane; the deliverable is the TTGIR/.co for this specialization, not a source change.
+- `asm_static_profile.py` needs comment-stripped Triton `.s` and its occupancy model ignores dynamic LDS; the IR
+  profile role works around both (asm backend unchanged).
+- The lane's `kb:write` step still writes a KB card under `GEAK/kb_artifacts/` (git-ignored) with
+  `update_experience=off`, as for other languages; left unchanged.
+- HIP LLVM-IR (design phase 2) not started: `ir_preprocess.sh` accepts only Triton `.py`.
+
+STATUS: DONE
