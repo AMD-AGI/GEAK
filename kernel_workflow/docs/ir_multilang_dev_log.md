@@ -130,3 +130,52 @@ HIP_VISIBLE_DEVICES=0 bash ir_preprocess.sh ir_test_tasks/_gemm_a16_w16_kernel $
   # phase-1 regression: lang=triton (source features), aligned, GEAK_IR_REBUILD_FIDELITY=isa_identical, FROZEN=1
 bash ir_verify.sh $R/m1/triton_ws --build-only /tmp/m1_t.co             # OK
 ```
+
+## M2 — Gluon (`_gemm_a16_w16_kernel_gluon` c2) T2–T4 (DONE)
+
+Task `ir_test_tasks/gemm_a16w16_gluon` = `rsync -a --exclude build --exclude __pycache__` of
+`ml_avo_multilang/kernels/_gemm_a16_w16_kernel_gluon` + `ir_capture.json`:
+```json
+{"ir_lang": "gluon", "kernel_name": "_gemm_a16_w16_gluon", "case": "c2", "dispatch_index": 0,
+ "application_command": ["python3", "<GEAK>/kernel_workflow/ir/drivers/gemm_a16w16_driver.py",
+                         "{case}", "{kernel_path}", "{task_dir}"], "timeout_s": 900}
+```
+No code change was needed for Gluon (the source's `_Launcher.warmup` forwards to `GluonJITFunction.warmup`;
+`warmup("c2")` compiles the dispatched specialization).
+
+Commands (`V=$G/kernel_workflow/ir/scripts`, run dir `$R/ml_m2`)
+```
+cd $R/ml_m2 && bash $L 0 bash $V/ir_preprocess.sh ir_test_tasks/gemm_a16w16_gluon $R/ml_m2/gluon_ws \
+    --capture-dest $R/ml_m2/gluon_capture                       # 20 s incl. kerncap capture
+bash $V/ir_verify.sh gluon_ws --build-only /tmp/ml_gluon.co      # OK
+cd gluon_ws && bash $L 0 bash $V/ir_verify.sh . --correctness   # pass
+bash $L <g> bash $V/ir_verify.sh . --formal
+```
+T2: `GEAK_IR_LANG=gluon` (from ir_capture.json), `SOURCE_LANG=gluon`, `ROUTE=triton`, kernel
+`_gemm_a16_w16_gluon`, `triton_options` {num_warps 4, num_stages 2, waves_per_eu 2, matrix_instr_nonkdim 0,
+kpack 1, schedule_hint "none", …}, **specialization `aligned`** (warmup binary semantic-sha-equal to the
+fresh kerncap capture), rebuild fidelity `isa_identical`, identity `candidate.co` byte-identical to `ref.co`.
+Dynamic LDS: `metadata.shared` 49152 B = captured `group_segment_size` 49152 B (guard passes at the limit).
+| formal (identity) | GPU | status | speedup | CI95 | A/A noise interval | margin |
+|---|---|---|---|---|---|---|
+| #1 | 0 | no_significant_gain | 0.99961 | [0.99925, 0.99991] | [0.99945, 0.99976] | 0.00052 |
+| #2 | 3 | no_significant_gain | 0.99987 | [0.99948, 1.00041] ∋ 1 | [0.99995, 1.00010] | 0.00052 |
+Both correctness pass, A/A calibration passed. #1's CI misses 1.0 by 0.0001 although `candidate.co` ==
+`ref.co` byte for byte: that session's own A/A interval shows the same ~0.04 % slot bias (A/A slot bias
+0.99964, A/B 0.99944) and the calibrated margin (0.00052) absorbs it, so the verdict is correct
+(never `accepted`). An independent second session contains 1.0. Nothing was relaxed.
+
+T3: rename `%xcd` → `%xcd_renamed` (4 uses) → `--build-only`: `decision=reject reason=lowering_noop
+ir_diff=8 isa_diff=0`, `GEAK_RESULT_INFRA_STATUS=static_reject`, rc 1, no GPU.
+
+T4
+| test | result |
+|---|---|
+| output store deleted (`amdg.buffer_store` of C, kernel.ir line 149) | builds (allow, isa_diff 1732); `--correctness`: `realcap: 7/8 regions equivalent (need all)`, `CORRECTNESS=fail`, rc 1 |
+| no capture source (task copy without `ir_capture.json`, `ir_test_tasks/t4_gluon_no_capture`) | lang still `gluon` (`task_type=triton2triton + source`), "synthetic inputs are not allowed", `FROZEN=0`, rc 1 |
+| post-TTGIR option dropped (`waves_per_eu` removed from `meta.triton_options`), Gluon and Triton phase-1 work dirs | `--build-only`: "IR rebuild is not ISA-faithful …", `rebuild_not_faithful`, rc 2; harness `--correctness` on the Gluon one: `rebuild_not_faithful`, rc 2 before any GPU work |
+Note: copying a work dir with `cp -a` breaks the copied harness' cmake cache (`infrastructure_unhealthy`); the
+test copies delete `generated_persistent_harness/` (the lane never copies work dirs).
+Optional `fused_moe_kernel` (schedule_hint) not run: its `warmup(B=2)` takes an int (the shared `case` is
+"c2") and it needs the specialised `fused_moe_kernel_driver.py` (design: generic drivers only). The
+schedule_hint replay itself is covered by `test_relower_extra.py`, the fidelity guard by the cases above.
