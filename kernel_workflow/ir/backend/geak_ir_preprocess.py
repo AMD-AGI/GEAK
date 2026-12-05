@@ -123,6 +123,33 @@ _TTGIR_RELOWER_OPTIONS = (
 )
 
 
+
+# Backend options that steer lowering AFTER the TTGIR tier but are not ints
+# (or are ints outside the historical tuple). ``schedule_hint`` is the sharp
+# case: a fused-MoE launcher passing "memory-bound-attention" compiled to a
+# different (and 21% faster) binary than the same TTGIR re-lowered without it.
+_TTGIR_RELOWER_EXTRA = (
+    ("schedule_hint", str), ("enable_fp_fusion", bool),
+    ("allow_flush_denorm", bool), ("num_ctas", int),
+    ("launch_cooperative_grid", bool),
+)
+
+
+def relower_extra_options(source) -> dict:
+    """Typed extra relower options from a metadata object or dict."""
+    out = {}
+    for name, kind in _TTGIR_RELOWER_EXTRA:
+        value = (source.get(name) if isinstance(source, dict)
+                 else getattr(source, name, None))
+        if kind is bool and isinstance(value, bool):
+            out[name] = value
+        elif kind is int and isinstance(value, int) and not isinstance(value, bool):
+            out[name] = int(value)
+        elif kind is str and isinstance(value, str):
+            out[name] = value
+    return out
+
+
 def _relower_options(md) -> dict:
     """Backend options to replay whenever ``kernel.ir`` is lowered again."""
     options = {}
@@ -130,6 +157,7 @@ def _relower_options(md) -> dict:
         value = getattr(md, name, None)
         if isinstance(value, int) and not isinstance(value, bool):
             options[name] = int(value)
+    options.update(relower_extra_options(md))
     return options
 
 

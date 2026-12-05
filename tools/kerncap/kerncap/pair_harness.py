@@ -882,7 +882,8 @@ def generate_pair_harness(
         return set()
 
     if capture_mode == "copy":
-        shutil.copytree(capture, output / "capture", ignore=ignore_mutable_output)
+        shutil.copytree(capture, output / "capture", ignore=ignore_mutable_output,
+                        copy_function=_link_or_copy)
     else:
         (output / "capture").symlink_to(capture, target_is_directory=True)
     shutil.copy2(reference, output / "ref.co")
@@ -928,3 +929,13 @@ def generate_pair_harness(
     (output / "harness_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n")
     return str(output)
+
+
+def _link_or_copy(src, dst, *, follow_symlinks=True):
+    """Hard-link immutable capture payloads; copy when linking is impossible."""
+    import os as _os
+    try:
+        _os.link(src, dst)
+        return dst
+    except OSError:
+        return shutil.copy2(src, dst, follow_symlinks=follow_symlinks)

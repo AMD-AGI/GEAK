@@ -79,6 +79,28 @@ def _check_dynamic_lds(shared: int, meta: dict) -> None:
             f"{granted} B (group_segment_size); shrink local_alloc / num_stages")
 
 
+def _rebuild_fidelity_error(work: str, cand: str, ref: str) -> str:
+    """Non-empty when an unedited kernel.ir rebuilds to a different ISA."""
+    kernel_ir = os.path.join(work, "kernel.ir")
+    ref_ir = os.path.join(work, "ref.ir")
+    if not (os.path.isfile(kernel_ir) and os.path.isfile(ref_ir)
+            and os.path.isfile(cand) and os.path.isfile(ref)):
+        return ""
+    with open(kernel_ir, "rb") as f1, open(ref_ir, "rb") as f2:
+        if f1.read() != f2.read():
+            return ""
+    try:
+        from capture_provider import hip_isa_equal
+        if hip_isa_equal(cand, ref):
+            return ""
+    except Exception:  # noqa: BLE001 - malformed objects fail elsewhere
+        return ""
+    return ("IR rebuild is not ISA-faithful: the unedited kernel.ir rebuilds to a "
+            "code object whose .text/.rodata/.note differ from ref.co. A compile "
+            "option that acts after the IR tier is not being replayed (see "
+            "meta.triton_options / flydsl_binary_fragment / hip_build).")
+
+
 def build_candidate(work: str, arch: str, meta: dict) -> tuple[str, str]:
     """Recompile the edited ``kernel.ir`` into ``candidate.co`` (+ ``candidate.s``).
 
@@ -582,6 +604,18 @@ def main(argv=None) -> int:
         print("FAIL"); print(f"IR candidate rejected: {abi_reason}", file=sys.stderr)
         print("GEAK_RESULT_INFRA_STATUS=abi_mismatch")
         return 1
+
+    # Rebuild fidelity: an UNEDITED workspace must rebuild to the reference
+    # ISA. A route that drops a post-IR compile option (e.g. Triton's
+    # schedule_hint) otherwise yields a different, often slower, baseline and
+    # every IR/ASM speedup is measured against the wrong binary.
+    fidelity_error = _rebuild_fidelity_error(a.work, cand, ref)
+    if fidelity_error:
+        print("FAIL")
+        print(fidelity_error, file=sys.stderr)
+        print("GEAK_RESULT_INFRA_STATUS=rebuild_not_faithful")
+        emit_formal_infra(fidelity_error, failure_class=WORKSPACE_CONTRACT)
+        return 2
 
     # Emit IR-only lowering/static feedback before spending realcap/GPU time.
     _feedback, static_reject = _emit_static_feedback(a.work)

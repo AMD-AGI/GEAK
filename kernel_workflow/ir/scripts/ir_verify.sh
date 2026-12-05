@@ -80,6 +80,11 @@ if abi:
     print("FAIL"); print(f"ir_verify: {abi}", file=sys.stderr)
     print("GEAK_RESULT_INFRA_STATUS=abi_mismatch")
     sys.exit(1)
+fidelity = H._rebuild_fidelity_error(work, cand, os.path.join(work, "ref.co"))
+if fidelity:
+    print("FAIL"); print(f"ir_verify: {fidelity}", file=sys.stderr)
+    print("GEAK_RESULT_INFRA_STATUS=rebuild_not_faithful")
+    sys.exit(2)
 _feedback, reject = H._emit_static_feedback(work)
 if os.path.abspath(cand) != os.path.abspath(out):
     shutil.copyfile(cand, out)

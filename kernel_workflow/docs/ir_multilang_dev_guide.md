@@ -186,3 +186,5 @@ cd $ASM/backend && $KPY -m pytest tests -q
   `pair_harness.py` (inside `_write_runner`'s `r'''...'''`), so `generate_pair_harness(capture_mode="copy")`
   would raise `NameError`. GEAK ports `377a8bb`'s intent with the helper at module level (as `41651db`
   did correctly for `capture_provider.py`).
+- **D2** `d90ead2`'s `_rebuild_fidelity_error` needs `capture_provider.hip_isa_equal` (upstream `922452f`);
+  without it the check silently passes, so `elf_sections`/`hip_isa_equal` are ported in M0.

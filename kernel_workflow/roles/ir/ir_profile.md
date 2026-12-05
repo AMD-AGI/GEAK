@@ -10,11 +10,11 @@ Profiling is static: no GPU, no rocprof / metrix / linex. `IR=$SKILL_DIR/ir`, `A
    --lang triton --high-tier ttgir` (layouts, `convert_layout`, `num_warps`, MFMA use, VGPR/SGPR/spill).
    `ir_static_feedback.json` (written by the build) gives TTGIR op counts (`tt_dot`, `convert_layout`,
    `local_load/store/alloc`, `amdg_buffer_load/store`, barriers, `scf_for`), ISA counts and resources.
-3. Machine-level view with the ASM lane's tool on the comment-stripped assembly (Triton's `.s` carries
-   `;` comments the label parser does not accept):
+3. Machine-level view with the ASM lane's tool directly on the compiler assembly (it accepts the
+   compiler-annotated kernel label `k: ; @k` and ends the kernel at `.Lfunc_end`/`.size`):
    ```bash
-   sed 's/[[:space:]]*;.*$//' candidate.s > /tmp/ir_cand_nc_$$.s
-   python3 $ASM/backend/asm_static_profile.py /tmp/ir_cand_nc_$$.s -o $EVAL_DIR/ir_static_profile[_rN].json
+   PYTHONPATH=$ASM/backend python3 $ASM/backend/asm_static_profile.py candidate.s --meta meta.json \
+     -o $EVAL_DIR/ir_static_profile[_rN].json
    ```
    Use its instruction classes and the innermost hot loop (lines, waitcnt density, MFMA spacing). Its
    occupancy numbers are NOT valid for Triton output (LDS is dynamic): take VGPRs from

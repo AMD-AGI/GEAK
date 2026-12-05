@@ -75,5 +75,45 @@ class TestBuildRoute(unittest.TestCase):
                         H.build_candidate(d, "gfx942", meta)
 
 
+def _elf(text: bytes) -> bytes:
+    """Minimal ELF64 LE with one .text section (same layout as the upstream guard test)."""
+    import struct
+    names = b"\0.text\0.shstrtab\0"
+    body_off = 64
+    shoff = body_off + len(text) + len(names)
+    hdr = struct.pack("<IIQQQQIIQQ", *([0] * 10))
+    hdr += struct.pack("<IIQQQQIIQQ", 1, 1, 0, 0, body_off, len(text), 0, 0, 1, 0)
+    hdr += struct.pack("<IIQQQQIIQQ", 7, 3, 0, 0, body_off + len(text), len(names), 0, 0, 1, 0)
+    ident = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+    return ident + struct.pack("<HHIQQQIHHHHHH", 3, 224, 1, 0, 0, shoff, 0, 64,
+                               0, 0, 64, 3, 2) + text + names + hdr
+
+
+class TestRebuildFidelity(unittest.TestCase):
+    """d90ead2: an UNEDITED kernel.ir must rebuild ISA-identically to ref.co."""
+
+    def _ws(self, edited, same_isa):
+        d = tempfile.mkdtemp(prefix="ir_fid_")
+        for name, text in (("ref.ir", "a\n"), ("kernel.ir", "b\n" if edited else "a\n")):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        with open(os.path.join(d, "ref.co"), "wb") as f:
+            f.write(_elf(b"\x01\x02"))
+        with open(os.path.join(d, "candidate.co"), "wb") as f:
+            f.write(_elf(b"\x01\x02" if same_isa else b"\x01\x03"))
+        return d
+
+    def test_unedited_unfaithful_rebuild_is_reported(self):
+        d = self._ws(edited=False, same_isa=False)
+        err = H._rebuild_fidelity_error(d, os.path.join(d, "candidate.co"), os.path.join(d, "ref.co"))
+        self.assertIn("not ISA-faithful", err)
+
+    def test_unedited_faithful_and_edited_pass(self):
+        for edited, same in ((False, True), (True, False)):
+            d = self._ws(edited=edited, same_isa=same)
+            self.assertEqual(H._rebuild_fidelity_error(
+                d, os.path.join(d, "candidate.co"), os.path.join(d, "ref.co")), "")
+
+
 if __name__ == "__main__":
     unittest.main()

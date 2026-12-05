@@ -2284,8 +2284,13 @@ def _hip_abi_formal_paired(capture: str, work: str, cand: str, iters: int,
         "GEAK_HIP_ABI_MAX_SLOT_BIAS_DRIFT", "0.1"))
     max_aa_cv = float(os.environ.get(
         "GEAK_HIP_ABI_MAX_AA_CV", "0.02"))
+    # Below the tolerance the drift still leaks into the estimate at ~d/2
+    # (see above), so it is always charged at least that much. Charging 0 let
+    # an A/A session (candidate == baseline, d = 0.0026) be accepted at
+    # 1.0014x with CI [1.0006, 1.0036].
     slot_bias_drift_margin = (
-        slot_bias_drift if slot_bias_drift > slot_bias_tolerance else 0.0)
+        slot_bias_drift if slot_bias_drift > slot_bias_tolerance
+        else slot_bias_drift / 2.0)
     aa_calibration_passed = (
         slot_bias_drift <= max_slot_bias_drift
         and aa_speedup_cv <= max_aa_cv)
@@ -2973,6 +2978,51 @@ def _resolve_perf_backend(
     return "kerncap-replay", None, reasons
 
 
+def _elf_text(path: str) -> bytes | None:
+    import struct
+    try:
+        payload = open(path, "rb").read()
+    except OSError:
+        return None
+    if payload[:6] != b"\x7fELF\x02\x01":
+        return None
+    shoff = struct.unpack_from("<Q", payload, 0x28)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", payload, 0x3A)
+    heads = [struct.unpack_from("<IIQQQQ", payload, shoff + i * shentsize)
+             for i in range(shnum)]
+    names = payload[heads[shstrndx][4]:heads[shstrndx][4] + heads[shstrndx][5]]
+    for name, _kind, _flags, _addr, offset, size in heads:
+        if names[name:names.index(b"\0", name)] == b".text":
+            return payload[offset:offset + size]
+    return None
+
+
+def _baseline_capture_mismatch(ref: str, capture: str) -> str:
+    """Non-empty when the ASM oracle (ref.co) is not the captured executable.
+
+    Paired sessions time the candidate against ref.co. If the object the ASM
+    workspace was lowered from is not the captured binary (e.g. an IR rebuild
+    that dropped a compile option), every speedup is measured against the
+    wrong baseline. Compared on .text, which round-trip assembly preserves
+    byte-exactly for every supported language.
+    """
+    hsaco = os.path.join(capture, "kernel.hsaco")
+    if not os.path.isfile(hsaco):
+        hsaco = os.path.join(capture, "capture", "kernel.hsaco")
+    if os.environ.get("GEAK_ASM_ALLOW_BASELINE_MISMATCH") == "1":
+        return ""
+    if not (os.path.isfile(ref) and os.path.isfile(hsaco)):
+        return ""
+    a, b = _elf_text(ref), _elf_text(hsaco)
+    if a is None or b is None or a == b:
+        return ""
+    return ("ASM baseline ref.co is not the captured executable (.text differs: "
+            f"{len(a)} vs {len(b)} bytes); the workspace was lowered from a "
+            "different binary than the one the capture dispatched, so paired "
+            "speedups would be measured against the wrong baseline. Re-lower "
+            "ASM from a code object that is ISA-identical to the capture.")
+
+
 def _realcap_main(a, capture: str, work: str, cand: str, iters: int) -> int:
     """Serialize all materialization, measurement, and report writes per workdir."""
     lock_path = Path(work, ".realcap_session.lock")
@@ -3365,6 +3415,12 @@ def main(argv=None) -> int:
     # launchspec can't drive (mixed dtypes, strides, pointer-chasing).
     capture = m.get("capture") or os.environ.get("GEAK_CAPTURE_DIR")
     if capture and os.path.isdir(capture):
+        mismatch = _baseline_capture_mismatch(ref, capture)
+        if mismatch:
+            print("FAIL")
+            print(mismatch, file=sys.stderr)
+            print("GEAK_RESULT_INFRA_STATUS=rebuild_not_faithful")
+            return 2
         return run_realcap_session(a, capture, a.work, cand, iters)
     if a.benchmark_protocol == "paired-abba":
         print("FAIL")

@@ -21,6 +21,16 @@ from pathlib import Path
 from typing import Sequence
 
 
+def _link_or_copy(src, dst, *, follow_symlinks=True):
+    """Hard-link immutable capture payloads; copy when linking is impossible."""
+    import os as _os
+    try:
+        _os.link(src, dst)
+        return dst
+    except OSError:
+        return shutil.copy2(src, dst, follow_symlinks=follow_symlinks)
+
+
 REQUIRED_FILES = (
     "dispatch.json",
     "kernarg.bin",
@@ -393,7 +403,8 @@ def _copy_to_durable(source: Path, destination: Path) -> Path:
             source, copied,
             ignore=lambda path, names: (
                 {"output"} if Path(path).resolve() == source and "output" in names
-                else set()))
+                else set()),
+            copy_function=_link_or_copy)
         if capture_identity(copied) != source_identity:
             raise CaptureProviderError("capture identity changed while copying")
         try:
@@ -487,6 +498,31 @@ def _atomic_update_meta(
 _TTGIR_RELOWER_OPTIONS = (
     "num_warps", "num_stages", "waves_per_eu", "matrix_instr_nonkdim", "kpack",
 )
+
+# Backend options that steer lowering AFTER the TTGIR tier but are not ints
+# (or are ints outside the historical tuple). ``schedule_hint`` is the sharp
+# case: a fused-MoE launcher passing "memory-bound-attention" compiled to a
+# different (and 21% faster) binary than the same TTGIR re-lowered without it.
+_TTGIR_RELOWER_EXTRA = (
+    ("schedule_hint", str), ("enable_fp_fusion", bool),
+    ("allow_flush_denorm", bool), ("num_ctas", int),
+    ("launch_cooperative_grid", bool),
+)
+
+
+def relower_extra_options(source) -> dict:
+    """Typed extra relower options from a metadata object or dict."""
+    out = {}
+    for name, kind in _TTGIR_RELOWER_EXTRA:
+        value = (source.get(name) if isinstance(source, dict)
+                 else getattr(source, name, None))
+        if kind is bool and isinstance(value, bool):
+            out[name] = value
+        elif kind is int and isinstance(value, int) and not isinstance(value, bool):
+            out[name] = int(value)
+        elif kind is str and isinstance(value, str):
+            out[name] = value
+    return out
 
 
 def _read_meta(work: Path) -> dict:
@@ -613,6 +649,7 @@ def align_triton_specialization(
             if isinstance(metadata.get(name), int)
             and not isinstance(metadata.get(name), bool)
         }
+        options.update(relower_extra_options(metadata))
         meta["kernel"] = match["name"]
         meta["triton_options"] = options
         for name in ("num_warps", "num_stages"):
@@ -631,6 +668,43 @@ def align_triton_specialization(
     return {"status": "realigned", "kernel": match["name"],
             "previous_ref_co_semantic_sha256": previous_sha,
             "ref_co_semantic_sha256": capture_sha, "triton_options": options}
+
+
+_HIP_ISA_SECTIONS = (".text", ".rodata", ".note")
+
+
+def elf_sections(payload: bytes) -> dict[str, bytes]:
+    """Name -> bytes of every SHT_PROGBITS/NOTE section in an ELF64 LE file."""
+    if payload[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("not an ELF64 little-endian object")
+    shoff = struct.unpack_from("<Q", payload, 0x28)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", payload, 0x3A)
+    headers = []
+    for index in range(shnum):
+        base = shoff + index * shentsize
+        name, kind, _flags, _addr, offset, size = struct.unpack_from(
+            "<IIQQQQ", payload, base)
+        headers.append((name, kind, offset, size))
+    strtab = headers[shstrndx]
+    names = payload[strtab[2]:strtab[2] + strtab[3]]
+    out = {}
+    for name, kind, offset, size in headers:
+        label = names[name:names.index(b"\0", name)].decode("ascii", "replace")
+        out[label] = b"" if kind == 8 else payload[offset:offset + size]
+    return out
+
+
+def hip_isa_equal(left: str | os.PathLike[str], right: str | os.PathLike[str]) -> bool:
+    """Same executable ISA + kernel descriptors + metadata note.
+
+    hipcc embeds a per-compile ``__hip_cuid_<hash>`` symbol, so two builds of
+    the same TU differ in ``.dynsym``/``.dynstr`` even when every executable
+    byte is identical.
+    """
+    a = elf_sections(Path(left).read_bytes())
+    b = elf_sections(Path(right).read_bytes())
+    return all(a.get(name) == b.get(name) for name in _HIP_ISA_SECTIONS) and (
+        a.get(".text") is not None)
 
 
 def _update_meta_locked(

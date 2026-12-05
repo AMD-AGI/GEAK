@@ -39,12 +39,22 @@ class Window:
 def _kernel_span(lines: list[str], kernel: str) -> tuple[int, int]:
     """[start, end) line range of ``kernel``'s .text body (label .. KD .section)."""
     label = kernel + ":"
-    start = next((i + 1 for i, l in enumerate(lines) if l.strip() == label), None)
+
+    def bare(line: str) -> str:
+        # Compiler-emitted assembly annotates labels ("k: ; @k"); disassembly
+        # recovered by co2s does not.
+        return line.split(";", 1)[0].split("//", 1)[0].strip()
+
+    start = next((i + 1 for i, l in enumerate(lines) if bare(l) == label), None)
     if start is None:
         raise ValueError(f"kernel label {kernel!r} not found")
     end = len(lines)
+    size_directive = re.compile(r"^\s*\.size\s+" + re.escape(kernel) + r"\s*,")
     for j in range(start, len(lines)):
-        if _KD_SECTION.match(lines[j]):
+        # Multi-kernel compiler assembly continues with the next function, so
+        # the body also ends at the function-end label / .size directive.
+        if (_KD_SECTION.match(lines[j]) or lines[j].startswith(".Lfunc_end")
+                or size_directive.match(lines[j])):
             end = j
             break
     return start, end
