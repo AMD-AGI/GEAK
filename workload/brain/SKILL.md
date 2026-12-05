@@ -19,18 +19,20 @@ the conflicting state; that file change is not a user stop.
 
 In `BRIEF.md`, distinguish criteria for adopting a replacement from any audits the user
 requests for particular candidates. Record the objective, permitted changes and sources,
-resource permissions, budgets and the reference to preserve. For a holdout, start with fresh
-controller and worker contexts if earlier work exposed excluded evidence. Filter code,
-examples and derived notes by origin before retrieval or handoff.
+resource permissions, budgets and the reference to preserve. Track the gap to each joint
+target. Evaluate one candidate against all of them, using the same run for metrics that
+the native protocol measures together.
+For a holdout, start with fresh controller and worker contexts if earlier work exposed
+excluded evidence. Filter code, examples and derived notes by origin before retrieval or handoff.
 Keep `STATE.md` as a compact index of open work, decisions, versions, invocation paths,
 running handles and next inspection/report times. Resume from native receipts for measured
 results and credited time.
 State each budget's accounting basis (elapsed time, effective work or task credit) and
 remaining allowance; account for waits and parallel overlap under that basis. A renewable
 watch-call limit is not the campaign deadline.
-Track each task's planned search depth, observed preparation/search/verification costs and
-next continuation separately from the campaign clock. Call duration or worker credit alone
-does not establish search depth; keep unobserved costs explicit.
+Track each task's planned search depth against the selected method's launches, continuations
+and returns. Report preparation, search and verification separately. Count overlapping
+intervals once for elapsed search and label unobserved time.
 Bind continuation and completion to that declared depth; reconcile idle or unknown credit
 before reducing or ending a task's search.
 
@@ -60,7 +62,9 @@ preserve the inputs and evidence of in-flight calls.
    For narrow decode steps, consult permitted mono and scheduling experience. Test a
    representative complete layer in [UT](../stages/ut/README.md) or [Optimize](../stages/optimize/README.md)
    against the serving implementation on the same inputs and execution mode, including
-   cache updates and cross-rank dependencies.
+   cache updates and cross-rank dependencies. When prior work changes cache or queue state,
+   time one use after its real producer through its next consumer. Weight repeated uses
+   by their observed frequency.
    Use slow-request traces to distinguish admission, work per batch and which phase runs next.
    Test the most consequential explanation and say when to revisit plausible alternatives.
    Trace launcher options, environment and effective defaults into the scheduler to see when
@@ -121,11 +125,11 @@ preserve the inputs and evidence of in-flight calls.
    When a repair grows costly without answering the question, reconsider its method, scope or
    place in the plan before adding time.
    Scope a negative result to the implementation, phases and widths actually tested.
-   Before extending a route, estimate how much of the gap to the objective it can close
-   over the verified serving path on the requests that set the metric. Distinguish recurring
-   savings from one-time costs. If even an optimistic gain is small, weigh its value in
-   combination against a different work partition, a reusable implementation or another
-   bottleneck. Fund the test most likely to change that choice.
+   Estimate what a route can contribute to each target on the measured workload, including
+   one-time costs and changes in the work completed. If variants share a limit that leaves
+   a target out of reach, start a competing design that changes it while there is time
+   to test it. Compare both with the deployed path on the same inputs through the same
+   consumer. Check combined changes together before adding their gains.
 
 Act on new evidence while other calls run. An implementation failure leaves a capability
 gap to resolve, not a closed optimization path. Choose bounded repair, another suitable
