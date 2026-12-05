@@ -385,7 +385,11 @@ git diff d9286dcf -- kernel_workflow/kernel_workflow.js                         
   discards) or `infrastructure_unhealthy` (fclk drift preflight), including real candidates with tight CIs
   (HIP 1.110x [1.109, 1.112], FlyDSL ≈1.046x). Fail-closed by design; nothing was relaxed. Options for a later
   change (not done here): more iterations per block for short kernels, or a cleaner/isolated node.
-- GPU-health preflight (`fclk drift`) fails frequently on GPUs 0–3 (phase-1 issue, still present).
+  **Resolved later** in `small_kernel_formal_dev_log.md` (A/A-calibrated median/p5 batch spread, formal warm-up
+  floor, clock-policy + in-batch clock gates): identities now end `no_significant_gain`, HIP r2_d0 `accepted`
+  1.1156 [1.1145, 1.1175], FlyDSL r2_d0 `accepted` 1.0459 [1.0415, 1.0465].
+- GPU-health preflight (`fclk drift`) fails frequently on GPUs 0–3 (phase-1 issue, still present). **Resolved
+  later**: idle fclk is DPM state under `auto`; see `small_kernel_formal_dev_log.md`.
 - The oracle is one captured dispatch (all languages); IR winners may specialize to it.
 - The generated-runner fix (pooled input/output regions, D4) lives in GEAK's `tools/kerncap`; upstream
   `PerfSkills-avo` has the same hole.

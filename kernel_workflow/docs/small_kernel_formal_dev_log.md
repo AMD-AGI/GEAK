@@ -253,3 +253,35 @@ node kernel_workflow/scripts/test_asm_lane.js                       # PASS; all 
 bash tools/kerncap/ensure_kerncap.sh --check-only                   # KERNCAP_READY=1
 git diff 91ea5a45 -- kernel_workflow/kernel_workflow.js kernel_workflow/kernel_lane.js   # empty
 ```
+
+### End-to-end IR runs (same args as t6, `exp_root` → t8; budget 4, min_improve 0.003)
+```
+node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.js \
+  --args-file ir_test_runs/t8_<r>/args.json --profile claude --result-file ir_test_runs/t8_<r>/result.json
+```
+| run | GPU | wall | agents | candidates (formal) | result |
+|---|---|---|---|---|---|
+| HIP wvSplitK c2 (`t8_hip`) | 1 | 56 min | 23, 0 schema fail | r1_d0 `accepted` 1.0198 [1.0180, 1.0237]; r1_d1 `no_significant_gain` 1.0059 [1.0049, 1.0074]; r1_d2 failed (no formal); r2_d0 `accepted` 1.0357 [1.0302, 1.0392] | **validated `accepted` 1.0362x CI [1.0347, 1.0369]**, correctness pass, `stopped_by=budget`, `realigned` |
+| FlyDSL rmsnorm m32n4096 (`t8_flydsl`) | 3 | 36 min | 22, 0 | r1_d0 `infrastructure_unhealthy` (pre-session preflight, GPU 3 use 7 %, no process) then `unstable` 1.0187; r1_d1 `unstable` 1.0164; r1_d2 `no_significant_gain` 1.0045 [1.0021, 1.0068]; r2_d0 `accepted` 1.0484 [1.0402, 1.0492] | **validated `accepted` 1.0426x CI [1.0365, 1.0479]**, correctness pass, `stopped_by=budget`, `aligned` |
+t6 (before the fix): both runs ended "validated no-op (1.0)", every candidate `unstable`/infra. Now both lanes
+commit a formally accepted patch; `no_significant_gain` verdicts (1.0045–1.0059, below the ≈1.1–1.5 % margin)
+show small effects are still not over-claimed.
+
+The two FlyDSL `unstable` sessions came from the new in-batch clock rule: "A/A batches ran at different clocks"
+(fclk 1300 vs 1550, 1800 vs 1300) on GPU 3. That is a real fabric-clock difference between the calibration
+batches (GPU 3 has frequent co-tenant bursts — the same GPU twice failed the pre-session busy check), so it
+fails closed by design. Its cost is lost verdicts on a noisy GPU; a possible follow-up is to re-measure a
+disagreeing A/A batch once (as A/B batches are) instead of ending the session — not done here, to keep the
+validated protocol unchanged.
+
+## Open issues / notes
+- Quiet A/A worst median/p5 reached 1.17 (rmsnorm) against the 1.20 absolute ceiling; exceeding it ends the
+  session `unstable` (fail closed, never `accepted`).
+- A light co-tenant (30 % duty matmul) is not separable from quiet noise by spread; it also did not move the median.
+- In-batch clock rule: A/A clock disagreement ends the session (see above).
+- Role prompts (`roles/ir/ir_benchmark.md`, `ir_tech_lead.md`) still say ≈10–20 µs kernels "often end `unstable`";
+  left unchanged (the e2e runs were in flight, and the advice to prefer large-delta levers still holds given the
+  ≈1.1–1.5 % absolute-margin floor).
+- Diagnostic tools live outside the repo in `/home/liuji/GEAK_lowlevel_dev/small_kernel_dev_run/diag/`.
+
+STATUS: DONE
