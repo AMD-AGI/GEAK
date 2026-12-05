@@ -172,3 +172,84 @@ persistent disturbance → `unstable/environment`, one disturbed batch re-measur
 formal warm-up floor and p5 robustness, health clock gate (idle DPM excursion under `auto` passes, policy
 change fails, fixed level / unreadable policy / `idle_level` keep exact equality, invalid gate rejected),
 telemetry fclk/mclk parsing.
+
+## Step 3 — validation
+
+All formal runs: `ir_verify.sh . --formal` (or `asm_verify.sh`) via `gpu_lock.sh <gpu>`, GPUs 2/3 (identity),
+0–2 (candidates), defaults unless stated. Reports under `ir_test_runs/t8_identity`, `t8_validate`, `t8_regress`.
+
+### Constraint 1 — identity never accepted (candidate == K0; HIP: llc rebuild, ISA-identical, byte-different ELF)
+Final defaults (1.20 / 0.05):
+
+| session | GPU | status | estimate | CI95 | margin | rule | A/A worst med/p5 | re-measured (reason) |
+|---|---|---|---|---|---|---|---|---|
+| rms_g1 | 2 | no_significant_gain | 1.00038 | [0.99812, 1.00158] | 0.0151 | median_to_p5 | 1.139 | 0 |
+| rms_g2 | 2 | no_significant_gain | 1.00038 | [0.99626, 1.00225] | 0.0150 | median_to_p5 | 1.104 | 1 (baseline_drift 0.106) |
+| rms_g3 | 2 | no_significant_gain | 1.00265 | [1.00001, 1.00475] | 0.0151 | median_to_p5 | 1.169 | 1 (baseline_drift 0.150 + med/p5 1.253) |
+| pre_f1 | 2 | no_significant_gain | 1.00131 | [0.99846, 1.00334] | 0.0103 | median_to_p5 | 1.081 | 0 |
+| pre_f2 | 2 | no_significant_gain | 1.00077 | [0.99870, 1.00209] | 0.0104 | median_to_p5 | 1.080 | 0 |
+| pre_f3 | 2 | no_significant_gain | 0.99897 | [0.99733, 1.00099] | 0.0104 | median_to_p5 | 1.071 | 0 |
+| hip_g1 | 3 | no_significant_gain | 1.00207 | [0.99863, 1.00327] | 0.0118 | median_to_p5 | 1.073 | 1 (clock_under_load: fclk 1550 vs 1300) |
+| hip_g3 | 3 | no_significant_gain | 0.99947 | [0.99807, 1.00120] | 0.0118 | median_to_p5 | 1.086 | 0 |
+| hip_g4 | 2 | no_significant_gain | 0.99779 | [0.99646, 0.99999] | 0.0110 | median_to_p5 | 1.086 | 0 |
+| triton_f1 (GEMM 389 µs) | 3 | no_significant_gain | 1.00021 | [1.00003, 1.00035] | 0.0005 | median_to_min | — | 0 |
+| hip_g2 | 3 | infrastructure_unhealthy | pre-session preflight: GPU 3 use 9 %, no process (co-tenant) | | | | | |
+
+Earlier sessions with the first-try defaults (1.12 / 0.03), also all `no_significant_gain`: rms_f1–f3
+([0.99811, 1.00228], [0.99731, 1.00414], [0.99962, 1.00882]), hip_f1/f3 ([0.99999, 1.00225], [0.99589, 1.00191]),
+gluon_f1 (GEMM, legacy rule, [0.99942, 1.00005]); hip_f2 infra (GPU 3 use 8 %). rms_f2/f3 each lost one quiet
+batch to the 1.12 ceiling (1.127/1.125) — the reason the default moved to 1.20/0.05. ASM identity (patch route,
+`t8_regress/asm_ws`, GPU 2): correctness pass, `no_significant_gain` 1.00005 CI [0.99970, 1.00022].
+Every short-kernel identity session now ends with a verdict (before: 0 of 11 measured sessions); CIs contain
+1.0 except rms_g3 / hip_g4 / triton_f1, which miss it by < 0.0001 and are not accepted because of the margin
+(0.2 µs absolute ≈ 1.1–1.5 % for 13–19 µs kernels, + slot-bias charge).
+Observations: in-batch clocks are GPU-specific (GPU 2 runs the replay at 1800/1300 MHz, GPU 3 at 1300/900, same
+binary) — the reason the reference is the same session's A/A. Quiet A/A worst median/p5 1.07–1.17; every
+re-measured batch above had a measurable cause (median +10–15 % vs A/A, or a different in-batch fclk).
+
+### Constraint 2 — real disturbance fails closed (HIP r2_d0 candidate, a real 1.115x, `t8_validate/hip_load_ws`)
+Background load = `bgload.py` 4096² bf16 matmul loop, 100 % duty, on the SAME GPU 2, started by me inside
+`gpu_lock.sh 2` (`with_load.sh`), killed afterwards (checked: no `bgload.py` left).
+
+| test | gates | status | detail |
+|---|---|---|---|
+| A: load for the whole session | default | `infrastructure_unhealthy` | pre-session preflight: GPU 2 use 100 %, stale/invisible KFD process |
+| B: load for the whole session | `GEAK_GPU_PREFLIGHT=0 GEAK_REALCAP_BLOCK_HEALTH=0` (measurement detectors alone) | `unstable` (`environment`) | A/A spread median/p5 3.19 > 1.20 (calibration disturbed); batch 0 re-measured; estimate 1.008 [0.994, 1.018] |
+| C: load starts at the first A/B batch (after a clean A/A; `after_runs.sh 4`) | same as B | `unstable` (`environment`) | A/A clean (worst med/p5 1.111); batch 0: baseline drift 10.1, med/p5 9.03 → re-measured → still shifted; estimate 1.000 [0.983, 1.011] |
+(A first try of C started the load too early — a regex matched its own command line — and a second try never
+started it; that clean run is a valid extra measurement of the candidate: `accepted` 1.1149 [1.1142, 1.1166],
+`t8_validate/hip_r2_f2_noload.json`.)
+
+### Constraint 3 — known regression not accepted
+`t8_identity/hip_slow_ws`: `tail call void @llvm.amdgcn.s.sleep(i32 32)` at the entry of the captured
+wvSplitK kernel (static gate allow, isa_diff 15) → correctness pass, `no_significant_gain` 0.94514
+CI [0.94430, 0.94738] (≈5.5 % slower, measured as such). Unit tests cover 0.95x synthetic.
+
+### Constraint 4 — long kernels unchanged
+Gluon / Triton GEMM identity: legacy `median_to_min` rule selected automatically (A/A median/min ≈ 1.02–1.04),
+`no_significant_gain` (above). Gluon t6 final patch on a fresh `ir_preprocess` (`t8_validate/gluon_ws`,
+`patch -p1 < t6_gluon/.../final_patch.diff`, GPU 0): correctness pass, **`accepted` 1.43273 CI [1.43252, 1.43358]**
+(t6: 1.4306 [1.4300, 1.4313]; t6 audit: 1.4313 [1.4287, 1.4348]).
+
+### Constraint 5 — correctness/static gates untouched
+No change to correctness, restore, poisoning, rebuild fidelity, ABI or static gates (diff: harness timing
+statistics, gpu_lock clock gate, telemetry). Re-check: FlyDSL no-store candidate (`t8_regress/flydsl_nostore_ws`,
+0 buffer stores) → `realcap: 4/5 regions equivalent (need all)`, `CORRECTNESS=fail`, rc 1. Every formal above:
+correctness pass (generated-persistent). The kerncap runner is unchanged (no reinstall needed; `KERNCAP_READY=1`).
+
+### Previously blocked real candidates (fresh `ir_preprocess.sh` work dirs + `patch -p1 < round_2/engineer_0/best_patch.diff`)
+| candidate | preprocess | static | correctness | formal |
+|---|---|---|---|---|
+| HIP wvSplitK r2_d0 (`t8_validate/hip_ws`, GPU 0) | FROZEN=1, `isa_identical` | allow, ir_diff 967, isa_diff 842 | pass | **`accepted` 1.11557 CI [1.11455, 1.11750]** (+ 1.11489 [1.11420, 1.11660] on GPU 2) |
+| FlyDSL rmsnorm r2_d0 (`t8_validate/flydsl_ws`, GPU 1, then 2) | FROZEN=1 | allow, ir_diff 175, isa_diff 365 | pass | **`accepted` 1.04592 CI [1.04147, 1.04646]**, 2nd session `accepted` 1.04809 [1.04380, 1.04945] |
+Both match the t6 screening/formal point estimates (1.110x, ≈1.046x) that were previously refused as `unstable`.
+
+### Regressions
+```
+cd kernel_workflow/asm/backend && $KPY -m pytest tests -q            # 50 passed (30 old + 20 new)
+cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend:<flydsl022> $KPY -m pytest tests -q   # 90 passed
+cd tools/kerncap && PYTHONPATH=. .venv/bin/python3 -m pytest tests/unit -q                                   # 225 passed
+node kernel_workflow/scripts/test_asm_lane.js                       # PASS; all 14 test_*.js PASS; test_lane_stop.mjs rc 0
+bash tools/kerncap/ensure_kerncap.sh --check-only                   # KERNCAP_READY=1
+git diff 91ea5a45 -- kernel_workflow/kernel_workflow.js kernel_workflow/kernel_lane.js   # empty
+```
