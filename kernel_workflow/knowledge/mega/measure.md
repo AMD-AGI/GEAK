@@ -19,6 +19,7 @@ correctness check and timing method are the judge, never a timer of your own.
    or a candidate that runs the base path. Check the launch count and that the candidate code actually
    ran (a path marker, a profiler line) when a gain is large.
 8. A UT launch has a fixed cost (on the MoE EP8 UT: ~33 s to spawn the ranks, initialise the communication and
-   build the weights, against ~1 s of timing; one M or all three cost the same), and every run waits for the GPU
+   build the weights, against ~1 s of timing; one M or all three cost the same; on the TP2 attention UT ~18 s of a
+   ~22 s performance run and most of a ~29 s correctness run), and every run waits for the GPU
    lease. To compare many arms of one build, write your own in-process harness that reuses the UT's own setup
    and timing functions, keeps the ranks alive and times the arms back to back; confirm the winner with the UT.
