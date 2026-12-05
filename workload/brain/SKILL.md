@@ -116,6 +116,8 @@ preserve the inputs and evidence of in-flight calls.
    unrelated diagnoses out of the child prompt. Preserve relevant user steering.
 4. Read native receipts and `REPORT.md`, including partial reports. State what they answer
    or leave unresolved in the plan's question. Reconcile input versions and observed costs.
+   If unchanged implementations trade places on repeat, inspect both absolute times.
+   Recheck the pair under observed workload conditions before using its ranking to steer search.
    When a serving result changes the tradeoff between feasible operating conditions, revisit that
    choice before committing scarce resources. Compare the proposed policy and implementation
    with the strongest credible alternative operating condition within the brief. Carry a
