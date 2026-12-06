@@ -16,6 +16,9 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   (e.g. ONE launch), from round 1 at least one lane's goal is that target itself, kept until a head at the target
   beats the baseline; such a lane may be slower than the baseline for a while, and may start from a stone
   (`from_rung: <launches>`). The other lane is free. "The lowest rung so far" is not the target.
+- Round 1 may have more `SLOTS` and a shorter `TURN_S` than later rounds: use them for different designs of the whole
+  operator. From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is strongest toward the target
+  and speed; a lane not planned simply waits.
 - `goal` is the outcome you want, not a procedure.
 
 Return `lanes: [{lane_id, parent, from_rung, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,

@@ -279,6 +279,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await c3.MEGA_STRATEGY.beforeRound(1); await c3.MEGA_STRATEGY.afterLoop();
   ok(c3.state().finalWinner && c3.state().finalWinner.id === 'c', 'a third verified head is tried when the first two fail the final');
 
+  console.log('# a wider, shorter first round (v9)');
+  const wide = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, mega_directions_r1: 4, mega_turn_s_r1: 5400 },
+    replies: { 'mega:calibrate': CAL, 'mega:plan': { lanes: [] } } });
+  await wide.MEGA_STRATEGY.plan(1, 99, { left: 40000 }); await wide.MEGA_STRATEGY.plan(2, 99, { left: 30000 });
+  const pl = wide.calls.filter((c) => c.label.startsWith('mega:plan'));
+  ok(/"SLOTS":4/.test(pl[0].prompt) && /"TURN_S":5400/.test(pl[0].prompt) && /"SLOTS":2/.test(pl[1].prompt) && /"TURN_S":10800/.test(pl[1].prompt),
+    'round 1 gets mega_directions_r1 slots and mega_turn_s_r1; later rounds the usual width and window');
+
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
   ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');

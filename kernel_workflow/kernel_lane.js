@@ -2573,6 +2573,10 @@ const MEGA_K = Math.max(1, parseInt(A.mega_directions || 2, 10) || 1);          
 // Investment floor; a deadline_epoch run passes a large budget and lets time end it.
 const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
 const MEGA_TURN_S = Math.max(600, Number(A.mega_turn_s || 10800));                    // round window: one long session
+// Round 1 may be wider and shorter (several different designs, then the evidence picks): MoE runs drew 1.52/1.43/1.39x
+// one-launch results from two lanes each; Together's ensembles beat single trajectories. Defaults keep v8 behaviour.
+const MEGA_K1 = Math.max(1, parseInt(A.mega_directions_r1 || 0, 10) || MEGA_K), MEGA_TURN_S1 = Math.max(600, Number(A.mega_turn_s_r1 || MEGA_TURN_S));
+const megaTurn = (r) => (r === 1 ? MEGA_TURN_S1 : MEGA_TURN_S);
 const MEGA_RESERVE_S = Math.max(600, Number(A.mega_final_reserve_s || 2700));
 const MEGA_PAIRS = Math.max(4, parseInt(A.mega_pairs || 4, 10) || 4);
 const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control
@@ -2703,9 +2707,9 @@ const MEGA_STRATEGY = {
     return { left };
   },
   plan: async (round, remaining, pre) => {
-    const slots = Math.min(MEGA_K, remaining);
+    const slots = Math.min(round === 1 ? MEGA_K1 : MEGA_K, remaining);
     const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lane turns.`, {
-      EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder, TURN_S: MEGA_TURN_S,
+      EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder, TURN_S: megaTurn(round),
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT, SKILL_DIR: WORKFLOW_DIR,
@@ -2744,11 +2748,11 @@ const MEGA_STRATEGY = {
     let eng = null, turnLeft = left0, empty = false;
     const checks = [];
     for (let left = left0; ; left = await now()) {
-      const windowS = Math.min(MEGA_TURN_S - (left0 - left), left - MEGA_RESERVE_S);
+      const windowS = Math.min(megaTurn(round) - (left0 - left), left - MEGA_RESERVE_S);
       if (eng && (!(Number.isFinite(left) && windowS > 1800) || (empty && turnLeft - left < 600))) break;   // see above
       turnLeft = left; const head0 = l.head;
       l.attempts += 1;
-      const turnS = Math.round(Math.max(600, Math.min(MEGA_TURN_S, windowS)));
+      const turnS = Math.round(Math.max(600, Math.min(megaTurn(round), windowS)));
       const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
         LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
