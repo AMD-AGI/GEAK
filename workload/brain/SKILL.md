@@ -191,9 +191,10 @@ Name the call that owns each full validation before dispatch. If an admitted par
 will perform the same full validation of the same candidate, use inner full tests only
 when they change further search; otherwise hand over the pending source and evidence.
 Preserve required independent checks.
-Reconcile nested execution limits and actual checkpoint support before dispatch.
-Price uninterrupted work from scope-matching cost evidence; a larger outer allowance
-does not extend a fixed inner deadline.
+Size each attempt for the next decision using measured search, validation and archive times.
+Group related trials when they can share costly checkpoints. Favor earlier feedback when
+it could redirect the search or a resource interruption could lose unfinished work.
+Check the worker's actual inner deadline, recovery point and time for a final measured return.
 Reallocate from new evidence while preserving explicit task commitments and the configured
 starting route's declared search depth unless evidence supports a better allocation.
 Claims of outperforming another route need matched workload, quality, starting inputs and
