@@ -2659,11 +2659,16 @@ function megaVerify(lane, head, outDir, pairs, label) {
 const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
 async function megaFinal(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
   if (!(bench && bench.ab_perf_cmd)) return megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`);
-  const r = await megaRun(`cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/` +
+  const r = await megaRun(`mkdir -p ${out} && cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/` +
     `scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} --correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab` +
-    (megaEditable().length ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : ''), `mega:final ${l.id}`);
-  const [j, s] = String(r && r.out || '').trim().split('\n').slice(-2);
-  return j && Number(String(s).split(' ')[1]) === [...j].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0) ? { ...JSON.parse(j), constraints: 'pass' } : null;
+    (megaEditable().length ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : '') + ` | tee ${out}/ab.out`, `mega:final ${l.id}`);
+  const sum = (j) => [...j].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0);
+  // A relayed line that fails its checksum is read again from the file (no re-measure): MoE 12-06 lost a 1.40x head to one.
+  for (let i = 0, o = String(r && r.out || ''); i < 3; i++, o = String(((await megaRun(`tail -n 2 ${out}/ab.out`, `mega:reread ${l.id}`)) || {}).out || '')) {
+    const [j, s] = o.trim().split('\n').slice(-2);
+    if (j && Number(String(s).split(' ')[1]) === sum(j)) return { ...JSON.parse(j), constraints: 'pass' };
+  }
+  return null;
 }
 // One small agent turn that does exactly one command (state file I/O, installing the winner).
 const megaRun = (cmd, label) => agentT(`Run EXACTLY this and nothing else:\n\`\`\`bash\n${cmd}\n\`\`\`\n` +
@@ -2808,7 +2813,8 @@ const MEGA_STRATEGY = {
       log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ${w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${EVAL_DIR}/final_fused_patch.diff` : `not shipped (${g.why || 'patch'})`}.`);
     }
     const cands = [...fast, ...rungs].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
-    for (const { l, head } of cands.slice(0, 2)) {
+    for (const { l, head } of cands.slice(0, 3)) {
+      if (DEADLINE_EPOCH && (await secondsLeft('mega-final')) < 600) break;
       const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
@@ -4374,6 +4380,13 @@ const report = await agentT(
 // ===========================================================================
 // PHASE: Director validation + arbitration
 // ===========================================================================
+// mode=mega: the deliverable is what the code installed in CANONICAL, written by code (empty when nothing held at
+// the final re-measure); the report agent does not pick a patch (MoE 12-06: a report shipped an unverified lane head).
+if (MEGA && report) {
+  const fp = `${EVAL_DIR}/final_patch.diff`, ed = megaEditable().map(shq).join(' ');
+  await megaRun(`git -C ${CANONICAL} diff --binary $(git -C ${CANONICAL} rev-list --max-parents=0 HEAD | tail -n 1) HEAD${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:patch');
+  Object.assign(report, { final_patch: fp, final_speedup_geomean: cumulative });
+}
 phase('Validate');
 const validation = await agentT(
   roleAgent('director', 'validate', 'Independently validate the final patch vs the TRUE baseline.', {

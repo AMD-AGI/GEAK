@@ -12,8 +12,10 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   an earlier commit) at a structurally different design.
 - `LADDER` holds the best verified head per launch count, including correct stones still slower than the baseline.
   Two results are delivered: the fastest verified head, and the most fused rung that beats the baseline. Progress
-  is going down the ladder to the task's fusion target while beating the baseline: keep at least one lane on the
-  lowest rungs (a new one may start from a stone, `from_rung: <launches>`) rather than tuning a less fused head.
+  is going down the ladder to the task's fusion target while beating the baseline. When the task names a target
+  (e.g. ONE launch), from round 1 at least one lane's goal is that target itself, kept until a head at the target
+  beats the baseline; such a lane may be slower than the baseline for a while, and may start from a stone
+  (`from_rung: <launches>`). The other lane is free. "The lowest rung so far" is not the target.
 - `goal` is the outcome you want, not a procedure.
 
 Return `lanes: [{lane_id, parent, from_rung, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,

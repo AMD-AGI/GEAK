@@ -262,6 +262,23 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     'a launch count written as text is still read (first integer) and judged');
   ok(lc.megaGate({ ...good(), launches: [{ case: 't64', base: '8', cand: '7 (+1 memcpy)' }] }, 4).pass, 'a text launch count under the baseline passes');
 
+  console.log('# final relay and candidates (MoE repeat 12-06)');
+  const goodLine = abj, goodSum = sum;
+  let reads = 0;
+  const rr = sandbox({ bench: { ab_perf_cmd: 'p' }, replies: { 'mega:calibrate': CAL,
+    'mega:final': { ok: true, out: `${goodLine.replace('150', '151')}\nSUM ${goodSum}` },
+    'mega:reread': () => (++reads, { ok: true, out: `${goodLine}\nSUM ${goodSum}` }), 'mega:install': { ok: true, out: 'x' } } });
+  rr.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
+  await rr.MEGA_STRATEGY.beforeRound(1); await rr.MEGA_STRATEGY.afterLoop();
+  ok(reads === 1 && rr.state().finalWinner && /tee \/e\/final\/a_h1abcde\/ab.out/.test(rr.calls.find((c) => c.label === 'mega:final a').prompt),
+    'a relayed final line that fails its checksum is read again from the file, not re-measured');
+  const c3 = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final c': { ...good(), pairs: [...pairs('t64', 208, 180, 8)] },
+    'mega:final': { ...good(), pairs: [...pairs('t64', 208, 220, 8)] }, 'mega:install': { ok: true, out: 'x' } } });
+  c3.lanes().push({ id: 'a', tree: '/a', verified_head: 'ha', score: 1.4 }, { id: 'b', tree: '/b', verified_head: 'hb', score: 1.3 },
+    { id: 'c', tree: '/c', verified_head: 'hc', score: 1.2 });
+  await c3.MEGA_STRATEGY.beforeRound(1); await c3.MEGA_STRATEGY.afterLoop();
+  ok(c3.state().finalWinner && c3.state().finalWinner.id === 'c', 'a third verified head is tried when the first two fail the final');
+
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
   ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');
@@ -271,7 +288,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 290, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 300, `the mega block stays small (${block.split('\n').length} lines)`);
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
   process.exit(failed ? 1 : 0);
