@@ -23,6 +23,10 @@ import time
 
 
 def _ut(tree):
+    import unittest.mock  # noqa: F401  the task's own unittest.py on sys.path would shadow the stdlib one
+    import torch  # noqa: F401
+    import torch.distributed  # noqa: F401
+    import torch.multiprocessing  # noqa: F401
     sys.argv = [os.path.join(tree, 'scripts', 'task_runner.py')]
     spec = importlib.util.spec_from_file_location('task_runner', sys.argv[0])
     tr = importlib.util.module_from_spec(spec)
@@ -45,9 +49,8 @@ def _drop_kernel_src(tree):
             del sys.modules[name]
 
 
-def _serve_loop(tr, tree, d, rank):
+def _serve_loop(tr, tree, d, rank, orig):
     import torch.distributed as dist
-    orig = {'performance': tr.rank_performance, 'correctness': tr.rank_correctness}
     seen = 0
     while True:
         req = None
@@ -86,7 +89,8 @@ def _serve_loop(tr, tree, d, rank):
 
 def _child(rank, tree, d, init):
     tr = _ut(tree)
-    tr.rank_performance = lambda r, ms: _serve_loop(tr, tree, d, r)  # worker() initialises, then calls this
+    orig = {'performance': tr.rank_performance, 'correctness': tr.rank_correctness}   # before the patch below
+    tr.rank_performance = lambda r, ms: _serve_loop(tr, tree, d, r, orig)  # worker() initialises, then calls this
     tr.worker(rank, init, 'performance', [], os.path.join(d, '.unused.json'))
 
 
@@ -96,7 +100,11 @@ def serve(a):
     tree = os.path.realpath(a.tree)
     d = os.path.realpath(a.dir)
     os.makedirs(d, exist_ok=True)
-    os.chdir(tree)
+    # No chdir into the tree, and no '' on the path (a trailing ':' in PYTHONPATH adds it): the task's own
+    # unittest.py would shadow the stdlib module in this process and in every spawned rank.
+    sys.path[:] = [p for p in sys.path if p not in ('', '.')]
+    os.environ['PYTHONPATH'] = ':'.join(p for p in os.environ.get('PYTHONPATH', '').split(':') if p)
+    os.chdir(d)
     g = os.environ.get('TASK_GPUS') or os.environ.get('HIP_VISIBLE_DEVICES', '')
     os.environ['HIP_VISIBLE_DEVICES'] = g
     for k in ('CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES'):
