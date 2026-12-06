@@ -16,7 +16,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
   GPU_ID <cmd>`; other lanes and the verifier share the GPUs.
 - A UT run spends ~20-35 s starting its ranks. `TASK_GPUS=<the UT's GPU ids> python3 SKILL_DIR/scripts/mega_warm.py serve
   --tree LANE_TREE --dir LANE_TREE/.warm &` (no lease; other leases still work) keeps them up; then `gpu_lock.sh GPU_ID python3 SKILL_DIR/scripts/mega_warm.py run --dir
-  LANE_TREE/.warm [--mode correctness] [--ms 64]` re-imports kernel_src and prints the UT's own lines in ~1 s. Restart it
+  LANE_TREE/.warm [--mode correctness] [--ms 64]` re-imports kernel_src and prints the UT's own lines in ~1-6 s (the first request also starts the ranks, ~30 s). Give the
+  client a timeout above the lease queue (other lanes measure too). Restart it
   after a change to process-wide state (a heap, a ctypes .so at a reused path); `stop` before you return.
 - Work like one long session until `TURN_S` is nearly spent. Commit every correct checkpoint (`git commit -qam`),
   slower ones included; `note` and `next` are what your next turn starts from.

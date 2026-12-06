@@ -98,7 +98,19 @@ def _serve_loop(tr, tree, d, rank, orig):
             os.replace(tmp, os.path.join(d, f"res-{req['_id']}.json"))
 
 
+def _die_with_parent():
+    # A rank that outlives its server holds every card's memory and blocks every lease (MoE v9, 12-06).
+    try:
+        import ctypes
+        import signal
+        ctypes.CDLL('libc.so.6', use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG
+    except Exception:
+        pass
+
+
 def _child(rank, tree, d, init):
+    _die_with_parent()
+    os.chdir('/')   # never under a lane tree: gpu_lease reaps reparented processes whose cwd is under its reap root
     tr = _ut(tree)
     orig = {'performance': tr.rank_performance, 'correctness': tr.rank_correctness}   # before the patch below
     tr.rank_performance = lambda r, ms: _serve_loop(tr, tree, d, r, orig)  # worker() initialises, then calls this
@@ -115,7 +127,7 @@ def serve(a):
     # unittest.py would shadow the stdlib module in this process and in every spawned rank.
     sys.path[:] = [p for p in sys.path if p not in ('', '.') and os.path.realpath(p) != _CWD]
     os.environ['PYTHONPATH'] = ':'.join(p for p in os.environ.get('PYTHONPATH', '').split(':') if p)
-    os.chdir(d)
+    os.chdir('/')
     g = os.environ.get('TASK_GPUS') or os.environ.get('HIP_VISIBLE_DEVICES', '')
     if not g:
         sys.exit('set TASK_GPUS to the GPU ids the task UT uses (e.g. TASK_GPUS=0,1,2,3,4,5,6,7)')
@@ -135,7 +147,14 @@ def serve(a):
     reg = [os.path.join(wd, f'gpu{x.strip()}.{os.getpid()}') for x in g.split(',') if x.strip()]
     for r in reg:
         open(r, 'w').write(tree)
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # run the finally below: unregister, the ranks follow
     try:
+        # Start the ranks only when the first request arrives: that client holds the GPU lease, so the spawn,
+        # the communication set-up and the first warm-up never run outside a lease (MoE v9, 12-06: servers
+        # starting outside leases put -99% null pairs into another lane's calibration).
+        while not any(x.startswith('req-') for x in os.listdir(d)):
+            time.sleep(0.1)
         mp.spawn(_child, args=(tree, d, f'tcp://127.0.0.1:{port}'), nprocs=n, join=True)
     finally:
         for r in reg + [os.path.join(d, 'server.json')]:
