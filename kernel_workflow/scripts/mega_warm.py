@@ -106,6 +106,8 @@ def serve(a):
     os.environ['PYTHONPATH'] = ':'.join(p for p in os.environ.get('PYTHONPATH', '').split(':') if p)
     os.chdir(d)
     g = os.environ.get('TASK_GPUS') or os.environ.get('HIP_VISIBLE_DEVICES', '')
+    if not g:
+        sys.exit('set TASK_GPUS to the GPU ids the task UT uses (e.g. TASK_GPUS=0,1,2,3,4,5,6,7)')
     os.environ['HIP_VISIBLE_DEVICES'] = g
     for k in ('CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES'):
         os.environ.pop(k, None)
@@ -116,8 +118,18 @@ def serve(a):
         port = sk.getsockname()[1]
     json.dump({'pid': os.getpid(), 'tree': tree, 'ranks': n, 'ms': list(getattr(tr, 'M_LIST', []))},
               open(os.path.join(d, 'server.json'), 'w'))
-    mp.spawn(_child, args=(tree, d, f'tcp://127.0.0.1:{port}'), nprocs=n, join=True)
-    os.remove(os.path.join(d, 'server.json'))
+    # Register on each card so gpu_lock/gpu_lease judge it by busy% (it computes only inside a client's lease).
+    wd = os.path.join(os.environ.get('KERNEL_EXTRACT_LOCK_DIR', '/tmp/team_gpu_locks'), 'warm')
+    os.makedirs(wd, exist_ok=True)
+    reg = [os.path.join(wd, f'gpu{x.strip()}.{os.getpid()}') for x in g.split(',') if x.strip()]
+    for r in reg:
+        open(r, 'w').write(tree)
+    try:
+        mp.spawn(_child, args=(tree, d, f'tcp://127.0.0.1:{port}'), nprocs=n, join=True)
+    finally:
+        for r in reg + [os.path.join(d, 'server.json')]:
+            if os.path.exists(r):
+                os.remove(r)
     print('server stopped')
 
 

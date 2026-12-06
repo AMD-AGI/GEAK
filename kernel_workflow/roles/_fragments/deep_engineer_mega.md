@@ -14,8 +14,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
 - Edit only the files the task marks editable; never the UT, its scripts or tolerances, another lane, the
   baseline or the canonical workspace. Every GPU command: `cd LANE_TREE && bash SKILL_DIR/scripts/gpu_lock.sh
   GPU_ID <cmd>`; other lanes and the verifier share the GPUs.
-- A UT run spends ~20-35 s starting its ranks. `python3 SKILL_DIR/scripts/mega_warm.py serve --tree LANE_TREE --dir
-  LANE_TREE/.warm &` (no lease) keeps them up; then `gpu_lock.sh GPU_ID python3 SKILL_DIR/scripts/mega_warm.py run --dir
+- A UT run spends ~20-35 s starting its ranks. `TASK_GPUS=<the UT's GPU ids> python3 SKILL_DIR/scripts/mega_warm.py serve
+  --tree LANE_TREE --dir LANE_TREE/.warm &` (no lease; other leases still work) keeps them up; then `gpu_lock.sh GPU_ID python3 SKILL_DIR/scripts/mega_warm.py run --dir
   LANE_TREE/.warm [--mode correctness] [--ms 64]` re-imports kernel_src and prints the UT's own lines in ~1 s. Restart it
   after a change to process-wide state (a heap, a ctypes .so at a reused path); `stop` before you return.
 - Work like one long session until `TURN_S` is nearly spent. Commit every correct checkpoint (`git commit -qam`),

@@ -187,6 +187,11 @@ _gpu_is_idle() {
     [ -r "$dev/gpu_busy_percent" ] || return 0   # cannot tell -> do not block the run
     busy="$(cat "$dev/gpu_busy_percent" 2>/dev/null || echo 0)"
     vram="$(( $(cat "$dev/mem_info_vram_used" 2>/dev/null || echo 0) / 1048576 ))"
+    # A registered warm measurement server (scripts/mega_warm.py) holds memory but computes only inside a
+    # client's lease: its card is judged by busy% alone (it blocked every lease for 22 min on 12-06).
+    local w; for w in "${LOCK_DIR}/warm/gpu${id}."*; do
+        [ -e "$w" ] && kill -0 "${w##*.}" 2>/dev/null && { [ "${busy:-0}" -le "${GEAK_GPU_MAX_BUSY_PCT:-5}" ]; return; }
+    done
     [ "${busy:-0}" -le "${GEAK_GPU_MAX_BUSY_PCT:-5}" ] && [ "$vram" -le "${GEAK_GPU_MAX_VRAM_MB:-1024}" ]
 }
 
