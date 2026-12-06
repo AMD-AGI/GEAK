@@ -21,6 +21,12 @@ import os
 import sys
 import time
 
+# Before anything imports torch: a trailing ':' in PYTHONPATH puts '' (the cwd) on the path, and a task tree's own
+# unittest.py then shadows the stdlib module (seen on authors' runs, 12-06). Spawned ranks inherit the cleaned env.
+_CWD = os.path.realpath(os.getcwd())   # an empty PYTHONPATH entry arrives as the absolute cwd, not ''
+sys.path[:] = [p for p in sys.path if p not in ('', '.') and os.path.realpath(p) != _CWD]
+os.environ['PYTHONPATH'] = ':'.join(p for p in os.environ.get('PYTHONPATH', '').split(':') if p)
+
 
 def _ut(tree):
     import unittest.mock  # noqa: F401  the task's own unittest.py on sys.path would shadow the stdlib one
@@ -75,6 +81,11 @@ def _serve_loop(tr, tree, d, rank, orig):
             return
         t0, out, err = time.time(), None, None
         try:
+            # Let the NCCL watchdog retire the previous request's work events before the UT captures a graph: a
+            # query on an event recorded before capture aborts the rank (hipErrorCapturedEvent, seen 12-06).
+            import torch
+            torch.cuda.synchronize()
+            time.sleep(1.0)
             _drop_kernel_src(tree)
             out = orig[req['mode']](rank, [int(m) for m in req['ms']])
         except Exception as e:  # reported to the client; the server keeps running
@@ -102,7 +113,7 @@ def serve(a):
     os.makedirs(d, exist_ok=True)
     # No chdir into the tree, and no '' on the path (a trailing ':' in PYTHONPATH adds it): the task's own
     # unittest.py would shadow the stdlib module in this process and in every spawned rank.
-    sys.path[:] = [p for p in sys.path if p not in ('', '.')]
+    sys.path[:] = [p for p in sys.path if p not in ('', '.') and os.path.realpath(p) != _CWD]
     os.environ['PYTHONPATH'] = ':'.join(p for p in os.environ.get('PYTHONPATH', '').split(':') if p)
     os.chdir(d)
     g = os.environ.get('TASK_GPUS') or os.environ.get('HIP_VISIBLE_DEVICES', '')
