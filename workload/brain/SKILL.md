@@ -99,12 +99,13 @@ preserve the inputs and evidence of in-flight calls.
    Match prior campaign trials by the operation, change and measured outcome. When a
    proposed trial overlaps, give the module the closest permitted result and state
    what the new comparison would establish.
-   Before a costly rewrite, look for the same bottleneck in the installed stack and
-   permitted external implementations, including other workloads. Record what the mechanism
-   saves, when it applies, and a local test that could rule it out. Weigh reuse, porting
-   and new code by caller semantics, backend, license and delivery cost. Give Optimize the
-   pinned source, necessary adaptations and test inputs. Use matched whole-layer timing to
-   decide whether to expand a layer trial.
+   Choose starting code from the deployed stack, permitted external implementations
+   (including other workloads), or a new design. Check caller semantics, backend, license
+   and adaptation cost. A working prototype can qualify the task while a promising
+   performance seed is prepared. Measure each viable seed and the deployed path on matched
+   inputs through the same consumer, including conversion and fallback. Use their absolute
+   costs and observed coverage to judge how much of each target's gap a design could close
+   within budget. Give Optimize the pinned source, adaptations and a test of that claim.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation
