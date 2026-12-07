@@ -23,6 +23,13 @@ slice), judged on the span's outputs. A task may also declare switches or tuned-
 the candidate may set and a load-time weight transform; its cases cover the declared values
 and every served shape, not only the profiled widths.
 
+Qualify the task's peak disk footprint against its module allowance before freezing it,
+including generated tensors/oracles, retained outputs and independent cold runs. Keep
+large raw generations outside cumulatively copied task trees and bind their durable
+locations in native receipts. Stream cases or regenerate deterministic scratch where the
+native contract permits; retain required evidence once and clean scratch after its last
+consumer. An oversized task needs a storage-bounded delivery, not reduced case coverage.
+
 When the entry consumes caller-owned buffers, prepare them in the timing factory.
 Keep validation-only allocation or poisoning outside the timed callable; retain those checks in correctness.
 

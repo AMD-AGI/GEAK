@@ -41,6 +41,36 @@ takes precedence. Keep run-specific steering in `BRIEF.md` without editing a reu
 and record the mode text used in each `PLAN.md`. Mode edits guide subsequent decisions;
 preserve the inputs and evidence of in-flight calls.
 
+## Disk budget
+
+Apply `disk_budget` from [default config](../config/default.json), with scenario and
+explicit user overrides, and record the effective values in `BRIEF.md`. The budget is
+shared by the whole campaign across workers, attempts and renewals. Count allocated
+bytes for work, retained evidence, temporary files, build caches and campaign-created
+downloads/container layers on both shared and node-local storage. Count shared inodes
+once; inventory pre-existing shared read-only weights/images separately. Moving campaign
+data to another directory or filesystem does not remove it from the budget.
+
+Before dispatch, copying, capture or retry, require current use plus outstanding writes
+and the next operation's peak (including retention, cold verification and cleanup overlap)
+to fit `limit_gb`, while preserving `min_free_gb` on each destination filesystem.
+Reserve space centrally for parallel calls; free bytes are not a reservation. Check
+available quota as well as filesystem space where exposed. Unknown or partial usage is
+not zero: resolve it or use a conservative bound before admitting more writes.
+Inspect active roots at `check_interval_sec` during long writes and at native checkpoints;
+reuse completed-root inventories rather than repeatedly walking the entire campaign.
+At `cleanup_at_gb`, reclaim eligible files before admitting more work. At the limit,
+insufficient headroom or ENOSPC/EDQUOT, stop new dispatch and checkpoint/stop affected
+owned writers through their native control; retain partial evidence and report the
+storage blocker instead of retrying into another full copy or raising the budget.
+
+Give each [module plan](../stages/CONTRACT.md#direct-module-calls) its share, output/scratch
+roots, peak estimate and cleanup owner. Reconcile usage after every call and on resume;
+clean abandoned scratch only after checking that no live writer or continuation needs it.
+Record current/peak usage, reclaimed bytes and remaining reservations in `STATE.md` and
+the final report. If required evidence cannot fit after cleanup and supported lossless
+archival, report that limit without weakening validation or silently discarding evidence.
+
 ## Decide and act
 
 1. Use the brief, mode and latest user steering to frame the decision. Form hypotheses

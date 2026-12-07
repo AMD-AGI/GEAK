@@ -64,8 +64,13 @@ declared comparison admits a replacement; report extra exploration cost separate
 Credentials live outside the repo, reached through `runner_env.env_file`. Paths resolve
 from the repo root or from config.
 
-**R10 — Never delete measurement data.**
-Move it, archive it, gitignore it.
+**R10 — Preserve measurement evidence, including failed attempts.**
+Keep unique raw measurements, source identities, receipts and recovery inputs. Lossless
+archival or deduplication must preserve their hashes and native readers' access. Verified
+redundant working copies and unneeded scratch/caches may be removed once their users have
+finished. Preserving evidence does not require retaining every temporary copy: cumulative
+tensor archives exhausted storage during validation. Archives still count toward the
+campaign's disk budget; `.gitignore` does not reclaim space.
 
 **R11 — English prose; checks that cost nothing to run.**
 `engine/tools/skill_manifest.py verify-all` (vendored trees untouched) and

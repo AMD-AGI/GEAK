@@ -14,6 +14,22 @@ inform and which prerequisites it actually consumes. Name the source of required
 and the next action each possible result would support. The task and explicit plan govern
 scope, including over implementation defaults.
 
+Carry the campaign's [disk budget](../brain/SKILL.md#disk-budget) into each call: allocated
+share, current use, expected peak including retention/retries, output/scratch roots and
+cleanup owner. Concurrent calls share one allowance. Keep generated outputs and archives
+outside trees copied into later attempts; copy only declared source/input dependencies,
+and reference completed evidence instead of recursively copying campaign history.
+Bound large tensor/trace captures to the native contract's needs before starting them.
+
+After success, failure or cancellation, close owned writers and promptly remove unneeded
+scratch, build/compile caches and redundant working copies under those roots. Preserve
+unique measurement evidence, source identities, receipts and recovery inputs per
+[R10](../PRINCIPLES.md#honesty). Before removing a duplicate, verify the durable canonical
+copy and native readback, including required paths and symlink targets; never hardlink
+mutable working files into an archive. Report retained locations and reclaimed bytes.
+Do not prune shared caches, another call's files or live/referenced data. If cleanup
+cannot make the next peak fit, return the storage blocker to Brain before writing more.
+
 Invoke the skill or tool with those inputs and a separate candidate/output directory.
 A source snapshot is not the complete input contract: preserve declared data and fixture
 dependencies when copying or isolating a call, including its implementation's workspaces.

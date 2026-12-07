@@ -78,6 +78,12 @@ in host GPU order; verify that mapping before measurement.
 evidence preservation and explicit cleanup before reuse; `--evidence-root` selects storage
 for new archives. Record node-local storage and its retention limits.
 
+Apply the [module disk allowance](../CONTRACT.md#direct-module-calls) before each sweep,
+retention copy and cold repeat, including fresh oracle/capture output. After native
+retention and readback close, clean unneeded scratch/caches and verified redundant
+working copies before the next attempt; do not wait for the search horizon to end.
+Keep completed evidence outside copied working trees and preserve its native references.
+
 ### Cold verification
 
 For each selected retained source, run the frozen task **twice**, each in a fresh process:
