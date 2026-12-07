@@ -13,10 +13,6 @@ THE CONTRACT (engine/core/README.md), which is the whole of what this stage owes
   2. Do the work described in the skill's SKILL.md, below. It is the procedure; follow it
      rather than improvising an equivalent.
   3. Write every artifact into $OUT.
-     Follow $WORKLOAD_ROOT/stages/CONTRACT.md for disk accounting and cleanup, using
-     `disk_budget` from $CONFIG across $RUN_ROOT and any external scratch/cache roots.
-     Reserve the next write's peak and required retention; report a storage blocker
-     when it cannot fit. These are agent responsibilities, not a filesystem quota.
   4. Finish by writing $OUT/result.json:
        {"stage": "<stage>", "skill": "<skill>", "status": "ok|blocked|fail",
         "artifacts": {"name": "relative/path"}, "metrics": {...}, "notes": "..."}
