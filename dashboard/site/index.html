@@ -10,14 +10,14 @@
     <div class="intro"><div><h1>Upstream contributions</h1><p>Kernel and model work contributed upstream by registered team members.</p></div><div class="sync"><span class="sync-dot"></span><span id="synced"></span></div></div>
     <section id="overview" aria-label="PR status filters"></section>
     <section class="ledger" aria-labelledby="ledger-title">
-      <div class="section-head"><h2 id="ledger-title">Pull requests</h2><span id="counter" aria-live="polite"></span></div>
+      <div class="section-head"><h2 id="ledger-title">Pull requests</h2><span id="counter" aria-live="polite"></span><span class="timezone">Times in UTC</span></div>
       <form class="filters" role="search" onsubmit="return false">
         <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search PRs, kernels, models…" autocomplete="off"></label>
         <label><span class="sr">Repository</span><select id="repo"><option value="">All repositories</option></select></label>
         <label><span class="sr">Author</span><select id="author"><option value="">All authors</option></select></label>
         <button type="button" id="reset" hidden>Clear filters</button>
       </form>
-      <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span class="repo">Repository</span><span>Status</span><span class="date">Updated</span><span></span></div>
+      <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span>Repository</span><span>Status</span><span>Model name</span><span>Kernel gain</span><span>Model gain</span><span>Submitted time</span><span>Merged time</span><span>Updated time</span><span></span></div>
       <div id="list"></div>
       <div class="pagination" id="pagination" hidden><button id="prev" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
     </section>

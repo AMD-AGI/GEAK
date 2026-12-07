@@ -3,6 +3,8 @@
 This public dashboard tracks PRs authored by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter and AMD-AGI/AKLR.
 The main page lists all members' PRs together and shows the GitHub author on each row.
+Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
+and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
 Registration makes the member's association with this dashboard public. The linked
 PR provides the evidence for attributing a particular optimization to GEAK.
 
@@ -39,6 +41,11 @@ and the author's top-level discussion comments. Each extracted field links to it
 The extractor recognizes common kernel and model names, inference/training stages,
 benchmark sentences and scoped Markdown table rows. Unrecognized fields are shown as
 **Not reported**. Missing model-level data is never estimated from a kernel speedup.
+Gain ranges span cases of the same metric in one benchmark table. Expand a PR to see
+the cases, metrics and source links. When paired baseline and optimized columns give
+the same latency or throughput metric in the same units, the dashboard can calculate
+speedup as baseline/optimized for latency or optimized/baseline for throughput.
+These values are labeled **calculated speedup**.
 The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
 
 Authors can make fields unambiguous by including any of these lines in the PR description
@@ -49,8 +56,10 @@ Kernel: <operation or symbol>
 Model: <model and variant>
 Stage: <prefill, decode, training, etc.>
 Kernel perf: <baseline → optimized, unit, GPU and workload>
+Kernel gain: <relative change and benchmark conditions>
 Model kernel: <model → kernel, and the execution path where it is used>
 Model perf: <end-to-end throughput or latency, benchmark conditions>
+Model gain: <end-to-end relative change and benchmark conditions>
 ```
 
 ## GitHub Pages

@@ -15,6 +15,45 @@ COMMENT = PR + "#issuecomment-1"
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_gain_scope_metric_and_cases(self):
+        body = """## Target kernel latency
+| rows | this PR vs main |
+|---|---|
+| 8 | 1.44× |
+| 16 | 1.28× |
+## End to end
+| | c6 CI | c6 this PR | c10 CI | c10 this PR |
+|---|---|---|---|---|
+| P90 interactivity (tok/s/user) | 500 | 620 (+24%) | 400 | 508 (+27%) |
+| output throughput per GPU | 100 | 108 (+8%) | 100 | 104 (+4%) |
+"""
+        d = extract("Muse Spark speed tests", [(PR, body), (COMMENT, "Model name: muse_spark")])
+        self.assertEqual([e["text"] for e in d["models"]], ["Muse Spark"])
+        self.assertEqual([e["text"] for e in d["kernel_gain"]], ["1.28× to 1.44×"])
+        self.assertEqual([e["text"] for e in d["model_gain"]], ["+24% to +27%", "+4% to +8%"])
+        gain = d["model_gain"][0]
+        self.assertIn("P90 interactivity", gain["context"])
+        self.assertIn("c10 this PR: +27%", gain["evidence"])
+        self.assertEqual(gain["url"], PR)
+
+    def test_calculated_gains_keep_unit_and_direction(self):
+        body = """## End to end
+| Case | base output tok/s | opt output tok/s | base TTFT ms | opt TTFT ms |
+|---|---|---|---|---|
+| C1 | 100 | 115 | 20 | 25 |
+"""
+        d = extract("Benchmarks", [(PR, body)])
+        self.assertEqual([e["text"] for e in d["model_gain"]], ["1.15×", "0.8×"])
+        self.assertTrue(all("calculated" in e["context"] for e in d["model_gain"]))
+        self.assertEqual(d["kernel_gain"], [])
+
+    def test_gain_requires_relative_benchmark_and_honors_explicit_fields(self):
+        d = extract("Run", [(PR, "Kernel perf: 23 µs\nModel perf: 110 tok/s\n## Accuracy\n| run | this PR |\n|---|---|\n| model | 97.2% |")])
+        self.assertEqual((d["kernel_gain"], d["model_gain"]), ([], []))
+        d = extract("Run", [(PR, "Kernel perf: 1.1×"), (COMMENT, "Kernel gain: 1.25× at 16 rows\nModel gain: not measured")])
+        self.assertEqual(d["kernel_gain"], [{"text": "1.25× at 16 rows", "url": COMMENT}])
+        self.assertEqual(d["model_gain"], [])
+
     def test_scope_provenance_and_placeholders(self):
         body = """## Summary
 Qwen3 uses the paged attention kernel during decode.

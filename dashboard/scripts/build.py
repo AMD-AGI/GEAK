@@ -88,7 +88,8 @@ def collect(members, cache):
                        "created_at": issue["created_at"], "merged_at": pr.get("merged_at"),
                        "closed_at": issue.get("closed_at")}
                 old = cache.get(url)
-                if (old and old.get("extracted_at") and old["updated_at"] == updated and old["state"] == state and
+                if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
+                        old["updated_at"] == updated and old["state"] == state and
                         datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
                     row["details"] = old["details"]
                     row["extracted_at"] = old["extracted_at"]

@@ -2,13 +2,15 @@
 import re
 from html import unescape
 from html.parser import HTMLParser
+from gains import benchmark_tables, changes, prose_gain
 
 FIELD_NAMES = {
-    "kernel": "kernels", "kernels": "kernels", "model": "models", "models": "models",
+    "kernel": "kernels", "kernels": "kernels", "model": "models", "models": "models", "model name": "models",
     "stage": "stages", "stages": "stages", "kernel perf": "kernel_perf",
     "kernel performance": "kernel_perf", "model kernel": "model_kernel",
     "model kernels": "model_kernel", "model perf": "model_perf", "model performance": "model_perf",
     "e2e perf": "model_perf", "e2e performance": "model_perf",
+    "kernel gain": "kernel_gain", "model gain": "model_gain",
 }
 FIELD = re.compile(r"^(?:[-*]\s*)?(" + "|".join(FIELD_NAMES) + r")\s*[:：]\s*(.*)$", re.I)
 MODELS = re.compile(
@@ -92,18 +94,24 @@ def first_summary(title, lines):
 
 def extract(title, sources):
     fields = {key: [] for key in dict.fromkeys(FIELD_NAMES.values())}
+    tables = {"kernel_gain": [], "model_gain": []}
     seen = {key: set() for key in fields}
     summary = first_summary(title, lines_of(sources[0][1]))
     summary_source = sources[0][0]
 
     def add(key, value, url):
         value = value.strip(" *|`")
+        if key == "models" and re.fullmatch(r"Muse[-_ ]Spark", value, re.I):
+            value = "Muse Spark"
         if value and value.lower() not in MISSING and value.casefold() not in seen[key]:
             seen[key].add(value.casefold())
             fields[key].append({"text": value, "url": url})
 
     for idx, (url, body) in enumerate(sources):
         lines = ([title, ""] if idx == 0 else []) + lines_of(body)
+        for key, gain in benchmark_tables(lines, url):
+            if gain not in tables[key]:
+                tables[key].append(gain)
         headings = {}
         heading = header = ""
         for index, line in enumerate(lines):
@@ -161,4 +169,7 @@ def extract(title, sources):
                             key = scope(heading)
                         if key:
                             add(key, clause, url)
+    for key, perf in (("kernel_gain", "kernel_perf"), ("model_gain", "model_perf")):
+        declared = [e for e in fields[key] if changes(e["text"]) and not NON_RESULT.search(e["text"])]
+        fields[key] = declared or tables[key] or [g for e in fields[perf] if (g := prose_gain(key, e))]
     return {"summary": summary, "summary_url": summary_source, **fields}

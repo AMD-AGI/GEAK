@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const statuses = {all: "All PRs", open: "Open", merged: "Merged", closed: "Closed"};
 const fields = {
   kernels: "Kernel", models: "Model", stages: "Stage", model_kernel: "Model ↔ kernel",
-  kernel_perf: "Kernel performance", model_perf: "Model performance (E2E)"
+  kernel_gain: "Kernel gain", model_gain: "Model gain", kernel_perf: "Kernel performance", model_perf: "Model performance (E2E)"
 };
 const params = new URLSearchParams(location.search);
 const firstState = params.get("state");
@@ -29,10 +29,10 @@ function link(text, url) {
   return node;
 }
 
-function formatDate(iso, showTime) {
+function formatDate(iso) {
   return new Intl.DateTimeFormat("en-GB", {
     year: "numeric", month: "short", day: "numeric", timeZone: "UTC",
-    ...(showTime ? {hour: "2-digit", minute: "2-digit", hourCycle: "h23"} : {})
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
   }).format(new Date(iso));
 }
 
@@ -41,21 +41,59 @@ function fillSelect(id, values) {
   if (values.includes(params.get(id))) $(id).value = params.get(id);
 }
 
+function labeledCell(label, className) {
+  const cell = element("span", "cell " + className);
+  cell.append(element("span", "cell-label", label));
+  return cell;
+}
+
+function timeCell(label, timestamp) {
+  const cell = labeledCell(label, "stamp");
+  if (timestamp) {
+    const utc = new Date(timestamp).toISOString();
+    const time = element("time");
+    time.dateTime = timestamp;
+    time.title = utc;
+    time.append(utc.slice(0, 10), element("span", "clock", utc.slice(11, 19)));
+    cell.append(time);
+  } else {
+    cell.append(element("span", "missing", "—"));
+    cell.title = "Not merged";
+  }
+  return cell;
+}
+
+function gainCell(label, entries = []) {
+  const cell = labeledCell(label, "gain");
+  const first = entries[0];
+  if (first) {
+    cell.append(element("strong", "", first.text));
+    if (first.context) cell.append(element("span", "gain-context", first.context));
+    cell.title = first.evidence || first.text;
+    if (entries.length > 1) cell.append(element("span", "gain-count", "+" + (entries.length - 1) + " more"));
+  } else {
+    cell.append(element("span", "missing", "Not reported"));
+  }
+  return cell;
+}
+
 function prCard(pr) {
   const card = element("details");
   const heading = element("summary");
-  const identity = element("span");
+  const identity = element("span", "identity");
   const repoName = pr.repo.split("/")[1];
   const reference = element("span", "byline");
   reference.append(element("span", "compact-repo", repoName + " "), "#" + pr.number);
   identity.append(element("span", "title", pr.title), reference);
-  const author = element("span", "author");
-  author.append(element("span", "sr", "Author "), "@" + pr.author);
+  const author = labeledCell("Author", "author");
+  author.append("@" + pr.author);
   const status = element("span", "status", statuses[pr.state]);
   status.dataset.state = pr.state;
-  const updated = element("time", "date", formatDate(pr.updated_at, false));
-  updated.dateTime = pr.updated_at;
-  heading.append(identity, author, element("span", "repo", repoName), status, updated);
+  const model = labeledCell("Model name", "model-name");
+  model.append(pr.details.models.map(v => v.text).join(", ") || "Not reported");
+  heading.append(identity, author, element("span", "repo", repoName), status, model,
+    gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain),
+    timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
   card.append(heading);
   // Build evidence on first expansion. Long benchmark tables stay out of the initial DOM.
   card.addEventListener("toggle", () => {
@@ -66,12 +104,16 @@ function prCard(pr) {
     for (const [key, label] of Object.entries(fields)) {
       const block = element("div");
       block.append(element("dt", "", label));
-      const evidence = pr.details[key];
+      const evidence = pr.details[key] || [];
       if (!evidence.length) block.append(element("dd", "missing", "Not reported"));
       const additional = [];
       for (const [index, entry] of evidence.entries()) {
         const item = element("dd");
-        item.append(link(entry.text, entry.url));
+        const caption = entry.context ? entry.text + " · " + entry.context : entry.text;
+        item.append(link(caption, entry.url));
+        if (entry.evidence && entry.evidence !== entry.context) {
+          item.append(element("small", "benchmark-cases", entry.evidence));
+        }
         if (index >= 2) {
           item.hidden = true;
           additional.push(item);
@@ -102,7 +144,7 @@ function prCard(pr) {
 }
 
 const searchText = new Map(snapshot.prs.map(pr => {
-  const values = Object.keys(fields).flatMap(k => pr.details[k].map(v => v.text));
+  const values = Object.keys(fields).flatMap(k => (pr.details[k] || []).map(v => v.text));
   return [pr.url, [pr.repo, "#" + pr.number, pr.author, pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
 }));
 
@@ -156,7 +198,7 @@ function render() {
 fillSelect("repo", snapshot.repositories);
 fillSelect("author", snapshot.members);
 $("search").value = params.get("search") || "";
-$("synced").textContent = "Updated " + formatDate(snapshot.generated_at, true) + " UTC";
+$("synced").textContent = "Updated " + formatDate(snapshot.generated_at) + " UTC";
 for (const [key, label] of Object.entries(statuses)) {
   const button = element("button", "stat");
   button.type = "button";
