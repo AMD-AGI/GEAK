@@ -53,6 +53,16 @@ Projected kernel speedup is 2.5x.
 
 
 class BuildTests(unittest.TestCase):
+    def test_registration_editor_matches_build_branch(self):
+        with patch.dict(build.os.environ, {"DASHBOARD_ROSTER_REPO": "AMD-AGI/GEAK", "DASHBOARD_ROSTER_BRANCH": "main"}):
+            self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/edit/main/dashboard/members.json")
+        with patch.dict(build.os.environ, {"DASHBOARD_ROSTER_REPO": "contributor/GEAK", "DASHBOARD_ROSTER_BRANCH": "feat/new-page"}):
+            self.assertEqual(build.registration_url(), "https://github.com/contributor/GEAK/edit/feat/new-page/dashboard/members.json")
+        with patch.dict(build.os.environ, clear=True), patch.object(
+            build.subprocess, "check_output", side_effect=["origin/dashboard/upstream-pr-tracker\n", "https://github.com/AMD-AGI/GEAK.git\n"]
+        ):
+            self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/edit/dashboard/upstream-pr-tracker/dashboard/members.json")
+
     def test_issue_pages_follow_next_link(self):
         with patch.object(build, "page", side_effect=[([1, 2], "next"), ([3], None)]) as get:
             self.assertEqual(list(build.items("/repos/example/repo/issues", creator="alice")), [1, 2, 3])

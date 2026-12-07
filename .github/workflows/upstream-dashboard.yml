@@ -41,6 +41,8 @@ jobs:
       - name: Collect PRs and render the dashboard
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          DASHBOARD_ROSTER_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          DASHBOARD_ROSTER_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json
       - uses: actions/upload-pages-artifact@v3
         with:

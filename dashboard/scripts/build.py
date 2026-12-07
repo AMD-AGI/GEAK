@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from extract import extract
@@ -103,6 +104,28 @@ def collect(members, cache):
     return sorted(records.values(), key=lambda r: (r["updated_at"], r["repo"], r["number"]), reverse=True)
 
 
+def registration_url():
+    repo = os.environ.get("DASHBOARD_ROSTER_REPO")
+    branch = os.environ.get("DASHBOARD_ROSTER_BRANCH")
+    if not (repo and branch):
+        repo, branch = "AMD-AGI/GEAK", "main"
+        try:
+            tracking = subprocess.check_output(
+                ["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd=ROOT,
+                text=True, stderr=subprocess.DEVNULL,
+            ).strip()
+            remote, _, upstream_branch = tracking.partition("/")
+            origin = subprocess.check_output(
+                ["git", "remote", "get-url", remote], cwd=ROOT, text=True, stderr=subprocess.DEVNULL,
+            ).strip().rstrip("/").removesuffix(".git")
+            match = re.fullmatch(r"(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+)", origin)
+            if match and upstream_branch:
+                repo, branch = match[1], upstream_branch
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return f"https://github.com/{quote(repo)}/edit/{quote(branch)}/dashboard/members.json"
+
+
 def write_site(snapshot, dest):
     dest.mkdir(parents=True, exist_ok=True)
     data = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
@@ -112,8 +135,9 @@ def write_site(snapshot, dest):
     # Inline assets so the same artifact works in Pages and when opened directly from disk.
     substitutions = {"STYLE": (ROOT / "site/site.css").read_text(),
                      "APP": (ROOT / "site/site.js").read_text(),
+                     "REGISTER": registration_url(),
                      "DATA": data.replace("<", "\\u003c")}
-    html = re.sub(r"@@(STYLE|APP|DATA)@@", lambda m: substitutions[m[1]], template)
+    html = re.sub(r"@@(STYLE|APP|REGISTER|DATA)@@", lambda m: substitutions[m[1]], template)
     (dest / "index.html").write_text(html, encoding="utf-8")
 
 
