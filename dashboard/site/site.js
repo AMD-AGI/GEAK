@@ -20,8 +20,10 @@ function element(tag, className, text) {
 }
 
 function link(text, url) {
+  const source = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+(?:#issuecomment-\d+)?)$/.exec(url);
+  if (!source) return element("span", "", text);
   const node = element("a", "", text);
-  node.href = url;
+  node.href = "https://github.com/" + source[1];
   return node;
 }
 
