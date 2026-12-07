@@ -208,6 +208,85 @@ if [ "$PROFILE_SUCCESS" = false ]; then
     bash "$GPU_LOCK" "$GPU_ID" bash -c "$BENCHMARK_CMD" >> "$REPORT" 2>&1 || true
 fi
 
+# Step 3 (OPT-IN): hardware-counter pass. Runs only when PMC_GROUPS is set; the default behavior above is unchanged.
+#
+#   PMC_GROUPS       ';'-separated counter groups, one rocprofv3 process each, e.g.
+#                    "GRBM_GUI_ACTIVE SQ_INSTS_VALU SQ_INSTS_LDS;GRBM_GUI_ACTIVE GL2C_HIT GL2C_MISS"
+#                    Keep each group small (<=5): large sets abort with error 38 (exceeds HW capability).
+#   PMC_DIRECT_CMD   the FINAL program to profile, as plain words (e.g. "env PYTHONPATH=/ws/_cand_overlay python3
+#                    /ws/leg_runner.py --task /ws --mode time --seed 0 --bucket B"). It is exec'd directly under
+#                    rocprofv3, with NO `bash -c` and no wrapper script.  Required unless the preflight passes.
+#   PMC_DIRECT_CWD   directory to run it from (default: current directory; gpu_lock expects a workspace).
+#   PMC_TIMEOUT      seconds per group (default 300). A failed/timed-out group is recorded and never retried.
+#
+# WHY direct exec: on this ROCm build `rocprofv3 --pmc` deadlocks when anything in the profiled process tree is a
+# bash subshell that runs only builtins and exits without exec (`$(cd .. && pwd)`, `( : )`). Wrapper scripts such as
+# profile_bucket.sh start with exactly that, so `--pmc -- bash -c "<script>"` hangs before any GPU work. A forked
+# child that exec's a program (dirname, python3, ...) is fine. The preflight below detects the hang in <=20 s.
+pmc_forksafe_preflight() {   # rc 0 = shell subshells are safe under --pmc, 1 = they hang or the tool is unusable
+    local d="$OUTPUT_DIR/pmc/_preflight" rc=0
+    mkdir -p "$d"
+    timeout 20 rocprofv3 --pmc GRBM_GUI_ACTIVE --output-format csv -d "$d" -- bash -c '( : )' > "$d/log" 2>&1 || rc=$?
+    return "$rc"
+}
+
+run_pmc_groups() {
+    local pmcdir="$OUTPUT_DIR/pmc" jl="$OUTPUT_DIR/pmc/commands.jsonl"
+    local timeout_s="${PMC_TIMEOUT:-300}" cwd="${PMC_DIRECT_CWD:-$PWD}"
+    mkdir -p "$pmcdir"; : > "$jl"
+    command -v rocprofv3 >/dev/null 2>&1 || { echo "=== PMC pass skipped: rocprofv3 not installed ===" | tee -a "$REPORT"; return 0; }
+    local -a target
+    local mode
+    if pmc_forksafe_preflight; then
+        mode="wrapper_ok"
+        if [ -n "${PMC_DIRECT_CMD:-}" ]; then read -r -a target <<< "$PMC_DIRECT_CMD"; else target=(bash -c "$BENCHMARK_CMD"); fi
+    else
+        mode="subshell_hang"
+        if [ -z "${PMC_DIRECT_CMD:-}" ]; then
+            {
+                echo ""
+                echo "=== PMC pass SKIPPED: rocprofv3 --pmc hangs on bash subshells in this toolchain (preflight rc!=0) ==="
+                echo ">>> Wrapping a script in 'rocprofv3 --pmc -- bash -c ...' would deadlock. Re-run with PMC_DIRECT_CMD set to the"
+                echo ">>> final program (no shell wrapper), e.g. PMC_DIRECT_CMD=\"env PYTHONPATH=<overlay> python3 <leg_runner.py> ...\""
+            } | tee -a "$REPORT"
+            printf '{"group":"_preflight","mode":"%s","success":false,"reason":"subshell_hang_no_direct_cmd"}\n' "$mode" >> "$jl"
+            return 0
+        fi
+        read -r -a target <<< "$PMC_DIRECT_CMD"
+    fi
+    echo "" | tee -a "$REPORT"
+    echo "=== PMC pass (mode=$mode, timeout=${timeout_s}s per group) ===" | tee -a "$REPORT"
+    local IFS_SAVE="$IFS" n=0 g rc
+    IFS=';'; local -a groups=($PMC_GROUPS); IFS="$IFS_SAVE"
+    for g in "${groups[@]}"; do
+        n=$((n + 1)); rc=0
+        local out="$pmcdir/g$n"
+        # No `rm`: set a stale dir aside, as the other profilers do.
+        [ -e "$out" ] && mv "$out" "${out}.old_$(date +%s)_$$" 2>/dev/null || true
+        mkdir -p "$out"
+        echo "group g$n: $g"
+        ( cd "$cwd" && bash "$GPU_LOCK" "$GPU_ID" timeout "$timeout_s" \
+              rocprofv3 --pmc $g --output-format csv -d "$out" -- "${target[@]}" ) > "$pmcdir/g$n.log" 2>&1 || rc=$?
+        local ok=false
+        [ "$rc" -eq 0 ] && find "$out" -name '*counter_collection.csv' -size +0 2>/dev/null | grep -q . && ok=true
+        printf '{"group":"g%s","counters":"%s","mode":"%s","timeout":%s,"returncode":%s,"success":%s,"output_dir":"%s"}\n' \
+            "$n" "$g" "$mode" "$timeout_s" "$rc" "$ok" "$out" >> "$jl"
+        if [ "$ok" != true ]; then
+            echo ">>> g$n FAILED (rc=$rc; 124=timeout, 134=abort, error 38 = too many counters). Not retrying this group. Log: $pmcdir/g$n.log" | tee -a "$REPORT"
+        fi
+    done
+    # Compact per-kernel summary (medians). Optional: never fails the profiling run.
+    if command -v python3 >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/pmc_summarize.py" ]; then
+        { echo ""; echo "=== PMC summary (per kernel, medians over dispatches) ==="
+          python3 "$SCRIPT_DIR/pmc_summarize.py" "$pmcdir"/g*/ 2>&1 || true; } >> "$REPORT"
+    fi
+    echo "PMC provenance: $jl" | tee -a "$REPORT"
+}
+
+if [ -n "${PMC_GROUPS:-}" ]; then
+    run_pmc_groups || true
+fi
+
 echo ""
 echo "=== Profiling complete ==="
 echo "Profiler used: ${PROFILER:-benchmark-only}"
