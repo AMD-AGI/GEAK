@@ -21,8 +21,10 @@ and this directory's worker hooks. Dispatch, accounting, KEEP and cold verificat
 remain with the shared scheduler/worker and native measurement reader.
 An attempt is a checkpoint within the task's [search horizon](../README.md#budget-and-resume),
 not its completion. Continue through the retained source, measurements and handoff.
-If the promising change needs a wider computation boundary, return that proposal to Brain
-for UT or a separate system call; do not enlarge a frozen task in place.
+Within the task, a candidate may fuse kernels and set the task's declared switches and
+weight transform; it is kept or rejected as one bundle. If the promising change needs a
+wider computation boundary, return that proposal to Brain for UT or a separate system
+call; do not enlarge a frozen task in place.
 
 Reuse the qualified harness and edit only declared computation sources with native
 coding tools. Preserve every output and the complete case sweep, source/build bindings,

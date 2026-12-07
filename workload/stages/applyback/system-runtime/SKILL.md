@@ -11,6 +11,7 @@ Keep the accepted system and its recovery artifacts intact. Apply source, build 
 configuration changes to a separate runtime. When activation needs launch changes, use
 the native server launcher's overrides or edit a candidate copy of that script. Declare
 the relevant argv/environment changes up front and keep the benchmark client fixed.
+Apply a bundle's source, switch and weight-transform parts together and show each took effect.
 
 For a derived image, retain its base digest, build inputs and resulting image identity.
 Check each arm's effective worker settings against its own recipe and verify the other

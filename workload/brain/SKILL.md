@@ -96,6 +96,11 @@ preserve the inputs and evidence of in-flight calls.
    README states the inputs its call needs, and Brain writes them. Reuse qualified
    inputs; investigate missing prerequisites or observed defects within the affected call,
    rather than adding a separate readiness stage to every route.
+   Plan per hot region across all served shapes. Include its kernels, the switches and
+   tuned tables that select their path, load-time weight layout and allowed numerics.
+   Where kernel edits, fusion across adjacent ops, table tuning and switch changes
+   interact, test them together as one candidate. For each operating point, plan to
+   test verified candidates together in serving before testing them individually.
    Match prior campaign trials by the operation, change and measured outcome. When a
    proposed trial overlaps, give the module the closest permitted result and state
    what the new comparison would establish.
@@ -106,6 +111,7 @@ preserve the inputs and evidence of in-flight calls.
    inputs through the same consumer, including conversion and fallback. Use their absolute
    costs and observed coverage to judge how much of each target's gap a design could close
    within budget. Give Optimize the pinned source, adaptations and a test of that claim.
+   Use matched whole-layer timing to decide whether to expand a layer trial.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation
@@ -148,6 +154,12 @@ workspace, dependencies and execution context, including entry/bootstrap setting
 inspect access from the context that will retain evidence or resume it. Record these
 with the continuation; configured paths or container metadata alone do not establish recoverability.
 Keep writable native workspaces and output trees outside input trees that will be copied.
+
+Aim to keep campaign-generated disk usage around 200 GB or less where practical.
+During long validation runs, watch for large tensor dumps and repeated archive copies.
+Prefer reusing completed evidence over copying accumulated run directories into each
+attempt, and clean up disposable temporary files and build caches promptly after use,
+while preserving measurement evidence and inputs needed for recovery.
 
 Before replacing a worker, stop new dispatch, let active measurements finish and retain
 the results. Record resource changes and active locations; changed qualification needs
