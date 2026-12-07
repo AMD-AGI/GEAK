@@ -402,12 +402,23 @@ def output_regions(binary: Path, parent: Path, timeout: int) -> tuple[str, ...]:
                 size, offsets = pointers.setdefault(name, (int(region["size"]), set()))
                 offsets.add(address - int(region["base"]))
 
-    def reference(poison, tag: str) -> Path:
+    def reference(poison, tag: str, limit: int = timeout) -> Path:
         view = isolated_capture_view(parent / tag, poison)
-        run(binary, ["--hip-launch", "--dump-output"], view, timeout)
+        run(binary, ["--hip-launch", "--dump-output"], view, limit)
         return view / "output"
 
+    started = time.monotonic()
     base = reference((), "base")
+    # A probe does the same work as the base run, only on 0xFF-filled data.
+    # Filling a region a kernel spins on (e.g. a split-K semaphore) hangs it;
+    # a hung probe means the same as a crashed one (the fill broke an input,
+    # so the region is not a pure output), so bound it instead of waiting the
+    # full timeout.
+    probe_limit = min(timeout, max(120, int(4 * (time.monotonic() - started)) + 30))
+    _reference = reference
+
+    def reference(poison, tag: str) -> Path:  # noqa: F811
+        return _reference(poison, tag, probe_limit)
     outputs = []
     for index, name in enumerate(names):
         try:
