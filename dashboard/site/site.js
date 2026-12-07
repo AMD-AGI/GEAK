@@ -20,10 +20,12 @@ function element(tag, className, text) {
 }
 
 function link(text, url) {
-  const source = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+(?:#issuecomment-\d+)?)$/.exec(url);
+  const source = /^https:\/\/github\.com\/(?<path>[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+)(?<fragment>#issuecomment-\d+)?$/.exec(url);
   if (!source) return element("span", "", text);
   const node = element("a", "", text);
-  node.href = "https://github.com/" + source[1];
+  node.href = "https://github.com/";
+  node.pathname = "/" + source.groups.path;
+  node.hash = source.groups.fragment || "";
   return node;
 }
 
