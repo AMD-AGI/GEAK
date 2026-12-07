@@ -19,18 +19,20 @@ the conflicting state; that file change is not a user stop.
 
 In `BRIEF.md`, distinguish criteria for adopting a replacement from any audits the user
 requests for particular candidates. Record the objective, permitted changes and sources,
-resource permissions, budgets and the reference to preserve. For a holdout, start with fresh
-controller and worker contexts if earlier work exposed excluded evidence. Filter code,
-examples and derived notes by origin before retrieval or handoff.
+resource permissions, budgets and the reference to preserve. Track the gap to each joint
+target. Evaluate one candidate against all of them, using the same run for metrics that
+the native protocol measures together.
+For a holdout, start with fresh controller and worker contexts if earlier work exposed
+excluded evidence. Filter code, examples and derived notes by origin before retrieval or handoff.
 Keep `STATE.md` as a compact index of open work, decisions, versions, invocation paths,
 running handles and next inspection/report times. Resume from native receipts for measured
 results and credited time.
 State each budget's accounting basis (elapsed time, effective work or task credit) and
 remaining allowance; account for waits and parallel overlap under that basis. A renewable
 watch-call limit is not the campaign deadline.
-Track each task's planned search depth, observed preparation/search/verification costs and
-next continuation separately from the campaign clock. Call duration or worker credit alone
-does not establish search depth; keep unobserved costs explicit.
+Track each task's planned search depth against the selected method's launches, continuations
+and returns. Report preparation, search and verification separately. Count overlapping
+intervals once for elapsed search and label unobserved time.
 Bind continuation and completion to that declared depth; reconcile idle or unknown credit
 before reducing or ending a task's search.
 
@@ -48,9 +50,11 @@ preserve the inputs and evidence of in-flight calls.
    [experience](experience/README.md) when it could change the next call. Rank local and
    broader routes by expected serving gain or decision value, accounting for work in
    flight and the full cost of comparison.
-   When the brief specifies an optimization unit, tie component tuning to a decision
-   about a named candidate at that boundary. Leave time to compare the complete candidate
-   with the deployed implementation on matched inputs. Reprice queued work when scope or budget changes.
+   Carry both the requested optimization unit and implementation into the brief and module plan.
+   Identify native evidence for the requested implementation. A device trace can show whether
+   a whole-layer forward executes in one kernel launch per rank or dispatches several kernels.
+   Tie component tuning to a decision about a named candidate at that boundary. Leave time
+   to compare it with the deployed implementation on matched inputs. Reprice queued work when scope or budget changes.
    Follow where the critical path spends time. Headroom inside hot operators favors
    sustained parallel kernel searches. Exposed launches, intermediate traffic or cross-rank
    waits can justify a different work partition or a whole-layer monokernel. Reuse results
@@ -58,7 +62,9 @@ preserve the inputs and evidence of in-flight calls.
    For narrow decode steps, consult permitted mono and scheduling experience. Test a
    representative complete layer in [UT](../stages/ut/README.md) or [Optimize](../stages/optimize/README.md)
    against the serving implementation on the same inputs and execution mode, including
-   cache updates and cross-rank dependencies.
+   cache updates and cross-rank dependencies. When prior work changes cache or queue state,
+   time one use after its real producer through its next consumer. Weight repeated uses
+   by their observed frequency.
    Use slow-request traces to distinguish admission, work per batch and which phase runs next.
    Test the most consequential explanation and say when to revisit plausible alternatives.
    Trace launcher options, environment and effective defaults into the scheduler to see when
@@ -76,7 +82,9 @@ preserve the inputs and evidence of in-flight calls.
    A joint trial can pay off even when the policy alone loses. Locate avoidable work in
    the ordinary path and compare a slow prototype's stages on the same inputs.
    Use [Apply back](../stages/applyback/README.md) to verify the effective policy and layer
-   hits. For a promising combination, compare ordinary and optimized execution under that
+   hits. If a candidate has an internal fast path, compare its dispatch inputs in UT and
+   serving, and verify which branch ran when both share a completion counter.
+   For a promising combination, compare ordinary and optimized execution under that
    policy, reusing matched controls. Use [Evaluate](../stages/evaluate/README.md) to verify
    the combination against the serving reference under the brief's protocol and quality criteria.
    Keep user/native requirements and their owners distinct from optional investigations;
@@ -88,17 +96,22 @@ preserve the inputs and evidence of in-flight calls.
    README states the inputs its call needs, and Brain writes them. Reuse qualified
    inputs; investigate missing prerequisites or observed defects within the affected call,
    rather than adding a separate readiness stage to every route.
-   Before a costly rewrite, look for the same bottleneck in the installed stack and
-   permitted external implementations, including other workloads. Record what the mechanism
-   saves, when it applies, and a local test that could rule it out. Weigh reuse, porting
-   and new code by caller semantics, backend, license and delivery cost. Give Optimize the
-   pinned source, necessary adaptations and test inputs.
-   Plan per hot region, not per kernel: its kernels, the switches and tuned tables that
-   select their path, load-time weight layout and allowed numerics. Try kernel edits, fusion
-   across adjacent ops, table tuning and switch changes together as one candidate where they
-   interact, covering every served shape; stack verified candidates of a point before
-   serving them one by one. Use matched whole-layer timing to
-   decide whether to expand a layer trial.
+   Plan per hot region across all served shapes. Include its kernels, the switches and
+   tuned tables that select their path, load-time weight layout and allowed numerics.
+   Where kernel edits, fusion across adjacent ops, table tuning and switch changes
+   interact, test them together as one candidate. For each operating point, plan to
+   test verified candidates together in serving before testing them individually.
+   Match prior campaign trials by the operation, change and measured outcome. When a
+   proposed trial overlaps, give the module the closest permitted result and state
+   what the new comparison would establish.
+   Choose starting code from the deployed stack, permitted external implementations
+   (including other workloads), or a new design. Check caller semantics, backend, license
+   and adaptation cost. A working prototype can qualify the task while a promising
+   performance seed is prepared. Measure each viable seed and the deployed path on matched
+   inputs through the same consumer, including conversion and fallback. Use their absolute
+   costs and observed coverage to judge how much of each target's gap a design could close
+   within budget. Give Optimize the pinned source, adaptations and a test of that claim.
+   Use matched whole-layer timing to decide whether to expand a layer trial.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation
@@ -112,6 +125,8 @@ preserve the inputs and evidence of in-flight calls.
    unrelated diagnoses out of the child prompt. Preserve relevant user steering.
 4. Read native receipts and `REPORT.md`, including partial reports. State what they answer
    or leave unresolved in the plan's question. Reconcile input versions and observed costs.
+   If unchanged implementations trade places on repeat, inspect both absolute times.
+   Recheck the pair under observed workload conditions before using its ranking to steer search.
    When a serving result changes the tradeoff between feasible operating conditions, revisit that
    choice before committing scarce resources. Compare the proposed policy and implementation
    with the strongest credible alternative operating condition within the brief. Carry a
@@ -121,11 +136,11 @@ preserve the inputs and evidence of in-flight calls.
    When a repair grows costly without answering the question, reconsider its method, scope or
    place in the plan before adding time.
    Scope a negative result to the implementation, phases and widths actually tested.
-   Before extending a route, estimate how much of the gap to the objective it can close
-   over the verified serving path on the requests that set the metric. Distinguish recurring
-   savings from one-time costs. If even an optimistic gain is small, weigh its value in
-   combination against a different work partition, a reusable implementation or another
-   bottleneck. Fund the test most likely to change that choice.
+   Estimate what a route can contribute to each target on the measured workload, including
+   one-time costs and changes in the work completed. If variants share a limit that leaves
+   a target out of reach, start a competing design that changes it while there is time
+   to test it. Compare both with the deployed path on the same inputs through the same
+   consumer. Check combined changes together before adding their gains.
 
 Act on new evidence while other calls run. An implementation failure leaves a capability
 gap to resolve, not a closed optimization path. Choose bounded repair, another suitable
@@ -188,9 +203,10 @@ Name the call that owns each full validation before dispatch. If an admitted par
 will perform the same full validation of the same candidate, use inner full tests only
 when they change further search; otherwise hand over the pending source and evidence.
 Preserve required independent checks.
-Reconcile nested execution limits and actual checkpoint support before dispatch.
-Price uninterrupted work from scope-matching cost evidence; a larger outer allowance
-does not extend a fixed inner deadline.
+Size each attempt for the next decision using measured search, validation and archive times.
+Group related trials when they can share costly checkpoints. Favor earlier feedback when
+it could redirect the search or a resource interruption could lose unfinished work.
+Check the worker's actual inner deadline, recovery point and time for a final measured return.
 Reallocate from new evidence while preserving explicit task commitments and the configured
 starting route's declared search depth unless evidence supports a better allocation.
 Claims of outperforming another route need matched workload, quality, starting inputs and
@@ -217,11 +233,12 @@ retry while the wait is permitted. Resume from the last accepted delivery once r
 A failed observation leaves the worker's outcome unknown.
 Check current resource authority even when the worker or its cached lease appears live.
 
-At the user's cadence, otherwise `report.interval_sec`, send **Plan / Finish**: running
-and next work, blockers and verified completions with evidence. Say when nothing new has
-finished. Record the next inspection/report times; background logs are not conversation
-updates. A status reply is an interim update, not a handoff: keep the controlling
-conversation active unless a verified mechanism will resume Brain for the next decision.
+At the user's cadence, otherwise `report.interval_sec`, send **Plan / Finish** with current
+work, verified results, blockers and next steps, even when no module has finished.
+Record when the update was sent in the user conversation and when the next inspection and report
+are due. Keep Brain active until a verified wakeup covers both deadlines and survives
+the notifier ending its turn. If a report is overdue, check the last user-facing update
+and restore delivery.
 Verify that a failed return reaches the controlling agent as well as a successful one.
 If either return would only be logged, stay with the handle through its return and act on it.
 Dispatch the next permitted work on completion, failure or deadline without waiting for a user prompt.

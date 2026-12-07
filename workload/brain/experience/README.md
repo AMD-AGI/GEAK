@@ -25,6 +25,12 @@ requests. Faster hits with little coverage motivate testing dispatch or scheduli
 including their queueing and batching cost. Slow hits motivate a different layer
 implementation or the ordinary path. Remeasure existing fast widths when broadening support.
 
+When a fused path loses time moving or converting intermediates, trace who computes
+each value, in what format, and who consumes it. A trial that restores the old layout
+includes the cost of that handoff. If the handoff can change, compare a compatible
+producer and consumer through the next unchanged operation. Account for setup, storage
+and exchange costs, and verify the task's required numerical behavior.
+
 Keep current hotspots without a historical match in the ranking. When matched local
 measurements contradict a case, revise or drop its hypothesis. Probe an uncertain
 assumption when the answer would change the plan. Ready work can proceed meanwhile.
