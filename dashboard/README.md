@@ -1,0 +1,64 @@
+# Upstream contributions
+
+This public dashboard tracks PRs authored by registered GitHub users in
+vllm-project/vllm, sgl-project/sglang, ROCm/aiter and AMD-AGI/AKLR.
+Registration makes the member's association with this dashboard public. The linked
+PR provides the evidence for attributing a particular optimization to GEAK.
+
+## Register your GitHub ID
+
+Edit [members.json](members.json), add your GitHub login as a JSON string in the array
+and open a pull request. A GEAK maintainer reviews the roster change. Once merged,
+all public PRs you authored in the four repositories are included, including older PRs.
+Removing your login rebuilds the dashboard without your entries.
+
+## Run locally
+
+From the repository root, run:
+
+```sh
+python3 dashboard/scripts/build.py
+```
+
+Open `dashboard/dist/index.html` directly, or serve `dashboard/dist/` over HTTP.
+The same snapshot is available in `dashboard/dist/data/prs.json`.
+Use `--members /path/to/local-roster.json` to preview a different roster.
+Set `GITHUB_TOKEN` when a roster exceeds GitHub's unauthenticated API quota.
+
+## Collection and evidence
+
+The collector checks every page of GitHub's repository issues endpoint filtered by
+creator and retains only pull requests. A merge timestamp gives the Merged state.
+Open and Closed follow the current upstream state, including reopened PRs.
+After a complete scan succeeds, the entire snapshot is replaced. No username is
+registered by default.
+
+Each record contains an extractive summary and evidence from the PR title, description,
+and the author's top-level discussion comments. Each extracted field links to its source.
+The extractor recognizes common kernel and model names, inference/training stages,
+benchmark sentences and scoped Markdown table rows. Unrecognized fields are shown as
+**Not reported**. Missing model-level data is never estimated from a kernel speedup.
+The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
+
+Authors can make fields unambiguous by including any of these lines in the PR description
+or a top-level comment (example format):
+
+```text
+Kernel: <operation or symbol>
+Model: <model and variant>
+Stage: <prefill, decode, training, etc.>
+Kernel perf: <baseline → optimized, unit, GPU and workload>
+Model kernel: <model → kernel, and the execution path where it is used>
+Model perf: <end-to-end throughput or latency, benchmark conditions>
+```
+
+## GitHub Pages
+
+Select **GitHub Actions** under **Settings → Pages → Build and deployment**.
+The upstream-dashboard workflow runs on changes under `dashboard/` on main, on manual
+dispatch from main, and at minute 17 of every sixth UTC hour. It reads public GitHub
+metadata with the built-in token and publishes the generated site to the repository's
+Pages root. Each scan rechecks PR states and reuses unchanged field extractions.
+A successful deployment is served at [the GEAK Pages site](https://amd-agi.github.io/GEAK/).
+Extractions refresh at least weekly even if the PR timestamp is unchanged.
+A failed collection prevents deployment, preserving the last published snapshot.

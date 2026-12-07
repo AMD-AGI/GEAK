@@ -1,0 +1,54 @@
+name: Upstream PR dashboard
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'dashboard/**'
+      - '.github/workflows/upstream-dashboard.yml'
+
+permissions: {}
+
+concurrency:
+  group: upstream-dashboard-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run dashboard tests
+        run: python3 -m unittest discover -s dashboard/tests
+      - uses: actions/cache@v4
+        with:
+          path: .dashboard-cache
+          key: upstream-prs-${{ hashFiles('dashboard/scripts/*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            upstream-prs-${{ hashFiles('dashboard/scripts/*.py') }}-
+      - name: Collect PRs and render the dashboard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dashboard/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Upstream contributions · GEAK</title><style>@@STYLE@@</style>
+</head>
+<body>
+  <header><nav class="container" aria-label="Main"><div class="brand"><a href="https://github.com/AMD-AGI/GEAK">GEAK</a><span class="slash">/</span><span>Analytics</span></div><a class="register" href="https://github.com/AMD-AGI/GEAK/edit/main/dashboard/members.json">Register GitHub ID&nbsp; ↗</a></nav></header>
+  <main class="container">
+    <div class="intro"><div><h1>Upstream contributions</h1><p>Kernel and model work contributed upstream by registered team members.</p></div><div class="sync"><span class="sync-dot"></span><span id="synced"></span></div></div>
+    <section id="overview" aria-label="PR status filters"></section>
+    <section class="ledger" aria-labelledby="ledger-title">
+      <div class="section-head"><h2 id="ledger-title">Pull requests</h2><span id="counter" aria-live="polite"></span></div>
+      <form class="filters" role="search" onsubmit="return false">
+        <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search PRs, kernels, models…" autocomplete="off"></label>
+        <label><span class="sr">Repository</span><select id="repo"><option value="">All repositories</option></select></label>
+        <label><span class="sr">Author</span><select id="author"><option value="">All authors</option></select></label>
+        <button type="button" id="reset" hidden>Clear filters</button>
+      </form>
+      <div class="columns" aria-hidden="true"><span>Contribution</span><span>Repository</span><span>Status</span><span>Updated</span><span></span></div>
+      <div id="list"></div>
+      <div class="pagination" id="pagination" hidden><button id="prev" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
+    </section>
+    <footer><a href="https://github.com/AMD-AGI/GEAK">AMD-AGI / GEAK ↗</a><span>PR titles, descriptions and author comments from GitHub</span></footer>
+  </main>
+  <script type="application/json" id="snapshot">@@DATA@@</script>
+  <script>@@APP@@</script>
+</body></html>
