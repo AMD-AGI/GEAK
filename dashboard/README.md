@@ -1,7 +1,8 @@
 # Upstream contributions
 
 This public dashboard tracks PRs authored by registered GitHub users in
-vllm-project/vllm, sgl-project/sglang, ROCm/aiter and AMD-AGI/AKLR.
+vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter and AMD-AGI/AKLR.
+The main page lists all members' PRs together and shows the GitHub author on each row.
 Registration makes the member's association with this dashboard public. The linked
 PR provides the evidence for attributing a particular optimization to GEAK.
 
@@ -9,7 +10,7 @@ PR provides the evidence for attributing a particular optimization to GEAK.
 
 Edit [members.json](members.json), add your GitHub login as a JSON string in the array
 and open a pull request. A GEAK maintainer reviews the roster change. Once merged,
-all public PRs you authored in the four repositories are included, including older PRs.
+all public PRs you authored in the tracked repositories are included, including older PRs.
 Removing your login rebuilds the dashboard without your entries.
 
 ## Run locally

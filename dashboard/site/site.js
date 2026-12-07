@@ -45,13 +45,17 @@ function prCard(pr) {
   const card = element("details");
   const heading = element("summary");
   const identity = element("span");
-  const byline = pr.repo.split("/")[1] + " #" + pr.number + "  ·  @" + pr.author;
-  identity.append(element("span", "title", pr.title), element("span", "byline", byline));
+  const repoName = pr.repo.split("/")[1];
+  const reference = element("span", "byline");
+  reference.append(element("span", "compact-repo", repoName + " "), "#" + pr.number);
+  identity.append(element("span", "title", pr.title), reference);
+  const author = element("span", "author");
+  author.append(element("span", "sr", "Author "), "@" + pr.author);
   const status = element("span", "status", statuses[pr.state]);
   status.dataset.state = pr.state;
   const updated = element("time", "date", formatDate(pr.updated_at, false));
   updated.dateTime = pr.updated_at;
-  heading.append(identity, element("span", "repo", pr.repo.split("/")[1]), status, updated);
+  heading.append(identity, author, element("span", "repo", repoName), status, updated);
   card.append(heading);
   // Build evidence on first expansion. Long benchmark tables stay out of the initial DOM.
   card.addEventListener("toggle", () => {

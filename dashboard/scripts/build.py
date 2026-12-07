@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from extract import extract
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOS = ("vllm-project/vllm", "sgl-project/sglang", "ROCm/aiter", "AMD-AGI/AKLR")
+REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "ROCm/aiter", "AMD-AGI/AKLR")
 API = "https://api.github.com"
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
