@@ -2591,8 +2591,11 @@ const megaLaunch = (x) => megaNum((String(x ?? '').match(/\d+/) || [])[0]);   //
 const megaEditable = () => [...new Set(((analysis && analysis.modifiable_files) || []).map((x) => String(x).split(/\s/)[0].split('*')[0].replace(/\/+$/, ''))
   .filter((x) => x && !/^\.*$/.test(x) && !x.startsWith('/') && !x.includes('..')))];
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
-const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed, note, next }) =>
-  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next }));
+const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed, note, next, archive }) =>
+  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next, archive: archive || 'none' }));
+// Cross-run archive (D36), per lane in turn: one design / the index / nothing (lanes differ; one always without, against anchoring).
+const MEGA_ARCHIVE = String(A.mega_archive || ''), MEGA_ARCHIVE_MODES = ['one', 'all', 'none']; let megaArchiveN = 0;
+const megaArchiveFor = (m) => ({ one: `${EVAL_DIR}/archive/TOP.md`, all: `${EVAL_DIR}/archive/INDEX.md` }[m] || '');
 const megaFrontier = () => Math.min(Infinity, ...Object.keys(megaLadder).map(Number));   // fewest launches with a verified stone
 
 // Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%) decides nothing.
@@ -2681,6 +2684,7 @@ const megaRun = (cmd, label) => agentT(`Run EXACTLY this and nothing else:\n\`\`
 
 const MEGA_STRATEGY = {
   beforeRound: async (round) => {
+    if (round === 1 && MEGA_ARCHIVE) await megaRun(`rm -rf ${EVAL_DIR}/archive && cp -r ${shq(MEGA_ARCHIVE)} ${EVAL_DIR}/archive && ls ${EVAL_DIR}/archive`, 'mega:archive');
     if (round === 1 && STATE_DIR && String(A.mega_resume_state) === 'true') {
       const r = await megaRun(`cat ${STATE_DIR}/mega_state.json`, 'mega:resume');
       try { const s = JSON.parse(r.out);
@@ -2729,7 +2733,8 @@ const MEGA_STRATEGY = {
       else if (/^[a-z0-9_]{1,40}$/.test(String(a.lane_id || '')) && !megaLanes.some((l) => l.id === a.lane_id)) {
         const r = megaLadder[a.from_rung], p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);   // from a rung's stone
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
-          parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '', attempts: 0, score: null };
+          parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '', attempts: 0, score: null,
+          archive: MEGA_ARCHIVE ? MEGA_ARCHIVE_MODES[megaArchiveN++ % MEGA_ARCHIVE_MODES.length] : 'none' };
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
@@ -2756,7 +2761,7 @@ const MEGA_STRATEGY = {
       const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
         LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
-        REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS,
+        REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS, ARCHIVE: megaArchiveFor(l.archive),
         BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, LADDER: megaLadder, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
         GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
         SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,

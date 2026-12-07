@@ -287,6 +287,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(/"SLOTS":4/.test(pl[0].prompt) && /"TURN_S":5400/.test(pl[0].prompt) && /"SLOTS":2/.test(pl[1].prompt) && /"TURN_S":10800/.test(pl[1].prompt),
     'round 1 gets mega_directions_r1 slots and mega_turn_s_r1; later rounds the usual width and window');
 
+  console.log('# per-lane archive (D36)');
+  const ar = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, mega_archive: '/arch', mega_directions_r1: 3 },
+    replies: { 'mega:calibrate': CAL, 'mega:archive': { ok: true, out: '' },
+      'mega:plan r1': { lanes: [{ lane_id: 'a', goal: 'g' }, { lane_id: 'b', goal: 'g' }, { lane_id: 'c', goal: 'g' }] } } });
+  await ar.MEGA_STRATEGY.beforeRound(1); await ar.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
+  ok(ar.lanes().map((l) => l.archive).join() === 'one,all,none' && ar.calls.some((c) => c.label === 'mega:archive' && /cp -r '\/arch' \/e\/archive/.test(c.prompt)),
+    'new lanes get one design / the index / nothing in turn, and the archive is copied into the run');
+
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
   ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');

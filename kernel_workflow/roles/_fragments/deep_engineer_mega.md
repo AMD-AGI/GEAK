@@ -23,6 +23,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
   slower ones included; `note` and `next` are what your next turn starts from.
 - `BOARD` is shared by every agent of this run: read it, and append (never rewrite) what another lane could use:
   a measured number with its setup, a dead end and why, a bound, a bug. Entries start with `## <lane id> <title>`.
+- `ARCHIVE` (may be empty): a file listing verified designs and measured facts from earlier runs, usually on other
+  operators. Optional: take mechanisms that fit, measure everything yourself, and design your own way when they do not fit.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says what makes a
   number survive it. Optional references under `knowledge/mega/`: `tile_task_graph.md`, `fusion_preconditions.md`,
   `resource_partition.md`, `overlap_instrument.md`, `distributed_fusion.md`, `crash_bisection.md`. A verified one-launch
