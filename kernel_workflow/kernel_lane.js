@@ -115,6 +115,16 @@ const DEEP_COST = (() => {
   const v = parseInt(A.deep_cost != null ? A.deep_cost : 2, 10);
   return Number.isFinite(v) && v >= 1 ? v : 2;
 })();
+// Opt-in Huxley-Gödel Machine search over EVO lineages (evo/HGM.md). `evo_search` selects who chooses
+// the parent of each new direction: `agent` (default) is the existing TechLead archive selection; `hgm`
+// replaces the round loop with the HGM scheduler. Validated here, before any agent runs.
+if (A.evo_search != null && typeof A.evo_search !== 'string') {
+  throw new Error('evo_search must be agent or hgm (a string)');
+}
+const EVO_SEARCH = String(A.evo_search || '').trim().toLowerCase() || 'agent';
+if (!['agent', 'hgm'].includes(EVO_SEARCH)) throw new Error('evo_search must be agent or hgm');
+if (EVO_SEARCH === 'hgm' && OPTIMIZER !== 'evo') throw new Error('evo_search=hgm requires optimizer=evo');
+const HGM_CONFIG = EVO_SEARCH === 'hgm' ? hgmConfig(A, MIN_IMPROVE) : null;
 const GPU_IDS = String(A.gpu_ids != null ? A.gpu_ids : '0');
 const GPU_LIST = GPU_IDS.split(',').map(s => s.trim()).filter(Boolean);
 // Every GPU consumer gets the WHOLE pool rather than a pinned lane. gpu_lock.sh
@@ -625,7 +635,8 @@ const PLAN_SCHEMA = obj({
   },
 }, ['stop', 'directions']);
 
-if (EVO) {
+// Under evo_search=hgm the scheduler owns lineage, so the planner gets no parent/donor fields.
+if (EVO && !HGM_CONFIG) {
   PLAN_SCHEMA.properties.directions.items.properties.parent_id = { type: 'string' };
   PLAN_SCHEMA.properties.directions.items.properties.donor_ids = { type: 'array', items: { type: 'string' } };
 }
@@ -1504,8 +1515,410 @@ if (EVO && !(await EVO.initialize())) {
   delete PLAN_SCHEMA.properties.directions.items.properties.donor_ids;
 }
 
+// Optimize and Verify stages of ONE direction, shared by the ordinary round loop and the opt-in
+// HGM search (evo_search=hgm). Moved verbatim out of the round pipeline: prompts are unchanged, and
+// both stages read the module-level `round` when they run.
+const engineerStage = async (d) => {
+      if (EVO) {
+        try {
+          d.evo_prepared = await EVO.prepare(d);
+        } catch (error) {
+          EVO.result().errors.push({ round, operation: 'prepare', id: d.id,
+            message: String(error && error.message || error) });
+          return { d, eng: null, evo_prepare_failed: true };
+        }
+      }
+      const isDeep = d.specialty === 'deep_explore';
+      // deep_explore reads its own role (broad authority + own iteration loop); specialists read engineer.md.
+      const readLine = isDeep
+        ? `Then Read ${WORKFLOW_DIR}/roles/deep_engineer.md and the knowledge files under ${WORKFLOW_DIR}/knowledge/ ` +
+          (USE_LEARNED_READ ? '' : `— EXCLUDING knowledge/learned/, which is off for this run: do not open ` +
+            `INDEX.md or any card there. `) +
+          `(you have broad authority — combine algorithm + memory + compute + host_runtime levers in one ` +
+          `coherent rewrite), and follow them. You MAY edit ANY modifiable source (kernel + Python wrapper ` +
+          `+ C++ binding), not just focus_files. Run your OWN multi-iteration measure→(self-)profile→rewrite ` +
+          `loop and push to the TARGET; keep the best correct version.`
+        : `Then Read ${WORKFLOW_DIR}/roles/engineer.md and ${WORKFLOW_DIR}/knowledge/self_monitoring.md and the ` +
+          `knowledge files for your specialty, and follow them.`;
+      return agentT(
+      `You are Engineer ${d.id} (specialty=${d.specialty}) for round ${round}.
+${EVO ? 'Your selected-parent workspace is already prepared. Do not recreate it.\n' : `First create YOUR private workspace, then optimize.
+\`\`\`bash
+# Issue #429: ALWAYS use materialize_workspace.sh — do NOT inline tar/cp. Agents that omitted
+# --exclude='*.so' previously copied multi-GiB aiter/jit/*.so into every engineer/verify clone.
+# The script excludes nested *.so/*.o and aiter/jit, preserves symlinks (never -h), and may
+# share an immutable aiter tree via --link-aiter under EVAL_DIR/_shared. Candidate builds still
+# use per-workspace .torch_ext via gpu_lock.sh (isolation unchanged).
+mkdir -p ${d.out_dir}
+bash ${WORKFLOW_DIR}/scripts/materialize_workspace.sh \\
+  --src ${CANONICAL} --dst ${d.out_dir}/workspace \\
+  --shared-root ${EVAL_DIR}/_shared --link-aiter
+\`\`\`
+`}${readLine} If KK_OPERATOR is non-empty, also consult the operator/language SOTA cards under
+KERNEL_KNOWLEDGE_DIR per your role's "operator/language SOTA knowledge (REFERENCE ONLY)" section
+(facts/how-to only; measure everything; never go below baseline).
+Save best_patch.diff via \`cd <KERNEL_PATH> && git diff > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
+
+## Inputs
+${cfg({
+        ...(EVO ? { EVOLUTION: EVO.engineerInput(d) } : {}),
+        SPECIALTY: d.specialty,
+        DIRECTION: { id: d.id, title: d.title, focus_files: d.focus_files || [], expected_speedup: d.expected_speedup, prompt: d.prompt },
+        ...(isDeep ? { TARGET: d.expected_speedup ? `reach ${d.expected_speedup}x (or ~90% of the roofline ceiling), whichever is the harder bar` : 'reach ~90% of the roofline ceiling' } : {}),
+        KERNEL_PATH: `${d.out_dir}/workspace`,
+        OUTPUT_DIR: d.out_dir,
+        CANONICAL, GPU_ID: d.gpu_id, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
+        codebase_context: `${EVAL_DIR}/codebase_context.md`,
+        profiling_summary: profileSummary ? profileSummary.summary_path : '',
+        baseline_per_case: BASELINE_PER_CASE,
+        INSIGHTS: history.insights,
+        KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE,
+        KK_REFS: (d.kk_refs && d.kk_refs.length ? d.kk_refs : KK_REFS),
+        GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
+        ...KB_INPUTS,
+      })}
+
+Return ONLY the worker_result.json structure as StructuredOutput.` +
+      // Built inline, not via roleAgent(), so the injection has to be appended here too.
+      expertSkillsBlock(isDeep ? 'deep_engineer' : 'engineer') +
+      (EVO ? `\n\nAlso Read ${WORKFLOW_DIR}/../evo/roles/engineer.md for the selected-parent and donor contract.` : ''),
+      { phase: 'Optimize', label: `${isDeep ? 'deep' : 'eng'} ${d.id}:${d.specialty}`, schema: ENG_SCHEMA }
+    ).then((eng) => ({ d, eng }));
+};
+
+const verifyStage = async (prev) => {
+      const { d, eng } = prev;
+      if (EVO && prev.evo_prepare_failed) return { d, eng, ver: null };
+      let patch = `${d.out_dir}/best_patch.diff`;
+      // Harvest is MEASUREMENT-anchored, not return-value-anchored. An engineer only writes
+      // best_patch.diff when it beat the floor (the Optimize prompt: "Save best_patch.diff ... when
+      // geomean>CANDIDATE_FLOOR"), so a lost/failed StructuredOutput does NOT imply there is no winning patch: an
+      // engineer that died, timed out, or mis-returned can still have left an applies-clean above-floor diff
+      // on disk (observed in a bake-off: a 1.56x Triton patch was silently dropped because its
+      // worker_result.json/StructuredOutput never came back). The only return we can TRUST to suppress
+      // a patch is a clean below-floor one — the engineer ran, measured, honestly reported <=the floor, and
+      // therefore wrote no patch. In every other case (null/failed return, OR a claimed above-floor one) a patch
+      // MIGHT be on disk, so we hand the path to verify and let the oracle be the source of truth. We
+      // cannot stat the file from the workflow sandbox, so the "is there actually a patch" decision is
+      // delegated to verify, which returns apply_failed on an absent/empty patch — dropped by the
+      // `verified` filter below, i.e. the same outcome as skipping, but with no false loss.
+      // An invalid/missing source verdict must reach Verify, even after an empty-patch return.
+      const trustworthyBelowBaseline = eng && eng.status !== 'failed' && !(primSpeedup(eng) > CANDIDATE_FLOOR) &&
+        eng.status !== 'invalid_measurement' && eng.measurement_valid === true;
+      if (trustworthyBelowBaseline) {
+        return { d, eng, ver: null };
+      }
+      if (EVO) {
+        const custody = await EVO.checkPatch(d, patch);
+        if (!custody) return { d, eng, ver: null };
+        patch = custody.patch_object_path;
+      }
+      const recovered = !eng || eng.status === 'failed';
+      if (recovered) log(`Round ${round} dir ${d.id}: engineer return ${eng ? 'failed' : 'missing'} — ` +
+        `sending best_patch.diff to verify anyway (oracle decides).`);
+      return agentT(
+        roleAgent('verify_engineer', 'verify', 'Independently re-measure this candidate patch.', {
+          CANONICAL, PATCH: patch, VERIFY_DIR: `${d.out_dir}/verify`,
+          ENGINEER_WORKSPACE: `${d.out_dir}/workspace`,
+          EVAL_DIR, WORKFLOW_DIR, GPU_ID: d.gpu_id, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE,
+          ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
+          ...(REQUIRE_GRAPH_CAPTURE ? { REQUIRE_GRAPH_CAPTURE: '1' } : {}),
+        }),
+        { phase: 'Verify', label: `verify ${d.id}${recovered ? ' (recovered)' : ''}`, schema: VERIFY_SCHEMA }
+      ).then((ver) => ({ d, eng, ver, patch }));
+};
+
+// ===========================================================================
+// PHASE: Optimize — opt-in Huxley-Gödel Machine search (optimizer=evo + evo_search=hgm; evo/HGM.md).
+// Replaces the round loop below. CANONICAL stays the post-preparation FOUNDER for the whole search, so
+// every node is an exact archived source whose patch is a full diff from the same base. The selected
+// node is committed once at the end; Report/Validate then run unchanged.
+// ===========================================================================
+let hgmSearch = null;
+let hgmOutcome = null;
+if (HGM_CONFIG && !EVO && !skipLoop) {
+  log('HGM search needs the EVO archive, which could not start; running the ordinary lane instead.');
+}
+const hgmRan = !!(HGM_CONFIG && EVO && !skipLoop);
+if (hgmRan) hgmOutcome = await runHgmSearch();
+
+async function runHgmSearch() {
+  const cfg = HGM_CONFIG;
+  // Default success bar: beat FOUNDER by MIN_IMPROVE. Without a warm start this is 1+MIN_IMPROVE vs the
+  // frozen baseline; after an adopted warm start it stays above the adopted speedup, so it cannot saturate.
+  if (!cfg.thresholdExplicit) cfg.threshold = (1 + MIN_IMPROVE) * Math.max(1, cumulative);
+  hgmSearch = createHgmSearch(cfg);
+  const nodes = hgmSearch.nodes;
+  const mean = (values) => values.length ? values.reduce((s, v) => s + v, 0) / values.length : 0;
+  const caseSpeedups = (list) => (Array.isArray(list) ? list : [])
+    .map((c) => c && Number(c.speedup)).filter(Number.isFinite);
+  const baselineUnits = Math.max(1, Array.isArray(BASELINE_PER_CASE) ? BASELINE_PER_CASE.length : 0);
+  // One HGM utility measurement per verified case: the verifier's per-case speedup vs the frozen
+  // baseline, mapped through the configured reward. A failed/incorrect measurement scores 0 per case.
+  const measurement = (ver) => {
+    const correct = !!(ver && says(ver.status, 'verified') && says(ver.correctness, 'pass'));
+    if (!correct) return { correct, speedup: 0, rewards: new Array(baselineUnits).fill(0), per_case: [], ver };
+    const speedup = primSpeedup(ver);
+    const cases = caseSpeedups(ver.per_case);
+    return { correct, speedup, rewards: (cases.length ? cases : [speedup]).map(cfg.reward),
+      per_case: ver.per_case || [], ver };
+  };
+  const keyOf = (node) => node ? node.key : null;
+  const nodeView = (node) => ({
+    node: node.key, parent: node.parent == null ? null : nodes[node.parent].key,
+    archive_entry: node.archiveId, title: node.title, specialty: node.specialty, status: node.status,
+    measurements: node.measurements, mean_speedup: +mean(node.speedups).toFixed(4),
+    utility: `${node.rewards.reduce((s, v) => s + v, 0)}/${node.rewards.length}`,
+  });
+  const lineage = (node) => {
+    const out = [];
+    for (let n = node; n; n = n.parent == null ? null : nodes[n.parent]) out.unshift(nodeView(n));
+    return out;
+  };
+
+  // Root = FOUNDER, the post-preparation (and post-warm-start) canonical. Its utility is the current
+  // canonical per-case speedup through the same reward, so it is comparable with its descendants. Until
+  // a warm start or resume replaced bestPerCase, the canonical IS the baseline: exactly 1.0x per case.
+  const rootCases = bestPerCase !== BASELINE_PER_CASE ? caseSpeedups(bestPerCase) : [];
+  const root = hgmSearch.addNode({ parent: null, key: 'FOUNDER', archiveId: 'FOUNDER',
+    title: 'FOUNDER (post-preparation source)', specialty: 'founder', status: 'founder',
+    expandable: true, measurable: false, patch: null });
+  hgmSearch.recordMeasurement(root, { correct: true, speedup: cumulative,
+    rewards: (rootCases.length ? rootCases : new Array(baselineUnits).fill(cumulative)).map(cfg.reward),
+    per_case: bestPerCase });
+
+  const failures = [];
+  let expansions = 0;
+  let remeasures = 0;
+  let batch = 0;
+
+  async function expand(action, slot) {
+    const parent = action.parent;
+    const key = action.key;
+    const plan = await agentT(
+      roleAgent('tech_lead', 'plan_round',
+        `Plan exactly ONE direction that develops the scheduler-selected HGM parent ${parent.key}.`, {
+          EVOLUTION: EVO.plannerInput(),
+          HGM_PARENT: { ...nodeView(parent), lineage: lineage(parent),
+            latest_per_case: parent.per_case, patch: parent.patch },
+          HGM_TREE: nodes.map(nodeView),
+          EVAL_DIR, ROUND: round, BUDGET_REMAINING: BUDGET - dispatched,
+          CUMULATIVE_SPEEDUP: mean(parent.speedups), BASELINE_GEOMEAN_MS, SKILL_DIR: WORKFLOW_DIR,
+          PROFILE_SUMMARY: profileSummary, CURRENT_BEST_PER_CASE: parent.per_case, HISTORY: history,
+          KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE, KK_REFS,
+          GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
+          ...KB_INPUTS,
+          ...(researchBriefPath ? { DEEP_SEARCH_BRIEF: researchBriefPath } : {}),
+          LEARNED_KB: USE_LEARNED_READ ? 'on' : 'off',
+        }) +
+        `\n\nAlso Read ${WORKFLOW_DIR}/../evo/roles/hgm_planner.md: the parent is fixed by the HGM scheduler.`,
+      { phase: 'Optimize', label: `tech_lead:plan ${key}`, schema: PLAN_SCHEMA });
+    let planned = plan && !plan.stop && Array.isArray(plan.directions) ? plan.directions.filter(Boolean) : [];
+    if (ROOFLINE_STATUS.startsWith('unknown')) {
+      planned = planned.filter((d) => !/roofline|peak\s*(?:flops|bandwidth)|%\s*of\s*peak/i.test(
+        `${d.title || ''} ${d.prompt || ''} ${d.why || ''}`));
+    }
+    if (!planned.length) return { action, failure: 'no_direction', cost: 1 };
+    // The scheduler owns identity and lineage: any planner-supplied id/parent/donors are overridden.
+    const d = {
+      ...planned[0], idx: 0, id: key, report_id: key, parent_id: parent.archiveId, donor_ids: [],
+      gpu_id: GPU_MODE === 'pin' && !GPU_JOB ? GPU_LIST[slot % GPU_LIST.length] : GPU_POOL,
+      out_dir: `${EVAL_DIR}/hgm/${key}`,
+    };
+    const cost = d.specialty === 'deep_explore' ? DEEP_COST : 1;
+    const res = await verifyStage(await engineerStage(d));
+    const receipt = await EVO.recordBatch([res]);
+    const retained = !!(receipt && Array.isArray(receipt.results) && receipt.results.some((r) =>
+      r && r.id === key && r.source_retention && r.source_retention.best_patch === 'retained'));
+    return { action, d, res, cost, retained };
+  }
+
+  async function remeasure(action) {
+    const node = action.node;
+    const ver = await agentT(
+      roleAgent('verify_engineer', 'verify',
+        'Independently re-measure this archived candidate patch (a fresh HGM utility measurement).', {
+          CANONICAL, PATCH: node.patch, VERIFY_DIR: `${EVAL_DIR}/hgm/${node.key}/verify_m${action.m}`,
+          EVAL_DIR, WORKFLOW_DIR, GPU_ID: GPU_POOL, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE,
+          ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
+          ...(REQUIRE_GRAPH_CAPTURE ? { REQUIRE_GRAPH_CAPTURE: '1' } : {}),
+        }),
+      { phase: 'Verify', label: `verify ${node.key} m${action.m}`, schema: VERIFY_SCHEMA });
+    return { action, ver };
+  }
+
+  // Batched, deterministic scheduling: each batch fills `workers` slots from the state at the batch
+  // start (HGM's pending-expansion count included), runs them in parallel, then applies the results
+  // in slot order. Decisions depend only on the seed and returned agent results, so resume replays.
+  while (dispatched < BUDGET) {
+    const left = await secondsLeft(`pre-hgm${batch + 1}`);
+    if (left <= 0) {
+      deadlineHit = true;
+      log(`WALL-CLOCK DEADLINE reached after ${batch} HGM batch(es) (budget used ${dispatched}/${BUDGET}) — ` +
+          `starting no further work; selecting from the tree.`);
+      break;
+    }
+    batch++;
+    round = batch;
+    phase('Optimize');
+    const actions = [];
+    let pendingExpands = 0;
+    const pendingMeasures = new Set();
+    for (let slot = 0; slot < cfg.workers; slot++) {
+      const action = hgmSearch.chooseAction({ pendingExpands, pendingMeasures, canExpand: dispatched < BUDGET,
+        progress: { used: dispatched, total: BUDGET } });
+      if (!action) break;
+      if (action.kind === 'expand') {
+        pendingExpands++;
+        dispatched += 1;
+        action.key = `h${++expansions}`;
+      } else {
+        pendingMeasures.add(action.node.id);
+        action.m = action.node.measurements + 1;
+        action.node.measurements += 1;   // an attempt counts toward the cap even if it returns nothing
+        remeasures++;
+      }
+      actions.push(action);
+    }
+    if (!actions.length) break;
+    log(`HGM batch ${batch}: ` + actions.map((a) => a.kind === 'expand'
+      ? `expand ${a.parent.key} -> ${a.key}${a.forced ? ' (nothing to measure)' : ''}`
+      : `measure ${a.node.key} m${a.m}`).join(', ') + ` | budget ${dispatched}/${BUDGET}`);
+
+    const outcomes = await parallel(actions.map((action, slot) => () =>
+      action.kind === 'expand' ? expand(action, slot) : remeasure(action)));
+
+    const batchResults = [];
+    outcomes.forEach((outcome, index) => {
+      const action = actions[index];
+      if (action.kind === 'measure') {
+        const node = action.node;
+        if (!outcome || !outcome.ver) {
+          failures.push({ batch, node: node.key, operation: 'measure', reason: 'no_verifier_return' });
+          return;
+        }
+        const m = measurement(outcome.ver);
+        hgmSearch.recordMeasurement(node, m);
+        if (!m.correct) { node.expandable = false; node.measurable = false; node.status = 'rejected_on_remeasure'; }
+        batchResults.push({ id: node.key, kind: 'measure', verified: m.speedup, correct: m.correct });
+        return;
+      }
+      if (!outcome) {
+        failures.push({ batch, node: action.key, parent: action.parent.key, operation: 'expand', reason: 'threw' });
+        return;
+      }
+      if (outcome.cost > 1) dispatched += outcome.cost - 1;
+      if (outcome.failure) {
+        failures.push({ batch, node: action.key, parent: action.parent.key, operation: 'expand', reason: outcome.failure });
+        return;
+      }
+      const { d, res, retained } = outcome;
+      const eng = res && res.eng;
+      const belowFloor = !!(eng && eng.status !== 'failed' && !(primSpeedup(eng) > CANDIDATE_FLOOR) &&
+        eng.status !== 'invalid_measurement' && eng.measurement_valid === true);
+      if (!res || (!res.ver && !belowFloor)) {
+        // Infrastructure failure (prepare/custody/no return): no child exists, so nothing is added.
+        failures.push({ batch, node: action.key, parent: action.parent.key, operation: 'expand',
+          reason: res && res.evo_prepare_failed ? 'prepare_failed' : 'no_verified_candidate' });
+        return;
+      }
+      // A child that produced no verified candidate (honest below-floor result, rejected patch) still
+      // counts against its parent's clade with zero utility; it is never expanded or re-measured.
+      const m = res.ver ? measurement(res.ver) : { correct: false, speedup: 0,
+        rewards: new Array(baselineUnits).fill(0), per_case: [] };
+      const node = hgmSearch.addNode({ parent: action.parent.id, key: action.key,
+        archiveId: retained ? `${action.key}-best` : null, title: d.title || '', specialty: d.specialty || '',
+        status: m.correct ? (retained ? 'verified' : 'verified_not_retained') : (res.ver ? 'rejected' : 'below_floor'),
+        expandable: retained && m.correct, measurable: m.correct && !!res.patch, patch: m.correct ? res.patch : null });
+      hgmSearch.recordMeasurement(node, m);
+      node.measurements = 1;
+      if (m.correct && m.speedup > bestSeen) bestSeen = m.speedup;
+      batchResults.push({ id: node.key, kind: 'expand', parent: action.parent.key, title: d.title,
+        specialty: d.specialty, claimed: eng ? eng.speedup_geomean : 0, verified: m.speedup, status: node.status });
+    });
+
+    const best = hgmSearch.select();
+    history.rounds.push({
+      round: batch, hgm: true,
+      directions: outcomes.filter((o) => o && o.d).map((o) => ({ id: o.d.id, title: o.d.title,
+        specialty: o.d.specialty, focus_files: o.d.focus_files || [], parent: o.action.parent.key,
+        learned_refs: o.d.learned_refs || [] })),
+      results: batchResults,
+      winner: best ? { source: `hgm ${best.key}`, geomean: mean(best.speedups) } : null,
+      improved: false, cumulative,
+    });
+    log(`HGM batch ${batch} done: ${nodes.length - 1} node(s), best=${best ? `${best.key} ` +
+      `${mean(best.speedups).toFixed(2)}x` : 'none'}, failures=${failures.length}`);
+
+    const mem = await agentT(
+      roleAgent('tech_lead', 'update_memory', 'Distill durable insights + update the hypothesis ledger.', {
+        EVAL_DIR, ROUND: batch, SKILL_DIR: WORKFLOW_DIR, ROUND_RESULTS: batchResults,
+        WINNER: best ? { source: `hgm ${best.key}`, geomean: mean(best.speedups) } : null,
+        IMPROVED: false, PRIOR_HISTORY: history,
+        ...(SHARED_KB ? { SHARED_KB, TARGET_LANGUAGE } : {}),
+      }),
+      { phase: 'Optimize', label: `tech_lead:memory hgm${batch}`, schema: MEMORY_SCHEMA });
+    if (mem) {
+      if (mem.insights) history.insights = mem.insights;
+      if (mem.ledger) history.ledger = history.ledger.concat(mem.ledger);
+      if (mem.bottleneck_now) history.bottleneck_now = mem.bottleneck_now;
+      if (mem.suggest_next) history.suggest_next = mem.suggest_next;
+    }
+  }
+
+  // Final selection: the best fully-correct node by mean verified primary speedup. It is committed into
+  // CANONICAL once, under the ordinary MIN_IMPROVE gate, so Report and Director validation see it.
+  const selected = hgmSearch.select();
+  let committed = false;
+  if (selected && mean(selected.speedups) > cumulative * (1 + MIN_IMPROVE)) {
+    phase('Merge');
+    const selectedSpeedup = mean(selected.speedups);
+    const commit = await agentT(
+      `You are the TechLead committing the HGM-selected node ${selected.key} into the canonical workspace.
+\`\`\`bash
+export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
+cd ${CANONICAL}
+git checkout -- .
+git apply ${selected.patch} || git apply --3way ${selected.patch}
+git -c user.email=team@workflow -c user.name=team add -A
+git -c user.email=team@workflow -c user.name=team commit -q -m "hgm selected ${selected.key} (${selectedSpeedup.toFixed(2)}x)"
+git --no-pager diff "$(git rev-list --max-parents=0 HEAD)..HEAD" > ${EVAL_DIR}/current_best.diff
+\`\`\`
+The patch is a full diff from this canonical, so it must apply cleanly. If BOTH applies fail, do NOT
+hand-merge: restore the working copy (git checkout -- .) and return committed=false with the error.
+Return JSON {committed, current_best_diff, note}.`,
+      { phase: 'Merge', label: 'commit hgm', schema: COMMIT_SCHEMA });
+    if (commit && commit.committed) {
+      committed = true;
+      const last = selected.lastVer || {};
+      cumulative = selectedSpeedup;
+      bestPerCase = selected.per_case && selected.per_case.length ? selected.per_case : bestPerCase;
+      finalWinner = { source: `hgm ${selected.key}`, id: selected.key, title: selected.title,
+        specialty: selected.specialty, geomean: selectedSpeedup, geomean_unweighted: last.verified_geomean,
+        weighted: last.verified_weighted != null ? last.verified_weighted : null,
+        arithmetic: last.verified_arithmetic || last.verified_geomean, per_case: bestPerCase, patch: selected.patch };
+      roundsCommitted += 1;
+      profileSummary = await agentT(
+        roleAgent('profile_engineer', 'reprofile', 'Re-profile the new best and explain the bottleneck shift.', {
+          WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL, ROUND: batch,
+          COMMANDMENT, PREVIOUS_METRICS: profileSummary,
+        }),
+        { phase: 'Optimize', label: 'reprofile hgm', schema: PROFILE_SCHEMA }) || profileSummary;
+    } else {
+      failures.push({ batch, node: selected.key, operation: 'commit', reason: (commit && commit.note) || 'not_committed' });
+    }
+  }
+  log(`HGM search done: ${expansions} expansion(s), ${remeasures} re-measurement(s), ${nodes.length - 1} node(s); ` +
+    `selected=${selected ? `${selected.key} ${mean(selected.speedups).toFixed(2)}x` : 'none'}` +
+    `${committed ? ' (committed)' : ''}.`);
+  return {
+    config: hgmSearch.config, batches: batch, expansions, remeasures, failures,
+    nodes: nodes.map(nodeView), selected: keyOf(selected), committed,
+  };
+}
+
 let plannerStopReason = '';
-while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE) {
+while (!skipLoop && !hgmRan && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE) {
   // --- (0) HARD STOP: no new round may START past the deadline ----------
   // Checked BEFORE round++ so an expired check does not inflate the round count. The in-flight round
   // is never interrupted — a killed round leaves a half-verified patch and no report.
@@ -1630,118 +2043,7 @@ while (!skipLoop && dispatched < BUDGET && noImprove < MAX_NO_IMPROVE) {
   log(`Round ${round}: ${directions.length} direction(s) [${directions.map(d => d.specialty).join(', ')}], cost ${roundCost}, budget ${dispatched}/${BUDGET}`);
 
   // --- (b,c) Optimize -> Verify, pipelined per direction ----------------
-  const results = await pipeline(
-    directions,
-    async (d) => {
-      if (EVO) {
-        try {
-          d.evo_prepared = await EVO.prepare(d);
-        } catch (error) {
-          EVO.result().errors.push({ round, operation: 'prepare', id: d.id,
-            message: String(error && error.message || error) });
-          return { d, eng: null, evo_prepare_failed: true };
-        }
-      }
-      const isDeep = d.specialty === 'deep_explore';
-      // deep_explore reads its own role (broad authority + own iteration loop); specialists read engineer.md.
-      const readLine = isDeep
-        ? `Then Read ${WORKFLOW_DIR}/roles/deep_engineer.md and the knowledge files under ${WORKFLOW_DIR}/knowledge/ ` +
-          (USE_LEARNED_READ ? '' : `— EXCLUDING knowledge/learned/, which is off for this run: do not open ` +
-            `INDEX.md or any card there. `) +
-          `(you have broad authority — combine algorithm + memory + compute + host_runtime levers in one ` +
-          `coherent rewrite), and follow them. You MAY edit ANY modifiable source (kernel + Python wrapper ` +
-          `+ C++ binding), not just focus_files. Run your OWN multi-iteration measure→(self-)profile→rewrite ` +
-          `loop and push to the TARGET; keep the best correct version.`
-        : `Then Read ${WORKFLOW_DIR}/roles/engineer.md and ${WORKFLOW_DIR}/knowledge/self_monitoring.md and the ` +
-          `knowledge files for your specialty, and follow them.`;
-      return agentT(
-      `You are Engineer ${d.id} (specialty=${d.specialty}) for round ${round}.
-${EVO ? 'Your selected-parent workspace is already prepared. Do not recreate it.\n' : `First create YOUR private workspace, then optimize.
-\`\`\`bash
-# Issue #429: ALWAYS use materialize_workspace.sh — do NOT inline tar/cp. Agents that omitted
-# --exclude='*.so' previously copied multi-GiB aiter/jit/*.so into every engineer/verify clone.
-# The script excludes nested *.so/*.o and aiter/jit, preserves symlinks (never -h), and may
-# share an immutable aiter tree via --link-aiter under EVAL_DIR/_shared. Candidate builds still
-# use per-workspace .torch_ext via gpu_lock.sh (isolation unchanged).
-mkdir -p ${d.out_dir}
-bash ${WORKFLOW_DIR}/scripts/materialize_workspace.sh \\
-  --src ${CANONICAL} --dst ${d.out_dir}/workspace \\
-  --shared-root ${EVAL_DIR}/_shared --link-aiter
-\`\`\`
-`}${readLine} If KK_OPERATOR is non-empty, also consult the operator/language SOTA cards under
-KERNEL_KNOWLEDGE_DIR per your role's "operator/language SOTA knowledge (REFERENCE ONLY)" section
-(facts/how-to only; measure everything; never go below baseline).
-Save best_patch.diff via \`cd <KERNEL_PATH> && git diff > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
-
-## Inputs
-${cfg({
-        ...(EVO ? { EVOLUTION: EVO.engineerInput(d) } : {}),
-        SPECIALTY: d.specialty,
-        DIRECTION: { id: d.id, title: d.title, focus_files: d.focus_files || [], expected_speedup: d.expected_speedup, prompt: d.prompt },
-        ...(isDeep ? { TARGET: d.expected_speedup ? `reach ${d.expected_speedup}x (or ~90% of the roofline ceiling), whichever is the harder bar` : 'reach ~90% of the roofline ceiling' } : {}),
-        KERNEL_PATH: `${d.out_dir}/workspace`,
-        OUTPUT_DIR: d.out_dir,
-        CANONICAL, GPU_ID: d.gpu_id, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT,
-        codebase_context: `${EVAL_DIR}/codebase_context.md`,
-        profiling_summary: profileSummary ? profileSummary.summary_path : '',
-        baseline_per_case: BASELINE_PER_CASE,
-        INSIGHTS: history.insights,
-        KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE,
-        KK_REFS: (d.kk_refs && d.kk_refs.length ? d.kk_refs : KK_REFS),
-        GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
-        ...KB_INPUTS,
-      })}
-
-Return ONLY the worker_result.json structure as StructuredOutput.` +
-      // Built inline, not via roleAgent(), so the injection has to be appended here too.
-      expertSkillsBlock(isDeep ? 'deep_engineer' : 'engineer') +
-      (EVO ? `\n\nAlso Read ${WORKFLOW_DIR}/../evo/roles/engineer.md for the selected-parent and donor contract.` : ''),
-      { phase: 'Optimize', label: `${isDeep ? 'deep' : 'eng'} ${d.id}:${d.specialty}`, schema: ENG_SCHEMA }
-    ).then((eng) => ({ d, eng }));
-    },
-
-    async (prev) => {
-      const { d, eng } = prev;
-      if (EVO && prev.evo_prepare_failed) return { d, eng, ver: null };
-      let patch = `${d.out_dir}/best_patch.diff`;
-      // Harvest is MEASUREMENT-anchored, not return-value-anchored. An engineer only writes
-      // best_patch.diff when it beat the floor (the Optimize prompt: "Save best_patch.diff ... when
-      // geomean>CANDIDATE_FLOOR"), so a lost/failed StructuredOutput does NOT imply there is no winning patch: an
-      // engineer that died, timed out, or mis-returned can still have left an applies-clean above-floor diff
-      // on disk (observed in a bake-off: a 1.56x Triton patch was silently dropped because its
-      // worker_result.json/StructuredOutput never came back). The only return we can TRUST to suppress
-      // a patch is a clean below-floor one — the engineer ran, measured, honestly reported <=the floor, and
-      // therefore wrote no patch. In every other case (null/failed return, OR a claimed above-floor one) a patch
-      // MIGHT be on disk, so we hand the path to verify and let the oracle be the source of truth. We
-      // cannot stat the file from the workflow sandbox, so the "is there actually a patch" decision is
-      // delegated to verify, which returns apply_failed on an absent/empty patch — dropped by the
-      // `verified` filter below, i.e. the same outcome as skipping, but with no false loss.
-      // An invalid/missing source verdict must reach Verify, even after an empty-patch return.
-      const trustworthyBelowBaseline = eng && eng.status !== 'failed' && !(primSpeedup(eng) > CANDIDATE_FLOOR) &&
-        eng.status !== 'invalid_measurement' && eng.measurement_valid === true;
-      if (trustworthyBelowBaseline) {
-        return { d, eng, ver: null };
-      }
-      if (EVO) {
-        const custody = await EVO.checkPatch(d, patch);
-        if (!custody) return { d, eng, ver: null };
-        patch = custody.patch_object_path;
-      }
-      const recovered = !eng || eng.status === 'failed';
-      if (recovered) log(`Round ${round} dir ${d.id}: engineer return ${eng ? 'failed' : 'missing'} — ` +
-        `sending best_patch.diff to verify anyway (oracle decides).`);
-      return agentT(
-        roleAgent('verify_engineer', 'verify', 'Independently re-measure this candidate patch.', {
-          CANONICAL, PATCH: patch, VERIFY_DIR: `${d.out_dir}/verify`,
-          ENGINEER_WORKSPACE: `${d.out_dir}/workspace`,
-          EVAL_DIR, WORKFLOW_DIR, GPU_ID: d.gpu_id, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE,
-          ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
-          ...(REQUIRE_GRAPH_CAPTURE ? { REQUIRE_GRAPH_CAPTURE: '1' } : {}),
-        }),
-        { phase: 'Verify', label: `verify ${d.id}${recovered ? ' (recovered)' : ''}`, schema: VERIFY_SCHEMA }
-      ).then((ver) => ({ d, eng, ver, patch }));
-    }
-  );
+  const results = await pipeline(directions, engineerStage, verifyStage);
 
   const clean = results.filter(Boolean);
   if (EVO) await EVO.recordBatch(clean);
@@ -2165,7 +2467,8 @@ const incrementalSpeedup = warm_start.adopted && warm_start.adopted_speedup
   : finalPrimary;
 
 return {
-  ...(EVO ? { evolution: EVO.result() } : EVO_FALLBACK ? { evolution: EVO_FALLBACK } : {}),
+  ...(EVO ? { evolution: { ...EVO.result(), ...(hgmOutcome ? { search: 'hgm', hgm: hgmOutcome } : {}) } }
+    : EVO_FALLBACK ? { evolution: EVO_FALLBACK } : {}),
   mode: MODE,
   // `instance` = this lane's eval dir: a stable identity so the parser dedupes a timeline reached
   // twice (parent-merge + glob) without collapsing two distinct lanes that share a shape.
@@ -2359,7 +2662,7 @@ function createEvolution() {
 
   async function recordBatch(clean) {
     const reports = clean.map(result => ({
-      id: `r${round}_d${result.d.idx}`,
+      id: result.d.report_id || `r${round}_d${result.d.idx}`,
       parent_id: result.d.parent_id || 'INCUMBENT', donor_ids: result.d.donor_ids || [],
       title: result.d.title, workspace: `${result.d.out_dir}/workspace`,
       patch: result.patch || `${result.d.out_dir}/best_patch.diff`, engineer: result.eng, verifier: result.ver,
@@ -2397,6 +2700,176 @@ function createEvolution() {
   return { initialize, plannerInput, prepare, engineerInput, recordBatch, checkPatch, run,
     result: () => ({ archive, errors }) };
 }
+
+// Validated evo_search=hgm parameters. Numbers may arrive as JSON numbers or numeric strings; anything
+// else is rejected before an agent runs. Defaults follow the HGM reference config.yaml where it applies.
+function hgmConfig(A, minImprove) {
+  const number = (name, fallback, valid) => {
+    const raw = A[name];
+    if (raw == null || raw === '') return fallback;
+    const value = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+    if (!Number.isFinite(value) || !valid(value)) throw new Error(`${name} is invalid for evo_search=hgm`);
+    return value;
+  };
+  const flag = (name, fallback) => {
+    const raw = A[name];
+    if (raw == null || raw === '') return fallback;
+    const text = String(raw).trim().toLowerCase();
+    if (typeof raw !== 'boolean' && !['true', 'false'].includes(text)) {
+      throw new Error(`${name} must be true or false for evo_search=hgm`);
+    }
+    return text === 'true';
+  };
+  if (A.hgm_reward != null && typeof A.hgm_reward !== 'string') throw new Error('hgm_reward must be threshold or ratio');
+  const rewardKind = String(A.hgm_reward || 'threshold').trim().toLowerCase() || 'threshold';
+  if (!['threshold', 'ratio'].includes(rewardKind)) throw new Error('hgm_reward must be threshold or ratio');
+  const config = {
+    alpha: number('hgm_alpha', 0.6, (v) => v > 0 && v <= 1),
+    workers: number('hgm_workers', 3, (v) => Number.isInteger(v) && v >= 1 && v <= 32),
+    seed: number('hgm_seed', 0, (v) => Number.isInteger(v) && v >= 0 && v <= 4294967295),
+    maxMeasurements: number('hgm_max_measurements', 1, (v) => Number.isInteger(v) && v >= 1 && v <= 16),
+    nPseudo: number('hgm_n_pseudo', 10000, (v) => Number.isInteger(v) && v >= 1),
+    coolDown: flag('hgm_cool_down', false),
+    beta: number('hgm_beta', 1, (v) => v > 0),
+    rewardKind,
+    threshold: number('hgm_threshold', 1 + minImprove, (v) => v > 0),
+    thresholdExplicit: A.hgm_threshold != null && A.hgm_threshold !== '',
+    target: number('hgm_target', 2, (v) => v > 1),
+  };
+  // Per-case utility in [0, 1]. threshold: success iff the verified case speedup vs the frozen baseline
+  // reaches the fixed bar (HGM's resolved/unresolved). ratio: linear credit from 1.0x (0) to target (1).
+  const reward = rewardKind === 'threshold'
+    ? (s) => (s >= config.threshold ? 1 : 0)
+    : (s) => Math.min(1, Math.max(0, (s - 1) / (config.target - 1)));
+  Object.defineProperty(config, 'reward', { value: reward, enumerable: false });
+  return config;
+}
+
+// ---- HGM core: pure search state, no host primitives (tested in isolation by evo/tests/test_hgm.py) ----
+// Port of the Huxley-Gödel Machine scheduler (metauto-ai/HGM hgm.py + tree.py):
+//  * expansion parent ~ Thompson sampling over clade evidence (own utility, pseudo-capped, plus every
+//    descendant's), among the root and nodes with finite positive mean utility;
+//  * expand when n^alpha >= (#nodes - 1) + pending expansions, otherwise measure a node chosen by
+//    Thompson sampling over its own utility;
+//  * optional cool-down scaling of both Beta parameters.
+// Differences, all deliberate: a seeded PRNG replaces numpy/Math.random (the native host forbids
+// randomness that breaks resume); clade evidence is aggregated without mutating any node (tree.py's
+// get_decendant_evals extends the node's own list in place); when nothing is measurable the scheduler
+// expands instead of idling.
+function createHgmSearch(config) {
+  let state = config.seed >>> 0;
+  const uniform = () => {                    // mulberry32
+    state = (state + 0x6D2B79F5) | 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const openUniform = () => { let u = 0; while (u === 0) u = uniform(); return u; };
+  const normal = () => Math.sqrt(-2 * Math.log(openUniform())) * Math.cos(2 * Math.PI * uniform());
+  const gamma = (shape) => {                 // Marsaglia-Tsang
+    if (shape < 1) return gamma(shape + 1) * Math.pow(openUniform(), 1 / shape);
+    const d = shape - 1 / 3;
+    const c = 1 / Math.sqrt(9 * d);
+    for (;;) {
+      let x;
+      let v;
+      do { x = normal(); v = 1 + c * x; } while (v <= 0);
+      v = v * v * v;
+      const u = openUniform();
+      if (u < 1 - 0.0331 * x * x * x * x || Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v;
+    }
+  };
+  const betaSample = (a, b) => { const x = gamma(a); return x / (x + gamma(b)); };
+  const total = (values) => values.reduce((s, v) => s + v, 0);
+
+  const nodes = [];
+  const meanUtility = (node) => node.rewards.length ? total(node.rewards) / node.rewards.length : Infinity;
+  function addNode(fields) {
+    const node = { children: [], rewards: [], speedups: [], measurements: 0, correctAll: true,
+      per_case: [], lastVer: null, ...fields, id: nodes.length };
+    nodes.push(node);
+    if (node.parent != null) nodes[node.parent].children.push(node.id);
+    return node;
+  }
+  function recordMeasurement(node, m) {
+    node.rewards = node.rewards.concat(m.rewards);
+    if (m.correct) {
+      node.speedups = node.speedups.concat([m.speedup]);
+      if (m.per_case && m.per_case.length) node.per_case = m.per_case;
+      if (m.ver) node.lastVer = m.ver;
+    } else {
+      node.correctAll = false;
+    }
+  }
+  function descendants(node) {
+    const out = [];
+    const stack = node.children.slice().reverse();
+    while (stack.length) {
+      const child = nodes[stack.pop()];
+      out.push(child);
+      for (let i = child.children.length - 1; i >= 0; i--) stack.push(child.children[i]);
+    }
+    return out;
+  }
+  // Clade-metaproductivity evidence: {successes, trials}. Never mutates a node.
+  function cladeEvidence(node) {
+    const own = node.rewards.length < config.nPseudo ? node.rewards
+      : new Array(config.nPseudo).fill(meanUtility(node));
+    let successes = total(own);
+    let trials = own.length;
+    for (const child of descendants(node)) { successes += total(child.rewards); trials += child.rewards.length; }
+    return { successes, trials };
+  }
+  function thompson(evidence, progress) {
+    let scale = 1;
+    if (config.coolDown && progress && progress.total > 0) {
+      scale = progress.used >= progress.total ? 10000
+        : Math.pow(progress.total, config.beta) / Math.pow(progress.total - progress.used, config.beta);
+    }
+    let best = -1;
+    let bestTheta = -Infinity;
+    evidence.forEach((e, index) => {
+      const theta = betaSample((1 + e.successes) * scale, (1 + e.trials - e.successes) * scale);
+      if (theta > bestTheta) { bestTheta = theta; best = index; }
+    });
+    return best;
+  }
+  const expansionCandidates = () => nodes.filter((node) => node.parent == null ||
+    (node.expandable && Number.isFinite(meanUtility(node)) && meanUtility(node) > 0));
+  // n = utility measurements of non-root nodes (HGM's n_task_evals excludes the initial agent).
+  const measurementCount = () => nodes.reduce((s, node) => s + (node.parent == null ? 0 : node.rewards.length), 0);
+  function chooseAction({ pendingExpands = 0, pendingMeasures = new Set(), canExpand = true, progress = null } = {}) {
+    const wantExpand = Math.pow(measurementCount(), config.alpha) >= nodes.length - 1 + pendingExpands;
+    const expand = (forced) => {
+      const candidates = expansionCandidates();
+      const index = thompson(candidates.map(cladeEvidence), progress);
+      return { kind: 'expand', parent: candidates[index], forced };
+    };
+    if (canExpand && wantExpand) return expand(false);
+    const measurable = nodes.filter((node) => node.parent != null && node.measurable && node.patch &&
+      node.correctAll && node.measurements < config.maxMeasurements && !pendingMeasures.has(node.id));
+    if (measurable.length) {
+      const index = thompson(measurable.map((node) => ({ successes: total(node.rewards), trials: node.rewards.length })), progress);
+      return { kind: 'measure', node: measurable[index] };
+    }
+    return canExpand ? expand(true) : null;
+  }
+  // Delivery candidate: highest mean verified primary speedup among nodes that never failed correctness.
+  function select() {
+    let best = null;
+    const avg = (node) => total(node.speedups) / node.speedups.length;
+    for (const node of nodes) {
+      if (node.parent == null || !node.patch || !node.correctAll || !node.speedups.length) continue;
+      if (!best || avg(node) > avg(best) || (avg(node) === avg(best) && node.speedups.length > best.speedups.length)) best = node;
+    }
+    return best;
+  }
+  const publicConfig = { ...config };
+  return { nodes, addNode, recordMeasurement, cladeEvidence, chooseAction, select, meanUtility,
+    config: publicConfig, random: uniform, betaSample };
+}
+// ---- end HGM core ----
 
 // SHA-256 of a string's UTF-8 bytes (FIPS 180-4). The workflow sandbox has no crypto module; record-batch
 // passes this digest so archive.py can refuse report JSON that changed while an agent retyped the command.

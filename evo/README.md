@@ -10,6 +10,9 @@ the **proposed, not implemented** persistent multi-lineage extension. Current EV
 uses one canonical incumbent with archive-backed source selection; it does not
 yet maintain a population of independently developing incumbents.
 
+`evo_search: "hgm"` (kernel lanes only) replaces the agent-selected rounds with a
+Huxley-Gödel Machine tree search over archived lineages; see [HGM.md](HGM.md).
+
 Omitted, null, empty, and `greedy` optimizer settings use the existing main behavior.
 Other supplied values must be strings; booleans, numbers, arrays and objects are
 rejected consistently by the JavaScript entries and Python interface.

@@ -82,6 +82,17 @@ function agentReply(label, args, request, prompt) {
       archive: `${evalDir}/evolution_archive`, receipt: { workspace, requested_parent_id: parent, donors,
         materialized_canonical_source_id: 'a'.repeat(64) } }), stderr: '' };
   }
+  if (label === 'evo:record-batch') {
+    // Mirror archive.py's per-report receipt shape: HGM reads `results[].source_retention`.
+    const match = prompt.match(/'--report-json' '((?:[^']|'"'"')*)'/);
+    if (!match) throw new Error('Mock cannot identify the record-batch report');
+    const reports = JSON.parse(match[1].replace(/'"'"'/g, "'"));
+    return { exit_code: 0, stdout: JSON.stringify({ fixture: true, ok: true, command: 'record-batch',
+      archive: `${evalDir}/evolution_archive`, has_failures: false,
+      results: reports.map(report => ({ id: report.id, entries: [`${report.id}-best`, `${report.id}-development`],
+        source_retention: { best_patch: report.patch ? 'retained' : 'failed', development: 'retained' },
+        status: 'recorded', verification: 'not_performed' })) }), stderr: '' };
+  }
   if (label.startsWith('evo:')) return {
     exit_code: 0, stdout: JSON.stringify({ fixture: true, ok: true, command: label.slice(4),
       archive: `${evalDir}/evolution_archive` }), stderr: '',

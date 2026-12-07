@@ -100,6 +100,12 @@ if (OPTIMIZER && !['greedy', 'evo'].includes(OPTIMIZER)) {
 if (OPTIMIZER === 'evo' && A.evolution_source_paths != null && !Array.isArray(A.evolution_source_paths)) {
   throw new Error('evolution_source_paths must be an optional list of supplemental source files');
 }
+// The HGM search (evo_search=hgm) is a single-kernel lane mode; E2E does not forward it to its lanes yet,
+// so reject it here instead of silently running the agent-selected EVO search.
+if (A.evo_search != null && String(A.evo_search).trim().toLowerCase() !== 'agent' &&
+    String(A.evo_search).trim() !== '') {
+  throw new Error('evo_search=hgm is supported by kernel_workflow.js/kernel_lane.js only, not e2e_workflow');
+}
 const KERNEL_WF_SCRIPT = `${KERNEL_WF_DIR}/kernel_lane.js`;
 
 const EXPECTED_GFX = String(A.expected_gfx || '').trim().toLowerCase();

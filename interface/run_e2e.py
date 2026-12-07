@@ -667,6 +667,10 @@ def map_args(
     optimizer = str(h.get("optimizer") or "").strip().lower()
     if optimizer and optimizer not in {"greedy", "evo"}:
         raise ValueError("optimizer must be greedy or evo")
+    # HGM search is a single-kernel lane mode that the E2E workflow does not forward; refuse it rather
+    # than silently running the agent-selected EVO search.
+    if str(h.get("evo_search") or "").strip().lower() not in {"", "agent"}:
+        raise ValueError("evo_search=hgm is supported by kernel_workflow.js/kernel_lane.js only, not E2E")
     if optimizer == "evo" and h.get("evolution_source_paths") is not None:
         source_paths = h.get("evolution_source_paths")
         if not isinstance(source_paths, list) or any(
