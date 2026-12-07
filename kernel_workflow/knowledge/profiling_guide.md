@@ -286,3 +286,63 @@ AFTER:  [bottleneck type] - [key metric value]
 SHIFT:  [old] → [new] because [reason]
 NEXT:   Target [new bottleneck] with [strategy]
 ```
+
+
+## PMC on gfx1153 (rocprofv3 --pmc) — verified on Radeon 820M, rocprofv3 from the rocm-10.1 venv
+
+Hardware counters work, but only with the rules below. Every number here was reproduced on this box.
+
+### Rules (each one cost a hung or wasted profiling run)
+1. **Never wrap a shell script in `rocprofv3 --pmc`.** `rocprofv3 --pmc -- bash -c ...` or `-- bash script.sh` deadlocks
+   (no output until the timeout) if any process in the profiled tree is a bash subshell that runs only builtins and exits
+   without exec: `$(cd "$(dirname "$0")" && pwd)`, `( : )`. Wrapper scripts such as `profile_bucket.sh` begin with exactly
+   that. A forked child that execs a program (`dirname`, `python3`) is fine. Profile the FINAL program directly:
+   `rocprofv3 --pmc ... -- env PYTHONPATH=<overlay> python3 leg_runner.py ...`.
+   Quick check (20 s): `timeout 20 rocprofv3 --pmc GRBM_GUI_ACTIVE -- bash -c '( : )'` — exit 124 means "do not wrap scripts".
+2. **Small groups only, one rocprofv3 process per group.** 13 counters in one pass aborts with error 38
+   ("exceeds the capabilities of the hardware"). Keep a group to <= 5 counters, always include `GRBM_GUI_ACTIVE`.
+   On error 38 / SIGABRT / timeout / non-zero exit: stop that group, never retry it.
+3. **Profile the overlay you think you are profiling.** A workspace's `_cand_overlay` is built from ITS OWN `kernel_src`.
+   The team's base workspace still holds the SEED kernel; accepted candidates live under `round_N/engineer_M/workspace`.
+   Check before trusting any counter: the dispatch `Grid_Size` must match the tile you expect (M=1489,N=18432: a 64x128
+   tile gives 3,456 workgroups, 128x128 gives 1,728; `Workgroup_Size`=128 means 4 waves) and the hash of
+   `geak_gemm_linear.py` must match the kernel under test.
+4. Use `PMC_KERNEL_REGEX=_gemm_nt` with `scripts/pmc_summarize.py` to drop the harness's own kernels (random fill, copies).
+
+### Easiest path: `profile_kernel.sh` PMC mode (opt-in, default behaviour unchanged)
+```
+PMC_GROUPS="GRBM_GUI_ACTIVE SQ_INSTS_VALU SQ_INSTS_LDS SQ_INSTS_TEX_LOAD;GRBM_GUI_ACTIVE SQ_WAVE_CYCLES SQ_BUSY_CYCLES SQ_WAIT_INST_VALU SQ_WAIT_DELAY_ALU;GRBM_GUI_ACTIVE GL2C_HIT GL2C_MISS SQC_LDS_BANK_CONFLICT SQC_LDS_IDX_ACTIVE;GRBM_GUI_ACTIVE SQ_WAIT_CNT_LGKM SQ_WAIT_INST_VMEM SQ_VMEM_BUS_STALL SQ_WAVE_CYCLES;GRBM_GUI_ACTIVE SQ_WAIT_CNT_VMVS SQ_WAIT_INST_SCA SQ_WAVE_CYCLES" \
+PMC_DIRECT_CMD="env PYTHONPATH=<ws>/_cand_overlay python3 <ws>/leg_runner.py --task <ws> --mode time --seed 0 --bucket <BUCKET>" \
+PMC_DIRECT_CWD=<ws> WARMUP_RUNS=0 bash scripts/profile_kernel.sh <gpu> "<usual benchmark cmd>" <out_dir>
+```
+It runs the 20 s preflight, then one rocprofv3 process per group (own output dir, timeout `PMC_TIMEOUT`, default 300 s),
+writes `pmc/commands.jsonl` (group, counters, returncode, success) and appends a per-kernel median summary to
+`profile_report.txt`. If the preflight hangs and `PMC_DIRECT_CMD` is unset it skips, with instructions, instead of hanging.
+A 5-group pass over one bucket takes about 2 minutes.
+
+### Counters verified on gfx1153 and how to read them
+| Group | Counters | Notes |
+|---|---|---|
+| instruction mix | `SQ_INSTS_VALU SQ_INSTS_LDS SQ_INSTS_TEX_LOAD` | WMMA is issued as VALU. 16x16x16 WMMA = 8,192 FLOP, so WMMA count ~= FLOP/8192. |
+| stalls / occupancy | `SQ_WAVE_CYCLES SQ_BUSY_CYCLES SQ_WAIT_INST_VALU SQ_WAIT_DELAY_ALU` | `SQ_BUSY_CYCLES` ~= 2x `GRBM_GUI_ACTIVE` (two shader engines). |
+| L2 / LDS | `GL2C_HIT GL2C_MISS SQC_LDS_BANK_CONFLICT SQC_LDS_IDX_ACTIVE` | hit rate = HIT/(HIT+MISS). `SQC_LDS_*` are emulated per-SIMD counters. |
+| memory waits | `SQ_WAIT_CNT_LGKM SQ_WAIT_INST_VMEM SQ_VMEM_BUS_STALL` | LGKM = LDS and scalar waits. |
+| global-load waits | `SQ_WAIT_CNT_VMVS SQ_WAIT_INST_SCA` | VMVS = waiting on global-load data (vmcnt); this is the largest wait class on the GEMM. |
+
+Unit caveats: the docs say `SQ_WAVE_CYCLES` is in quad-cycles, but treating it as plain cycles gives a plausible
+occupancy (~16-20 resident waves per shader engine; x4 would exceed the hardware limit). Treat absolute shares as
+approximate and compare A vs B with the same unit. The dispatch table's static LDS size reads 0 even though LDS is heavily used.
+
+### Reference result (prefill GEMM, M=1489 N=18432 K=2560, medians per dispatch)
+| | seed 64x128 GM8 | accepted 128x128 GM2 |
+|---|---|---|
+| duration | 64.3 ms | 55.1 ms |
+| VGPR / scratch | 160 / 0 | 256 / 36 B |
+| L2 hit rate | 47% | 63% |
+| LDS instructions | 33.2 M | 22.1 M |
+| wait on global loads (VMVS, share of wave time) | ~60% | ~46% |
+| wait on LDS/scalar (LGKM) | ~34% | ~20% |
+| wait for VALU issue | 1.4% | 13% |
+
+Reading: the larger tile cut L2 misses by 42% and LDS traffic by 33%; the remaining time is dominated by exposed
+global-load latency (consistent with the barrier/`vmcnt(0)` finding in the kernel notes), and VALU issue is starting to contend.
