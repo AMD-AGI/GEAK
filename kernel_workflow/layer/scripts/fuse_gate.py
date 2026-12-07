@@ -571,12 +571,20 @@ def guard_doc(task_like, contract=None, ks=None, extra_weights=None):
             n = 1
             for s in shape:
                 n *= int(s)
+            bs, tpe = c.get("block_size"), c.get("tokens_per_entry") or 1
+            src = f"facts/kv.json page_shape / page_dtype ({c.get('value_format')}); no Contract kv_write layout"
+            if c.get("legacy") and bs and len(shape) > 1 and all(int(s) == 1 for s in shape[:-1]):
+                # a page that is ONE record ([1, 1, C]: a Mamba-style state page, MambaBase.bind_kv_cache) holds one
+                # entry for the whole block. The legacy flat record has no entry unit (layer_capture.kv_entries
+                # defaults to 1 token per entry); a kv_caches record of the same cache carries this value
+                # (layer_capture.cache_geometry: entries 1, tokens_per_entry = block_size).
+                tpe = int(bs)
+                src += "; one entry per block (the page has no entry dim)"
             T[c["path"]] = {"role": "cache", "cache": c.get("key"), "dtype": dts, "elem_bytes": _DTYPE_BYTES[pd],
                             "tail_shape": [int(s) for s in shape], "stride": [None] + _contig(shape),
-                            "min_stride0": n, "block_size": c.get("block_size"),
-                            "tokens_per_entry": c.get("tokens_per_entry") or 1, "align": GUARD_ALIGN,
-                            "source": f"facts/kv.json page_shape / page_dtype ({c.get('value_format')}); no Contract "
-                                      f"kv_write layout"}
+                            "min_stride0": n, "block_size": bs,
+                            "tokens_per_entry": tpe, "align": GUARD_ALIGN,
+                            "source": src}
         doc["kv_layout_source"] = "facts/kv.json"
     weights, unresolved, wsrc = guard_weights(task_like, stages, ks, extra_weights)
     if wsrc:
