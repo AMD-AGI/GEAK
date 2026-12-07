@@ -7,7 +7,7 @@
   &nbsp;•&nbsp;
   <a href="https://rocm.docs.amd.com/projects/geak/en/latest/"><b>📚 Documentation</b></a>
   &nbsp;•&nbsp;
-  <a href="dashboard/"><b>Upstream PR dashboard</b></a>
+  <a href="https://amd-agi.github.io/GEAK/"><b>Upstream PR dashboard</b></a>
 </p>
 
 GEAK is an autonomous optimization agent that makes AMD GPUs run faster, automatically. Built as a

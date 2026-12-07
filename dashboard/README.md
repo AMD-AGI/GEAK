@@ -55,6 +55,7 @@ Model perf: <end-to-end throughput or latency, benchmark conditions>
 ## GitHub Pages
 
 Select **GitHub Actions** under **Settings → Pages → Build and deployment**.
+Pull requests that change the dashboard build a downloadable Pages artifact for review.
 The upstream-dashboard workflow runs on changes under `dashboard/` on main, on manual
 dispatch from main, and at minute 17 of every sixth UTC hour. It reads public GitHub
 metadata with the built-in token and publishes the generated site to the repository's

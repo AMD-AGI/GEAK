@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'dashboard/**'
+      - '.github/workflows/upstream-dashboard.yml'
   push:
     branches: [main]
     paths:
@@ -12,12 +17,12 @@ on:
 permissions: {}
 
 concurrency:
-  group: upstream-dashboard-pages
+  group: upstream-dashboard-${{ github.event.pull_request.number || 'pages' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,6 +47,7 @@ jobs:
           path: dashboard/dist
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write
