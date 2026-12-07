@@ -19,7 +19,7 @@ GEAK targets AMD Instinct MI GPUs (CDNA, e.g. gfx942 / gfx950; the on-box card i
 on RDNA3.5 client parts (gfx1151 / Radeon 8060S) and the validated RDNA4 product Radeon AI PRO R9700
 (gfx1201). gfx1201 is an ISA shared by other products; it does not by itself select R9700 images,
 calibrated peaks, or serving policy. The RDNA3 Radeon Pro W7900 (gfx1100, target `w7900`) is
-supported fail-closed: vLLM only, published W7900 roofline peaks without BF16, FP8 or INT4, and any
+supported fail-closed: vLLM or SGLang, published W7900 roofline peaks without BF16, FP8 or INT4, and any
 other gfx1100 board is refused. It is driven by
 Claude Code and orchestrated by deterministic JS Workflows. It ships two workflows, each for a different scenario:
 
@@ -48,8 +48,8 @@ optimize a single kernel.
 
 - An **AMD Instinct MI GPU** (CDNA, e.g. gfx942 / gfx950), an **RDNA3.5 part** (gfx1151), a **Radeon AI PRO R9700** (validated RDNA4/gfx1201 product), or a **Radeon Pro W7900** (RDNA3/gfx1100), **ROCm 6+**, a profiler (`rocprof-compute` /
   `rocprofv3` / `rocprof`; RDNA4 PMCs may be sparse — kernel-trace still counts), Python 3.8+.
-- For E2E: a running-capable serving backend (`sglang`, `vllm`, or `atom`; R9700 and R9600D are vLLM or SGLang only, gfx115x and W7900 are vLLM-only) and the model weights on disk.
-- R9700 and R9600D + SGLang have no image in `ci/docker_setup/docker_default.json`. The CI resolver (`ci/lib.sh`, used by `ci/node/run_local.sh`) fails with `E_IMAGE_UNAVAILABLE` unless you pass a supplied SGLang image: `IMAGE=<sglang-image> ci/node/run_local.sh ...`.
+- For E2E: a running-capable serving backend (`sglang`, `vllm`, or `atom`; R9700, R9600D and W7900 are vLLM or SGLang only, gfx115x is vLLM-only) and the model weights on disk.
+- R9700, R9600D and W7900 + SGLang have no image in `ci/docker_setup/docker_default.json`. The CI resolver (`ci/lib.sh`, used by `ci/node/run_local.sh`) fails with `E_IMAGE_UNAVAILABLE` unless you pass a supplied SGLang image: `IMAGE=<sglang-image> ci/node/run_local.sh ...`.
 
 > **⚠️ Build your kernel environment first.** GEAK does **not** install the toolchains your kernels
 > need (e.g. PyTorch, Triton, FlyDSL, hipBLASLt) — these differ per kernel. Set up and verify the
