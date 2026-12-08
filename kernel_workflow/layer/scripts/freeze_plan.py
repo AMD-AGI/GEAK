@@ -341,13 +341,21 @@ def kf_init_args(pack, a):
     gpu_lock = a.gpu_lock or os.environ.get("GPU_LOCK", "")
     if not gpu_lock:
         raise SystemExit("--gpu-lock (or $GPU_LOCK) is required: the pack does not name this machine's GPU lock")
-    cases, excluded, widths, contexts = decode_split(cases, widths, contexts)
+    spec_k = pack_spec_k(regime, serve_flags, name)
+    cases, excluded, widths, contexts, reqs = phase_split(cases, widths, contexts, spec_k, framework=name)
     prefix = a.prefix
     if not prefix:
         # the served module path the pack names (meta / live_call_path layer_prefix, module_path, ...) beats an
         # inference from the checkpoint (freeze_layer init infers when neither is given)
         prefix, _field = _pack_prefix(meta, index)
-    cases, grid, widths, contexts = grid_override(cases, widths, contexts, a.widths, a.contexts)
+    if reqs and a.widths:
+        raise SystemExit("from-kf --widths: a speculative-decode pack freezes target_verify cases only (their widths "
+                         "are the pack's request counts x (k + 1)); narrow it with --contexts")
+    # the grid of a verify pack is its cases' token widths (reqs x q); a decode pack's, its decode widths
+    gw = sorted({int(c["width"]) for c in cases}) if reqs else widths
+    cases, grid, gw, contexts = grid_override(cases, gw, contexts, a.widths, a.contexts)
+    if not reqs:
+        widths = gw
     gfx = meta.get("gfx") or ""
     if not gfx and a.deterministic:     # the pack has no gfx: the run's plan_draft.json (freeze_plan) may
         gfx, where = FR.plan_gfx(os.path.dirname(os.path.abspath(a.out)))
@@ -359,6 +367,8 @@ def kf_init_args(pack, a):
             "--tp-groups", a.tp_groups, "--gpu-pool", a.gpu_pool, "--contexts", ",".join(map(str, contexts)),
             "--widths", ",".join(map(str, widths)), "--steps", str(a.steps), "--tol", str(a.tol),
             "--framework", str(name), "--framework-info", json.dumps(fw), "--gpu-lock", gpu_lock]
+    if reqs:    # target_verify cases kept (a pack without one: the argv is what it was)
+        argv += ["--spec-k", str(int(spec_k)), "--verify-reqs", ",".join(map(str, reqs))]
     for k, v in (("--prefix", prefix), ("--gfx", meta.get("gfx") or ""), ("--workload", a.workload),
                  ("--compress-ratios", a.compress_ratios)):
         if v:
@@ -436,8 +446,16 @@ def kf_workload(kf):
         sys.path.insert(0, HERE)
     import ut_manifest
     weights = {}
+    vq = (kf.get("verify") or {}).get("q")
+    tag = f"q{int(vq)}" if vq else ""
+
+    def sig_of(c):
+        # a target_verify case: w<T>_ctx<C>_q<Q> (T = reqs x q tokens); a decode case: w<width>_ctx<C>
+        if tag and ut_manifest.is_verify(c.get("step_type")):
+            return ut_manifest.sig_of(c["width"], c["context"], tag)
+        return ut_manifest.sig_of(c["width"], c["context"])
     for c in kf["cases"]:
-        sig = ut_manifest.sig_of(c["width"], c["context"])
+        sig = sig_of(c)
         weights[sig] = weights.get(sig, 0.0) + float(c["weight"])
     wl = {"weights": weights, "evidence": os.path.join(kf["pack"], "meta.json") + " cases[].weight"}
     grid = kf.get("grid_override") or {}
@@ -446,7 +464,8 @@ def kf_workload(kf):
         return wl
     notes = []
     if grid.get("weighting") == "uniform":
-        pts = [ut_manifest.sig_of(w, c) for w in grid["widths"] for c in grid["contexts"]]
+        pts = [ut_manifest.sig_of(w, c, tag) if tag else ut_manifest.sig_of(w, c)
+               for w in grid["widths"] for c in grid["contexts"]]
         wl["weights"] = {k: 1.0 / len(pts) for k in pts}
         wl["evidence"] = f"uniform over --widths x --contexts ({grid['why']}); pack: {wl['evidence']}"
         notes.append(f"uniform over the --widths x --contexts grid ({len(pts)} points): {grid['why']}")
@@ -454,7 +473,7 @@ def kf_workload(kf):
         total = sum(weights.values())
         if total > 0:
             wl["weights"] = {k: v / total for k, v in weights.items()}
-        kept = "decode cases" if excluded else "cases"
+        kept = ("decode + target_verify cases" if kf.get("verify") else "decode cases") if excluded else "cases"
         if grid.get("dropped_cases"):
             kept += " inside --widths x --contexts"
         notes.append(f"{kept} only, weight / sum(their weights)" if total > 0 else "none: the kept weights sum to 0")
@@ -492,6 +511,72 @@ def freeze_regime_of(serve_flags, env, regime, a, framework, model, gfx):
 
 
 EXCLUDED_REASON = "the layer UT builds decode batches only (ForwardMode.DECODE / max_query_len=1)"
+# per step type, why from-kf does not freeze it (target_verify only when its k is unknown / does not divide the width)
+EXCLUDED_REASONS = {
+    "draft": "the speculative draft step runs the MTP / draft module's own layer (e.g. GLM-5.3 layers.45), not this "
+             "layer; the layer UT builds decode and target_verify batches",
+    "prefill_chunk": "the layer UT builds decode and target_verify batches only (no prefill chunk)",
+}
+VERIFY_NO_K = ("target_verify needs the speculative token count k (num_speculative_tokens of the pack's serve flags' "
+               "--speculative-config, vLLM) and width % (k + 1) == 0; the layer UT builds vLLM verify "
+               "batches only")
+
+
+def pack_spec_k(regime, serve_flags, framework):
+    """num_speculative_tokens k of a KF pack's deployment, None when it cannot be derived or the framework is not
+    vLLM (the layer UT builds target_verify batches for vLLM only): the serve flags' ``--speculative-config`` (the
+    vehicle and every leg are built from them); ``regime.speculative.num_speculative_tokens``, when given, must agree.""" 
+    if str(framework or "").lower() != "vllm":
+        return None
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import freeze_layer
+    try:
+        k = freeze_layer.serve_spec_k(serve_flags)
+    except ValueError as exc:
+        raise SystemExit(f"KF pack: {exc}")
+    sp = (regime or {}).get("speculative")
+    k2 = sp.get("num_speculative_tokens") if isinstance(sp, dict) else None
+    if k is not None and k2 is not None and int(k2) != k:
+        raise SystemExit(f"KF pack: --speculative-config num_speculative_tokens {k} != regime.speculative "
+                         f"num_speculative_tokens {k2}")
+    return k     # regime.speculative alone is not enough: the freeze's serve flags must carry the config itself
+
+
+def phase_split(cases, widths, contexts, spec_k=None, framework=None):
+    """``(kept cases, kf exclusion keys, decode widths, contexts, verify request counts)``: ``decode_split`` plus the
+    ``target_verify`` cases whose width (tokens) is a multiple of q = spec_k + 1 when ``spec_k`` is known (a vLLM
+    pack with a speculative config), kept as verify cases of width / q requests. Without a kept verify case this is
+    exactly ``decode_split`` (and [] requests)."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import ut_manifest
+    q = int(spec_k) + 1 if spec_k else None
+    ver = [c for c in cases if ut_manifest.is_verify(c.get("step_type")) and q and int(c["width"]) % q == 0]
+    if not ver:
+        return decode_split(cases, widths, contexts) + ([],)
+    vid = {id(c) for c in ver}
+    keep = [c for c in cases if ut_manifest.is_decode(c.get("step_type")) or id(c) in vid]
+    drop = [c for c in cases if not (ut_manifest.is_decode(c.get("step_type")) or id(c) in vid)]
+    dec = [c for c in keep if id(c) not in vid]
+    reqs = sorted({int(c["width"]) // q for c in ver})
+    kc = {int(c["context"]) for c in keep}
+    rec = {}
+    if drop:
+        rec = {"excluded_cases": [{"sig": c.get("sig"), "step_type": c["step_type"], "width": c["width"],
+                                   "context": c["context"], "weight": c["weight"],
+                                   "reason": f"step_type {c['step_type']}: " + (
+                                       VERIFY_NO_K if ut_manifest.is_verify(c["step_type"])
+                                       else EXCLUDED_REASONS.get(str(c["step_type"]), EXCLUDED_REASON))}
+                                  for c in drop],
+               "excluded_step_types": sorted({str(c["step_type"]) for c in drop}),
+               "excluded_weight": sum(float(c["weight"]) for c in drop),
+               "pack_widths": list(widths), "pack_context_buckets": list(contexts)}
+        if any(c.get("step_type") in (None, "") for c in dec):
+            rec["step_type_default"] = "no step_type: decode"
+    rec["verify"] = {"k": int(spec_k), "q": q, "reqs": reqs, "widths": sorted({int(c["width"]) for c in ver})}
+    kw = {int(c["width"]) for c in dec}
+    return keep, rec, [w for w in widths if w in kw], [x for x in contexts if x in kc], reqs
 
 
 def decode_split(cases, widths, contexts):

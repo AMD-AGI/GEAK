@@ -318,5 +318,97 @@ class FromKfTest(unittest.TestCase):
         self.assertFalse(os.path.exists(out))
 
 
+class FromKfVerifyTest(FromKfTest):
+    """D1: a vLLM pack with a speculative config keeps its target_verify cases (width % (k + 1) == 0) as verify
+    cases of width / (k + 1) requests; draft / prefill_chunk stay excluded with their own reasons; an SGLang pack or
+    one without k excludes target_verify as before."""
+
+    K = 5   # the fixture's widths 6..48 = 1..8 requests x q 6
+
+    def _vllm(self, k=K, flag=True, regime_k=None, mixed=False):
+        def fn(m):
+            m.clear()
+            m.update(json.loads(json.dumps(self.raw)))
+            m["framework"]["name"] = "vllm"
+            m["regime"]["framework"] = "vllm"
+            flags = "--tensor-parallel-size 2 --max-model-len 300000 --no-enable-prefix-caching"
+            if flag:
+                flags += f" --speculative-config '{{\"method\":\"mtp\",\"num_speculative_tokens\":{k}}}'"
+            m["regime"]["serve_flags"] = flags
+            m["regime"]["speculative"] = {} if regime_k is None else {"num_speculative_tokens": regime_k}
+            if mixed:
+                m["cases"][0]["step_type"] = "decode"
+                m["cases"][1]["step_type"] = "decode"
+                m["cases"][6]["step_type"] = "draft"
+                m["cases"][7]["step_type"] = "prefill_chunk"
+        self._edit(fn)
+        with open(os.path.join(self.pack, "meta.json")) as fh:
+            return json.load(fh)
+
+    def test_verify_only_pack_is_frozen_as_verify(self):
+        m = self._vllm()
+        spec = self._run()
+        kf = spec.pop("kf")
+        self.assertEqual((spec["spec_k"], spec["verify_reqs"], spec["widths"]), (self.K, list(range(1, 9)), []))
+        self.assertEqual(spec["contexts"], m["context_buckets"])
+        self.assertEqual(kf["verify"], {"k": self.K, "q": self.K + 1, "reqs": list(range(1, 9)),
+                                        "widths": [6, 12, 18, 24, 30, 36, 42, 48]})
+        self.assertNotIn("excluded_step_types", kf)
+        self.assertEqual(kf["cases"], m["cases"])
+        wl = self._workload(spec)
+        self.assertEqual(sorted(wl["weights"]),
+                         sorted(f"w{c['width']}_ctx{c['context']}_q6" for c in m["cases"]))
+        self.assertEqual(sorted(wl), ["evidence", "weights"])
+
+    def test_mixed_vllm_pack_keeps_decode_and_verify(self):
+        m = self._vllm(mixed=True)
+        spec = self._run()
+        kf = spec["kf"]
+        self.assertEqual(kf["excluded_step_types"], ["draft", "prefill_chunk"])
+        reasons = {e["step_type"]: e["reason"] for e in kf["excluded_cases"]}
+        self.assertIn("draft module's own layer", reasons["draft"])
+        self.assertIn("no prefill chunk", reasons["prefill_chunk"])
+        self.assertEqual(spec["widths"], [6, 12])
+        self.assertEqual(spec["verify_reqs"], [3, 4, 5, 6])
+        self.assertEqual(spec["spec_k"], self.K)
+        wl = self._workload(spec)
+        kept = m["cases"][:6]
+        self.assertAlmostEqual(sum(wl["weights"].values()), 1.0, places=12)
+        self.assertIn("w6_ctx212992", wl["weights"])
+        self.assertIn("w18_ctx229376_q6", wl["weights"])
+        self.assertIn("target_verify", wl["normalization"])
+        self.assertEqual(len(wl["weights"]), len(kept))
+
+    def test_width_not_a_multiple_of_q_is_excluded(self):
+        self._vllm(k=3, mixed=True)      # q 4: widths 12, 24, 36 divide, 18, 30 do not
+        spec = self._run()
+        kf = spec["kf"]
+        self.assertEqual(spec["verify_reqs"], [6, 9])
+        bad = [e for e in kf["excluded_cases"] if e["step_type"] == "target_verify"]
+        self.assertEqual(sorted(e["width"] for e in bad), [18, 30])
+        self.assertIn("width % (k + 1) == 0", bad[0]["reason"])
+
+    def test_k_needs_the_serve_flag_and_must_agree(self):
+        self._vllm(flag=False, regime_k=self.K)      # the freeze's serve flags must carry the config itself
+        with self.assertRaisesRegex(SystemExit, r"no decode case"):
+            self._run()
+        self._vllm(regime_k=self.K)
+        self.assertEqual(self._run()["spec_k"], self.K)
+        self._vllm(regime_k=3)
+        with self.assertRaisesRegex(SystemExit, "!= regime.speculative"):
+            self._run()
+
+    def test_no_k_keeps_the_decode_only_behaviour(self):
+        self._vllm(flag=False)
+        with self.assertRaisesRegex(SystemExit, r"no decode case \(step_types \['target_verify'\]\)"):
+            self._run()
+
+    def test_split_without_verify_is_decode_split(self):
+        cases = [{"sig": "a", "step_type": "decode", "width": 1, "context": 10, "weight": 1.0},
+                 {"sig": "b", "step_type": "target_verify", "width": 4, "context": 10, "weight": 1.0}]
+        self.assertEqual(FP.phase_split(cases, [1, 4], [10], None), FP.decode_split(cases, [1, 4], [10]) + ([],))
+        self.assertIsNone(FP.pack_spec_k({}, ["--speculative-config", '{"num_speculative_tokens": 3}'], "sglang"))
+
+
 if __name__ == "__main__":
     unittest.main()

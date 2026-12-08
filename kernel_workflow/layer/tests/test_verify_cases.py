@@ -1,0 +1,332 @@
+"""CPU tests of the target_verify (speculative-decode verify) layer UT: the manifest cases and their acceptance
+schedule, freeze_layer init / render_cases / meta, the prefix vehicle's step plan, the recorder's state window, the
+replay's compact plan / slots / step matching, and that every decode path is unchanged."""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import unittest.mock
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
+
+import cases_vllm as CV  # noqa: E402
+import freeze_layer as FL  # noqa: E402
+import prefix_live as PL  # noqa: E402
+import ut_manifest as UM  # noqa: E402
+
+try:
+    import torch
+    HAVE_TORCH = True
+except ImportError:  # pragma: no cover
+    HAVE_TORCH = False
+
+SPEC_FLAG = ["--speculative-config", '{"method":"mtp","num_speculative_tokens":3}']
+
+
+def _task(d, verify=None, widths=(1,), contexts=(1024, 20480), steps=7):
+    meta = {"tp": 4, "context_buckets": list(contexts)}
+    spec = {"steps": steps + 1, "widths": list(widths)}
+    if verify:
+        k, reqs = verify
+        q = k + 1
+        meta["verify"] = {"k": k, "q": q, "reqs": list(reqs), "decode_widths": list(widths)}
+        meta["widths"] = sorted(set(widths) | {r * q for r in reqs})
+        spec.update(spec_k=k, verify_reqs=list(reqs))
+    else:
+        meta["widths"] = list(widths)
+    json.dump(meta, open(os.path.join(d, "meta.json"), "w"))
+    json.dump(spec, open(os.path.join(d, "freeze_spec.json"), "w"))
+    return d
+
+
+class ManifestVerifyTest(unittest.TestCase):
+    def test_verify_only_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = _task(d, verify=(3, (1, 2, 4)), widths=())
+            m = UM.generate_prefix(t)
+            sigs = [c["sig"] for c in m["layer_cases"]]
+            self.assertEqual(sigs, ["w4_ctx1024_q4", "w4_ctx20480_q4", "w8_ctx1024_q4", "w8_ctx20480_q4",
+                                    "w16_ctx1024_q4", "w16_ctx20480_q4"])
+            self.assertEqual(m["dims"], ["regime", "width", "ctx", "q"])
+            for c in m["layer_cases"]:
+                self.assertEqual(c["regime"], "target_verify")
+                self.assertEqual(c["width"], c["reqs"] * c["q"])
+                sched = c["accept"]["schedule"]
+                self.assertEqual((len(sched), len(sched[0])), (7, c["reqs"]))
+                for r in range(c["reqs"]):
+                    col = [sched[t][r] for t in range(6)]      # both extremes before the last step
+                    self.assertIn(0, col)
+                    self.assertIn(3, col)
+            self.assertEqual(UM.problems(m, json.load(open(os.path.join(t, "meta.json")))), [])
+            self.assertEqual(m["sequence"]["from"], "w4_ctx1024_q4")
+            # deterministic
+            self.assertEqual(UM.sha(m), UM.sha(UM.generate_prefix(t)))
+
+    def test_mixed_manifest_keeps_the_decode_cases(self):
+        with tempfile.TemporaryDirectory() as d:
+            dec = UM.generate_prefix(_task(d))
+        with tempfile.TemporaryDirectory() as d:
+            m = UM.generate_prefix(_task(d, verify=(1, (2,))))
+            self.assertEqual(m["layer_cases"][:2], dec["layer_cases"])
+            self.assertEqual([c["sig"] for c in m["layer_cases"][2:]], ["w4_ctx1024_q2", "w4_ctx20480_q2"])
+            self.assertEqual(len({s for c in m["layer_cases"] for s in c["seeds"]}), 4)
+
+    def test_decode_manifest_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = UM.generate_prefix(_task(d))
+            self.assertEqual(m["dims"], ["regime", "width", "ctx"])
+            self.assertTrue(all("accept" not in c and "q" not in c for c in m["layer_cases"]))
+
+    def test_verify_problems(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = UM.generate_prefix(_task(d, verify=(3, (2,)), widths=()))
+            c = m["layer_cases"][0]
+            self.assertEqual(UM.verify_problems(c), [])
+            self.assertTrue(UM.verify_problems(dict(c, width=7)))
+            bad = json.loads(json.dumps(c))
+            bad["accept"]["schedule"][0][0] = 4
+            self.assertTrue(any("outside" in p for p in UM.verify_problems(bad)))
+            self.assertTrue(UM.verify_problems(dict(c, sig="w8_ctx1024")))
+
+    def test_schedule_is_stable(self):
+        self.assertEqual(UM.verify_schedule(500, 2, 3, 7), UM.verify_schedule(500, 2, 3, 7))
+        self.assertNotEqual(UM.verify_schedule(500, 2, 3, 7), UM.verify_schedule(501, 2, 3, 7))
+
+    def test_require_decode_verify(self):
+        self.assertEqual(UM.require_decode("target_verify", "x", verify=True), "target_verify")
+        with self.assertRaisesRegex(RuntimeError, "--spec-k"):
+            UM.require_decode("target_verify", "x")
+        for bad in ("draft", "prefill_chunk"):
+            with self.assertRaises(RuntimeError):
+                UM.require_decode(bad, "x", verify=True)
+        with tempfile.TemporaryDirectory() as d:
+            t = _task(d, verify=(3, (1,)), widths=())
+            json.dump(UM.generate_prefix(t), open(UM.manifest_path(t), "w"))
+            UM.require_decode_task(t, "here")
+            json.dump({"steps": 8}, open(os.path.join(t, "freeze_spec.json"), "w"))
+            os.remove(os.path.join(t, "meta.json"))
+            with self.assertRaisesRegex(RuntimeError, "target_verify"):
+                UM.require_decode_task(t, "here")
+
+
+class StepPlanTest(unittest.TestCase):
+    """prefix_live's verify step plan (positions, accepted) follows the schedule."""
+
+    def test_start_and_accepted(self):
+        case = {"ctx": 100, "reqs": 2, "accept": {"schedule": [[0, 3], [3, 0], [1, 2]]}}
+        self.assertEqual([PL.verify_start(case, t) for t in range(3)], [[100, 100], [101, 104], [105, 105]])
+        self.assertEqual([PL.verify_accepted(case, t) for t in range(3)], [[1, 1], [1, 4], [4, 1]])
+        self.assertEqual(PL.VERIFY_REGIME, UM.VERIFY)
+
+    @unittest.skipUnless(HAVE_TORCH, "torch")
+    def test_draft_tokens_seeded(self):
+        a, b = PL.draft_tokens(7, 3, 2, 4, vocab=5000), PL.draft_tokens(7, 3, 2, 4, vocab=5000)
+        self.assertTrue(torch.equal(a, b))
+        self.assertEqual(tuple(a.shape), (3, 2, 4))
+        self.assertTrue(bool(((a >= PL.TOKEN_LO) & (a < 5000)).all()))
+
+    def test_spec_tokens(self):
+        self.assertEqual(PL.spec_tokens(types.SimpleNamespace(speculative_config=None)), 0)
+        self.assertEqual(PL.spec_tokens(types.SimpleNamespace(
+            speculative_config=types.SimpleNamespace(num_speculative_tokens=3))), 3)
+
+
+class InitTest(unittest.TestCase):
+    def setUp(self):
+        env = unittest.mock.patch.dict(os.environ, {"MK_FW_DETECT": "off"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.tmp, "model"))
+
+    def _init(self, *extra, flags=("--tensor-parallel-size", "4")):
+        task = os.path.join(self.tmp, "t")
+        argv = ["init", "--task", task, "--ut-mode", "lite", "--kind", "k", "--target", "m:C", "--index", "4",
+                "--layer-indices", "4", "--model", os.path.join(self.tmp, "model"), "--tp", "4", "--tp-groups",
+                "4+5+6+7", "--gpu-pool", "4", "--contexts", "1024", "--gpu-lock", "/x", "--framework", "vllm"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = FL.main(argv + list(extra) + ["--"] + list(flags))
+        self.assertEqual(rc, 0)
+        return json.load(open(os.path.join(task, "freeze_spec.json")))
+
+    def test_decode_spec_unchanged(self):
+        spec = self._init()
+        self.assertEqual(spec["widths"], [1])
+        self.assertNotIn("spec_k", spec)
+        self.assertNotIn("verify", FL.render_cases(dict(spec, prefix="p")))
+
+    def test_verify_spec(self):
+        spec = self._init("--spec-k", "3", "--verify-reqs", "1,2,4", flags=tuple(SPEC_FLAG))
+        self.assertEqual((spec["spec_k"], spec["verify_reqs"], spec["widths"]), (3, [1, 2, 4], []))
+        self.assertEqual(FL.verify_meta(spec), {"k": 3, "q": 4, "reqs": [1, 2, 4], "decode_widths": [],
+                                                "widths": [4, 8, 16]})
+        txt = FL.render_cases(dict(spec, prefix="p"))
+        self.assertIn('"verify": {"k": 3, "reqs": [1, 2, 4]}', txt)
+        spec = self._init("--spec-k", "3", "--verify-reqs", "2", "--widths", "1", flags=tuple(SPEC_FLAG))
+        self.assertEqual(FL.verify_meta(spec)["widths"], [1, 8])
+
+    def test_verify_spec_refusals(self):
+        for extra, flags, msg in ((("--spec-k", "3", "--verify-reqs", "1"), ("--tensor-parallel-size", "4"),
+                                   "num_speculative_tokens None"),
+                                  (("--spec-k", "2", "--verify-reqs", "1"), tuple(SPEC_FLAG), "gives num_spec"),
+                                  (("--verify-reqs", "1"), tuple(SPEC_FLAG), None),
+                                  (("--spec-k", "3"), tuple(SPEC_FLAG), None)):
+            with self.subTest(extra=extra):
+                with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                    self._init(*extra, flags=flags)
+                if msg:
+                    self.assertIn(msg, str(cm.exception))
+
+    def test_serve_spec_k(self):
+        self.assertEqual(FL.serve_spec_k(SPEC_FLAG), 3)
+        self.assertEqual(FL.serve_spec_k(["--speculative-config=" + SPEC_FLAG[1]]), 3)
+        self.assertIsNone(FL.serve_spec_k(["--max-model-len", "10"]))
+        with self.assertRaises(ValueError):
+            FL.serve_spec_k(["--speculative-config", "{bad"])
+        with self.assertRaises(ValueError):
+            FL.serve_spec_k(["--speculative-config", '{"method":"mtp"}'])
+
+
+def _step(seq_lens, q=1, acc=None, pages=1):
+    ex = {"layer_name": "c", "block_size": 1000, "seq_lens": list(seq_lens),
+          "kv_window": [{"seq_len": L, "first_block": 0, "block_ids": list(range(pages)), "pages": None}
+                        for L in seq_lens]}
+    if q > 1:
+        ex["spec_decode"] = {"q": q, "num_accepted_tokens": list(acc or [1] * len(seq_lens)),
+                             "num_decode_draft_tokens": [q - 1] * len(seq_lens)}
+    return {"extra": ex}
+
+
+class ReplayPlanTest(unittest.TestCase):
+    def test_steps_near_separates_decode_and_verify(self):
+        ref = {"steps": [_step([1025]), _step([1028], q=4), _step([1040], q=4, acc=[4]), _step([1028, 1028], q=4)]}
+        self.assertEqual(CV.steps_near(ref, 1024), [0])
+        self.assertEqual(CV.steps_near(ref, 1024, width=1, q=4), [1, 2])
+        self.assertEqual(CV.steps_near(ref, 1024, width=2, q=4), [3])
+        self.assertEqual(CV.steps_near(ref, 20480, width=1, q=4), [])
+        self.assertEqual(CV.step_q(ref["steps"][1]["extra"]), 4)
+        self.assertEqual(CV.step_q(ref["steps"][0]["extra"]), 1)
+
+    @unittest.skipUnless(HAVE_TORCH, "torch")
+    def test_step_num_tokens(self):
+        self.assertEqual(CV.step_num_tokens(_step([1028, 1028], q=4), torch), 8)
+        self.assertEqual(CV.step_num_tokens(_step([1028, 1028]), torch), 2)
+
+    def test_plan_run_span_and_slots(self):
+        wins = [[{"seq_len": 1028, "first_block": 0}, {"seq_len": 1028, "first_block": 0}]]
+        self.assertEqual(CV.plan_run(wins, 139264), (4, 3, [(0, 0, 1), (0, 0, 2)], 1))
+        self.assertEqual(CV.plan_run(wins, 139264, span=4), (10, 9, [(0, 3, 1), (0, 3, 5)], 4))
+        rows = [(0, 3, 1), (0, 3, 5)]
+        self.assertEqual(CV.token_slots(rows, [6, 6], 16, q=1), [16 + 5, 5 * 16 + 5])
+        self.assertEqual(CV.token_slots(rows, [6, 6], 16, q=3), [16 + 3, 16 + 4, 16 + 5, 80 + 3, 80 + 4, 80 + 5])
+        self.assertEqual(CV.token_slots(rows, [6], 16, uses_slot_mapping=False, q=3), [CV.PAD_SLOT_ID] * 3)
+
+    def test_follows_caches_verify(self):
+        mk = lambda L, acc=None, q=4: {"c": dict(_step([L], q=q, acc=acc)["extra"])}  # noqa: E731
+        self.assertTrue(CV.follows_caches(mk(1028), mk(1031, acc=[3])))
+        self.assertFalse(CV.follows_caches(mk(1028), mk(1032, acc=[3])))
+        self.assertFalse(CV.follows_caches(mk(1028), {"c": dict(_step([1029])["extra"])}))
+        self.assertTrue(CV.follows_caches({"c": dict(_step([1028])["extra"])}, {"c": dict(_step([1029])["extra"])}))
+        self.assertEqual(CV.spec_of_records(mk(1031, acc=[3])), (4, [3]))
+        self.assertEqual(CV.spec_of_records({"c": dict(_step([1029])["extra"])}), (1, None))
+
+    def test_sig_q(self):
+        dc = CV.DecoderCases("/x", target="m:C", prefix="p", contexts=[1024], widths=[], verify={"k": 3, "reqs": [1]})
+        self.assertEqual((dc._sig_q("w4_ctx1024_q4"), dc._sig_q("w4_ctx1024")), (4, 1))
+        dc = CV.DecoderCases("/x", target="m:C", prefix="p", contexts=[1024], widths=[1])
+        self.assertIsNone(dc.verify)
+        self.assertEqual(dc._sig_q("w1_ctx1024"), 1)
+
+
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class RecorderTest(unittest.TestCase):
+    def test_state_window(self):
+        import layer_capture as LC
+        bt = torch.tensor([5, 6, 7, 8], dtype=torch.int32)
+        b0, ids = LC._state_window(bt, 1028, 139264, 139265, None, torch)
+        self.assertEqual((b0, ids.tolist()), (0, [5]))
+        b0, ids = LC._state_window(bt, 1028, 139264, 139265, {"q": 4}, torch)
+        self.assertEqual((b0, ids.tolist()), (0, [5, 6, 7, 8]))
+
+    def test_spec_record(self):
+        import layer_capture as LC
+        self.assertIsNone(LC.spec_record(types.SimpleNamespace()))
+        md = types.SimpleNamespace(_mk_spec={"q": 4, "num_accepted_tokens": torch.tensor([2, 1]),
+                                             "num_decode_draft_tokens": torch.tensor([3, 3])})
+        r = LC.spec_record(md)
+        self.assertEqual((r["q"], r["num_accepted_tokens"].tolist()), (4, [2, 1]))
+
+
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class VerifyMetadataTest(unittest.TestCase):
+    """fw_vllm.verify_group_metadata: the CommonAttentionMetadata a verify batch gets, the spec kwargs only for a
+    builder vLLM's model state gives them to, no capture build; decode_group_metadata unchanged for q 1."""
+
+    def test_metadata(self):
+        import dataclasses
+        import fw_vllm as FW
+
+        @dataclasses.dataclass
+        class CM:
+            query_start_loc: object = None
+            query_start_loc_cpu: object = None
+            seq_lens: object = None
+            seq_lens_cpu_upper_bound: object = None
+            num_reqs: int = 0
+            num_actual_tokens: int = 0
+            max_query_len: int = 0
+            max_seq_len: int = 0
+            block_table_tensor: object = None
+            slot_mapping: object = None
+            causal: bool = True
+            positions: object = None
+            is_prefilling: object = None
+            req_idx: object = None
+            _token_to_req_indices_cache: object = None
+
+        calls = []
+
+        class Group:
+            def __init__(self, mamba):
+                self.mamba = mamba
+
+            def build_metadata(self, cm, **kw):
+                calls.append((cm, kw))
+                return types.SimpleNamespace()
+
+            def build_metadata_for_cudagraph_capture(self, cm):
+                raise AssertionError("a verify batch never takes the capture build")
+
+        def kwargs(group, n, acc, drafts, is_pref):
+            return {"num_accepted_tokens": acc, "num_decode_draft_tokens_cpu": drafts} if group.mamba else {}
+
+        mod = types.ModuleType("vllm.v1.attention.backend")
+        mod.CommonAttentionMetadata = CM
+        caches = [types.SimpleNamespace(name="s", group=Group(True)), types.SimpleNamespace(name="a", group=Group(False))]
+        sl = torch.tensor([1028, 1031], dtype=torch.int32)
+        kv = CV.MultiKV({}, {"s": "BT", "a": "BT2"}, {"s": "S", "a": "S2"}, sl, torch.arange(8), q=4,
+                        accepted=torch.tensor([1, 3], dtype=torch.int32))
+        self.assertEqual(kv.num_tokens, 8)
+        with unittest.mock.patch.dict(sys.modules, {"vllm.v1.attention.backend": mod}), \
+                unittest.mock.patch.object(FW, "spec_builder_kwargs", kwargs), \
+                unittest.mock.patch.object(FW, "common_metadata", lambda cls, kw: cls(**kw)):
+            md = FW.decode_group_metadata(caches, kv, "cpu", graph=True)
+        (cm, kw), (cm2, kw2) = calls
+        self.assertEqual(cm.query_start_loc_cpu.tolist(), [0, 4, 8])
+        self.assertEqual((cm.num_reqs, cm.num_actual_tokens, cm.max_query_len), (2, 8, 4))
+        self.assertFalse(bool(cm.is_prefilling.any()))
+        self.assertEqual(kw["num_accepted_tokens"].tolist(), [1, 3])
+        self.assertEqual(kw["num_decode_draft_tokens_cpu"].tolist(), [3, 3])
+        self.assertEqual(kw2, {})
+        self.assertEqual(md["s"]._mk_spec["q"], 4)
+        self.assertFalse(hasattr(md["a"], "_mk_spec"))
+
+
+if __name__ == "__main__":
+    unittest.main()
