@@ -1,8 +1,9 @@
 # Upstream contributions
 
-This public dashboard tracks PRs authored by registered GitHub users in
+This public dashboard tracks PRs opened or co-authored by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter and AMD-AGI/AKLR.
-The main page lists all members' PRs together and shows the GitHub author on each row.
+The main page lists each PR once and shows its opener and registered co-authors.
+The author filter matches either role.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
 Registration makes the member's association with this dashboard public. The linked
@@ -12,8 +13,8 @@ PR provides the evidence for attributing a particular optimization to GEAK.
 
 Edit [members.json](members.json), add your GitHub login as a JSON string in the array
 and open a pull request. A GEAK maintainer reviews the roster change. Once merged,
-all public PRs you authored in the tracked repositories are included, including older PRs.
-Removing your login rebuilds the dashboard without your entries.
+your qualifying public PRs are included, including older merged PRs.
+Removing your login removes your team credit. Shared PRs remain visible through other registered contributors.
 
 ## Run locally
 
@@ -30,14 +31,25 @@ Set `GITHUB_TOKEN` when a roster exceeds GitHub's unauthenticated API quota.
 
 ## Collection and evidence
 
-The collector checks every page of GitHub's repository issues endpoint filtered by
-creator and retains only pull requests. A merge timestamp gives the Merged state.
-Open and Closed follow the current upstream state, including reopened PRs.
+The collector pages through PRs opened by each member and searches GitHub's PR-body
+and commit indexes for co-author credits. It checks candidates against the upstream PR
+commits, merge commit and explicit `Co-authored-by` lines in the description. A credit
+links to its source. GitHub account links, explicit handles and verified email matches
+establish identity. Display names help discover candidates. A contributor with several
+matching commits still receives a single credit. Unmerged branch commits can be
+absent from GitHub's search index. Add a public PR URL to [pr-links.json](pr-links.json)
+to check it directly using the same membership and credit rules.
+
+GitHub's merge timestamp gives the green Merged state. Open PRs use orange Submitted
+or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes it
+from the next snapshot. Reopening it restores the corresponding open state.
 After a complete scan succeeds, the entire snapshot is replaced. No username is
 registered by default.
 
-Each record contains an extractive summary and evidence from the PR title, description,
-and the author's top-level discussion comments. Each extracted field links to its source.
+Expand a row for UTC dates, the original PR link, benchmark highlights, the PR description
+and a chronological review timeline. The timeline includes published review decisions,
+inline comments and replies, and conversation comments by reviewers. Each record includes
+evidence from the title, description and top-level comments by the opener or recorded co-authors.
 The extractor recognizes common kernel and model names, inference/training stages,
 benchmark sentences and scoped Markdown table rows. Unrecognized fields are shown as
 **Not reported**. Missing model-level data is never estimated from a kernel speedup.

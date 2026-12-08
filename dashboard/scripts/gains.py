@@ -9,7 +9,7 @@ DELTA = re.compile(r"speedup|gain|delta|Δ|vs\.?\s+(?:main|base)", re.I)
 OPTIMIZED = re.compile(r"\b(?:opt(?:imized)?|this PR|after|new)\b", re.I)
 BASELINE = re.compile(r"\b(?:baseline|base|main|before|old)\b", re.I)
 KERNEL = re.compile(r"\b(?:kernels?|monokernels?|microbenchmarks?|per launch|layer launches?|layer UT)\b", re.I)
-MODEL = re.compile(r"\b(?:end[- ]to[- ]end|e2e|interactivity|TTFT|TPOT|serving throughput|model (?:gain|throughput|latency)|output throughput per GPU)\b|tok(?:en)?s?/s", re.I)
+MODEL = re.compile(r"\b(?:end[- ]to[- ]end|e2e|e2el|interactivity|TTFT|TPOT|ITL|inter[- ]token latency|time[- ]to[- ]first[- ]token|time per output token|(?:serving|output|total|request|token) throughput|(?:model|request|serving) latency|model (?:gain|throughput))\b|tok(?:en)?s?/s", re.I)
 UNRELATED = re.compile(r"\b(?:accuracy|exact match|rel_err|cos.dist|theoretical|projected|expected|not measured|within noise)\b", re.I)
 COMPARISON = re.compile(r"faster|slower|speed[- ]?up|improv|reduc|increas|decreas|regress|gain|over baseline", re.I)
 
@@ -77,7 +77,10 @@ def table_gains(header, rows, context, url):
             continue
         cases = [(header[i], value) for i in comparisons for value in relative_values(row[i], header[i])]
         if cases:
-            results.append((key, record(row[0], cases, context, url)))
+            source = context + "\n" + " | ".join(header) + "\n" + " | ".join(row)
+            entry = record(row[0], cases, source, url)
+            entry["benchmark"] = context
+            results.append((key, entry))
     if results:
         return results
 

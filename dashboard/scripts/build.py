@@ -13,6 +13,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from attribution import commit_authors, discover, team_credits
+from description import description_blocks
 from extract import extract
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,23 +32,29 @@ def read_members(path):
     return members
 
 
-def page(url):
+def page(url, payload=None):
     if urlsplit(url).netloc != "api.github.com":
         raise ValueError("Unexpected GitHub API host")
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "GEAK-upstream-dashboard",
+    headers = {"Accept": "application/vnd.github.full+json", "User-Agent": "GEAK-upstream-dashboard",
                "X-GitHub-Api-Version": "2022-11-28"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
     if token := os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = "Bearer " + token
     for attempt in range(4):
         try:
-            with urlopen(Request(url, headers=headers), timeout=40) as response:
+            with urlopen(Request(url, data=payload, headers=headers), timeout=40) as response:
                 links = response.headers.get("Link", "")
                 next_page = re.search(r'<([^>]+)>;\s*rel="next"', links)
                 return json.load(response), next_page[1] if next_page else None
         except HTTPError as error:
-            if attempt == 3 or error.code not in {429, 500, 502, 503, 504}:
+            limited = error.code in {403, 429} and (error.headers.get("Retry-After") or error.headers.get("X-RateLimit-Remaining") == "0")
+            if attempt == 3 or (not limited and error.code not in {429, 500, 502, 503, 504}):
                 raise RuntimeError(f"GitHub returned HTTP {error.code} for {url}") from error
-            time.sleep(int(error.headers.get("Retry-After", 2 ** attempt)))
+            delay = int(error.headers.get("Retry-After", 2 ** attempt))
+            if limited and error.headers.get("X-RateLimit-Remaining") == "0":
+                delay = max(delay, int(error.headers.get("X-RateLimit-Reset", 0)) - int(time.time()) + 1)
+            time.sleep(delay)
         except URLError:
             if attempt == 3:
                 raise
@@ -60,49 +68,118 @@ def items(path, **params):
         yield from batch
 
 
-def collect(members, cache):
-    records = {}
+def graphql(query, variables):
+    result, _ = page(API + "/graphql", json.dumps({"query": query, "variables": variables}).encode())
+    if result.get("errors"):
+        raise RuntimeError("GitHub attribution query failed: " + str(result["errors"][0]["message"]))
+    return result["data"]
+
+
+def review_timeline(repo, number, discussion, reviewers):
+    prefix = f"/repos/{repo}/pulls/{number}"
+    events = []
+    for review in items(prefix + "/reviews"):
+        state, body = review["state"].lower(), review.get("body_text") or review.get("body") or ""
+        if not review.get("submitted_at") or state == "pending":
+            continue
+        user = (review.get("user") or {}).get("login") or "Deleted user"
+        reviewers.add(user.casefold())
+        if state == "commented" and not body.strip():
+            continue
+        events.append({"kind": state, "at": review["submitted_at"], "url": review["html_url"],
+                       "user": user, "body": body})
+    for comment in items(prefix + "/comments"):
+        events.append({"kind": "reply" if comment.get("in_reply_to_id") else "inline", "at": comment["created_at"], "url": comment["html_url"],
+                       "user": (comment.get("user") or {}).get("login", "Deleted user"),
+                       "path": comment["path"], "body": comment.get("body_text") or comment.get("body") or ""})
+    for comment in discussion:
+        user = (comment.get("user") or {}).get("login") or "Deleted user"
+        if user.casefold() in reviewers:
+            events.append({"kind": "commented", "at": comment["created_at"], "url": comment["html_url"],
+                           "user": user, "body": comment.get("body_text") or comment.get("body") or ""})
+    return sorted(events, key=lambda e: (e["at"], e["url"]))
+
+
+def linked_prs(path):
+    links = json.loads(path.read_text())
+    if not isinstance(links, list):
+        raise ValueError("pr-links.json must contain an array of GitHub PR URLs")
+    repos = {r.casefold(): r for r in REPOS}
+    pairs = set()
+    for url in links:
+        match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)/?", url) if isinstance(url, str) else None
+        if not match or match[1].casefold() not in repos:
+            raise ValueError(f"Expected a pull request in a tracked repository: {url}")
+        pairs.add((repos[match[1].casefold()], int(match[2])))
+    return pairs
+
+
+def collect(members, cache, links=()):
     if not members:
         return []
     now = datetime.now(timezone.utc)
+    profiles = []
     for member in members:
         user, _ = page(f"{API}/users/{member}")
         if user["login"].casefold() != member.casefold():
             raise ValueError(f"Update the roster to the current GitHub login for {member}")
+        profiles.append(user)
+
+    candidates = set(links)
     for repo in REPOS:
         metadata, _ = page(f"{API}/repos/{repo}")
         if metadata["visibility"] != "public":
             raise ValueError(f"Expected a public upstream repository: {repo}")
         for member in members:
             for issue in items(f"/repos/{repo}/issues", state="all", creator=member):
-                author = (issue.get("user") or {}).get("login", "")
-                if "pull_request" not in issue or author.lower() != member.lower():
-                    continue
-                url, updated = issue["html_url"], issue["updated_at"]
-                pr = issue["pull_request"]
-                if "merged_at" not in pr and issue["state"] == "closed":
-                    pr, _ = page(f"{API}/repos/{repo}/pulls/{issue['number']}")
-                state = "merged" if pr.get("merged_at") else issue["state"]
-                row = {"repo": repo, "number": issue["number"], "url": url, "title": issue["title"],
-                       "author": author, "state": state, "updated_at": updated,
-                       "created_at": issue["created_at"], "merged_at": pr.get("merged_at"),
-                       "closed_at": issue.get("closed_at")}
-                old = cache.get(url)
-                if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
-                        old["updated_at"] == updated and old["state"] == state and
-                        datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
-                    row["details"] = old["details"]
-                    row["extracted_at"] = old["extracted_at"]
-                else:
-                    sources = [(url, issue.get("body") or "")]
-                    if issue.get("comments"):
-                        for comment in items(f"/repos/{repo}/issues/{issue['number']}/comments"):
-                            if (comment.get("user") or {}).get("login", "").lower() == member.lower():
-                                sources.append((comment["html_url"], comment.get("body") or ""))
-                    row["details"] = extract(row["title"], sources)
-                    row["extracted_at"] = now.isoformat(timespec="seconds")
-                records[url] = row
-    return sorted(records.values(), key=lambda r: (r["updated_at"], r["repo"], r["number"]), reverse=True)
+                if "pull_request" in issue and (issue.get("user") or {}).get("login", "").casefold() == member.casefold():
+                    candidates.add((repo, issue["number"]))
+    candidates.update(discover(REPOS, profiles, page, items))
+    candidates.update((p["repo"], p["number"]) for p in cache.values() if p.get("co_authors") and p["repo"] in REPOS)
+
+    pulls, commits = {}, {}
+    for repo, number in sorted(candidates):
+        pr, _ = page(f"{API}/repos/{repo}/pulls/{number}")
+        if pr["state"] == "closed" and not pr["merged_at"]:
+            continue
+        key = repo, number
+        pulls[key] = pr
+        commits[key] = list(commit_authors(repo, pr, graphql if os.environ.get("GITHUB_TOKEN") else None, page, items))
+
+    credits = team_credits(profiles, pulls, commits)
+    registered = {m.casefold() for m in members}
+    records = []
+    for (repo, number), pr in pulls.items():
+        author = (pr.get("user") or {}).get("login") or "Deleted user"
+        coauthors = credits[repo, number]
+        if author.casefold() not in registered and not coauthors:
+            continue
+        state = "merged" if pr["merged_at"] else ("draft" if pr["draft"] else "submitted")
+        url, updated = pr["html_url"], pr["updated_at"]
+        discussion = list(items(f"/repos/{repo}/issues/{number}/comments")) if pr.get("comments") else []
+        reviewers = {r["login"].casefold() for r in pr.get("requested_reviewers", [])}
+        row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
+               "author": author, "co_authors": coauthors, "state": state, "updated_at": updated,
+               "created_at": pr["created_at"], "merged_at": pr["merged_at"], "closed_at": pr.get("closed_at"),
+               "description": pr.get("body_text") or pr.get("body") or "",
+               "description_blocks": description_blocks(pr.get("body_html")),
+               "reviews": review_timeline(repo, number, discussion, reviewers)}
+        old = cache.get(url)
+        if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
+                old["updated_at"] == updated and old["state"] == state and old.get("co_authors") == coauthors and
+                datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
+            row["details"] = old["details"]
+            row["extracted_at"] = old["extracted_at"]
+        else:
+            sources = [(url, pr.get("body") or "")]
+            authors = {author.casefold(), *(c["login"].casefold() for c in coauthors)}
+            for comment in discussion:
+                if (comment.get("user") or {}).get("login", "").casefold() in authors:
+                    sources.append((comment["html_url"], comment.get("body") or ""))
+            row["details"] = extract(row["title"], sources)
+            row["extracted_at"] = now.isoformat(timespec="seconds")
+        records.append(row)
+    return sorted(records, key=lambda r: (r["updated_at"], r["repo"], r["number"]), reverse=True)
 
 
 def registration_url():
@@ -152,7 +229,7 @@ def main():
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
-    rows = collect(members, cache)
+    rows = collect(members, cache, linked_prs(ROOT / "pr-links.json"))
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "repositories": REPOS, "members": members, "prs": rows}
     write_site(snapshot, args.out)

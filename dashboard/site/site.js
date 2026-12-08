@@ -1,13 +1,13 @@
 "use strict";
 const snapshot = JSON.parse(document.getElementById("snapshot").textContent);
 const $ = id => document.getElementById(id);
-const statuses = {all: "All PRs", open: "Open", merged: "Merged", closed: "Closed"};
+const statuses = {all: "All PRs", merged: "Merged", submitted: "Submitted", draft: "Draft"};
 const fields = {
   kernels: "Kernel", models: "Model", stages: "Stage", model_kernel: "Model ↔ kernel",
   kernel_gain: "Kernel gain", model_gain: "Model gain", kernel_perf: "Kernel performance", model_perf: "Model performance (E2E)"
 };
 const params = new URLSearchParams(location.search);
-const firstState = params.get("state");
+const firstState = params.get("state") === "open" ? "submitted" : params.get("state");
 let state = Object.hasOwn(statuses, firstState) ? firstState : "all";
 let page = 0;
 const pageSize = 25;
@@ -20,7 +20,7 @@ function element(tag, className, text) {
 }
 
 function link(text, url) {
-  const source = /^https:\/\/github\.com\/(?<path>[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+)(?<fragment>#issuecomment-\d+)?$/.exec(url);
+  const source = /^https:\/\/github\.com\/(?<path>[\w.-]+\/[\w.-]+\/(?:(?:pull|issues)\/\d+(?:\/files)?|commit\/[a-f0-9]{40}))(?<fragment>#(?:issuecomment-|pullrequestreview-|discussion_r|r)\d+)?$/i.exec(url);
   if (!source) return element("span", "", text);
   const node = element("a", "", text);
   node.href = "https://github.com/";
@@ -77,9 +77,168 @@ function gainCell(label, entries = []) {
   return cell;
 }
 
+const reviewLabels = {
+  approved: "Approved", changes_requested: "Changes requested", commented: "Commented",
+  dismissed: "Review dismissed", inline: "Inline comment", reply: "Inline reply"
+};
+
+function coauthors(pr) {
+  return pr.co_authors || [];
+}
+
+function metricFamily(entry) {
+  const label = (entry.context || entry.text).toLowerCase();
+  if (/ttft|time[- ]to[- ]first[- ]token/.test(label)) return "TTFT";
+  if (/tpot|time per output token/.test(label)) return "TPOT";
+  if (/interactivity|tok(?:en)?s?\/s\/user/.test(label)) return "Interactivity";
+  if (/inter[- ]token latency|\bitl\b/.test(label)) return "Inter-token latency";
+  if (/e2el|(?:end[- ]to[- ]end|e2e|request|model|serving).*latency|end[- ]to[- ]end time/.test(label)) return "End-to-end latency";
+  if (/request throughput|req(?:uest)?s?\/s/.test(label)) return "Request throughput";
+  if (/throughput|tok(?:en)?s?\/s/.test(label)) return "Token throughput";
+  return "Model gain";
+}
+
+function performancePanel(details) {
+  const section = element("section", "performance");
+  section.append(element("h3", "", "Performance gains"));
+  const tiles = element("div", "metric-grid");
+  const groups = new Map([["Kernel gain", details.kernel_gain || []], ["Token throughput", []], ["End-to-end latency", []], ["TTFT", []]]);
+  for (const gain of details.model_gain || []) {
+    const family = metricFamily(gain);
+    if (!groups.has(family)) groups.set(family, []);
+    groups.get(family).push(gain);
+  }
+  for (const [family, gains] of groups) {
+    const tile = element("div", gains.length ? "metric-tile" : "metric-tile unavailable");
+    const first = gains[0];
+    tile.append(element("span", "metric-label", family === "Kernel gain" && first?.text.includes("×") ? "Kernel speedup" : family));
+    if (first) {
+      tile.append(link(first.text, first.url));
+      if (first.context) tile.append(element("small", "", first.context));
+      if (first.benchmark) tile.append(element("small", "case-caption", first.benchmark));
+      if (gains.length > 1) {
+        const rest = element("details", "more-gains");
+        rest.append(element("summary", "", "All " + gains.length + " measurements"));
+        for (const g of gains) {
+          const line = element("div");
+          line.append(link(g.text, g.url), element("small", "", [g.context, g.benchmark].filter(Boolean).join(" · ")));
+          rest.append(line);
+        }
+        tile.append(rest);
+      }
+    } else {
+      tile.append(element("span", "missing", "Not reported"));
+    }
+    tiles.append(tile);
+  }
+  section.append(tiles);
+  return section;
+}
+
+function evidencePanel(details) {
+  const section = element("details", "evidence-panel");
+  section.append(element("summary", "", "All benchmark results and kernel details"));
+  const list = element("dl");
+  for (const [key, label] of Object.entries(fields)) {
+    const entries = details[key] || [];
+    if (!entries.length) continue;
+    const group = element("div");
+    group.append(element("dt", "", label));
+    for (const entry of entries) {
+      const item = element("dd");
+      item.append(link(entry.context ? entry.text + " · " + entry.context : entry.text, entry.url));
+      if (entry.evidence && entry.evidence !== entry.context) {
+        item.append(element("small", "benchmark-cases", entry.evidence));
+      }
+      group.append(item);
+    }
+    list.append(group);
+  }
+  section.append(list);
+  return section;
+}
+
+function reviewPanel(reviews) {
+  const section = element("section", "review-panel");
+  section.append(element("h3", "", "Review timeline"));
+  if (!reviews.length) {
+    section.append(element("p", "missing", "No published reviews yet."));
+    return section;
+  }
+  const timeline = element("ol", "timeline");
+  for (const review of reviews) {
+    const entry = element("li");
+    entry.dataset.kind = review.kind;
+    const meta = element("div", "review-meta");
+    meta.append(element("b", "", "@" + review.user), link(reviewLabels[review.kind] || "Review", review.url));
+    const at = element("time", "", formatDate(review.at) + " UTC");
+    at.dateTime = review.at;
+    meta.append(at);
+    entry.append(meta);
+    if (review.path) entry.append(element("small", "review-path", review.path));
+    if (review.body) entry.append(element("p", "review-body", review.body));
+    timeline.append(entry);
+  }
+  section.append(timeline);
+  return section;
+}
+
+const descriptionTags = new Set("p h1 h2 h3 h4 h5 h6 ul ol li pre code blockquote strong em b i table thead tbody tr td th br".split(" "));
+function descriptionNode(value) {
+  if (typeof value === "string") return document.createTextNode(value);
+  const [tag, ...children] = value;
+  const node = descriptionTags.has(tag) ? document.createElement(tag) : document.createDocumentFragment();
+  for (const child of children) node.append(descriptionNode(child));
+  return node;
+}
+
+function prDetail(pr) {
+  const detail = element("div", "detail");
+  const meta = element("div", "detail-meta");
+  const original = link("View PR on GitHub ↗", pr.url);
+  original.className = "pr-link";
+  meta.append(original, timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
+  detail.append(meta);
+  if (coauthors(pr).length) {
+    const credits = element("div", "credit-links");
+    credits.append(element("span", "", "Co-authorship evidence"));
+    for (const person of coauthors(pr)) credits.append(link("@" + person.login + " ↗", person.url));
+    detail.append(credits);
+  }
+  detail.append(performancePanel(pr.details), evidencePanel(pr.details));
+  const discussion = element("div", "discussion");
+  const description = element("section", "description");
+  description.append(element("h3", "", "PR description"));
+  const body = element("div", "description-body");
+  if (pr.description_blocks?.length) {
+    body.classList.add("formatted");
+    for (const block of pr.description_blocks) body.append(descriptionNode(block));
+  } else {
+    body.textContent = pr.description || "No description provided.";
+  }
+  if (pr.description && pr.description.length > 850) {
+    body.classList.add("excerpt");
+    const button = element("button", "more", "Read full description");
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    button.addEventListener("click", () => {
+      const collapsed = body.classList.toggle("excerpt");
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "Read full description" : "Show less";
+    });
+    description.append(body, button);
+  } else {
+    description.append(body);
+  }
+  discussion.append(description, reviewPanel(pr.reviews || []));
+  detail.append(discussion);
+  return detail;
+}
+
 function prCard(pr) {
-  const card = element("details");
-  const heading = element("summary");
+  const card = element("details", "pr");
+  card.id = "pr-" + pr.repo.toLowerCase().replace("/", "-") + "-" + pr.number;
+  const heading = element("summary", "pr-heading");
   const identity = element("span", "identity");
   const repoName = pr.repo.split("/")[1];
   const reference = element("span", "byline");
@@ -87,65 +246,30 @@ function prCard(pr) {
   identity.append(element("span", "title", pr.title), reference);
   const author = labeledCell("Author", "author");
   author.append("@" + pr.author);
+  for (const person of coauthors(pr)) author.append(element("small", "coauthor", "Co-author @" + person.login));
   const status = element("span", "status", statuses[pr.state]);
   status.dataset.state = pr.state;
   const model = labeledCell("Model name", "model-name");
-  model.append(pr.details.models.map(v => v.text).join(", ") || "Not reported");
+  for (const value of pr.details.models) {
+    const chip = element("span", "model-chip", value.text);
+    chip.dataset.tone = String(Array.from(value.text.toLowerCase()).reduce((sum, c) => sum + c.codePointAt(0), 0) % 4);
+    model.append(chip);
+  }
+  if (!pr.details.models.length) model.append(element("span", "missing", "Not reported"));
   heading.append(identity, author, element("span", "repo", repoName), status, model,
     gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain),
     timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
   card.append(heading);
-  // Build evidence on first expansion. Long benchmark tables stay out of the initial DOM.
   card.addEventListener("toggle", () => {
-    if (!card.open || card.querySelector(".detail")) return;
-    const detail = element("div", "detail");
-    detail.append(element("p", "", pr.details.summary), link("View PR on GitHub ↗", pr.url));
-    const list = element("dl");
-    for (const [key, label] of Object.entries(fields)) {
-      const block = element("div");
-      block.append(element("dt", "", label));
-      const evidence = pr.details[key] || [];
-      if (!evidence.length) block.append(element("dd", "missing", "Not reported"));
-      const additional = [];
-      for (const [index, entry] of evidence.entries()) {
-        const item = element("dd");
-        const caption = entry.context ? entry.text + " · " + entry.context : entry.text;
-        item.append(link(caption, entry.url));
-        if (entry.evidence && entry.evidence !== entry.context) {
-          item.append(element("small", "benchmark-cases", entry.evidence));
-        }
-        if (index >= 2) {
-          item.hidden = true;
-          additional.push(item);
-        }
-        block.append(item);
-      }
-      if (additional.length) {
-        const more = "Show " + additional.length + " more";
-        const toggle = element("button", "more", more);
-        toggle.type = "button";
-        toggle.setAttribute("aria-expanded", "false");
-        toggle.addEventListener("click", () => {
-          const expand = toggle.getAttribute("aria-expanded") === "false";
-          additional.forEach(item => { item.hidden = !expand; });
-          toggle.setAttribute("aria-expanded", String(expand));
-          toggle.textContent = expand ? "Show less" : more;
-        });
-        const control = element("dd");
-        control.append(toggle);
-        block.append(control);
-      }
-      list.append(block);
-    }
-    detail.append(list);
-    card.append(detail);
+    if (card.open && !card.querySelector(".detail")) card.append(prDetail(pr));
   });
+  if (location.hash.slice(1) === card.id) card.open = true;
   return card;
 }
 
 const searchText = new Map(snapshot.prs.map(pr => {
   const values = Object.keys(fields).flatMap(k => (pr.details[k] || []).map(v => v.text));
-  return [pr.url, [pr.repo, "#" + pr.number, pr.author, pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
+  return [pr.url, [pr.repo, "#" + pr.number, "@" + pr.author, ...coauthors(pr).map(c => "@" + c.login), pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
 }));
 
 function updateUrl() {
@@ -165,7 +289,7 @@ function render() {
   const term = $("search").value.trim().toLowerCase();
   const filtered = snapshot.prs.filter(pr =>
     (!$("repo").value || pr.repo === $("repo").value) &&
-    (!$("author").value || pr.author.toLowerCase() === $("author").value.toLowerCase()) &&
+    (!$("author").value || [pr.author, ...coauthors(pr).map(c => c.login)].some(name => name.toLowerCase() === $("author").value.toLowerCase())) &&
     (!term || searchText.get(pr.url).includes(term))
   );
   for (const button of $("overview").children) {
