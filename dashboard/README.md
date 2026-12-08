@@ -36,8 +36,9 @@ Set `GITHUB_TOKEN` when a roster exceeds GitHub's unauthenticated API quota.
 
 ## Collection and evidence
 
-The collector pages through PRs opened by each member and searches GitHub's PR-body
-and commit indexes for co-author credits. It checks candidates against the upstream PR
+The collector checks the tracked repositories' creator listings and, when authenticated,
+cross-checks each member's PR index using those repositories' IDs. It also searches GitHub's
+PR-body and commit indexes for co-author credits. It checks candidates against the upstream PR
 commits, merge commit and explicit `Co-authored-by` lines in the description. A credit
 links to its source. GitHub account links, explicit handles and verified email matches
 establish identity. Display names help discover candidates. A contributor with several

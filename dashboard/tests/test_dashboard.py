@@ -154,6 +154,16 @@ class BuildTests(unittest.TestCase):
             self.assertIn("creator=alice", get.call_args_list[0].args[0])
             self.assertEqual(get.call_args_list[1].args, ("next",))
 
+    def test_member_pr_index_is_paginated_and_scoped_to_tracked_repo_ids(self):
+        def gql(query, variables):
+            self.assertEqual(variables["login"], "Alice")
+            more = variables["cursor"] is None
+            nodes = [{"number": 27, "repository": {"id": "elsewhere"}}] if more else []
+            nodes.append({"number": 10 if more else 11, "repository": {"id": "public-id"}})
+            return {"user": {"pullRequests": {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": "next"}}}}
+        self.assertEqual(list(attribution.authored_prs(["Alice"], {"public-id": "ROCm/aiter"}, gql)),
+                         [("ROCm/aiter", 10), ("ROCm/aiter", 11)])
+
     def test_states_team_credits_reviews_and_cache(self):
         repo = "ROCm/aiter"
         common = {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-02-01T00:00:00Z",
@@ -168,7 +178,7 @@ class BuildTests(unittest.TestCase):
                 return {"login": "Alice", "id": 42}, None
             if "/pulls/" in url:
                 return pulls[int(url.rsplit("/", 1)[-1])], None
-            return {"visibility": "public"}, None
+            return {"visibility": "public", "node_id": "repo-id"}, None
         def api(path, **params):
             if path.endswith("/issues"):
                 return [{"user": {"login": "Alice"}, "number": n, "pull_request": {}} for n in (2, 3)]
@@ -185,6 +195,7 @@ class BuildTests(unittest.TestCase):
             return []
         with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
                 patch.object(build, "items", side_effect=api), patch.object(build, "commit_authors", side_effect=authors), \
+                patch.object(build, "authored_prs", return_value=[]), \
                 patch.object(build, "discover", return_value={(repo, 1), (repo, 2), (repo, 4)}):
             rows = build.collect(["alice"], {}, {(repo, 1), (repo, 3)})
             self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged", 2: "draft"})

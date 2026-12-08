@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from attribution import commit_authors, discover, team_credits
+from attribution import authored_prs, commit_authors, discover, team_credits
 from description import description_blocks
 from extract import extract
 
@@ -136,6 +136,7 @@ def collect(members, cache, links=()):
     if not members:
         return []
     now = datetime.now(timezone.utc)
+    registered = {m.casefold() for m in members}
     profiles = []
     for member in members:
         user, _ = page(f"{API}/users/{member}")
@@ -144,16 +145,23 @@ def collect(members, cache, links=()):
         profiles.append(user)
 
     candidates = set(links)
+    repos_by_id = {}
     for repo in REPOS:
         metadata, _ = page(f"{API}/repos/{repo}")
         if metadata["visibility"] != "public":
             raise ValueError(f"Expected a public upstream repository: {repo}")
+        repos_by_id[metadata["node_id"]] = repo
         for member in members:
             for issue in items(f"/repos/{repo}/issues", state="all", creator=member):
                 if "pull_request" in issue and (issue.get("user") or {}).get("login", "").casefold() == member.casefold():
                     candidates.add((repo, issue["number"]))
+    if os.environ.get("GITHUB_TOKEN"):
+        candidates.update(authored_prs(members, repos_by_id, graphql))
     candidates.update(discover(REPOS, profiles, page, items))
-    candidates.update((p["repo"], p["number"]) for p in cache.values() if p.get("co_authors") and p["repo"] in REPOS)
+    for old in cache.values():
+        credited = [old["author"], *(c["login"] for c in old.get("co_authors", []))]
+        if old["repo"] in REPOS and any(login.casefold() in registered for login in credited):
+            candidates.add((old["repo"], old["number"]))
 
     pulls, commits = {}, {}
     for repo, number in sorted(candidates):
@@ -165,7 +173,6 @@ def collect(members, cache, links=()):
         commits[key] = list(commit_authors(repo, pr, graphql if os.environ.get("GITHUB_TOKEN") else None, page, items))
 
     credits = team_credits(profiles, pulls, commits)
-    registered = {m.casefold() for m in members}
     records = []
     for (repo, number), pr in pulls.items():
         author = (pr.get("user") or {}).get("login") or "Deleted user"

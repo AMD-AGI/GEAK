@@ -8,6 +8,27 @@ TRAILER = re.compile(r"^\s*(?:[-*]\s+)?co-authored-by:\s*(.*?)\s*$", re.I)
 HANDLE = re.compile(r"@([a-z0-9][a-z0-9-]*)", re.I)
 
 
+def authored_prs(members, repos_by_id, graphql):
+    """Cross-check the repository creator listings against GitHub's per-user PR index."""
+    query = """query($login:String!, $cursor:String) {
+      user(login:$login) { pullRequests(first:100, after:$cursor) {
+        nodes { number repository { id } }
+        pageInfo { hasNextPage endCursor }
+      } }
+    }"""
+    for login in members:
+        cursor = None
+        while True:
+            page = graphql(query, {"login": login, "cursor": cursor})["user"]["pullRequests"]
+            for pr in page["nodes"]:
+                repo = repos_by_id.get(pr["repository"]["id"])
+                if repo:
+                    yield repo, pr["number"]
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+
+
 def trailer_authors(text):
     # Ignore examples in Markdown code blocks, quoted replies, and HTML comments.
     fence = None
