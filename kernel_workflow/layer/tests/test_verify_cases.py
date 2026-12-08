@@ -336,6 +336,30 @@ class VerifyMetadataTest(unittest.TestCase):
         self.assertFalse(hasattr(md["a"], "_mk_spec"))
 
 
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class VerifyFreezeSlotTest(unittest.TestCase):
+    """verify_freeze's static slot-unit check covers a verify step's q slots per sequence (it skipped them)."""
+
+    def test_verify_slots(self):
+        import verify_freeze as VF
+        state = {"key": "s", "spec_decode": {"q": 4}, "kv_window": [{"seq_len": 1028, "block_ids": [5, 6, 7, 8]}]}
+
+        def attn(slots, ids=((64, 65), (90,))):
+            return {"key": "a", "entries_per_block": 16, "slot_mapping": torch.tensor(slots),
+                    "kv_window": [{"seq_len": 1028, "block_ids": torch.tensor(list(b))} for b in ids]}
+        ok = attn([64 * 16 + 14, 64 * 16 + 15, 65 * 16, 65 * 16 + 1] + [90 * 16 + x for x in range(4)])
+        self.assertEqual(VF._kv_entry_problems([state, ok], True), [])
+        # sequence 1's tokens in sequence 0's block: caught now (a decode-only check skipped every verify step)
+        bad = attn([64 * 16 + 14, 64 * 16 + 15, 65 * 16, 65 * 16 + 1] + [64 * 16 + x for x in range(4)])
+        p = VF._kv_entry_problems([state, bad], True)
+        self.assertEqual(len(p), 1)
+        self.assertIn("verify sequence 1", p[0])
+        # a decode step: unchanged rule
+        dec = attn([64 * 16 + 3, 90 * 16 + 2])
+        self.assertEqual(VF._kv_entry_problems([dec], False), [])
+        self.assertTrue(VF._kv_entry_problems([attn([3, 90 * 16 + 2])], False))
+
+
 class GuardHandbackTest(unittest.TestCase):
     def test_spec_decode_problems(self):
         sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "runtime"))

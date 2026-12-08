@@ -476,6 +476,9 @@ def _kv_entry_problems(ents, multi):
     (``slot // entries_per_block``: slots count entries, ``tokens_per_entry`` tokens each) falls in a
     block the cache's window recorded, which catches a slot recorded in other units than the cache's."""
     out = []
+    # a speculative-decode verify step (D1: a state cache's ``spec_decode``): q written tokens per sequence
+    q = next((int(e["spec_decode"]["q"]) for e in ents
+              if isinstance(e.get("spec_decode"), dict) and e["spec_decode"].get("q")), 1)
     for e in ents:
         k = e.get("key")
         if e.get("status") == "no_cache":
@@ -494,6 +497,20 @@ def _kv_entry_problems(ents, multi):
                            f"{nb} block ids")
         epb, sm = e.get("entries_per_block"), e.get("slot_mapping")
         if not (kws and epb and hasattr(sm, "tolist")):
+            continue
+        if q > 1 and int(sm.numel()) == q * len(kws):
+            # a verify step: sequence i's q slots (positions seq_len - q .. seq_len - 1) in ITS recorded blocks
+            flat = [int(x) for x in sm.reshape(-1).tolist()]
+            for i, pg in enumerate(kws):
+                b = pg.get("block_ids")
+                own = {int(x) for x in (b.tolist() if hasattr(b, "tolist") else b or [])}
+                bad = [x for x in flat[i * q:(i + 1) * q] if x >= 0 and x // int(epb) not in own]
+                if bad:
+                    out.append(f"cache {k}: verify sequence {i} (seq_len {pg.get('seq_len')}): slot(s) {bad[:4]} "
+                               f"map (slot // entries_per_block {epb}) to block(s) "
+                               f"{sorted({x // int(epb) for x in bad})[:4]} outside its recorded blocks "
+                               f"{sorted(own)[:8]} (tokens_per_entry {e.get('tokens_per_entry')}): slot units do "
+                               "not match the cache's")
             continue
         slots = [int(x) for x in sm.reshape(-1).tolist() if int(x) >= 0]
         if len(slots) > len(kws):
