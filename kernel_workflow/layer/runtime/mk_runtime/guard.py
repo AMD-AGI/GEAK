@@ -98,6 +98,12 @@ dim 0), ``stride`` (every dim; null = free), ``page_stride`` (dim 0 only: a K / 
 K and V sharing a page, x-packed K, MLA latent cache -- whose in-page offsets the layout check above covers),
 ``min_stride0``, ``align``, ``block_size`` with ``tokens_per_entry``, ``role`` (k / kv / v / block_table / cache).
 
+D2 (one kernel_src for several deployments of the layer, e.g. plain decode and MTP verify with k): top-level
+``spec_decode`` (``num_speculative_tokens``; 0 = a deployment without speculative decoding) and ``variants``:
+``[{name, tensors, spec_decode}]`` more layouts; ``admit`` runs the kernel when the top-level ``tensors`` +
+``spec_decode`` hold OR one variant's do (``variant_problems``; the decision records ``variant``). Written by
+``fuse_gate.py guard-variants``.
+
 W5 (guard gaps):
 
 - **collectives during init**: while ``init`` (and ``connect``) runs with a ``group`` of world > 1 and
@@ -543,6 +549,8 @@ def load_spec(ks):
             problems.append(f"{GUARD_FILE} spec_decode has no integer num_speculative_tokens")
         else:
             spec["spec_decode"] = dict(sd)
+    if "variants" in guard:  # D2: one kernel_src for several deployments (plain decode / MTP verify with k)
+        spec["variants"] = _variant_specs(guard.get("variants"), derived, problems)
     if "desc" in guard:     # W1: a desc kernel (mk.desc/1); absent = the V3 spec, unchanged
         spec["desc"] = _desc_spec(ks, guard)
         problems += spec["desc"]["problems"]
@@ -555,6 +563,55 @@ def load_spec(ks):
 # ---------------------------------------------------------------------------
 # tensors
 # ---------------------------------------------------------------------------
+
+def _variant_specs(raw, derived, problems):
+    """D2: ``mk_guard.json`` ``variants`` -- more deployment layouts the same kernel_src runs, each
+    ``{name, tensors, spec_decode?}`` (``tensors`` as the top-level key, ``spec_decode`` as the top-level one;
+    ``num_speculative_tokens`` 0 = a deployment without speculative decoding). ``admit`` admits a call whose
+    tensors and deployment k satisfy the top-level spec OR one variant (``variant_problems``). Variants are not
+    supported next to a Contract kv layout (mk_kv_layout.json ``kv_strides``): a problem, never skipped."""
+    out = []
+    if not isinstance(raw, list) or not raw:
+        problems.append(f"{GUARD_FILE} variants is not a non-empty list")
+        return out
+    if derived is not None:
+        problems.append(f"{GUARD_FILE} variants next to a Contract kv layout (mk_kv_layout.json kv_strides) are not "
+                        f"supported")
+        return out
+    for i, v in enumerate(raw):
+        name = v.get("name") if isinstance(v, dict) and isinstance(v.get("name"), str) else f"variant{i}"
+        if not isinstance(v, dict) or not isinstance(v.get("tensors"), dict) or not v["tensors"]:
+            problems.append(f"{GUARD_FILE} variants[{i}] ({name}) has no tensors")
+            continue
+        ent = {"name": name, "tensors": v["tensors"]}
+        if "spec_decode" in v:
+            sd = v.get("spec_decode")
+            if not isinstance(sd, dict) or not _is_int(sd.get("num_speculative_tokens")):
+                problems.append(f"{GUARD_FILE} variants[{i}] ({name}) spec_decode has no integer "
+                                f"num_speculative_tokens")
+                continue
+            ent["spec_decode"] = dict(sd)
+        out.append(ent)
+    return out
+
+
+def variant_problems(owner, tensors, spec):
+    """D2: (problems, variant) of the adapter's ``tensors`` against the top-level spec (``check_kv_layout`` +
+    ``spec_decode_problems``), else the first ``variants`` entry they satisfy: ``([], name)``; ``variant`` is None
+    for the top-level spec. Refused: the top-level problems plus every variant's, prefixed with its name."""
+    p = check_kv_layout(tensors, spec) + spec_decode_problems(owner, spec.get("spec_decode"))
+    vs = spec.get("variants") or []
+    if not p or not vs:
+        return p, None
+    out = list(p)
+    for v in vs:
+        pv = check_kv_layout(tensors, dict(spec, tensors=v["tensors"])) + spec_decode_problems(owner,
+                                                                                            v.get("spec_decode"))
+        if not pv:
+            return [], v["name"]
+        out += [f"variant {v['name']}: {x}" for x in pv]
+    return out, None
+
 
 def _meta(t):
     return (str(t.dtype), [int(x) for x in t.shape], [int(x) for x in t.stride()], int(t.element_size()),
@@ -1634,10 +1691,10 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
     g, tp_rank, world, group_problem = _group_of(group)
     grank = _rank()
     rank = tp_rank if g is not None else grank
-    refusal = None
+    refusal, variant = None, None
     try:
         ts = tensors() if callable(tensors) else tensors
-        layout = check_kv_layout(ts, spec) + spec_decode_problems(owner, spec.get("spec_decode"))
+        layout, variant = variant_problems(owner, ts, spec)
     except GuardRefusal as e:   # W5: refused, agreed with the peers, re-raised after the refusal is cached
         refusal, layout = e, [f"the adapter's tensors refused ({_one_line(e)})"]
     except Exception as e:  # noqa: BLE001 -- a renamed framework field: refuse, loudly
@@ -1711,6 +1768,8 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
            "init_error": init_error, "init_discarded": dropped,
            "peer": "none" if g is None or not world or world <= 1 else ("ok" if peer_error is None else "refused"),
            "peer_error": peer_error, "time": time.time()}
+    if spec.get("variants"):
+        dec["variant"] = variant
     dec.update(extra)
     if spec.get("desc") is not None:
         dec["desc"] = dstat

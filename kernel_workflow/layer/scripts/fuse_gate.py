@@ -605,6 +605,56 @@ def guard_doc(task_like, contract=None, ks=None, extra_weights=None):
     return doc
 
 
+# D2: keys of guard_doc that describe one deployment layout; everything else must agree across the tasks
+VARIANT_KEYS = ("tensors", "spec_decode")
+VARIANT_FREE = ("task", "weights_source", "kv_layout_source", "generated_by")
+
+
+def _deployment_spec_decode(doc):
+    """A guard_doc's ``spec_decode``, or the plain-decode one (``num_speculative_tokens`` 0: the guard then refuses a
+    speculative deployment for this layout -- the page layout of a k > 0 deployment can pad to the same size)."""
+    return dict(doc["spec_decode"]) if isinstance(doc.get("spec_decode"), dict) else {
+        "num_speculative_tokens": 0, "phases": ["decode"], "source": "meta (no verify: a plain decode task)"}
+
+
+def guard_variants(ks, tasks, contract=None):
+    """D2: one kernel_src for several frozen tasks of the same layer (a plain decode task and an MTP verify task):
+    ``ks``/mk_guard.json = guard_doc of the first task (top-level tensors + its spec_decode, the plain-decode one
+    when it has none) and ``variants`` = the other tasks' layouts ({name, tensors, spec_decode}).
+    mk_runtime.guard.admit runs the kernel when the deployment satisfies the top-level spec or a variant. Refuses
+    tasks whose docs differ outside the layout keys (framework stamp, weights, kv layout record, ...)."""
+    if len(tasks) < 2:
+        raise SystemExit("guard-variants: give at least two --task")
+    ks = os.path.abspath(ks)
+    docs = [guard_doc(t, contract, ks) for t in tasks]
+    problems = []
+    base = {k: v for k, v in docs[0].items() if k not in VARIANT_KEYS + VARIANT_FREE}
+    for t, dc in zip(tasks[1:], docs[1:]):
+        other = {k: v for k, v in dc.items() if k not in VARIANT_KEYS + VARIANT_FREE}
+        for k in sorted(set(base) | set(other)):
+            if base.get(k) != other.get(k):
+                problems.append(f"guard-variants: {k} differs between {tasks[0]} and {t}")
+    if problems:
+        return {"ok": False, "problems": problems}
+    names = []
+    for dc in docs:
+        sd = _deployment_spec_decode(dc)
+        names.append(f"target_verify_k{sd['num_speculative_tokens']}" if sd["num_speculative_tokens"]
+                     else "decode")
+    if len(set(names)) != len(names):
+        return {"ok": False, "problems": [f"guard-variants: two tasks with the same deployment ({names})"]}
+    doc = dict(docs[0])
+    doc["spec_decode"] = _deployment_spec_decode(docs[0])
+    doc["name"] = names[0]
+    doc["tasks"] = [os.path.abspath(t) for t in tasks]
+    doc["generated_by"] = "fuse_gate guard-variants"
+    doc["variants"] = [{"name": n, "tensors": dc["tensors"], "spec_decode": _deployment_spec_decode(dc),
+                        "task": os.path.abspath(t)} for n, dc, t in zip(names[1:], docs[1:], tasks[1:])]
+    path = os.path.join(ks, GUARD_FILE)
+    SS._write_json(path, doc)
+    return {"ok": True, "problems": [], "guard_file": path, "variants": names}
+
+
 WEIGHT_INDEX_KINDS = ("params", "buffers", "attrs", "deep")   # layer_weights/rank<r>.json (layer_capture)
 _PATH_CONST = re.compile(r"^[A-Z][A-Z0-9_]*_PATH$")
 
@@ -3498,6 +3548,11 @@ def main(argv=None):
     x.add_argument("--stage-root", required=True)
     x.add_argument("--out", required=True)
     x.add_argument("--ids", default="")
+    gv = sub.add_parser("guard-variants", help="D2: one kernel_src for several tasks (decode + MTP verify): "
+                        "kernel_src/mk_guard.json with a layout variant per task")
+    gv.add_argument("--kernel-src", required=True)
+    gv.add_argument("--task", action="append", required=True, help="the first is the top-level layout")
+    gv.add_argument("--contract", default="")
     i = sub.add_parser("install")
     i.add_argument("--task", required=True)
     i.add_argument("--workspace", required=True)
@@ -3534,7 +3589,8 @@ def main(argv=None):
         census_ranks(a.task, a.out)
         return 0
     tag = {"prepare": "FUSE_PREPARE", "check": "FUSE_GATE", "install": "FUSE_INSTALL",
-           "extract": "FUSE_EXTRACT", "optimize-task": "FUSE_OPTIMIZE_TASK", "keep": "FUSE_KEEP"}.get(a.cmd, "FUSE_WALKBACK")
+           "extract": "FUSE_EXTRACT", "optimize-task": "FUSE_OPTIMIZE_TASK", "keep": "FUSE_KEEP",
+           "guard-variants": "FUSE_GUARD_VARIANTS"}.get(a.cmd, "FUSE_WALKBACK")
     try:
         if a.cmd == "prepare":
             r = prepare(a.task, a.out, load_stages(a.stages), a.from_layer_task, a.force, a.direct,
@@ -3545,6 +3601,8 @@ def main(argv=None):
                       a.probe_steps, a.probe_repeats, a.probe_blocks, a.template_fills or None)
         elif a.cmd == "install":
             r = install(a.task, a.workspace, a.gate)
+        elif a.cmd == "guard-variants":
+            r = guard_variants(a.kernel_src, a.task, a.contract or None)
         elif a.cmd == "optimize-task":
             r = optimize_task(a.task, a.out)
         elif a.cmd == "keep":
