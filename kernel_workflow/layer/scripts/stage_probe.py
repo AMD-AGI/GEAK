@@ -401,6 +401,8 @@ def _window_extra(base, kv, pages, keep=False):
     base["max_seq_len"] = max(lens) if lens else 0
     # logical block -> page index inside this call's window pages (-1 before the window)
     n_logical = max(((L - 1) // int(kv["block_size"]) + 1 for L in lens), default=0)
+    # a verify state window holds q state columns of one block-size-long sequence: its own logical span
+    n_logical = max([n_logical] + [int(w["first_block"]) + int(w["n"]) for w in kv["windows"]])
     bt = torch.full((len(lens), n_logical), -1, dtype=torch.int32)
     for j, w in enumerate(kv["windows"]):
         f = int(w["first_block"])
@@ -460,6 +462,18 @@ def _extra_multi(base, kv):
         c = caches.get(name) or (next(iter(caches.values())) if len(caches) == 1 else None)
         if usable(c):
             base = _window_extra(base, view(c, base), c["pre"])
+    sp = kv.get("spec_decode")
+    if isinstance(sp, dict):
+        # a verify call: ITS num_accepted (a fresh / cached step's, not the source step's), on every record that
+        # carries one (layer_capture's state-cache record)
+        acc = torch.tensor(sp.get("num_accepted_tokens") or [], dtype=torch.int32)
+        spec = {"q": int(sp["q"]), "num_accepted_tokens": acc}
+        if isinstance(base.get("kv_caches"), list):
+            base["kv_caches"] = [dict(e, spec_decode=dict(e["spec_decode"], **spec))
+                                 if isinstance(e, dict) and isinstance(e.get("spec_decode"), dict) else e
+                                 for e in base["kv_caches"]]
+        if isinstance(base.get("spec_decode"), dict):
+            base["spec_decode"] = dict(base["spec_decode"], **spec)
     lens = [int(x) for x in kv.get("seq_lens") or []]
     if lens:
         old_sl = base.get("seq_lens")
@@ -597,6 +611,12 @@ class Judge:
                                                f"the current tokens' blocks")
                     # a fresh step of a cache with one entry per token must write its slot (a compressed cache
                     # writes only where a token closes an entry: not checked here)
+                    # a verify step writes every state column of its requests (one per token)
+                    if calls[r].get("seq") == "fresh" and c.get("columns_changed") is not None:
+                        for b, ch in zip(c.get("state_columns") or [], c["columns_changed"]):
+                            if not ch:
+                                out["problems"].append(f"rank {r}: cache {n}: verify state column block {b} was not "
+                                                       f"written (a fresh step, unchanged by the call)")
                     if calls[r].get("seq") == "fresh" and int(c.get("tokens_per_entry") or 1) == 1:
                         for j, ch in enumerate(c.get("slot_changed") or []):
                             if not ch:
@@ -1282,8 +1302,11 @@ def _build_multi(C, cv, S, steps, n_single, out):
     if not r0 or steps < 1:
         return out
     w = len(next(iter(r0.values()))["kv_window"])
-    kv0 = env.fresh_multi_kv([1] * w, steps, r0)
     g = torch.Generator(device=env.device).manual_seed(310)
+    q0, _ = cv.spec_of_records(r0) if hasattr(cv, "spec_of_records") else (1, None)
+    if q0 > 1:
+        return _build_multi_verify(C, cv, env, s, i0, r0, w, q0, steps, g, out)
+    kv0 = env.fresh_multi_kv([1] * w, steps, r0)
 
     def at(x, pos):
         if torch.is_tensor(x) and not x.is_floating_point() and x.numel() == w:
@@ -1304,6 +1327,47 @@ def _build_multi(C, cv, S, steps, n_single, out):
             a, kw = C._positions_at(a, kw, t - 1)
         else:
             a, kw = tuple(at(x, t - 1) for x in a), {k: at(v, t - 1) for k, v in kw.items()}
+        out["fresh"].append({"args": (a, kw, kv), "src": i0, "window": None, "mwin": mw})
+    return out
+
+
+def _build_multi_verify(C, cv, env, s, i0, r0, w, q, steps, g, out):
+    """The empty-cache sequence of a target_verify (MTP) layer: ONE ``fresh_multi_kv`` layout (a state cache's row:
+    the q = 1 + k state columns of each request, seeded from the source step's pre-write columns) and per step
+    t = 1..steps a verify batch of q tokens per request at positions t - 1 .. t + q - 2 with request i's
+    ``num_accepted`` ``cases_vllm.fresh_accepted(t, w, q)`` (every state column read across the steps, the
+    requests of one batch reading different columns), the tables / slots rebuilt per step on that one layout, so
+    every step reads the state the kernel wrote before (the conv window at offset a - 1, the recurrent state of
+    column a - 1)."""
+    import torch
+    acc1 = cv.fresh_accepted(1, w, q)
+    kv0 = env.fresh_multi_kv([q] * w, steps + q, r0, q=q, accepted=acc1)
+    rows = {}
+    for c in env.caches:
+        bps = (int(steps + q) - 1) // c.block_size + 1
+        stride = bps
+        if c.geom.get("state"):
+            bps = max(bps, int(q))
+            stride = bps + 1
+        rows[c.name] = ([(0, bps - 1, 1 + j * stride) for j in range(w)], w * stride + 1, bps)
+
+    def at(x, start):
+        if torch.is_tensor(x) and not x.is_floating_point() and x.numel() == w * q:
+            return torch.arange(start, start + q, dtype=x.dtype, device=x.device).repeat(w).view_as(x)
+        return x
+
+    for t in range(1, steps + 1):
+        acc = cv.fresh_accepted(t, w, q)
+        sl = [t - 1 + q] * w
+        tables, slots, mw = {}, {}, {}
+        for c in env.caches:
+            rw, scratch, bps = rows[c.name]
+            tables[c.name], slots[c.name] = env._tables(c, rw, scratch, bps, sl, q=q)
+            n = bps if c.geom.get("state") else (sl[0] - 1) // c.block_size + 1
+            mw[c.name] = [{"seq_len": sl[0], "first_block": 0, "n": n} for _ in range(w)]
+        kv = env._multi(kv0.bufs, tables, slots, sl, q=q, accepted=acc)
+        a, kw, _ = C.random_args(s, g, kv=kv)
+        a, kw = tuple(at(x, t - 1) for x in a), {k: at(v, t - 1) for k, v in kw.items()}
         out["fresh"].append({"args": (a, kw, kv), "src": i0, "window": None, "mwin": mw})
     return out
 
@@ -1335,6 +1399,8 @@ def _probe_call_multi(cases, probe, case, kv, rec):
     import torch
     C = _decoder(cases)
     geo = {c.name: (int(c.block_size), bool(getattr(c, "uses_slot_mapping", True))) for c in (C.env.caches if C else [])}
+    state = {c.name: bool((getattr(c, "geom", None) or {}).get("state")) for c in (C.env.caches if C else [])}
+    q = int(getattr(kv, "q", 1) or 1)
     tpe = {c.name: int(getattr(c, "tokens_per_entry", 1) or 1) for c in (C.env.caches if C else [])}
     pre = {n: b[1].clone() for n, b in kv.bufs.items()}
     probe.begin()
@@ -1361,14 +1427,27 @@ def _probe_call_multi(cases, probe, case, kv, rec):
         changed = (_block_bytes(pre[n]) != _block_bytes(bound)).any(-1)
         checked = bool(bs) and usm and bool(sl) and all(x >= 0 for x in sl)
         outside = None
+        cols = None
+        if q > 1 and state.get(n):
+            # a verify step writes every state column of its requests (the recurrent state after token t into
+            # column t): the window's blocks of each request, through the table
+            cols = sorted({int(b) for j, wd in enumerate(wins)
+                           for b in tab[j, int(wd["first_block"]):int(wd["first_block"]) + int(wd["n"])].tolist()})
         if checked:
             mask = torch.ones_like(changed)
-            mask[sorted({x // bs for x in sl})] = False
+            mask[sorted({x // bs for x in sl} | set(cols or ()))] = False
             outside = int(changed[mask].sum())
         caches[n] = {"slots": sl, "block_size": bs, "windows": wins, "pre": pages, "outside_changed": outside,
                      "checked": checked, "changed_blocks": int(changed.sum()), "tokens_per_entry": tpe.get(n, 1),
                      "slot_changed": [bool(changed[x // bs]) for x in sl] if checked else None}
+        if cols is not None:
+            caches[n]["state_columns"] = cols
+            caches[n]["columns_changed"] = [bool(changed[b]) for b in cols]
     rec["kv"] = {"multi": True, "caches": caches, "seq_lens": [int(x) for x in kv.seq_lens.reshape(-1).tolist()]}
+    if q > 1:
+        acc = getattr(kv, "accepted", None)
+        rec["kv"]["spec_decode"] = {"q": q, "num_accepted_tokens": [int(x) for x in acc.reshape(-1).tolist()]
+                                    if acc is not None else None}
     return rec
 
 
