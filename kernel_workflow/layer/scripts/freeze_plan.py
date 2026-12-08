@@ -394,7 +394,9 @@ def _ints(text, what):
 def grid_override(cases, widths, contexts, want_widths="", want_contexts=""):
     """A3: ``(cases, record, widths, contexts)`` with ``--widths`` / ``--contexts`` (comma lists; empty = the pack's,
     after ``decode_split``) replacing the grid. Cases outside the new grid are dropped from the workload
-    (``record.dropped_cases`` / ``dropped_weight``); ``record`` is None without an override (nothing changes)."""
+    (``record.dropped_cases`` / ``dropped_weight``); grid points no kept case covers are ``record.missing_points``,
+    and with any of them the workload is uniform over the grid (``record.weighting`` = ``uniform`` + ``why``; else
+    ``pack``). ``record`` is None without an override (nothing changes)."""
     if not want_widths and not want_contexts:
         return cases, None, widths, contexts
     nw = _ints(want_widths, "--widths") if want_widths else list(widths)
@@ -404,7 +406,64 @@ def grid_override(cases, widths, contexts, want_widths="", want_contexts=""):
     rec = {"widths": nw, "contexts": nc, "from_widths": list(widths), "from_contexts": list(contexts),
            "dropped_cases": [{k: c.get(k) for k in ("sig", "step_type", "width", "context", "weight")} for c in drop],
            "dropped_weight": sum(float(c["weight"]) for c in drop)}
+    have = {(int(c["width"]), int(c["context"])) for c in keep}
+    missing = [[w, c] for w in nw for c in nc if (w, c) not in have]
+    rec["missing_points"] = missing
+    if cases and missing:
+        # a grid point without a pack case would get weight 0 (captured and timed, never counted): the pack's
+        # weights do not describe this grid, the workload is uniform over it (kf_workload)
+        rec["weighting"] = "uniform"
+        rec["why"] = (f"no pack case kept ({len(cases)} dropped)" if not keep else
+                      f"{len(missing)} of {len(nw) * len(nc)} grid points have no pack case "
+                      f"({', '.join(f'w{w}_ctx{c}' for w, c in missing[:6])}{', ...' if len(missing) > 6 else ''})")
+    else:
+        rec["weighting"] = "pack"
     return keep, rec, nw, nc
+
+
+def kf_workload(kf):
+    """The ``kf_workload.json`` of a from-kf spec's ``kf`` (no ``--workload``): the pack's case weights summed per
+    ``w<width>_ctx<context>``. K3 (decode only) and A3 (``--widths`` / ``--contexts``) narrow the cases; the kept
+    weights are then normalized to sum 1, and ``normalization`` says what was left out. When the override grid has a
+    point no kept pack case covers (a context the pack never measured: such a point would be captured and timed with
+    weight 0), the pack's weights do not describe the grid: the workload is uniform over the grid's points
+    (``grid_override.weighting`` = ``uniform``, set by ``grid_override``)."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import ut_manifest
+    weights = {}
+    for c in kf["cases"]:
+        sig = ut_manifest.sig_of(c["width"], c["context"])
+        weights[sig] = weights.get(sig, 0.0) + float(c["weight"])
+    wl = {"weights": weights, "evidence": os.path.join(kf["pack"], "meta.json") + " cases[].weight"}
+    grid = kf.get("grid_override") or {}
+    excluded = bool(kf.get("excluded_step_types"))
+    if not excluded and not grid.get("dropped_cases") and grid.get("weighting") != "uniform":
+        return wl
+    notes = []
+    if grid.get("weighting") == "uniform":
+        pts = [ut_manifest.sig_of(w, c) for w in grid["widths"] for c in grid["contexts"]]
+        wl["weights"] = {k: 1.0 / len(pts) for k in pts}
+        wl["evidence"] = f"uniform over --widths x --contexts ({grid['why']}); pack: {wl['evidence']}"
+        notes.append(f"uniform over the --widths x --contexts grid ({len(pts)} points): {grid['why']}")
+    else:
+        total = sum(weights.values())
+        if total > 0:
+            wl["weights"] = {k: v / total for k, v in weights.items()}
+        kept = "decode cases" if excluded else "cases"
+        if grid.get("dropped_cases"):
+            kept += " inside --widths x --contexts"
+        notes.append(f"{kept} only, weight / sum(their weights)" if total > 0 else "none: the kept weights sum to 0")
+    if excluded:
+        # K3: the excluded weight goes to no other phase
+        wl.update(excluded_step_types=kf["excluded_step_types"], excluded_weight=kf["excluded_weight"])
+    if grid:
+        wl["grid_override"] = {k: grid.get(k) for k in ("widths", "contexts", "dropped_weight", "missing_points",
+                                                        "weighting")}
+        if grid.get("dropped_cases") and grid.get("weighting") != "uniform":
+            notes.append(f"the --widths x --contexts grid dropped pack weight {grid['dropped_weight']:g}")
+    wl["normalization"] = "; ".join(notes)
+    return wl
 
 
 def freeze_regime_of(serve_flags, env, regime, a, framework, model, gfx):
@@ -515,8 +574,10 @@ def from_kf(argv):
     ap.add_argument("--deterministic", action="store_true",
                     help="apply the known deterministic freeze regime of (framework, model architecture, meta.gfx) "
                          "from knowledge/deterministic_regimes.json (before --env / --drop-flag / --serve-flag)")
-    ap.add_argument("--widths", default="", help="comma list: freeze these widths instead of the pack's")
-    ap.add_argument("--contexts", default="", help="comma list: freeze these contexts instead of the pack's")
+    ap.add_argument("--widths", default="", help="comma list: freeze these widths instead of the pack's (a grid point "
+                    "without a pack case makes the workload uniform over the grid, with a warning)")
+    ap.add_argument("--contexts", default="", help="comma list: freeze these contexts instead of the pack's (as "
+                    "--widths)")
     ap.add_argument("--no-preflight", action="store_true", help="A4: freeze_spec.preflight = false")
     a = ap.parse_args(glue_flag_values(argv, ("--drop-flag", "--serve-flag")))
     if a.synth_ref_timeout is not None and a.synth_ref_timeout < 1:
@@ -529,30 +590,13 @@ def from_kf(argv):
     import tempfile
     import freeze_layer
     out = os.path.abspath(a.out)
-    if not a.workload and kf["cases"]:
-        # the pack's case weights are the task's workload (summed per (width, context) signature, as
-        # ut_manifest.generate_prefix reads meta.workload.weights)
-        import ut_manifest
-        weights = {}
-        for c in kf["cases"]:
-            sig = ut_manifest.sig_of(c["width"], c["context"])
-            weights[sig] = weights.get(sig, 0.0) + float(c["weight"])
-        wl = {"weights": weights, "evidence": os.path.join(kf["pack"], "meta.json") + " cases[].weight"}
-        if kf.get("excluded_step_types"):
-            # K3: the decode cases' weights only, normalized to sum 1; the excluded weight goes to no other phase
-            total = sum(weights.values())
-            if total > 0:
-                wl["weights"] = {k: v / total for k, v in weights.items()}
-            wl.update(normalization="decode cases only, weight / sum(decode weights)" if total > 0
-                      else "none: the decode weights sum to 0",
-                      excluded_step_types=kf["excluded_step_types"], excluded_weight=kf["excluded_weight"])
-        elif (kf.get("grid_override") or {}).get("dropped_cases"):
-            # A3: --widths / --contexts left some cases out: the kept weights, normalized to sum 1
-            total = sum(weights.values())
-            if total > 0:
-                wl["weights"] = {k: v / total for k, v in weights.items()}
-            wl["normalization"] = ("cases inside --widths x --contexts only, weight / sum(their weights)" if total > 0
-                                   else "none: the kept weights sum to 0")
+    grid = kf.get("grid_override")
+    if not a.workload and (kf["cases"] or (grid or {}).get("dropped_cases")):
+        wl = kf_workload(kf)
+        if grid and grid.get("weighting") == "uniform":
+            print(f"[freeze_plan] WARNING: {grid['why']}: the workload is uniform over the --widths x --contexts grid "
+                  "(kf.grid_override, kf_workload.json normalization); pass --workload to weight it yourself",
+                  file=sys.stderr)
         wl_path = os.path.join(os.path.dirname(out), "kf_workload.json")
         os.makedirs(os.path.dirname(wl_path), exist_ok=True)
         with open(wl_path + ".tmp", "w") as fh:

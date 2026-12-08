@@ -203,8 +203,14 @@ then `--deterministic`, then the explicit `--env K=V` (set / override), `--drop-
 (adds a switch, or replaces the flag's value in place; `--no-X` and `--X` replace each other).
 `--drop-flag` / `--serve-flag` take a serve flag as their value (`--drop-flag --enable-prefix-caching`).
 `--widths` / `--contexts` replace the pack's grid (after the decode split); the cases outside it
-leave the workload (`kf.grid_override` = new and old lists, `dropped_cases`, `dropped_weight`;
-the kept weights are normalized to sum 1). With none of these options the spec is exactly what
+leave the workload (`kf.grid_override` = new and old lists, `dropped_cases`, `dropped_weight`,
+`missing_points`, `weighting`). When every grid point has a kept pack case, the kept weights are
+normalized to sum 1 (`weighting: "pack"`). When a grid point has none (a context the pack never
+measured, e.g. freezing 1024 / 20480 / 131072 from a pack measured at 184521 / 219418 / 289712),
+the pack's weights do not describe the grid: the workload is uniform over the grid's points
+(`weighting: "uniform"` + `why`, a `WARNING` on stderr; pass `--workload` to weight it yourself),
+never a weight 0 for a captured and timed point nor a silent default. `kf_workload.json`
+`normalization` names the decode split and the grid, and carries `grid_override`. With none of these options the spec is exactly what
 it was before, plus `deploy_regime` / `kf.deploy_regime`.
 
 **`profile_handoff.json`.** No converter: derive the `init` arguments by hand. Model,

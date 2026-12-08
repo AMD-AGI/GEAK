@@ -14,7 +14,8 @@ Schema ``mk.ut_manifest/1``::
    "inputs": {"tokens": {"kind": "text" | "random_ids", ...}, "layer_args": ...},
    "kv": {"fill": "prefill", ...}, "weights_source": "checkpoint",
    "workload": {"weighting": "uniform" | "observed", "weights": {sig: w}, "evidence": ...
-                [, "normalization", "excluded_step_types", "excluded_weight" (a from-kf decode-only workload)]},
+                [, "normalization", "excluded_step_types", "excluded_weight" (a from-kf decode-only workload),
+                 "grid_override" (from-kf --widths / --contexts)]},
    "multi_rank": {"tp": 4, "required_gpu_count": 4},
    "generator": {"script": "prefix_live.py", "version": <prefix_live.VERSION>, "synth_ref": <synth_ref.GENERATOR_VERSION>}}
 
@@ -235,7 +236,7 @@ def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="
     # K3: a KF pack's decode-only workload (freeze_plan from-kf) says how its weights were normalized and what it left
     # out; recorded only when present, so every other manifest is unchanged
     workload.update({k: v for k, v in (meta.get("workload") or {}).items()
-                     if k in ("normalization", "excluded_step_types", "excluded_weight")})
+                     if k in ("normalization", "excluded_step_types", "excluded_weight", "grid_override")})
     return {
         "schema": SCHEMA, "dims": list(DIMS), "seed": int(seed), "input_source": "prefix", "layer_cases": cases,
         "sequence": {"steps": SEQ_STEPS, "min_steps": MIN_STEPS, "from": deploy[0]["sig"]},

@@ -2,6 +2,8 @@
 regime.freeze_overrides, --deterministic, --widths / --contexts, and the deployment regime kept in the spec
 (``deploy_regime`` + ``kf.deploy_regime``). Without any of them the spec is the direct path's (test_freeze_plan_from_kf)."""
 
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -102,10 +104,66 @@ class FromKfRegimeTest(unittest.TestCase):
         self.assertAlmostEqual(sum(wl["weights"].values()), 1.0, places=12)
         self.assertIn("--widths", wl["normalization"])
         self.assertGreater(len(kept), 0)
+        # ctx 1024 has no pack case: no grid point may get weight 0 (it would be timed and never counted)
+        self.assertEqual(g["missing_points"], [[w0, 1024]])
+        self.assertEqual(g["weighting"], "uniform")
+        self.assertEqual(wl["weights"], {f"w{w0}_ctx{c0}": 0.5, f"w{w0}_ctx1024": 0.5})
+        self.assertIn("uniform", wl["normalization"])
+        self.assertEqual(wl["grid_override"]["missing_points"], [[w0, 1024]])
         with self.assertRaisesRegex(SystemExit, "positive integers"):
             self._run("--widths", "0")
         with self.assertRaisesRegex(SystemExit, "integers"):
             self._run("--contexts", "a,b")
+
+    def test_grid_covered_by_the_pack_keeps_its_weights(self):
+        m = self.meta
+        w0, c0 = m["cases"][0]["width"], m["cases"][0]["context"]
+        spec = self._run("--widths", str(w0), "--contexts", str(c0))
+        g = spec["kf"]["grid_override"]
+        self.assertEqual((g["missing_points"], g["weighting"]), ([], "pack"))
+        with open(spec["workload"]) as fh:
+            wl = json.load(fh)
+        self.assertEqual(wl["weights"], {f"w{w0}_ctx{c0}": 1.0})
+        self.assertAlmostEqual(g["dropped_weight"], sum(c["weight"] for c in m["cases"])
+                               - sum(c["weight"] for c in m["cases"] if (c["width"], c["context"]) == (w0, c0)))
+        self.assertIn(f"dropped pack weight {g['dropped_weight']:g}", wl["normalization"])
+
+    def test_grid_without_any_pack_case_is_explicitly_uniform(self):
+        """The GLM flow: the pack's contexts are long, the freeze grid short; no kept case. Not a silent default."""
+        w0 = self.meta["cases"][0]["width"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            spec = self._run("--widths", str(w0), "--contexts", "777,1024")
+        g = spec["kf"]["grid_override"]
+        self.assertEqual(spec["kf"]["cases"], [])
+        self.assertEqual((g["weighting"], g["missing_points"]), ("uniform", [[w0, 777], [w0, 1024]]))
+        self.assertIn("no pack case kept", g["why"])
+        self.assertIn("WARNING", err.getvalue())
+        with open(spec["workload"]) as fh:
+            wl = json.load(fh)
+        self.assertEqual(wl["weights"], {f"w{w0}_ctx777": 0.5, f"w{w0}_ctx1024": 0.5})
+        self.assertIn("uniform", wl["normalization"])
+        self.assertAlmostEqual(wl["grid_override"]["dropped_weight"], sum(c["weight"] for c in self.meta["cases"]))
+
+    def test_grid_with_decode_exclusion_records_both(self):
+        """K3 + --widths / --contexts: the normalization names the grid and dropped_weight is recorded."""
+        def fn(m):
+            for i, c in enumerate(m["cases"]):
+                c["step_type"] = "decode" if i < 4 else "target_verify"
+        self._edit(fn)
+        with open(os.path.join(self.pack, "meta.json")) as fh:
+            m = json.load(fh)
+        dec = m["cases"][:4]
+        w0, c0 = dec[0]["width"], dec[0]["context"]
+        spec = self._run("--widths", str(w0), "--contexts", str(c0))
+        kf = spec["kf"]
+        with open(spec["workload"]) as fh:
+            wl = json.load(fh)
+        self.assertIn("decode cases inside --widths x --contexts", wl["normalization"])
+        self.assertIn("dropped pack weight", wl["normalization"])
+        self.assertEqual(wl["excluded_weight"], kf["excluded_weight"])
+        self.assertAlmostEqual(wl["grid_override"]["dropped_weight"], kf["grid_override"]["dropped_weight"])
+        self.assertAlmostEqual(sum(wl["weights"].values()), 1.0, places=12)
 
     def test_no_preflight_is_passed_to_init(self):
         self.assertIs(self._run("--no-preflight")["preflight"], False)
