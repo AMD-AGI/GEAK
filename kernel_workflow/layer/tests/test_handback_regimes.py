@@ -20,6 +20,7 @@ class HandbackRegimeTest(base.HandbackBase):
         freeze = {"serve_flags": ["--tensor-parallel-size", "2"], "env": {}}
         self.assertEqual((man["freeze_regime"], man["deploy_regime"]), (freeze, freeze))
         self.assertEqual(man["deploy_regime_source"], "meta.regime (no deploy_regime)")
+        self.assertEqual(man["deploy_regime_check"], {"status": "same_regime"})
         self.assertEqual(r["deploy_regime"], freeze)
         with open(os.path.join(self.out, "notes.md")) as fh:
             self.assertNotIn("deployment regime", fh.read())
@@ -32,8 +33,14 @@ class HandbackRegimeTest(base.HandbackBase):
         man = base._r(os.path.join(self.out, "handback.json"))
         self.assertEqual(man["deploy_regime"], DEPLOY)
         self.assertEqual(man["deploy_regime_source"], "meta.deploy_regime")
+        # review A3 #3: nothing ran the kernel under the deployment regime; the handback says so
+        self.assertEqual((man["deploy_regime_check"]["status"], man["deploy_regime_check"]["required"]),
+                         ("not_run", True))
+        self.assertEqual(r["deploy_regime_check"]["status"], "not_run")
         with open(os.path.join(self.out, "notes.md")) as fh:
-            self.assertIn("deployment regime", fh.read())
+            notes = fh.read()
+        self.assertIn("deployment regime", notes)
+        self.assertIn("NOT yet checked under the deployment regime", notes)
         c = self.check()
         self.assertTrue(c["ok"], c["problems"])
 

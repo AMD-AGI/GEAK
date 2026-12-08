@@ -184,22 +184,39 @@ def _layer(task):
     return meta, meta["layer_kind"], bind
 
 
+DEPLOY_CHECK_NOT_RUN = ("the kernel was gated under the freeze regime only: no layer-harness leg ran it under the "
+                        "deployment regime (its native is nondeterministic there and its reference would be rebuilt "
+                        "for that regime); the land / serving A/B on deploy_regime is the first check there "
+                        "(docs/handback.md 2.1)")
+
+
+def deploy_check(freeze, deploy):
+    """A3: what checked the kernel under the deployment regime. ``same_regime`` when the two regimes are equal (the
+    gates ran it); else ``not_run`` + ``required`` + ``reason``: the consumer must not read the handback as validated
+    under ``deploy_regime``."""
+    if deploy == freeze:
+        return {"status": "same_regime"}
+    return {"status": "not_run", "required": True, "by": "land / serving A/B", "reason": DEPLOY_CHECK_NOT_RUN}
+
+
 def regimes_of(task, meta):
-    """A3: ``{"freeze_regime", "deploy_regime", "deploy_regime_source"}`` of a layer task. The freeze regime is the one
-    the UT ran (``meta.regime`` serve_flags / env); the deployment regime is the one the land / serving A/B must run the
-    installed kernel under: ``meta.deploy_regime``, else ``freeze_spec.json`` ``deploy_regime`` / ``kf.deploy_regime``,
-    else (a task frozen before A3) the freeze regime itself."""
+    """A3: ``{"freeze_regime", "deploy_regime", "deploy_regime_source", "deploy_regime_check"}`` of a layer task. The
+    freeze regime is the one the UT ran (``meta.regime`` serve_flags / env); the deployment regime is the one the land /
+    serving A/B must run the installed kernel under: ``meta.deploy_regime``, else ``freeze_spec.json``
+    ``deploy_regime`` / ``kf.deploy_regime``, else (a task frozen before A3) the freeze regime itself;
+    ``deploy_regime_check`` (``deploy_check``) says the kernel was not run under a different deployment regime."""
     reg = meta.get("regime") or {}
     freeze = {"serve_flags": list(reg.get("serve_flags") or []), "env": dict(reg.get("env") or {})}
     spec = _json(os.path.join(task, "freeze_spec.json"), {}) or {}
-    for src, d in (("meta.deploy_regime", meta.get("deploy_regime")),
-                   ("freeze_spec.deploy_regime", spec.get("deploy_regime")),
-                   ("freeze_spec.kf.deploy_regime", (spec.get("kf") or {}).get("deploy_regime"))):
+    deploy, src = freeze, "meta.regime (no deploy_regime)"
+    for s, d in (("meta.deploy_regime", meta.get("deploy_regime")),
+                 ("freeze_spec.deploy_regime", spec.get("deploy_regime")),
+                 ("freeze_spec.kf.deploy_regime", (spec.get("kf") or {}).get("deploy_regime"))):
         if isinstance(d, dict) and isinstance(d.get("serve_flags"), list):
-            return {"freeze_regime": freeze, "deploy_regime": {"serve_flags": list(d["serve_flags"]),
-                                                               "env": dict(d.get("env") or {})},
-                    "deploy_regime_source": src}
-    return {"freeze_regime": freeze, "deploy_regime": freeze, "deploy_regime_source": "meta.regime (no deploy_regime)"}
+            deploy, src = {"serve_flags": list(d["serve_flags"]), "env": dict(d.get("env") or {})}, s
+            break
+    return {"freeze_regime": freeze, "deploy_regime": deploy, "deploy_regime_source": src,
+            "deploy_regime_check": deploy_check(freeze, deploy)}
 
 
 def _uniq(xs):
@@ -673,7 +690,9 @@ def notes_md(kind, task, contract, gate, support, refusals, lhbnc):
         lines.append(f"- judged under the freeze regime (env {fz['env']}, serve flags {' '.join(fz['serve_flags'])}), "
                      f"deployed under the deployment regime (env {dp['env']}, serve flags "
                      f"{' '.join(dp['serve_flags'])}; handback.json deploy_regime): the land / serving A/B runs the "
-                     "deployment regime, where the native layers around this kernel are not deterministic")
+                     "deployment regime, where the native layers around this kernel are not deterministic. NOT yet "
+                     "checked under the deployment regime (handback.json deploy_regime_check: not_run): the A/B's "
+                     "output agreement is the first check there")
     lines += ["", f"## {heads[3]}", ""]
     lines += [f"- {r['what']}: {r.get('reason') or ''} (fallback {r.get('fallback', REFUSAL_FALLBACK)})" for r in refusals]
     if lhbnc.get("lhbnc"):
@@ -1317,7 +1336,8 @@ def pack(task, eval_dir, accept, out, contract=None):
     os.rename(tmp, out)
     res.update(ok=True, kernel_src_sha256=ks_sha, files=sorted(files) + [MANIFEST], support=support,
                refusals=[r["what"] for r in full], lhbnc=lh["lhbnc"], accepted=rec.get("how"),
-               speedup=gate.get("speedup"), deploy_regime=manifest["deploy_regime"])
+               speedup=gate.get("speedup"), deploy_regime=manifest["deploy_regime"],
+               deploy_regime_check=manifest["deploy_regime_check"])
     if rewrite:
         res.update(gated_kernel_src_sha256=rewrite["gated_kernel_src_sha256"], delivery_rewrite=sorted(rewritten))
     return res

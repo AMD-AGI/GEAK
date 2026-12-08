@@ -26,7 +26,7 @@ Both commands print a single line of JSON and exit 0 on success, 1 otherwise. Th
 | `init.py` | `prepare(ctx)` | The template's notes + `mk_runtime.guard.prepare` (the framework check) + import of the fused module (section 5; currently no warm-up launch) |
 | `ut_result.json` | The result of the gate that accepted this kernel_src, `kernel_src_sha256` (+ `gated_kernel_src_sha256`, `delivery_rewrite` when pack rewrote the locator, section 3.1), top-level `required_gpu_count` (= `support.json`'s) | gate.json + the task's `run/ut_result.json` |
 | `notes.md` | The template's four headings: which kernels were fused, key design, accuracy, unsupported cases | `stages.json`, gate, refusals; the "key design" section is left for the agent to fill in |
-| `handback.json` | sha256 of every file, source of every file, full refusal records, LHBNC verdict, `freeze_regime` / `deploy_regime` / `deploy_regime_source` (section 2.1) | Added by us; KF may ignore it |
+| `handback.json` | sha256 of every file, source of every file, full refusal records, LHBNC verdict, `freeze_regime` / `deploy_regime` / `deploy_regime_source` / `deploy_regime_check` (section 2.1) | Added by us; KF may ignore it |
 
 ### 2.1 Freeze regime and deployment regime (A3)
 
@@ -48,6 +48,14 @@ replaces inside the layer (AITER MoE / linear) do not change what the kernel com
 the UT does not model (prefix caching: the model runner copies state checkpoints at block boundaries) is covered by the
 A/B's output check only, so the A/B must run on the deployment regime and its agreement is the evidence that the
 kernel runs correctly there.
+
+**Not checked by the layer harness.** No gate, `verify_freeze` or smoke leg runs the candidate under the deployment
+regime (its native is nondeterministic there, BASELINE_NOISE 60.99 for GLM-5.3 layer 4 under AITER, and its reference
+would have to be rebuilt for that regime). `handback.json` `deploy_regime_check` says so explicitly: `{"status":
+"same_regime"}` when the two regimes are equal (the gates ran the deployed regime), else `{"status": "not_run",
+"required": true, "by": "land / serving A/B", "reason"}` (also in `pack`'s JSON and in `notes.md`). A consumer must
+not treat such a handback as validated under `deploy_regime` until its A/B has checked the output agreement. A
+correctness-only gate leg under `deploy_regime` with a statistical tolerance is open work.
 
 ## 3. Which kernel_src to take
 
