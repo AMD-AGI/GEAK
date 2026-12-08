@@ -15,23 +15,25 @@ task whose ``ut_manifest.json`` keeps only the shortest context at the smallest 
 decode steps; its reference is built twice (two native RankPools, two cache dirs) with the task's own vendored
 ``synth_ref.py``. The first build is the weight-load dry run; the two references are then compared step by step
 (``compare_refs`` / ``verdict``). It prints one line ``FREEZE_PREFLIGHT: {json}`` (``ok``, ``check``: ``weights`` /
-``build`` / ``determinism``, the measured errors) and exits 1 on a failure; the capture then stops with that line.
+``determinism`` (the A4 contract values) or ``build`` (anything else: the reduced task could not be set up --
+``stage: setup`` --, or a build failed without a weight mismatch), the measured errors) and exits 1 on a failure; the
+capture then stops with that line.
 
 Determinism rule (``verdict``; ``tol`` = the task's tol):
 
 - a step whose layer inputs (positional and keyword args) are byte-identical in both builds fails when the outputs
-  differ by more than ``tol`` (the harness's element metric, ``max_rel_err``): the same inputs, two processes, an error
-  above the whole tolerance -- the smoke's BASELINE_NOISE (bar ``tol / 10``) cannot pass. Between ``tol / 10`` and
-  ``tol`` it is a warning (the smoke will judge it);
-- a step whose inputs differ (the prefix layers are nondeterministic themselves) fails when the outputs differ by more
-  than ``max(tol, AMPLIFY x the inputs' difference)`` (norm-wise relative errors); a difference of the inputs alone is
-  a warning;
+  differ by more than ``tol / 10`` (the harness's element metric, ``max_rel_err``, and the smoke's BASELINE_NOISE bar:
+  the same inputs, two native processes -- the quantity the smoke measures on its random draws);
+- a step whose inputs differ (the prefix layers are nondeterministic themselves, so this layer's own noise cannot be
+  isolated) fails when the outputs differ by more than ``max(tol, AMPLIFY x the inputs' difference)``, measured both
+  norm-wise (``norm_rel_err``) and element-wise (``max_rel_err``, the smoke's metric: a flipped expert or an atomic
+  accumulation is a large element error inside a small norm error); a difference of the inputs alone is a warning;
 - a step whose non-float inputs differ, or whose shapes / structure differ, fails (the two builds did not run the
   same case).
 
-The rule fails only what certainly fails later; it is cheap (two model loads of the pruned checkpoint, one short
-prefill each), on by default and skipped by ``freeze_spec.preflight: false`` (``init --no-preflight`` / ``from-kf
---no-preflight``) or ``MK_FREEZE_PREFLIGHT=0`` (``=1`` forces it on). It is not a step of its own: ``STEPS`` and
+The preflight is cheap (two model loads of the pruned checkpoint, one short prefill each), on by default and skipped
+by ``freeze_spec.preflight: false`` (``init --no-preflight`` / ``from-kf --no-preflight``) or
+``MK_FREEZE_PREFLIGHT=0`` (``=1`` forces it on; ``=0`` also overrides a failure known to be a false alarm). It is not a step of its own: ``STEPS`` and
 ``freeze_status.json`` are unchanged; the result is in the capture step's detail, ``<eval>/preflight_<kind>.out`` and
 ``<eval>/capture/<task>/preflight/preflight.json``.
 
@@ -54,6 +56,7 @@ ENV = "MK_FREEZE_PREFLIGHT"
 TIMEOUT_ENV = "MK_FREEZE_PREFLIGHT_TIMEOUT"
 DEFAULT_TIMEOUT_S = 1800
 PREFIX = "FREEZE_PREFLIGHT:"
+CHECKS = ("weights", "determinism", "build")   # the only ``check`` values (A4 contract + the shared extra "build")
 STEPS = 2
 AMPLIFY = 10.0
 NOISE_FRACTION = 0.1          # the smoke's BASELINE_NOISE bar is tol * NOISE_FRACTION
@@ -123,7 +126,8 @@ def failure_hint(check):
     if check == "determinism":
         return ("the native layer is run-to-run nondeterministic under the freeze regime: freeze under the "
                 "deterministic regime (from-kf / init --deterministic, or --env VLLM_ROCM_USE_AITER_MOE=0, then "
-                "VLLM_ROCM_USE_AITER_LINEAR=0, then --serve-flag --no-enable-prefix-caching) and rerun from capture")
+                "VLLM_ROCM_USE_AITER_LINEAR=0, then --serve-flag --no-enable-prefix-caching) and rerun from capture "
+                f"({ENV}=0 skips the preflight when the failure is known to be a false alarm)")
     return (f"the reduced reference build failed; read the log. If the preflight itself is at fault, {ENV}=0 skips it "
             "(the full capture then runs as before)")
 
@@ -284,7 +288,7 @@ def compare_step(a, b, tol):
     ia = list(_leaves(a.get("args") or [], "args")) + list(_leaves(a.get("kwargs") or {}, "kwargs"))
     ib = list(_leaves(b.get("args") or [], "args")) + list(_leaves(b.get("kwargs") or {}, "kwargs"))
     oa, ob = list(_leaves(a.get("out"), "out")), list(_leaves(b.get("out"), "out"))
-    row = {"inputs_identical": True, "in_nrm": 0.0, "out_max": 0.0, "out_nrm": 0.0, "structural": None}
+    row = {"inputs_identical": True, "in_nrm": 0.0, "in_max": 0.0, "out_max": 0.0, "out_nrm": 0.0, "structural": None}
     if _structure(a.get("args")) != _structure(b.get("args")) or \
             _structure(a.get("kwargs")) != _structure(b.get("kwargs")) or _structure(a.get("out")) != _structure(b.get("out")):
         row["structural"] = "the two builds recorded different args / kwargs / out structures"
@@ -300,6 +304,7 @@ def compare_step(a, b, tol):
             row["structural"] = f"non-float input {where} differs"
             return row
         row["in_nrm"] = max(row["in_nrm"], norm_rel_err(x, y))
+        row["in_max"] = max(row["in_max"], max_rel_err(x, y, tol))
     for (where, x), (_, y) in zip(oa, ob):
         if not (x.is_floating_point() and y.is_floating_point()):
             if not _same_bytes(x, y):
@@ -315,7 +320,7 @@ def compare_refs(ref_a, ref_b, tol):
     sa, sb = ref_a.get("steps") or [], ref_b.get("steps") or []
     if len(sa) != len(sb) or not sa:
         return [{"step": None, "structural": f"step counts differ or are zero ({len(sa)} vs {len(sb)})",
-                 "inputs_identical": False, "in_nrm": 0.0, "out_max": 0.0, "out_nrm": 0.0}]
+                 "inputs_identical": False, "in_nrm": 0.0, "in_max": 0.0, "out_max": 0.0, "out_nrm": 0.0}]
     return [dict(compare_step(x, y, tol), step=i) for i, (x, y) in enumerate(zip(sa, sb))]
 
 
@@ -335,24 +340,33 @@ def verdict(rows, tol, amplify=AMPLIFY, noise_fraction=NOISE_FRACTION):
         if r.get("structural"):
             problems.append(f"{at}: {r['structural']}")
         elif r.get("inputs_identical"):
-            if not r["out_max"] <= tol:
+            if not r["out_max"] <= bar:
                 problems.append(f"{at}: byte-identical inputs, outputs differ by max_rel_err {_fin(r['out_max'])} > "
-                                f"tol {tol} (two native processes; the smoke's BASELINE_NOISE bar is {bar:g})")
-            elif r["out_max"] > bar:
-                warnings.append(f"{at}: byte-identical inputs, outputs differ by max_rel_err {_fin(r['out_max'])} "
-                                f"> tol/10 {bar:g}: the smoke's BASELINE_NOISE may fail")
+                                f"tol/10 {bar:g} (two native processes: the smoke's BASELINE_NOISE bar, tol {tol})")
         else:
             lim = max(tol, amplify * r["in_nrm"])
+            in_max = r.get("in_max") or 0.0
+            lim_max = max(tol, amplify * in_max)
             if not r["out_nrm"] <= lim:
                 problems.append(f"{at}: inputs differ by {_fin(r['in_nrm'])} (norm), outputs by {_fin(r['out_nrm'])} > "
                                 f"max(tol, {amplify:g} x inputs) = {_fin(lim)}")
+            elif not r["out_max"] <= lim_max:
+                # the smoke's metric: a large element-wise error (an atomic MoE / linear accumulation, a flipped
+                # expert) can hide in a small norm-wise one
+                problems.append(f"{at}: inputs differ by max_rel_err {_fin(in_max)}, outputs by max_rel_err "
+                                f"{_fin(r['out_max'])} > max(tol, {amplify:g} x inputs) = {_fin(lim_max)} (element-wise, "
+                                f"the smoke's BASELINE_NOISE metric)")
             else:
                 warnings.append(f"{at}: the prefix layers' outputs (this layer's inputs) differ run to run by "
-                                f"{_fin(r['in_nrm'])} (norm); outputs by {_fin(r['out_nrm'])}")
+                                f"{_fin(r['in_nrm'])} (norm), {_fin(in_max)} (max_rel_err); outputs by "
+                                f"{_fin(r['out_nrm'])} (norm), {_fin(r['out_max'])} (max_rel_err)")
     worst = max([r["out_max"] for r in ident] or [0.0])
     payload = {"ok": not problems, "check": "determinism", "tol": tol, "noise_bar": bar, "steps": len(rows),
                "identical_input_steps": len(ident), "max_rel_err_identical_inputs": _fin(worst),
                "max_in_nrm": _fin(max([r.get("in_nrm") or 0.0 for r in rows] or [0.0])),
+               "max_rel_err_differing_inputs": _fin(max([r.get("out_max") or 0.0 for r in rows
+                                                         if not r.get("inputs_identical") and not r.get("structural")]
+                                                        or [0.0])),
                "problems": problems[:8], "warnings": warnings[:4]}
     if problems:
         payload["hint"] = failure_hint("determinism")
@@ -381,7 +395,7 @@ def run(task, work, tol, steps=STEPS, timeout=None):
     try:
         case = make_task(task, pf, steps)
     except (OSError, ValueError, KeyError) as exc:
-        return False, {"ok": False, "check": "setup", "error": f"{type(exc).__name__}: {exc}",
+        return False, {"ok": False, "check": "build", "stage": "setup", "error": f"{type(exc).__name__}: {exc}",
                        "hint": failure_hint("build")}
     sr = _load_sr(pf)
     tp = int((sr._json(os.path.join(pf, "meta.json"), {}) or {}).get("tp") or 1)

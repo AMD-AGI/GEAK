@@ -260,18 +260,22 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   smallest width, one seed, 2 decode steps) twice, in two native processes: the first build is a
   weight-load dry run of layer `<index>` from the pruned checkpoint (a wrong `--prefix` /
   quantized-module mismatch, `layer weights do not match ... weight_scale_inv`), the comparison of
-  the two references catches a nondeterministic native layer: byte-identical layer inputs whose
-  outputs differ by more than `tol` (BASELINE_NOISE would fail far above its `tol / 10` bar), or
-  outputs that differ by more than `max(tol, 10 x the inputs' difference)` when the prefix layers
-  already differ; a difference between `tol / 10` and `tol` is a warning. A failure stops the capture
-  with a line `FREEZE_PREFLIGHT: {"ok": false, "check": "weights" | "determinism" | "build", ...,
-  "hint"}` (also in `$EVAL_DIR/preflight_<kind>.out` and
-  `$EVAL_DIR/capture/<task>/preflight/preflight.json`); a passing one is recorded in
-  `capture_result.json` `preflight`. It is not a step of its own (`freeze_status.json` keeps the
-  same steps), is skipped when the full reference cache is already complete, and is on by
-  default; `init` / `from-kf --no-preflight` (`freeze_spec.preflight: false`) or
-  `MK_FREEZE_PREFLIGHT=0` turn it off (`=1` forces it on), `MK_FREEZE_PREFLIGHT_TIMEOUT` (s,
-  default 1800) bounds each reduced build.
+  the two references catches a nondeterministic native layer, on the smoke's element metric
+  (`max_rel_err`): byte-identical layer inputs whose outputs differ by more than `tol / 10` (the
+  BASELINE_NOISE bar), or, when the prefix layers already make the inputs differ, outputs that
+  differ by more than `max(tol, 10 x the inputs' difference)`, element-wise or norm-wise (a flipped
+  expert or an atomic accumulation is a large element error inside a small norm error). A failure
+  stops the capture with a line `FREEZE_PREFLIGHT: {"ok": false, "check": "weights" | "determinism"
+  | "build", ..., "hint"}` (also in `$EVAL_DIR/preflight_<kind>.out` and
+  `$EVAL_DIR/capture/<task>/preflight/preflight.json`); `check` is one of these three values only:
+  `weights` and `determinism` are the two checks, `build` is everything else (the reduced task
+  could not be set up, `"stage": "setup"`, or a build failed without a weight mismatch). A passing
+  one is recorded in `capture_result.json` `preflight`. It is not a step of its own
+  (`freeze_status.json` keeps the same steps) and is on by default; it runs on every capture (the
+  capture removes `cache/` first and rebuilds it); `init` / `from-kf --no-preflight`
+  (`freeze_spec.preflight: false`) or `MK_FREEZE_PREFLIGHT=0` turn it off (`=1` forces it on; `=0`
+  also gets past a failure known to be a false alarm), `MK_FREEZE_PREFLIGHT_TIMEOUT` (s, default
+  1800) bounds each reduced build.
 - `generate`: derives compare / io / router-tie / index-set facts from the live reference,
   writes `facts/*.json`, the final `cases.py` / `meta.json` and the generated negative
   controls.

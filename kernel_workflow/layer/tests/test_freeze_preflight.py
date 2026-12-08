@@ -143,12 +143,36 @@ class CompareTest(unittest.TestCase):
         self.assertIn("rank 1 step 0: byte-identical inputs", p["problems"][0])
         self.assertIn("hint", p)
 
-    def test_small_noise_on_same_inputs_only_warns(self):
+    def test_same_inputs_fail_at_the_smoke_bar(self):
+        """Byte-identical inputs: the smoke's BASELINE_NOISE bar (tol / 10) on the smoke's metric, not tol."""
         a = {"steps": [_step(self.x, self.y)]}
         b = {"steps": [_step(self.x, self.y * (1 + 0.005))]}       # between tol/10 and tol
         ok, p = PF.verdict(PF.compare_refs(a, b, 0.02), 0.02)
-        self.assertTrue(ok)
-        self.assertIn("BASELINE_NOISE may fail", p["warnings"][0])
+        self.assertFalse(ok)
+        self.assertIn("tol/10 0.002", p["problems"][0])
+        b = {"steps": [_step(self.x, self.y * (1 + 0.0005))]}      # below tol/10
+        ok, p = PF.verdict(PF.compare_refs(a, b, 0.02), 0.02)
+        self.assertTrue(ok, p)
+        self.assertEqual(p["warnings"], [])
+
+    def test_differing_inputs_small_norm_large_element_error_fails(self):
+        """Review A3/A4 #1: the inputs differ a little (the prefix layers are noisy), the outputs differ by a large
+        element-wise error hidden in a small norm-wise one (a flipped expert / an atomic accumulation): the norm rule
+        alone passes it, the element-wise rule (the smoke's metric) fails it."""
+        x2 = (self.x.float() * 1.01).to(torch.bfloat16)
+        y1, y2 = self.y.clone(), self.y.clone()
+        y1[1, 3], y2[1, 3] = 1.0, 0.0
+        rows = PF.compare_refs({"steps": [_step(self.x, y1)]}, {"steps": [_step(x2, y2)]}, 0.02)
+        r = rows[0]
+        self.assertFalse(r["inputs_identical"])
+        self.assertLess(r["out_nrm"], max(0.02, PF.AMPLIFY * r["in_nrm"]))     # the norm rule would pass it
+        self.assertGreater(r["out_max"], 10.0)
+        self.assertLess(r["in_max"], 0.05)
+        ok, p = PF.verdict(rows, 0.02)
+        self.assertFalse(ok)
+        self.assertEqual(p["check"], "determinism")
+        self.assertIn("element-wise", p["problems"][0])
+        self.assertGreater(float(p["max_rel_err_differing_inputs"]), 10.0)
 
     def test_differing_inputs_judged_against_their_difference(self):
         x2 = (self.x.float() * 1.02).to(torch.bfloat16)
@@ -170,6 +194,16 @@ class CompareTest(unittest.TestCase):
         self.assertIn("structures", p["problems"][0])
         ok, p = PF.verdict(PF.compare_refs(a, {"steps": []}, 0.02), 0.02)
         self.assertIn("step counts", p["problems"][0])
+
+    def test_setup_failure_is_a_contract_check_value(self):
+        """Review A3/A4 #6: a reduced task that cannot be set up reports check "build" (stage "setup"), never a value
+        outside weights / determinism / build."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        ok, p = PF.run(os.path.join(tmp, "no_task"), os.path.join(tmp, "work"), 0.02)
+        self.assertFalse(ok)
+        self.assertEqual((p["check"], p["stage"]), ("build", "setup"))
+        self.assertIn(p["check"], ("weights", "determinism", "build"))
 
     def test_metric_is_the_harness_one(self):
         self.assertEqual(PF.max_rel_err(self.y, self.y, 0.02), 0.0)
@@ -227,6 +261,17 @@ class DriverWiringTest(unittest.TestCase):
         self.assertTrue(res["ok"])
         res = self._driver(PF.line(ok), rc=1)._preflight("F")     # a nonzero exit is never ok
         self.assertFalse(res["ok"])
+
+    def test_check_outside_the_contract_becomes_build(self):
+        res = self._driver(PF.line({"ok": False, "check": "setup", "error": "OSError: x"}))._preflight("F")
+        self.assertEqual((res["ok"], res["check"], res["stage"]), (False, "build", "setup"))
+
+    def test_runs_even_with_a_complete_cache(self):
+        """The capture removes cache/ before the preflight: no skip on a cache state (review #5)."""
+        ok = {"ok": True, "check": "determinism", "warnings": [], "seconds": 3.0}
+        res = self._driver(PF.line(ok), rc=0)._preflight("F")
+        self.assertNotIn("skipped", res)
+        self.assertEqual([c[1] for c in self.calls], ["preflight"])
 
     def test_off_switches(self):
         spec = json.load(open(os.path.join(self.task, "freeze_spec.json")))

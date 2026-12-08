@@ -88,14 +88,6 @@ FR = _load_here("freeze_regime")
 FP = _load_here("freeze_preflight")
 
 
-def _load_task_module(task, name):
-    """``<task>/<name>.py`` (a vendored copy) as a fresh module."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(f"_fl_task_{name}", os.path.join(task, f"{name}.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
 STEPS = ("scaffold", "capture", "generate", "pin", "smoke", "controls", "static")
 # The driver's CUDA_VISIBLE_DEVICES as it started: importing vLLM here (engine_kwargs, the prefix steps) sets it from
 # HIP_VISIBLE_DEVICES on ROCm, and a GPU step's child that widens HIP_VISIBLE_DEVICES to its TP group would then see
@@ -1703,18 +1695,12 @@ class Driver:
     def _preflight(self, facts_env):
         """A4 (freeze_preflight.py): before the full ``synth_ref.py build``, the reduced reference built twice under the
         GPU lock (``<eval>/preflight_<kind>.out``, ``<eval>/capture/<task>/preflight/preflight.json``). Returns the
-        payload (``ok``; ``skipped`` when off or when the full reference cache is already complete: the build then
-        loads nothing)."""
+        payload (``ok``; ``skipped`` when off). It runs on every capture: ``step_capture`` has removed ``cache/``
+        before, so the full build that follows always loads the model."""
         on, why = FP.enabled(self.spec)
         if not on:
             print(f"[freeze_layer] capture preflight: skipped ({why})", flush=True)
             return {"ok": True, "skipped": why}
-        try:
-            sr = _load_task_module(self.task, "synth_ref")
-            if sr.status(self.task).get("complete"):
-                return {"ok": True, "skipped": "the live reference cache is complete (the build reuses it)"}
-        except Exception:  # noqa: BLE001  (no cache yet / unreadable: run the preflight)
-            pass
         work = os.path.join(self.eval_dir, "capture", os.path.basename(self.task), "preflight")
         cmd = [sys.executable, os.path.join(HERE, "freeze_preflight.py"), "run", "--task", self.task, "--work", work,
                "--tol", str(float(self.spec.get("tol", 0.02)))]
@@ -1729,6 +1715,9 @@ class Driver:
                    "hint": FP.failure_hint(check)}
         elif not res.get("ok") and res.get("check") == "build" and FP.classify_failure(text) == "weights":
             res.update(check="weights", hint=FP.failure_hint("weights"))
+        elif not res.get("ok") and res.get("check") not in FP.CHECKS:
+            # the contract's values only (an older freeze_preflight.py said "setup")
+            res.update(check="build", stage=res.get("stage") or res.get("check"))
         if rc and res.get("ok"):
             res.update(ok=False, check="build", error=f"exit {rc}")
         res["out"] = out
