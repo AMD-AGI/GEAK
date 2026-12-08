@@ -316,8 +316,8 @@ class DriverWiringTest(unittest.TestCase):
         with unittest.mock.patch.dict(sys.modules, {"prefix_live": PL, "ut_manifest": UM}), \
                 unittest.mock.patch.object(FL, "_frameworks", lambda: fws), \
                 unittest.mock.patch.object(d, "_base_meta", lambda *a: {"tp": 2}), \
-                unittest.mock.patch.object(FL, "require_decode_spec", lambda *a: None), \
-                unittest.mock.patch.object(FL, "require_decode_manifest", lambda *a: None), \
+                unittest.mock.patch.object(FL, "require_decode_spec", lambda *a, **k: None), \
+                unittest.mock.patch.object(FL, "require_decode_manifest", lambda *a, **k: None), \
                 unittest.mock.patch.object(FL, "_generated", lambda p: False):
             d.spec = dict(d.spec, contexts=[1024], model=self.tmp, index=4, serve_flags=[], prefix="model.layers.4")
             ok, detail = d.step_capture()

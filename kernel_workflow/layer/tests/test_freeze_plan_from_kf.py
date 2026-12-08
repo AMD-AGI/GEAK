@@ -378,7 +378,7 @@ class FromKfVerifyTest(FromKfTest):
         self.assertAlmostEqual(sum(wl["weights"].values()), 1.0, places=12)
         self.assertNotIn("w6_ctx212992", wl["weights"])
         self.assertIn("w18_ctx229376_q6", wl["weights"])
-        self.assertEqual(wl["normalization"], "target_verify cases only, weight / sum(target_verify weights)")
+        self.assertEqual(wl["normalization"], "target_verify cases only, weight / sum(their weights)")
         self.assertEqual(len(wl["weights"]), len(kept))
         self.assertEqual(kf["cases"], kept)
 
