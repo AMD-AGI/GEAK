@@ -570,6 +570,34 @@ class SupervisionTest(unittest.TestCase):
                 self.assertEqual(mp._log_tail(path, n=7), "the end")
             self.assertEqual(mp._log_tail(os.path.join(tmp, "missing.log")), "")
 
+    def test_log_tail_surfaces_the_rank_error_hidden_by_exit_destructors(self):
+        """A rank's real error followed by aiter's ``__del__`` noise at exit: the tail alone shows only the
+        ``Exception ignored`` tracebacks, so the real exception line is put first."""
+        ignored = ("Exception ignored while calling deallocator <function IPCBuffer.__del__ at 0x7f>:\n"
+                   "Traceback (most recent call last):\n"
+                   '  File "custom_all_reduce.py", line 745, in __del__\n'
+                   "AttributeError: '_OpNamespace' 'aiter' object has no attribute 'free_meta_buffer'\n")
+        handled = ("Module mooncake.ep was found but failed to import\nTraceback (most recent call last):\n"
+                   "ImportError: Mooncake EP was not built.\n")
+        real = ("[rank0]: Traceback (most recent call last):\n"
+                '[rank0]:   File "cases_vllm.py", line 164, in check_build_prefix\n'
+                "[rank0]:     raise ValueError(f\"LAYER_PREFIX_UNRESOLVED: ...\")\n"
+                "[rank0]: ValueError: LAYER_PREFIX_UNRESOLVED: the served model constructs layer 4 as 'x.layers.4'\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "rank0.log")
+            with open(path, "w") as fh:
+                fh.write(handled + real + ignored * 6)
+            tail = mp._log_tail(path, n=300)
+            self.assertEqual(tail.splitlines()[0], "[rank error above the tail] ValueError: LAYER_PREFIX_UNRESOLVED: "
+                                                   "the served model constructs layer 4 as 'x.layers.4'")
+            self.assertTrue(tail.endswith(ignored[-100:]))     # followed by the tail itself
+            with open(path, "w") as fh:
+                fh.write(handled + real)           # already in the tail: not repeated
+            self.assertEqual(mp._log_tail(path, n=1500), handled + real)
+            with open(path, "w") as fh:
+                fh.write("x" * 500 + ignored)      # only destructor noise: nothing to surface
+            self.assertNotIn("[rank error", mp._log_tail(path, n=100))
+
     def _pool_task(self, tmp, fail_msg):
         task = Path(tmp)
         (task / "meta.json").write_text(json.dumps({"tp": 2}))

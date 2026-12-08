@@ -62,6 +62,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -216,16 +217,40 @@ def _cap_file_size():
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
 
 
+_TB_START = "Traceback (most recent call last):"
+_RANK_PREFIX_RE = re.compile(r"^\[rank\d+\]: ?")
+_EXC_LINE_RE = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt)\b")
+_ERROR_SCAN = 1 << 20
+
+
+def _rank_error(text, cap=800):
+    """The exception line of the last traceback in ``text`` that was not printed by ``Exception ignored ...`` (a
+    destructor at interpreter exit -- aiter's CustomAllreduce / IPCBuffer ``__del__`` -- prints several of those after
+    the rank's real error, pushing it out of the tail), or ""."""
+    lines = [_RANK_PREFIX_RE.sub("", ln) for ln in text.splitlines()]
+    hit = ""
+    for i, ln in enumerate(lines):
+        if ln.strip() != _TB_START or (i and lines[i - 1].startswith("Exception ignored")):
+            continue
+        hit = next((x.strip() for x in lines[i + 1:] if _EXC_LINE_RE.match(x)), hit)
+    return hit[:cap]
+
+
 def _log_tail(path, n=1500):
-    """The last ``n`` characters of a rank log, without reading a runaway log whole."""
+    """The last ``n`` characters of a rank log, without reading a runaway log whole. When the rank's error (its last
+    traceback's exception, ``_rank_error``) lies above the tail, its line comes first."""
     try:
         with open(path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
-            fh.seek(max(0, size - 4 * n))
-            tail = fh.read().decode("utf-8", "replace")[-n:]
+            fh.seek(max(0, size - max(4 * n, _ERROR_SCAN)))
+            text = fh.read().decode("utf-8", "replace")
     except OSError:
         return ""
+    tail = text[-n:]
+    err = _rank_error(text)
+    if err and err not in tail:
+        tail = f"[rank error above the tail] {err}\n" + tail
     mb = int(os.environ.get(RANK_MAX_FILE_ENV) or RANK_MAX_FILE_MB)
     if mb > 0 and size >= mb * 1024 * 1024:
         tail = f"[rank log reached the {RANK_MAX_FILE_ENV} cap of {mb} MB]\n" + tail
