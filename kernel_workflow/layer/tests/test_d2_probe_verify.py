@@ -102,5 +102,24 @@ class ProbeVerifyTest(unittest.TestCase):
         self.assertEqual(tabs[0][1], [(0, q - 1, 1), (0, q - 1, 1 + q + 1)])
 
 
+class VerifyNumericsTest(unittest.TestCase):
+    def test_compose_only_flagged_ports_on_verify_calls(self):
+        num = {"tol": 4e-6, "verify_compose": "tokens", "derivation": ["one token"]}
+        self.assertIs(SP.verify_numerics(num, 1), num)                      # decode: unchanged
+        v = SP.verify_numerics(num, 4)
+        self.assertAlmostEqual(v["tol"], 16e-6)
+        self.assertEqual(v["verify_composed"], {"q": 4, "single_token": {"tol": 4e-6}})
+        self.assertEqual(num["tol"], 4e-6)                                   # not mutated
+        plain = {"tol": 0.0156}
+        self.assertIs(SP.verify_numerics(plain, 4), plain)                  # unflagged: unchanged
+        exact = {"tol": 0.0, "max_abs": 0.0, "verify_compose": "tokens"}
+        self.assertEqual(SP.verify_numerics(exact, 4)["max_abs"], 0.0)       # exact stays exact
+
+    def test_call_q(self):
+        self.assertEqual(SP.call_q({"kv": {"multi": True, "spec_decode": {"q": 4, "num_accepted_tokens": [1]}}}), 4)
+        self.assertEqual(SP.call_q({"kv": {"multi": True}}), 1)
+        self.assertEqual(SP.call_q({}), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

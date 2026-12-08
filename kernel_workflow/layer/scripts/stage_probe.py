@@ -343,6 +343,28 @@ def _same(a, b):
     return bool((a.contiguous().reshape(-1).view(torch.uint8) == b.contiguous().reshape(-1).view(torch.uint8)).all())
 
 
+def call_q(call):
+    """Tokens per request of a probe call: a target_verify call's q (``kv.spec_decode``), else 1."""
+    sp = (call.get("kv") or {}).get("spec_decode") if isinstance(call, dict) else None
+    return int(sp.get("q") or 1) if isinstance(sp, dict) else 1
+
+
+def verify_numerics(num, q):
+    """A port's numerics on a target_verify call of q tokens per request. A port whose contract numerics declare
+    ``"verify_compose": "tokens"`` (a recurrent state written after each of the request's q tokens: the state
+    after token t is t + 1 sequential single-token updates of the derived bound) gets ``q`` times its tol /
+    max_abs (first-order composition of the q updates; the reference starts from the kernel's input state);
+    every other port, and every decode call, keeps its numerics."""
+    if q <= 1 or not isinstance(num, dict) or num.get("verify_compose") != "tokens":
+        return num
+    out = dict(num)
+    for k in ("tol", "max_abs"):
+        if isinstance(out.get(k), (int, float)):
+            out[k] = out[k] * q
+    out["verify_composed"] = {"q": q, "single_token": {k: num.get(k) for k in ("tol", "max_abs") if k in num}}
+    return out
+
+
 def _err(got, ref, num):
     """(ok, err) as check-refs compares (``contract_stage.compare``); the kernel value takes the reference's
     shape when the element counts agree."""
@@ -580,7 +602,7 @@ class Judge:
                     ref = self._ref(sid, key, X, r, calls)
                     for name, rv in zip(self.C.ports(sid)[1], ref):
                         got = as_port(calls[r]["ports"][sid][name], self.C.port_spec(sid, name), calls[r].get("width", 1))
-                        num = self.C.numerics(sid, name)
+                        num = verify_numerics(self.C.numerics(sid, name), call_q(calls[r]))
                         ok, err = _err(got, rv, num)
                         tol = num.get("tol", num.get("max_abs"))
                         if (not ok and worst["ok"]) or (ok == worst["ok"] and err >= worst["err"]):
@@ -717,7 +739,7 @@ class Judge:
                             dt = port_dtype(spec)
                             vals[r][(sid, name)] = rv.to(getattr(torch, dt)) if dt else rv
                             got = as_port(calls[r]["ports"][sid][name], spec, calls[r].get("width", 1))
-                            num = self.C.numerics(sid, name)
+                            num = verify_numerics(self.C.numerics(sid, name), call_q(calls[r]))
                             _, err = _err(got, rv, num)
                             worst = max(worst, err) if math.isfinite(err) else float("inf")
                     errs[sid] = worst
