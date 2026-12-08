@@ -1324,6 +1324,9 @@ class Driver:
     def _env(self):
         env = dict(os.environ)
         env.update({k: str(v) for k, v in (self.spec.get("env") or {}).items()})
+        # A1: a caller-set $MK_SYNTH_REF_TIMEOUT wins over spec.env (the SYNTH_REF_TIMEOUT: line tells users to export it)
+        if (os.environ.get("MK_SYNTH_REF_TIMEOUT") or "").strip():
+            env["MK_SYNTH_REF_TIMEOUT"] = os.environ["MK_SYNTH_REF_TIMEOUT"]
         # A re-freeze may run on other GPUs than the first freeze: the environment wins, as in verify_freeze.
         env["MK_TP_GROUPS"] = os.environ.get("MK_TP_GROUPS") or self.spec["tp_groups"]
         env.setdefault("GEAK_GPU_POOL_WAIT", "3600")

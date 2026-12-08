@@ -142,6 +142,16 @@ class TimeoutFailureTest(unittest.TestCase):
             self.assertIn(part, m)
         self.assertEqual(SR.TIMEOUT_TOKEN, FL.SYNTH_REF_TIMEOUT_TOKEN)
 
+    def test_message_for_an_explicit_timeout_says_raise_the_timeout(self):
+        # nothing overrides an explicit --timeout: exporting the env var would not help
+        m = SR.timeout_message(10.2, 9, "explicit --timeout")
+        self.assertTrue(m.startswith("SYNTH_REF_TIMEOUT: "), m)
+        self.assertNotIn("\n", m)
+        self.assertIn("rerun with a larger --timeout (e.g. --timeout 3600)", m)
+        self.assertNotIn("export", m)
+        for src in ("$MK_SYNTH_REF_TIMEOUT", "meta.synth_ref_timeout", "estimate (1 runs)"):
+            self.assertIn("export MK_SYNTH_REF_TIMEOUT=", SR.timeout_message(1, 3600, src))
+
     def _fake_task(self):
         t, _ = _lite_task(os.path.join(self.tmp, "task"))
         meta = json.load(open(os.path.join(t, "meta.json")))
@@ -232,6 +242,14 @@ class SpecMetaTest(unittest.TestCase):
         with mock.patch.object(FL, "engine_kwargs", lambda *a, **k: {}), \
                 mock.patch.object(FL, "deployed_regime", lambda *a, **k: {}):
             return d._base_meta(["python3", "-m", "vllm"], {}, [])
+
+    def test_caller_export_wins_over_spec_env(self):
+        # the SYNTH_REF_TIMEOUT: line says to export the env var: a spec.env value must not silently shadow it
+        rc, spec = self._init("--env", "MK_SYNTH_REF_TIMEOUT=100")
+        self.assertEqual(rc, 0)
+        self.assertEqual(FL.Driver(self.task)._env()["MK_SYNTH_REF_TIMEOUT"], "100")
+        os.environ[SR.TIMEOUT_ENV] = "9000"
+        self.assertEqual(FL.Driver(self.task)._env()["MK_SYNTH_REF_TIMEOUT"], "9000")
 
     def test_meta_carries_the_key(self):
         rc, spec = self._init("--synth-ref-timeout", "14400")

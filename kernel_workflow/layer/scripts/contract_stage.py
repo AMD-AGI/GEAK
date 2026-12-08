@@ -1800,6 +1800,8 @@ def _verify(task, *args):
         return False, "freeze_spec.json has no gpu_lock / gpu_pool to re-run the controls under"
     env = dict(os.environ)
     env.update({k: str(v) for k, v in (spec.get("env") or {}).items()})
+    if (os.environ.get("MK_SYNTH_REF_TIMEOUT") or "").strip():   # the caller's export wins over spec.env (A1)
+        env["MK_SYNTH_REF_TIMEOUT"] = os.environ["MK_SYNTH_REF_TIMEOUT"]
     groups = os.environ.get("MK_TP_GROUPS") or spec.get("tp_groups")
     if groups:
         env["MK_TP_GROUPS"] = groups

@@ -179,7 +179,9 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   10.4 h). An explicit value or the env var has no floor. A generation that runs out
   fails with one line, which the `capture` step puts first in its failure:
   `SYNTH_REF_TIMEOUT: elapsed E s, limit L s (source: ...) ... Raise it: export
-  MK_SYNTH_REF_TIMEOUT=... or ... --synth-ref-timeout S`; raise it and rerun
+  MK_SYNTH_REF_TIMEOUT=... or ... --synth-ref-timeout S` (an exported value also wins
+  over a `MK_SYNTH_REF_TIMEOUT` in the spec's `env`; when the source is an explicit
+  `--timeout`, the line says to rerun with a larger `--timeout` instead); raise it and rerun
   `--from capture`. `verify_freeze` builds twice more (the reproducibility check), each
   with the same limit.
 - `generate`: derives compare / io / router-tie / index-set facts from the live reference,

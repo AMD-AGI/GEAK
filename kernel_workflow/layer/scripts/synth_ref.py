@@ -148,12 +148,18 @@ def resolve_timeout(task, meta=None, explicit=None):
 
 
 def timeout_message(elapsed, limit, source, what=""):
-    """The one-line ``SYNTH_REF_TIMEOUT:`` failure: elapsed, limit, its source and how to raise it."""
-    return (f"{TIMEOUT_TOKEN} elapsed {elapsed:.0f} s, limit {limit} s (source: {source}): the native pool did not "
-            f"finish generating the live reference{f' ({what})' if what else ''}. Raise it: export "
-            f"{TIMEOUT_ENV}={max(2 * int(limit), TIMEOUT_FLOOR_S)} (wins over meta), or re-init the task with "
-            f"freeze_layer.py init / freeze_plan.py from-kf --synth-ref-timeout S (meta.{TIMEOUT_META_KEY}), or "
-            f"synth_ref.py build --timeout S; then rerun freeze_layer.py run --from capture")
+    """The one-line ``SYNTH_REF_TIMEOUT:`` failure: elapsed, limit, its source and how to raise it. The advice follows
+    ``source``: an explicit ``--timeout`` is only raised by a larger ``--timeout`` (nothing overrides it); otherwise
+    export ``$MK_SYNTH_REF_TIMEOUT`` (wins over meta and over the spec's env) or re-init with ``--synth-ref-timeout``."""
+    head = (f"{TIMEOUT_TOKEN} elapsed {elapsed:.0f} s, limit {limit} s (source: {source}): the native pool did not "
+            f"finish generating the live reference{f' ({what})' if what else ''}. ")
+    bigger = max(2 * int(limit), TIMEOUT_FLOOR_S)
+    if str(source).startswith("explicit"):
+        return head + (f"Raise it: rerun with a larger --timeout (e.g. --timeout {bigger}); an explicit --timeout wins "
+                       f"over ${TIMEOUT_ENV} and meta.{TIMEOUT_META_KEY}")
+    return head + (f"Raise it: export {TIMEOUT_ENV}={bigger} (wins over meta and the spec's env), or re-init the task "
+                   f"with freeze_layer.py init / freeze_plan.py from-kf --synth-ref-timeout S (meta.{TIMEOUT_META_KEY}"
+                   f"), or synth_ref.py build --timeout S; then rerun freeze_layer.py run --from capture")
 
 
 # ---------------------------------------------------------------------------------------------------------
