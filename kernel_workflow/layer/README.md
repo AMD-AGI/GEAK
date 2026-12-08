@@ -25,6 +25,7 @@ kernel_workflow/layer/
                           handback_template/ (KF handback template)
   runtime/                mk_runtime/ (FlyDSL device-side runtime)  tests/ (require GPU)
   scripts/                all Python scripts for UT and author, plus handback.py
+  freeze_docker/          self-repairing freeze driver (python3 -m freeze_docker; docs/freeze_docker.md)
   docs/                   per-phase documentation (section 9)
   tests/                  CPU tests (part of L0) and GPU tests (*_gpu.py etc., not part of L0)
 ```
@@ -306,6 +307,7 @@ refusals; when the backend cannot be determined it only gives a warning and **do
 | `docs/framework_versions.md` | vLLM / SGLang images validated (tag, digest, versions, what ran, known issues, needed commits); checking a new image with `scripts/framework_compat.py` |
 | `docs/framework_port.md` | `framework_port.js`: bounded automatic port of the Freeze harness to a new framework build (probe, freeze + verify, classify, harness_porter rounds under the `port_guard.py` diff guard); `ported` (snapshot = layer_author's `workflow_dir`) or `port_failed` report |
 | `docs/ut_contract.md` | The framework-neutral UT contract of a Freeze harness and the per-framework shims (`scripts/fw_vllm.py`, `scripts/fw_sglang.py`): capability-probed branches, `probe/probe.json` in the Freeze, loading / vendoring, what is still framework-specific |
+| `docs/freeze_docker.md` | `freeze_docker/`: the self-repairing freeze driver (plan → init / from-kf → run → verify in a sibling container or in place; failure signature table, config-level repairs incl. the BASELINE_NOISE ladder, code-level repairs as overlay patches under `<run>/harness_patches/`, `freeze_docker_report.json`, the fault-injection recipe) |
 | `kernel-ut/references/layer-ut.md` | UT: Freeze and independent re-verification (under `e2e_workflow/knowledge/kernel_extraction_skills/`) |
 
 ## 10. Where this directory comes from
