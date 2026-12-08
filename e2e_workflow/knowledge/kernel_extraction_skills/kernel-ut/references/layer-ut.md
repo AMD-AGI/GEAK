@@ -185,9 +185,13 @@ state of 3 + k rows, spec blocks). The vehicle runs layers 0..L in genuine verif
 q tokens with the drafts after the accepted prefix replaced by seeded random ids, `num_accepted_tokens` 1 at the
 first step then a_{t-1} + 1, the next step a_t + 1 tokens later; the Mamba builders get `num_accepted_tokens` /
 `num_decode_draft_tokens_cpu` as the worker's model state passes them. The recorder keeps the pre-write pages of all
-q state columns of every request plus the spec inputs (`extra.spec_decode`); the replay rebuilds the same metadata,
-the sequence check runs consecutive verify steps, and the KV-write check runs fresh verify steps (accepted cycling
-1..q) comparing every state column and the conv rows. `meta.verify` = {k, q, reqs, decode_widths}; `meta.widths` are
+q state columns of every request plus the spec inputs (`extra.spec_decode`); the replay rebuilds the same metadata
+(each verify state row followed by an unused block, so rows are not one contiguous run), the sequence check runs
+consecutive verify steps of the sig with the most requests, and the KV-write check runs fresh verify steps of that
+batch (request i accepted (t-1+i) % q + 1) comparing every state column and the conv rows. The graph replay captures
+the step with the most distinct accepted counts on the server's capture build (accepted placeholder q) and, before
+each replay, rewrites the captured metadata in place with a fresh build (the server's persistent FULL-graph buffers),
+rotating through the accepted vectors of every step of that sig (case sigs `..._acc<a0-a1-..>`). `meta.verify` = {k, q, reqs, decode_widths}; `meta.widths` are
 the TOKEN widths of every case. Add hand controls for the verify-only paths (e.g. a recurrence that writes only the
 last token's state, an initial state read from column 0 instead of num_accepted - 1, a conv window at offset 0).
 A KF pack's `target_verify` cases are kept by from-kf when the pack is vLLM, its serve flags carry
