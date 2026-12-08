@@ -6,9 +6,12 @@ from urllib.parse import urlencode
 API = "https://api.github.com"
 ROLE = re.compile(r"(?:^|(?<=[.!?;])\s+)\s*(?:[-*]\s+)?(primary author|co[- ]authors?|co[- ]authored[- ]by)"
                   r"\b(?:\s*[:：]\s*|\s+)(.+?)\s*[.!;]?\s*$", re.I)
-HANDLE = r"@[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?"
+LOGIN = r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?"
+HANDLE = "@" + LOGIN
 HANDLE_LIST = re.compile(rf"{HANDLE}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:(?:and|&)\s+)?){HANDLE})*", re.I)
 EMAIL_SUFFIX = re.compile(r"(?:^|\s)<?([^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)>?$")
+PROSE_CREDIT = re.compile(rf"\bwork by @?({LOGIN})\s+\(credited with co-authored-by\)|"
+                          rf"\b(?:credits|lists|names|keeps) @?({LOGIN}) as a co-author\b", re.I)
 
 
 def authored_prs(members, repos_by_id, graphql):
@@ -65,7 +68,7 @@ def discover(repos, profiles, page):
             continue
         for hit in search_rows(page, f'is:pr in:body {scope} "{term}"'):
             repo = hit["repository_url"].removeprefix(API + "/repos/")
-            if repo in repos:
+            if repo in repos and hit.get("pull_request"):
                 candidates.add((repo, hit["number"]))
     return candidates
 
@@ -119,6 +122,8 @@ def description_authors(pr, blocks, profiles):
 
     primary, coauthors = set(), set()
     for line in credit_lines(pr.get("body"), blocks):
+        for acknowledgment in PROSE_CREDIT.finditer(line):
+            coauthors.add((acknowledgment[1] or acknowledgment[2]).casefold())
         match = ROLE.search(line)
         if not match:
             continue

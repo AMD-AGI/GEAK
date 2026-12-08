@@ -99,8 +99,9 @@ class BuildTests(unittest.TestCase):
         def search(page, query):
             self.assertIn("is:pr in:body", query)
             self.assertIn("repo:" + repo, query)
-            return [{"repository_url": build.API + "/repos/" + repo, "number": 46546},
-                    {"repository_url": build.API + "/repos/other/repo", "number": 42}]
+            return [{"repository_url": build.API + "/repos/" + repo, "number": 46546, "pull_request": {"url": PR}},
+                    {"repository_url": build.API + "/repos/" + repo, "number": 205},
+                    {"repository_url": build.API + "/repos/other/repo", "number": 42, "pull_request": {"url": PR}}]
 
         with patch.object(attribution, "search_rows", side_effect=search):
             found = attribution.discover([repo], [{"login": "alice"}], None)
@@ -235,6 +236,8 @@ class BuildTests(unittest.TestCase):
             ("CO-AUTHORED-BY: @aLiCe <unknown@example.com>", True),
             ("Co-authored-by: Person <7+alice@users.noreply.github.com>", True),
             ("We measured decode. co-author @Alice", True),
+            ("Includes work by Alice (credited with Co-authored-by) on the target layer.", True),
+            ("The PR description lists Alice as a co-author.", True),
             ("Co-authors: @Outside and @Alice", True),
             ("<!-- Co-author @Alice -->\n    Co-author @Alice", False),
         ]
