@@ -13,7 +13,11 @@ apply; freeze_docker only automates what an operator would do after a failed ste
 - it kills only the process groups it started, and only the containers it named.
 
 Never point it at a task whose kernel was installed (`fuse_gate --install`): `verify_freeze` must not run on that task
-again (copy a frozen task instead).
+again (copy a frozen task instead). The driver enforces this before the first attempt and exits 2 with a
+`FREEZE_DOCKER_REFUSED:` line (nothing started) when the task is installed: an `install.json` under the eval dir (the
+fuse / direct / accept dirs, up to four levels) whose `task_dir` is this task, a `kernel_src/mk_runtime/`, or a
+`kernel_src/mk_adapter.py` that is not the generated stub. It also refuses a task that is already frozen
+(`run/RETURN.json` status `frozen`) unless `--resume` or `--from STEP` is given. `--force` overrides both.
 
 ## 1. CLI
 
@@ -55,7 +59,7 @@ python3 -m freeze_docker report <run dir>             # one line per attempt
 | `--no-code-repair`, `--overlay-mode copy\|worktree`, `--source-repo` | on, copy, this checkout | section 5 |
 | `--prune-cache`, `--lock-dir`, `--mount P`, `--pass-env NAME`, `--docker-arg A` | `$MK_PRUNE_CACHE`, `$KERNEL_EXTRACT_LOCK_DIR` or `/tmp/team_gpu_locks` | execution |
 | `--poll`, `--timeout-hours`, `--phase-timeout-hours` | 30 s, 12 h, none | polling and deadlines |
-| `--from STEP`, `--resume` | | first attempt: `run --from STEP` / keep the steps already ok (default: `--from scaffold` when the task has a `freeze_status.json`, since init has just rewritten the spec) |
+| `--from STEP`, `--resume`, `--force` | | first attempt: `run --from STEP` / keep the steps already ok (default: `--from scaffold` when the task has a `freeze_status.json`, since init has just rewritten the spec); `--force`: run on an installed / already frozen task (section 0) |
 | `--fault-inject`, `--fault-timeout S`, `--fault-prefix empty\|default` | off, 30, empty | section 7 |
 
 Exit status 0 only for `frozen_verified` (the last line is `FREEZE_DOCKER: FROZEN_VERIFIED ...`).

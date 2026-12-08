@@ -109,6 +109,8 @@ def run_parser():
     e.add_argument("--phase-timeout-hours", type=float, default=None)
     e.add_argument("--from", dest="from_step", choices=STEPS, default=None, help="first attempt: run --from STEP")
     e.add_argument("--resume", action="store_true", help="first attempt: keep the steps already ok")
+    e.add_argument("--force", action="store_true",
+                   help="run on a task that is installed (GUIDE rule 6) or already frozen without --resume / --from")
     e.add_argument("--dry-run", action="store_true", help="print the planned commands, start nothing")
     return ap
 
@@ -174,7 +176,7 @@ def cmd_run(argv):
                  code_repair=not a.no_code_repair, poll_s=a.poll, timeout_s=a.timeout_hours * 3600,
                  phase_timeout_s=a.phase_timeout_hours * 3600 if a.phase_timeout_hours else None,
                  prune_cache=a.prune_cache, lock_dir=a.lock_dir, pass_env=a.pass_env, from_step=a.from_step,
-                 resume=a.resume, fault_inject=fault)
+                 resume=a.resume, fault_inject=fault, force=a.force)
     if a.dry_run:
         plan = drv.plan_commands()
         if fault:
