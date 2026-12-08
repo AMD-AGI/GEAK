@@ -538,6 +538,48 @@ See the checklist in section 0; tracked in `<dev>/template_dev/TEMPLATE_TODO.md`
       E1's wall clock; the Contract re-run took 17:35–19:01, 1 h 26 min in total, of which smoke was one segment, not timed separately)
 - [ ] Based on measurements, turn the route table in section 2.1 into rules (the default is `direct` since 2026-11-26)
 
+## 12.5 One kernel for plain decode and MTP verify (target_verify; D2, 2026-12-08)
+
+A layer frozen twice -- a plain decode task (width 1, `num_speculative_tokens` 0) and a `target_verify` task (MTP,
+`--spec-k k`, q = k + 1 tokens per request; `e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/references/layer-ut.md`, freeze_layer `--spec-k`) -- can be
+served by ONE kernel_src gated on both tasks. What that needs, and what the tooling does:
+
+- **Kernel** (GLM-5.3-Flash kda_moe is the worked example): builds keyed `(width, q_len)` -- `(1, 1)` decode,
+  `(R * q, q)` verify for the frozen request counts R; every token-wise stage (mHC, projections, router, shared /
+  routed experts, o_proj, both all-reduces) runs on all T = R * q rows; the KDA conv / delta rule per request:
+  conv window at offset `num_accepted - 1` of the `(3 + k)`-row conv state, written back in place
+  (`[old[a .. a+1], x_0 .. x_{q-1}]`), recurrent state read from slot `idx[r, a - 1]`, the state after token t stored
+  to slot `idx[r, t]`, rows whose read slot is <= 0 write nothing. `num_accepted_tokens`,
+  `spec_state_indices_tensor` (row stride from the tensor) and `spec_query_start_loc` are read **on the device**
+  (a CUDA-graph replay with rewritten metadata is correct). The page layout moves with k: the recurrent state starts
+  at `(3 + k) * conv_dim * 2` bytes. Stage scratch with zero-left counters / epoch flags at width-dependent offsets
+  needs one region per build (two builds must never share them). The `linear` template's split-K partial layout
+  is now taken at the call's width (it used the fill's WIDTH: any other width overlapped the tiles and the
+  arrival counters).
+- **Adapter**: plain decode only when the deployment has no speculative decoding (`num_spec == 0`: in a spec
+  deployment every decode row is a spec row); verify only for a pure uniform verify step (`num_spec_decodes * q ==
+  num_spec_decode_tokens == tokens`, no prefill / non-spec rows, the frozen k and request counts); everything else
+  (varlen spec rows, mixed spec + prefill, another k or width) is `super().forward`.
+- **Guard** (`mk_runtime.guard`): `mk_guard.json` `variants` -- more deployment layouts `{name, tensors,
+  spec_decode}`; `admit` runs the kernel when the top-level spec or one variant holds (`variant_problems`; the
+  decision records `variant`). `spec_decode.num_speculative_tokens` 0 = a plain decode layout (refuses a spec
+  deployment even when its page pads to the same size). `fuse_gate.py guard-variants --kernel-src KS --task DT
+  --task VT [--contract C]` writes it from the tasks' `guard_doc`s (top level = the first task) and refuses tasks
+  that differ outside the layout keys. Not supported next to a Contract kv layout (`kv_strides`): a spec problem.
+- **Contract**: the stage references must know the verify semantics. `ref_stages.py` reads the step's `spec_decode`
+  (`q`, `num_accepted_tokens`) from the state cache record (`S.extra(r, i)`): `kda_conv` / `kda_rule` run per request
+  (`kda_conv_verify`, `kda_rule_verify`: state ports `[R, 3 + k, conv]` / `[R, 16, 128, 128]` in, `[R, 3 + k, conv]`
+  / `[R, q, 16, 128, 128]` out), `_kda_state` takes column 0 (conv) and column a - 1 (recurrent) of the request's q
+  pre-write state columns. `check-refs` on the verify task: every check passes (self_attn 0.0069, LAYER 0.10).
+  The layer tol of a verify task comes from `contract_stage.py calibrate --write --rerun-controls` on it like any
+  task (the Freeze tol 0.02 is the baseline-noise tol, not a kernel tol).
+- **Probe** (`stage_probe.py`): verify calls record their `q` / `num_accepted` (`kv.spec_decode`) and the judged
+  extra carries the CALL's accepted (a fresh / cached step's, not the source step's); a verify state window's q
+  columns get their own logical span in the block table; a verify step's state columns are not "changed outside";
+  a fresh verify step must change every state column; the empty-cache sequence (`_build_multi_verify`) is one
+  `fresh_multi_kv` layout with `num_accepted` cycling (`cases_vllm.fresh_accepted`), positions t - 1 .. t + q - 2,
+  so every step reads the state the kernel wrote before.
+
 ## 13. Open questions
 
 - **Boundary of reference sources** is settled (`knowledge/reference_sources.json`): finished monokernels of other models are structural references only;

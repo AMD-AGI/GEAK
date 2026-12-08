@@ -444,7 +444,8 @@ def _publish(io, out_j, tile):
 
 # --- split-K (perf variant) ---------------------------------------------------
 # ws layout (fp32 words): partial[(gtile * SPLIT_K + seg) * PSTRIDE + (row * RPC + ri) * 16 + c] for the 16
-# columns c of a tile, then one i32 arrival counter per tile at word CNT_BASE + gtile. Every call leaves the
+# columns c of a tile, then one i32 arrival counter per tile at word CNT_BASE + gtile (PSTRIDE / CNT_BASE at the
+# fill's WIDTH; a call at another width uses the same layout at its own width: ws_words(width)). Every call leaves the
 # counters zero again (the last arrival resets its tile's).
 PSTRIDE = WIDTH * RPC * TILE_COLS
 CNT_BASE = TASKS * SPLIT_K * PSTRIDE
@@ -481,10 +482,12 @@ def _split_finish(io, out_j, ob, base_col, sums, cols, rows, ctx_, seg, gtile):
     one column each) sums the SPLIT_K partials in segment order 0, 1, ... (the result does not depend on which
     block arrived last: no atomic float add), adds the bias, applies the epilogue and stores."""
     xb, wb, sb, bb, wave, lane, lane0, width, partial_only, rank, wsb, tid = ctx_
+    pstride = width * RPC * TILE_COLS            # the layout at this call's width (ws_words(width)), not WIDTH's
+    cnt_base = TASKS * SPLIT_K * pstride
     prt = PORTS[out_j]
     pcols = prt["n1"] - prt["n0"]
     nrows = len(rows)
-    base_w = _mul(_add(_mul(gtile, _ci32(SPLIT_K)), seg), _ci32(PSTRIDE))
+    base_w = _mul(_add(_mul(gtile, _ci32(SPLIT_K)), seg), _ci32(pstride))
     with d.when(lane0):
         for cc in range(CPW):
             cin = _add(_mul(wave, _ci32(CPW)), _ci32(cc))          # column within the tile
@@ -498,7 +501,7 @@ def _split_finish(io, out_j, ob, base_col, sums, cols, rows, ctx_, seg, gtile):
     gpu.barrier()
     lead = d._cmp(arith.CmpIPredicate.eq, d.as_i32(tid), _ci32(0))
     lead_wave = d._cmp(arith.CmpIPredicate.eq, wave, _ci32(0))
-    cnt = _add(_ci32(CNT_BASE), gtile)
+    cnt = _add(_ci32(cnt_base), gtile)
     route = scf.IfOp(lead_wave, [_i32()], has_else=True)
     with ir.InsertionPoint(route.then_block):
         arrive = scf.IfOp(lead, [_i32()], has_else=True)
@@ -514,7 +517,7 @@ def _split_finish(io, out_j, ob, base_col, sums, cols, rows, ctx_, seg, gtile):
             mine = d._cmp(arith.CmpIPredicate.ult, lane, _ci32(TILE_COLS))
             with d.when(mine):
                 col = _add(base_col, lane)
-                tile_w = _mul(gtile, _ci32(SPLIT_K * PSTRIDE))
+                tile_w = _mul(gtile, _ci32(SPLIT_K * pstride))
                 if BIAS:
                     brow = _weight_rows(col, out_j)
                 for row in range(width):
@@ -522,7 +525,7 @@ def _split_finish(io, out_j, ob, base_col, sums, cols, rows, ctx_, seg, gtile):
                     for ri in range(RPC):
                         acc = None
                         for sg in range(SPLIT_K):
-                            w_ = _add(tile_w, _add(_ci32(sg * PSTRIDE + (row * RPC + ri) * TILE_COLS), lane))
+                            w_ = _add(tile_w, _add(_ci32(sg * pstride + (row * RPC + ri) * TILE_COLS), lane))
                             pv = llvm.BitcastOp(_f32(), d.load_coherent(_ws_addr(wsb, w_), 4, d.AGENT)).result
                             acc = pv if acc is None else arith.AddFOp(acc, pv).result
                         vals.append(acc)

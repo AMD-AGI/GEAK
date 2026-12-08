@@ -24,6 +24,17 @@ strength and the output gate, updates the state **in place**, and hands off the 
 | output `[rows, Hv, dv]` (head tiles) or flat `[rows, Hv*dv]` (16-column tiles) | output tiles straddling two heads |
 | conv1d as its own stage (`conv: separate`) | `conv: in_kernel` (refused, see Known limits) |
 
+### Speculative verify (MTP `target_verify`): not this template, how a kernel does it
+
+The template stays decode-only (one token per row, one slot per row). A whole-layer kernel that also serves MTP
+verify batches (the GLM-5.3-Flash kda_moe direct kernel, `docs/direct_layer.md` section 12.5) runs, per request
+`r` with `a = num_accepted_tokens[r]` and `idx = spec_state_indices_tensor[r]` (`[R, k + 1]`, row stride from the
+tensor, read on the device): h0 from slot `idx[a - 1]`, then its `T = qsl[r + 1] - qsl[r]` (= k + 1) tokens in order
+with this template's per-token math, storing the state after token t into slot `idx[t]` (k + 1 stores, not only the
+last); a request whose read slot is `<= 0` writes nothing (FLA's `state_idx <= 0` skip). Parallelism comes from
+requests x heads x v tiles (the tokens of a request are sequential). The conv in front of it reads its window at
+offset `a - 1` of a `(3 + k)`-row state and writes `[old[a .. a+1], x_0 .. x_{T-1}]` back in place.
+
 ## Parameters
 
 Shapes and port names come from `op_spec` (q / k / v must be 3-D; a / b / z / out may be 3-D or
