@@ -126,6 +126,18 @@ class TableTest(unittest.TestCase):
         self.assertEqual(S.baseline_noise(VERIFY_NOISE), 0.0072)
         self.assertIsNone(S.baseline_noise(INCOMPLETE))
 
+    def test_preflight_noise_value(self):
+        """A ladder rung that stops in the capture preflight (eval/fi2 attempts 6-7) still records a figure: the
+        preflight's max_rel_err on byte-identical inputs, else on differing ones; none for a weights failure."""
+        det = ('FREEZE_PREFLIGHT: {"ok": false, "check": "determinism", "max_rel_err_identical_inputs": 2.123566, '
+               '"max_rel_err_differing_inputs": 0.0}\n')
+        self.assertEqual(S.baseline_noise(det), 2.123566)
+        diff = det.replace("2.123566", "0.0").replace('"max_rel_err_differing_inputs": 0.0', '"max_rel_err_differing_inputs": 3.71')
+        self.assertEqual(S.baseline_noise(diff), 3.71)
+        self.assertIsNone(S.baseline_noise('FREEZE_PREFLIGHT: {"ok": false, "check": "weights"}\n'))
+        smoke = 'BASELINE_NOISE: {"max_rel_err": 1.01169, "cases": 64, "tol": 0.02}\n'
+        self.assertEqual(S.baseline_noise(det + smoke), 1.01169)      # the later smoke figure wins
+
     def test_memory(self):
         self.assertEqual(self.primary(OOM), "oom_kv")
         self.assertEqual(self.primary(HIP_OOM), "oom_kv")

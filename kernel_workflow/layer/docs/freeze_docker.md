@@ -179,7 +179,9 @@ and the spec values init wrote, including `deploy_regime` when the harness keeps
   prefix equal to the one in use, or no answer, escalates to a code repair.
 - **Determinism ladder** (BASELINE_NOISE, UT_HARNESS_INCOMPLETE, determinism preflight), one rung per attempt, in
   the order the user specified, skipping rungs the config / spec already has, and recording the BASELINE_NOISE each
-  attempt measured (`attempts[].baseline_noise`; the noise before each rung is also in the repair detail):
+  attempt measured (`attempts[].baseline_noise`; the noise before each rung is also in the repair detail; an attempt
+  that stops in the capture preflight records the preflight's `max_rel_err` -- on byte-identical inputs, else on
+  differing ones -- since the smoke never ran):
   1. `VLLM_ROCM_USE_AITER_MOE=0`,
   2. `VLLM_ROCM_USE_AITER_LINEAR=0`,
   3. `--no-enable-prefix-caching` (an `--enable-prefix-caching` goes),

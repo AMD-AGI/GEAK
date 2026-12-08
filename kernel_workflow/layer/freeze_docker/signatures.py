@@ -125,16 +125,34 @@ def tail_lines(text, n=30, limit=3000):
 _NOISE_JSON = re.compile(r"^BASELINE_NOISE: (\{.*\})\s*$", re.M)
 _NOISE_TEXT = re.compile(r"BASELINE_NOISE max_rel_err (\S+) is not well below tol (\S+?)[:;,\s]")
 _NOISE_VERIFY = re.compile(r"native run-to-run noise (\S+) > ")
+_NOISE_PREFLIGHT = re.compile(r"^FREEZE_PREFLIGHT: (\{.*\})\s*$", re.M)
+
+
+def _preflight_noise(m):
+    """A failed capture preflight's determinism figure (freeze_preflight.verdict): the same metric as BASELINE_NOISE
+    (max_rel_err of two native processes on byte-identical inputs) when such steps exist, else the outputs' max_rel_err
+    over steps whose inputs already differed. None for another check (weights / build)."""
+    d = json.loads(m.group(1)) or {}
+    if d.get("check") != "determinism":
+        return None
+    for k in ("max_rel_err_identical_inputs", "max_rel_err_differing_inputs"):
+        v = d.get(k)
+        if isinstance(v, (int, float)) and v > 0:
+            return v
+    return d.get("max_rel_err_identical_inputs")
 
 
 def baseline_noise(text):
     """The last BASELINE_NOISE ``max_rel_err`` in ``text`` (float), or None. Reads the harness's
-    ``BASELINE_NOISE: {json}`` line, the freeze smoke verdict and the verify error."""
+    ``BASELINE_NOISE: {json}`` line, the freeze smoke verdict, the verify error and a failed capture preflight's
+    determinism figure (``FREEZE_PREFLIGHT: {json}``, check determinism: the ladder rungs that stop before the smoke
+    still record a number); the latest in the text wins."""
     val = None
     pos = -1
     for rx, conv in ((_NOISE_JSON, lambda m: (json.loads(m.group(1)) or {}).get("max_rel_err")),
                      (_NOISE_TEXT, lambda m: float(m.group(1))),
-                     (_NOISE_VERIFY, lambda m: float(m.group(1)))):
+                     (_NOISE_VERIFY, lambda m: float(m.group(1))),
+                     (_NOISE_PREFLIGHT, _preflight_noise)):
         for m in rx.finditer(text or ""):
             try:
                 v = conv(m)
