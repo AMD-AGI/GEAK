@@ -3,6 +3,8 @@
 interface tokens of GUIDE A1-A4."""
 
 import json
+import os
+import tempfile
 import unittest
 
 from _fd_helpers import load
@@ -102,6 +104,14 @@ class TableTest(unittest.TestCase):
         for text in (PREFIX_TODAY, PREFIX_A2, PREFLIGHT_WEIGHTS):
             self.assertEqual(self.primary(text), "layer_prefix", text)
 
+    def test_harmless_weight_scale_inv_line_is_not_a_prefix_failure(self):
+        for text in ("[vllm] loading model.layers.4.mlp.experts.w13_weight_scale_inv (fp8 block scales)",
+                     "INFO process_weights_after_loading: weight_scale_inv -> scale"):
+            self.assertNotIn("layer_prefix", [s.id for s, _ in self.t.classify(text)], text)
+        for text in ("KeyError: 'model.layers.4.self_attn.f_a_proj.weight_scale_inv'",
+                     "missing keys: ['self_attn.b_proj.weight_scale_inv']"):
+            self.assertEqual(self.primary(text), "layer_prefix", text)
+
     def test_baseline_noise(self):
         for text in (NOISE_TODAY, NOISE_A3, INCOMPLETE, PREFLIGHT_DET, VERIFY_NOISE):
             self.assertEqual(self.primary(text), "baseline_noise", text)
@@ -169,3 +179,51 @@ class TableTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DriverClassifyTest(unittest.TestCase):
+    """The failed step's own evidence first; the whole phase log only when nothing matches there."""
+
+    def setUp(self):
+        from freeze_docker.config import FreezeConfig
+        from freeze_docker.driver import Driver
+        self.tmp = tempfile.mkdtemp()
+        self.eval = os.path.join(self.tmp, "e")
+        self.task = os.path.join(self.eval, "layers", "t")
+        os.makedirs(self.task)
+        cfg = FreezeConfig(source="init", model="/m", gpus="0+1", task=self.task, kind="kda_moe",
+                           serve_flags=["--tensor-parallel-size", "2"])
+        self.cfg = cfg
+        self.d = Driver(cfg, run_dir=os.path.join(self.tmp, "run"), source_repo=self.tmp, table=S.Table(),
+                        executor_factory=lambda root: None, log=lambda *a: None)
+        self.log = os.path.join(self.tmp, "run.log")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def attempt(self, detail, step_out, log):
+        att = {"n": 1, "phases": [{"name": "run", "log": self.log}], "failed_phase": "run", "failed_step": "smoke",
+               "_mtimes": self.d._mtimes(self.cfg)}
+        with open(self.log, "w") as fh:
+            fh.write(log)
+        with open(os.path.join(self.task, "freeze_status.json"), "w") as fh:
+            json.dump({"capture": {"ok": True, "detail": ""}, "smoke": {"ok": False, "detail": detail}}, fh)
+        if step_out is not None:
+            with open(os.path.join(self.eval, "smoke_kda_moe.out"), "w") as fh:
+                fh.write(step_out)
+        return att
+
+    def test_failed_step_beats_harmless_log_lines(self):
+        log = ("[capture] WARNING torch.OutOfMemoryError: HIP out of memory, retrying with a smaller chunk\n"
+               "[capture] KeyError: 'x.weight_scale_inv' (handled: fp8 fallback)\n" + NOISE_TODAY)
+        att = self.attempt("BASELINE_NOISE max_rel_err 0.031 is not well below tol 0.02: nondeterministic",
+                           'BASELINE_NOISE: {"max_rel_err": 0.031}\n', log)
+        sig, _, basis, full = self.d.classify(att, self.cfg)
+        self.assertEqual((sig.id, att["classified_on"]), ("baseline_noise", "failed_step"))
+        self.assertEqual(S.Table().primary(full)[0].id, "layer_prefix")    # what the whole log alone would pick
+
+    def test_falls_back_to_the_phase_log(self):
+        att = self.attempt("smoke exit 1: see out", None, "Traceback (most recent call last):\nrank 1 exited -11\n")
+        sig, _, _, _ = self.d.classify(att, self.cfg)
+        self.assertEqual((sig.id, att["classified_on"]), ("rank_crash", "phase"))

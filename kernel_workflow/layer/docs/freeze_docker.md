@@ -112,10 +112,13 @@ freeze regime env goes through init / from-kf `--env` into the spec, not through
 
 ## 3. Failure classification
 
-`freeze_docker/signatures.json` (data, `freeze_docker.signatures/1`). A failed attempt's evidence is the failing
-phase's log tail, the failed steps' `freeze_status.json` details and the step outputs `<eval_dir>/<step>_<kind>.out`
-rewritten in this attempt (the failed step's own first). Signatures are tried in `priority` order; the first match is
-the primary one (its action runs), every match is recorded. Each evidence regex lists both the interface tokens of
+`freeze_docker/signatures.json` (data, `freeze_docker.signatures/1`). A failed run phase is classified on the failed
+step's own evidence first: its `freeze_status.json` detail and its `<eval_dir>/<step>_<kind>.out` rewritten in this
+attempt. Only when nothing matches there is the whole evidence used (the failing phase's log tail, every failed step's
+detail and every step output rewritten in the attempt). So a harmless `out of memory` / `weight_scale_inv` line of
+vLLM's or of an earlier step cannot beat the failed step's real signature (`attempts[].classified_on` = `failed_step`
+/ `phase`). Signatures are tried in `priority` order; the first match is the primary one (its action runs), every
+match in the whole evidence is recorded. Each evidence regex lists both the interface tokens of
 the A-fixes and the messages of a harness without them.
 
 | id | owner | evidence (regex, abridged) | action | cap |
@@ -124,7 +127,7 @@ the A-fixes and the messages of a harness without them.
 | `docker_error` | environment | `docker: Error response from daemon`, `Unable to find image` | give up | 0 |
 | `disk_full` | environment | `No space left on device`, `inline_container.cc ... unexpected pos` | give up | 0 |
 | `synth_ref_timeout` | config | `SYNTH_REF_TIMEOUT:`, `pool synth_ref: ... exceeded \d+s` | raise the timeout to max(limit x2 / x4 / x4, 3600 s, 2 x elapsed); rerun from `capture`, or from the later step that timed out (verify: rerun verify) | 3, then code |
-| `layer_prefix` | config | `LAYER_PREFIX_UNRESOLVED:`, `layer weights do not match`, `weight_scale_inv`, `FREEZE_PREFLIGHT: ... "weights"` | infer the prefix, re-init with `--prefix`, rerun from `scaffold` | 2, then code |
+| `layer_prefix` | config | `LAYER_PREFIX_UNRESOLVED:`, `layer weights do not match`, `weight_scale_inv` reported missing (`missing` / `KeyError` / `not found` / `unexpected` before it), `FREEZE_PREFLIGHT: ... "weights"` | infer the prefix, re-init with `--prefix`, rerun from `scaffold` | 2, then code |
 | `oom_kv` | config | `out of memory`, `OutOfMemoryError`, `hipErrorOutOfMemory`, vLLM's KV-cache-too-small messages, `max-model-len ... larger than` | `--max-model-len` = max context + 8192; then `--gpu-memory-utilization` -0.05 (OOM) / +0.05 (KV too small); rerun from `capture` | 3 |
 | `baseline_noise` | config | `BASELINE_NOISE_HINT:`, `BASELINE_NOISE max_rel_err ... is not well below tol`, `native run-to-run noise ... >`, `UT_HARNESS_INCOMPLETE`, `FREEZE_PREFLIGHT: ... "determinism"` | the determinism ladder (below); rerun from `scaffold` | 4, then code |
 | `timing_contended` | environment | `timing contended`, `noisy GPU? rerun --from smoke` | retry the step (back-off 120 s) | 2 |

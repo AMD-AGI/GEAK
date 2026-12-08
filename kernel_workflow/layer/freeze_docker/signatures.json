@@ -1,8 +1,9 @@
 {
   "schema": "freeze_docker.signatures/1",
   "notes": [
-    "Failure signatures of a layer freeze, matched in 'priority' order (lowest first) against the failing phase's log,",
-    "the tails of the freeze step outputs written during the attempt and the failed steps' freeze_status details.",
+    "Failure signatures of a layer freeze, matched in 'priority' order (lowest first): first against the failed step's",
+    "own evidence (its freeze_status detail and <step>_<kind>.out of this attempt), and only when nothing matches there",
+    "against the failing phase's log, the step outputs written during the attempt and the failed steps' details.",
     "The first match is the primary signature (its action runs); every match is recorded.",
     "owner: config (fixed by other init / from-kf parameters), harness (a code defect: overlay patch),",
     "environment (the machine: retried or reported, never patched).",
@@ -69,7 +70,7 @@
       "evidence": [
         "LAYER_PREFIX_UNRESOLVED:",
         "layer weights do not match",
-        "weight_scale_inv",
+        "(?:missing|KeyError|[Nn]ot found|[Nn]o such|unexpected)\\W.*weight_scale_inv",
         "FREEZE_PREFLIGHT:.*\"check\"\\s*:\\s*\"weights\""
       ],
       "action": {"type": "infer_prefix", "from_step": "scaffold"},

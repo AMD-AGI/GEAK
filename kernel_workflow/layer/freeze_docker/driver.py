@@ -359,14 +359,15 @@ class Driver:
                 pass
         return out
 
-    def step_outputs(self, att, cfg, step=None):
+    def step_outputs(self, att, cfg, step=None, own_only=False):
         """``[(path, text)]`` of the freeze step outputs ``<eval_dir>/<step>_<kind>.out`` (re)written in this
-        attempt (mtime changed since its start); only ``step``'s when given and present."""
+        attempt (mtime changed since its start); only ``step``'s when given and present (``own_only``: only
+        ``step``'s, none when it wrote none)."""
         before = att.get("_mtimes") or {}
         changed = [p for p, m in self._mtimes(cfg).items() if before.get(p) != m]
         if step:
             own = [p for p in changed if os.path.basename(p).startswith(f"{step}_")]
-            changed = own or changed
+            changed = own if (own or own_only) else changed
         return [(p, read_tail(p, 128 << 10)) for p in changed]
 
     def noise(self, att, cfg, spec):
@@ -383,11 +384,21 @@ class Driver:
         return val
 
     def evidence(self, att, cfg):
-        """The text a failure is classified on."""
+        """``(focused, full)``: the text a failure is classified on. ``focused`` is the failed step's own evidence
+        (its freeze_status detail and its ``<step>_<kind>.out`` of this attempt; '' when the run did not name a
+        step); ``full`` adds the failed phase's whole log and every step output of the attempt, the fallback when
+        nothing matches in ``focused`` (a harmless ``out of memory`` / ``weight_scale_inv`` line of vLLM's or of
+        an earlier step must not beat the failed step's real signature)."""
         if att.get("unsupported"):
-            return att["unsupported"]
-        parts = []
+            return att["unsupported"], att["unsupported"]
+        parts, focused = [], []
         failed = att.get("failed_phase")
+        if failed == "run" and att.get("failed_step"):
+            step = att["failed_step"]
+            st = read_json(os.path.join(self.task, "freeze_status.json"), {}) or {}
+            focused.append(f"=== freeze_status {step} ===\n{(st.get(step) or {}).get('detail')}")
+            for path, text in self.step_outputs(att, cfg, step, own_only=True):
+                focused.append(f"=== {path} ===\n{text}")
         for p in att["phases"]:
             if p["name"] == failed:
                 parts.append(f"=== phase {p['name']} log {p['log']} ===\n" + read_tail(p["log"], 200 << 10))
@@ -400,7 +411,19 @@ class Driver:
                 parts.append(f"=== {path} ===\n{text}")
         if att.get("timed_out"):
             parts.append("=== freeze_docker ===\nFREEZE_DOCKER_TIMEOUT: the overall / phase deadline passed")
-        return "\n".join(parts)
+        return "\n".join(focused), "\n".join(parts)
+
+    def classify(self, att, cfg):
+        """``(signature, excerpt, basis text, full text)``: the primary signature from the failed step's own
+        evidence when anything matches there, else from the whole evidence."""
+        focused, full = self.evidence(att, cfg)
+        if focused and self.table.classify(focused):
+            att["classified_on"] = "failed_step"
+            sig, excerpt_text = self.table.primary(focused)
+            return sig, excerpt_text, focused, full
+        att["classified_on"] = "phase"
+        sig, excerpt_text = self.table.primary(full)
+        return sig, excerpt_text, full, full
 
     # -- code-level repair --------------------------------------------------------------------------
 
@@ -545,9 +568,8 @@ class Driver:
                 att["outcome"] = "frozen_verified"
                 self.verify_patches(att, final_ok=True)
                 return self.finish("frozen_verified", f"attempt {n}: frozen, FREEZE_VERIFY PASS")
-            text = self.evidence(att, cfg)
-            sig, excerpt_text = self.table.primary(text)
-            att["signatures"] = [s.id for s, _ in self.table.classify(text)] or [sig.id]
+            sig, excerpt_text, text, full = self.classify(att, cfg)
+            att["signatures"] = list(dict.fromkeys([sig.id] + [s.id for s, _ in self.table.classify(full)]))
             att["signature"] = sig.id
             att["owner"] = sig.owner
             att["evidence"] = excerpt_text
@@ -567,7 +589,7 @@ class Driver:
             if repair.level == "prefix":
                 repair = self.infer_prefix(att, cfg, sig, ctx)
             if repair.level == "code":
-                entry = self.code_repair(sig, excerpt_text, text, att)
+                entry = self.code_repair(sig, excerpt_text, full, att)
                 if entry is None:
                     repair = Repair("none", "give_up", sig.id, repair.detail,
                                     reason="code repair produced no patch (no applicable library patch"
