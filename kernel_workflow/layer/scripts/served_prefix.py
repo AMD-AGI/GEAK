@@ -19,8 +19,9 @@ weight_scale_inv]`` (GLM-5.3-Flash: checkpoint ``model.language_model.layers.4``
   checkpoint names as they are. Without an importable architecture class only the plain ``model.layers.<index>``
   is taken (no wrapper to rename);
 - SGLang: no generic mapper; its models build their decoder layers under ``model.layers.<i>`` and rename the
-  checkpoint names in ``load_weights``. The old default ``model.layers.<index>`` is kept when the checkpoint names
-  agree (``model.layers.<index>`` or a bare ``layers.<index>``) or cannot be read; a wrapped name is an error.
+  checkpoint names in ``load_weights``. The default ``model.layers.<index>`` is kept (``prefix_source:
+  sglang_default``); a wrapped checkpoint name (``model.language_model.layers.<index>``) is named in the evidence
+  as unverified.
 
 Anything else (no layer names, several candidate prefixes, a mapper that drops / moves the layer) raises
 ``PrefixUnresolved``: its text starts with ``LAYER_PREFIX_UNRESOLVED:`` and says to pass ``--prefix``.
@@ -38,6 +39,8 @@ TOKEN = "LAYER_PREFIX_UNRESOLVED:"
 INDEX = "model.safetensors.index.json"
 HINT = ("pass the layer's served module prefix with --prefix (freeze_layer.py init / freeze_plan.py from-kf), "
         "e.g. --prefix language_model.model.layers.<index>")
+HINTS = {"sglang": ("pass the layer's served module prefix with --prefix (freeze_layer.py init / freeze_plan.py "
+                    "from-kf); SGLang models usually build model.layers.<index>")}
 # The decoder-layer part of a weight name; MTP layers and encoder towers are not decoder layers of the kind.
 _MTP_RE = re.compile(r"(?:^|\.)(?:mtp|mtp_layers)\.")
 _TOWER_RE = re.compile(r"(?:^|\.)(?:visual|vision\w*|audio\w*|speech\w*|image\w*|encoder|mm_projector|"
@@ -50,8 +53,8 @@ EXPLICIT, KF_PACK, CHECKPOINT, SGLANG_DEFAULT = "explicit", "kf_pack", "checkpoi
 class PrefixUnresolved(ValueError):
     """The layer prefix cannot be inferred. ``no_names``: the checkpoint's weight names could not be read at all."""
 
-    def __init__(self, why, no_names=False):
-        super().__init__(f"{TOKEN} {why}; {HINT}")
+    def __init__(self, why, no_names=False, framework="vllm"):
+        super().__init__(f"{TOKEN} {why}; {HINTS.get(str(framework or '').lower(), HINT)}")
         self.why, self.no_names = why, no_names
 
 
@@ -154,9 +157,15 @@ def architectures(model_dir):
         return []
 
 
-def vllm_architecture_class(model_dir):
-    """``(class, why)``: the vLLM model class of the checkpoint's ``architectures`` (vLLM's registry), or
-    ``(None, why not)``."""
+ARCH_TOKEN = "SERVED_PREFIX_ARCH: "
+ARCH_TIMEOUT_ENV = "MK_PREFIX_ARCH_TIMEOUT"      # seconds for the isolated registry lookup (default 600)
+_NO_GPU = ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+
+
+def registry_class(model_dir):
+    """``(class, why)`` in this process: the vLLM model class of the checkpoint's ``architectures`` (the registry
+    entry's own ``load_model_cls()``: no platform check, and its import error is the ``why``), or ``(None, why
+    not)``. Imports the model stack: run it in a child (``vllm_architecture_class``), never in a controller."""
     archs = architectures(model_dir)
     if not archs:
         return None, "config.json names no architectures"
@@ -164,19 +173,75 @@ def vllm_architecture_class(model_dir):
         from vllm.model_executor.models.registry import ModelRegistry
     except Exception as exc:  # noqa: BLE001
         return None, f"vLLM's model registry is not importable here ({type(exc).__name__}: {exc})"
+    models = getattr(ModelRegistry, "models", None) or {}
     errs = []
     for a in archs:
-        try:
-            load = getattr(ModelRegistry, "_try_load_model_cls", None)
-            cls = load(a) if load else None
-            if cls is None and hasattr(ModelRegistry, "resolve_model_cls"):
-                cls = ModelRegistry.resolve_model_cls([a])[0]
-            if cls is not None:
-                return cls, f"vLLM architecture {a}"
+        entry = models.get(a)
+        if entry is None:
             errs.append(f"{a}: not registered")
+            continue
+        try:
+            return entry.load_model_cls(), f"vLLM architecture {a}"
         except Exception as exc:  # noqa: BLE001
             errs.append(f"{a}: {type(exc).__name__}: {exc}")
-    return None, "no vLLM architecture class (" + "; ".join(errs)[:400] + ")"
+    return None, "no vLLM architecture class (" + "; ".join(errs)[:600] + ")"
+
+
+class _TableMapper:
+    """The child's mapping of the layer's names (``vllm_architecture_class``); a name not in it maps to itself."""
+
+    def __init__(self, table):
+        self.table = dict(table)
+
+    def map_name(self, key):
+        return self.table.get(key, key)
+
+
+def arch_map(model_dir, index):
+    """The child side of ``vllm_architecture_class``: ``{"class", "why", "has_mapper", "map"}`` (``map``: every
+    decoder-layer name of layer ``index`` through the class's ``hf_to_vllm_mapper``)."""
+    cls, why = registry_class(model_dir)
+    if cls is None:
+        return {"class": None, "why": why}
+    mapper = getattr(cls, "hf_to_vllm_mapper", None)
+    names = [n for ns in layer_names(checkpoint_names(model_dir), index).values() for n in ns]
+    return {"class": getattr(cls, "__name__", str(cls)), "why": why, "has_mapper": mapper is not None,
+            "map": {n: map_name(mapper, n) for n in names} if mapper is not None else {}}
+
+
+def vllm_architecture_class(model_dir, index=0, runner=None):
+    """``(class-like | None, why)`` of the checkpoint's vLLM architecture, looked up in a child process (``python3
+    served_prefix.py --arch-map``) with no GPU visible and a timeout (``MK_PREFIX_ARCH_TIMEOUT``, default 600 s):
+    the registry import pulls in torch / the model's kernels and the platform probe, which a controller (``init``,
+    ``from-kf``, outside any GPU lock) must not do. The class-like object carries the child's ``__name__`` and, when
+    the class has one, an ``hf_to_vllm_mapper`` holding the mapped names of layer ``index``. ``runner``: tests."""
+    import subprocess
+    import sys
+    env = dict(os.environ, **{k: "" for k in _NO_GPU})
+    try:
+        timeout = float(os.environ.get(ARCH_TIMEOUT_ENV) or 600)
+    except ValueError:
+        timeout = 600.0
+    cmd = [sys.executable, os.path.abspath(__file__), "--arch-map", "--model", str(model_dir), "--index",
+           str(int(index))]
+    try:
+        p = (runner or subprocess.run)(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, (f"the vLLM registry lookup did not finish in {timeout:.0f} s (raise {ARCH_TIMEOUT_ENV})")
+    except OSError as exc:
+        return None, f"the vLLM registry lookup could not start ({exc})"
+    line = next((ln for ln in reversed((p.stdout or "").splitlines()) if ln.startswith(ARCH_TOKEN)), None)
+    if line is None:
+        tail = " | ".join(((p.stderr or "") + (p.stdout or "")).strip().splitlines()[-4:])[-600:]
+        return None, f"the vLLM registry lookup exited {p.returncode} without a result ({tail})"
+    try:
+        r = json.loads(line[len(ARCH_TOKEN):])
+    except ValueError as exc:
+        return None, f"the vLLM registry lookup printed bad JSON ({exc})"
+    if not r.get("class"):
+        return None, str(r.get("why") or "no vLLM architecture class")
+    attrs = {"hf_to_vllm_mapper": _TableMapper(r.get("map") or {})} if r.get("has_mapper") else {}
+    return type(str(r["class"]), (), attrs), str(r.get("why") or "")
 
 
 def _served(mapper, by_prefix, index):
@@ -200,7 +265,8 @@ def _served(mapper, by_prefix, index):
 
 def infer(model_dir, index, framework="vllm", load_arch=None):
     """``{"prefix", "source", "evidence"}`` of layer ``index`` of the checkpoint in ``model_dir`` (see the module
-    doc). ``load_arch(model_dir) -> (class | None, why)`` defaults to vLLM's registry (tests pass a fake class).
+    doc). ``load_arch(model_dir, index) -> (class | None, why)`` defaults to vLLM's registry, looked up in a child
+    process (``vllm_architecture_class``; tests pass a fake class).
     Raises ``PrefixUnresolved``."""
     idx = int(index)
     plain = f"model.layers.{idx}"
@@ -214,15 +280,19 @@ def infer(model_dir, index, framework="vllm", load_arch=None):
         if set(by) <= {plain, f"layers.{idx}"}:
             return {"prefix": plain, "source": SGLANG_DEFAULT,
                     "evidence": f"checkpoint names {sorted(by) or ['(none)']}: SGLang builds model.layers.<i>"}
-        raise PrefixUnresolved(f"SGLang: layer {idx}'s checkpoint names sit under {sorted(by)}, not "
-                               f"{plain} (SGLang has no generic name mapper to read the served prefix off)")
+        # a wrapped (VL) checkpoint: SGLang's models rename these names in load_weights and still build the text
+        # decoder's layers as model.layers.<i>; nothing here can read that off -- the default, flagged
+        return {"prefix": plain, "source": SGLANG_DEFAULT,
+                "evidence": f"checkpoint names {sorted(by)} (wrapped; SGLang renames them in load_weights): "
+                            f"SGLang's default model.layers.<i>, unverified -- pass --prefix if the served model "
+                            f"builds the layer elsewhere"}
     if names is None:
         raise PrefixUnresolved(f"no checkpoint weight names to read in {model_dir!r} ({INDEX} or *.safetensors)",
                                no_names=True)
     by = layer_names(names, idx)
     if not by:
         raise PrefixUnresolved(f"no weight of decoder layer {idx} (<...>layers.{idx}.<...>) in {model_dir}")
-    cls, why = (load_arch or vllm_architecture_class)(model_dir)
+    cls, why = (load_arch or vllm_architecture_class)(model_dir, idx)
     if cls is None:
         if set(by) == {plain}:
             return {"prefix": plain, "source": CHECKPOINT,
@@ -276,7 +346,12 @@ def main(argv=None):
     ap.add_argument("--model", required=True)
     ap.add_argument("--index", type=int, required=True)
     ap.add_argument("--framework", default="vllm")
+    ap.add_argument("--arch-map", action="store_true",
+                    help="(child of vllm_architecture_class) print the vLLM class and the layer's mapped names")
     a = ap.parse_args(argv)
+    if a.arch_map:
+        print(ARCH_TOKEN + json.dumps(arch_map(a.model, a.index)), flush=True)
+        return 0
     try:
         print(json.dumps(infer(a.model, a.index, a.framework)))
     except PrefixUnresolved as exc:

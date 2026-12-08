@@ -60,10 +60,10 @@ class _MethodMapper(_PrefixMapper):
 def _arch(mapper=None, name="FakeForConditionalGeneration"):
     attrs = {} if mapper is None else {"hf_to_vllm_mapper": mapper}
     cls = type(name, (), attrs)
-    return lambda _model_dir: (cls, f"vLLM architecture {name}")
+    return lambda _model_dir, *_: (cls, f"vLLM architecture {name}")
 
 
-def _no_arch(_model_dir):
+def _no_arch(_model_dir, *_):
     return None, "vLLM's model registry is not importable here"
 
 
@@ -159,9 +159,19 @@ class InferTest(_CkptCase):
         self.ckpt(["model.layers.0.self_attn.q_proj.weight"])
         r = SP.infer(self.model, 0, "sglang")
         self.assertEqual((r["prefix"], r["source"]), ("model.layers.0", SP.SGLANG_DEFAULT))
+        # a wrapped (VL) checkpoint: SGLang renames it in load_weights and builds model.layers.<i> -- kept, flagged
         self.ckpt(["model.language_model.layers.0.self_attn.q_proj.weight"])
-        with self.assertRaises(SP.PrefixUnresolved):
-            SP.infer(self.model, 0, "sglang")
+        r = SP.infer(self.model, 0, "sglang")
+        self.assertEqual((r["prefix"], r["source"]), ("model.layers.0", SP.SGLANG_DEFAULT))
+        self.assertIn("model.language_model.layers.0", r["evidence"])
+        self.assertIn("unverified", r["evidence"])
+
+    def test_hint_is_framework_specific(self):
+        self.assertIn("language_model.model.layers.<index>", str(SP.PrefixUnresolved("x")))
+        e = str(SP.PrefixUnresolved("x", framework="sglang"))
+        self.assertTrue(e.startswith("LAYER_PREFIX_UNRESOLVED:"))
+        self.assertIn("model.layers.<index>", e)
+        self.assertNotIn("language_model.model.layers", e)
 
     def test_map_name_rules(self):
         m = _PrefixMapper({"model.language_model.": "language_model.model.", "model.": "language_model.model."})
@@ -307,6 +317,83 @@ class PackPrefixTest(unittest.TestCase):
             self.assertEqual(FP.main(base + ["--out", out, "--prefix", "x.layers.0"]), 0)
             s = json.load(open(out))
             self.assertEqual((s["prefix"], s["prefix_source"]), ("x.layers.0", "explicit"))
+
+
+class _Proc:
+    def __init__(self, stdout="", stderr="", returncode=0):
+        self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+
+class ArchLookupTest(_CkptCase):
+    """The vLLM registry lookup runs in a child with no GPU visible (init / from-kf are controllers)."""
+
+    def test_child_env_and_result(self):
+        seen = {}
+
+        def run(cmd, env=None, **kw):
+            seen.update(cmd=cmd, env=env, kw=kw)
+            out = {"class": "Glm5NextForConditionalGeneration", "why": "vLLM architecture Glm5Next",
+                   "has_mapper": True, "map": {"model.language_model.layers.4.x": "language_model.model.layers.4.x"}}
+            return _Proc("INFO noise\n" + SP.ARCH_TOKEN + json.dumps(out) + "\n")
+        with mock.patch.dict(os.environ, {SP.ARCH_TIMEOUT_ENV: "42"}):
+            cls, why = SP.vllm_architecture_class(self.model, 4, runner=run)
+        for k in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
+            self.assertEqual(seen["env"][k], "")
+        self.assertEqual(seen["kw"]["timeout"], 42.0)
+        self.assertIn("--arch-map", seen["cmd"])
+        self.assertEqual(cls.__name__, "Glm5NextForConditionalGeneration")
+        self.assertEqual(SP.map_name(cls.hf_to_vllm_mapper, "model.language_model.layers.4.x"),
+                         "language_model.model.layers.4.x")
+        # the whole inference through the child's table
+        self.ckpt(GLM53_NAMES)
+        table = {n: SP.map_name(_PrefixMapper(GLM53_MAPPER), n)
+                 for ns in SP.layer_names(GLM53_NAMES, 4).values() for n in ns}
+        run2 = lambda *a, **k: _Proc(SP.ARCH_TOKEN + json.dumps(  # noqa: E731
+            {"class": "G", "why": "w", "has_mapper": True, "map": table}))
+        r = SP.infer(self.model, 4, "vllm",
+                     load_arch=lambda m, i: SP.vllm_architecture_class(m, i, runner=run2))
+        self.assertEqual(r["prefix"], "language_model.model.layers.4")
+
+    def test_child_failures_carry_the_reason(self):
+        cls, why = SP.vllm_architecture_class(self.model, 4, runner=lambda *a, **k: _Proc(
+            SP.ARCH_TOKEN + json.dumps({"class": None, "why": "G: ImportError: no aiter"})))
+        self.assertIsNone(cls)
+        self.assertIn("ImportError: no aiter", why)
+        cls, why = SP.vllm_architecture_class(self.model, 4, runner=lambda *a, **k: _Proc("", "Traceback\nBoom", 1))
+        self.assertIsNone(cls)
+        self.assertIn("Boom", why)
+
+        def slow(*a, **k):
+            import subprocess
+            raise subprocess.TimeoutExpired(a[0], 1)
+        self.assertIn(SP.ARCH_TIMEOUT_ENV, SP.vllm_architecture_class(self.model, 4, runner=slow)[1])
+
+    def test_registry_class_uses_the_entry_and_keeps_the_import_error(self):
+        import types
+
+        class Entry:
+            def __init__(self, cls=None, exc=None):
+                self.cls, self.exc = cls, exc
+
+            def load_model_cls(self):
+                if self.exc:
+                    raise self.exc
+                return self.cls
+        Good = type("Good", (), {})
+        reg = types.SimpleNamespace(models={"Bad": Entry(exc=ImportError("no aiter")), "Good": Entry(Good)})
+        mods = {n: types.ModuleType(n) for n in ("vllm", "vllm.model_executor", "vllm.model_executor.models",
+                                                 "vllm.model_executor.models.registry")}
+        mods["vllm.model_executor.models.registry"].ModelRegistry = reg
+        with mock.patch.dict(sys.modules, mods):
+            with open(os.path.join(self.model, "config.json"), "w") as fh:
+                json.dump({"architectures": ["Bad", "Good"]}, fh)
+            self.assertIs(SP.registry_class(self.model)[0], Good)
+            with open(os.path.join(self.model, "config.json"), "w") as fh:
+                json.dump({"architectures": ["Bad", "Missing"]}, fh)
+            cls, why = SP.registry_class(self.model)
+            self.assertIsNone(cls)
+            self.assertIn("Bad: ImportError: no aiter", why)
+            self.assertIn("Missing: not registered", why)
 
 
 class MismatchTextTest(unittest.TestCase):
