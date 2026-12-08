@@ -7,6 +7,8 @@
     "owner: config (fixed by other init / from-kf parameters), harness (a code defect: overlay patch),",
     "environment (the machine: retried or reported, never patched).",
     "action.type: raise_synth_ref_timeout | infer_prefix | determinism_ladder | reduce_memory | retry | code_repair | give_up.",
+    "Framework-specific knobs: a ladder rung with 'frameworks' applies to those only (spec.framework.name, else --framework,",
+    "else vllm); reduce_memory takes its flags from 'knobs' of the framework and gives up for a framework it has none for.",
     "max_attempts: repairs of this signature before it escalates ('escalate', default give_up).",
     "Each evidence entry is a Python regex (re.M); the new interface tokens (SYNTH_REF_TIMEOUT:, LAYER_PREFIX_UNRESOLVED:,",
     "BASELINE_NOISE_HINT:, FREEZE_PREFLIGHT:) and the messages of harnesses without them are both listed."
@@ -90,7 +92,13 @@
         "max[-_]model[-_]len\\b.*\\b(too large|larger than|exceeds|greater than)"
       ],
       "action": {"type": "reduce_memory", "margin": 8192, "gpu_memory_utilization_step": 0.05,
-                 "gpu_memory_utilization_floor": 0.6, "from_step": "capture"},
+                 "gpu_memory_utilization_floor": 0.6, "from_step": "capture",
+                 "knobs": {
+                   "vllm": {"max_len": "--max-model-len", "mem_fraction": "--gpu-memory-utilization",
+                            "mem_fraction_default": 0.9},
+                   "sglang": {"max_len": "--context-length", "mem_fraction": "--mem-fraction-static",
+                              "mem_fraction_default": 0.88}
+                 }},
       "max_attempts": 3,
       "escalate": "give_up",
       "description": "the engine does not fit (KV cache / max-model-len too large, device OOM)"
@@ -111,10 +119,11 @@
         "type": "determinism_ladder",
         "from_step": "scaffold",
         "rungs": [
-          {"id": "aiter_moe_off", "env": {"VLLM_ROCM_USE_AITER_MOE": "0"}},
-          {"id": "aiter_linear_off", "env": {"VLLM_ROCM_USE_AITER_LINEAR": "0"}},
-          {"id": "no_prefix_caching", "serve_flag": "--no-enable-prefix-caching"},
-          {"id": "sorted_moe_topk", "env": {"MK_SORTED_MOE_TOPK": "1"}, "when": "moe"}
+          {"id": "aiter_moe_off", "env": {"VLLM_ROCM_USE_AITER_MOE": "0"}, "frameworks": ["vllm"]},
+          {"id": "aiter_linear_off", "env": {"VLLM_ROCM_USE_AITER_LINEAR": "0"}, "frameworks": ["vllm"]},
+          {"id": "no_prefix_caching", "serve_flag": "--no-enable-prefix-caching", "frameworks": ["vllm"]},
+          {"id": "no_radix_cache", "serve_flag": "--disable-radix-cache", "frameworks": ["sglang"]},
+          {"id": "sorted_moe_topk", "env": {"MK_SORTED_MOE_TOPK": "1"}, "when": "moe", "frameworks": ["vllm"]}
         ]
       },
       "max_attempts": 4,

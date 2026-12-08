@@ -9,6 +9,8 @@ attempts is the driver's cap.
 
 from __future__ import annotations
 
+import json
+
 from . import flags as F
 from .config import STEPS, FreezeConfig, Unsupported, step_index  # noqa: F401  (re-exported for callers)
 from .signatures import synth_ref_limit
@@ -157,9 +159,12 @@ class Planner:
     def _determinism_ladder(self, sig, text, cfg, ctx):
         env, flag_lists = self._effective(cfg, ctx.get("spec"))
         noise, tol = ctx.get("noise"), ctx.get("tol") or 0.02
+        fw = framework_of(cfg, ctx.get("spec"))
         for rung in sig.action.get("rungs") or []:
             if rung.get("when") == "moe" and not ctx.get("is_moe"):
                 continue
+            if rung.get("frameworks") and fw not in rung["frameworks"]:
+                continue        # e.g. VLLM_ROCM_USE_AITER_* / --no-enable-prefix-caching mean nothing to SGLang
             if "env" in rung and all(str(env.get(k)) == str(v) for k, v in rung["env"].items()):
                 continue
             if "serve_flag" in rung and any(F.get(fl, F.parse_flag_spec(rung["serve_flag"])[0]) is not None
@@ -179,30 +184,36 @@ class Planner:
             return Repair("config", "determinism_ladder", sig.id,
                           f"rung {rung.get('id')}: {what}; BASELINE_NOISE before: {noise}{note}", config=c,
                           from_step=sig.action.get("from_step", "scaffold"), rung=rung.get("id"))
-        return self.escalate(sig, f"determinism ladder exhausted (BASELINE_NOISE {noise})")
+        return self.escalate(sig, f"determinism ladder exhausted for framework {fw} (BASELINE_NOISE {noise})")
 
     def _reduce_memory(self, sig, text, cfg, ctx):
         a = sig.action
         spec = ctx.get("spec") or {}
+        fw = framework_of(cfg, spec)
+        knobs = (a.get("knobs") or {}).get(fw)
+        if not knobs:
+            return Repair("none", "give_up", sig.id, f"no memory knobs for framework {fw} in the signature table",
+                          reason=f"reduce_memory: framework {fw} has no knobs")
+        max_len, frac = knobs["max_len"], knobs["mem_fraction"]
         flags = self._effective(cfg, spec)[1][0]
         maxctx = cfg.max_context(spec)
         target = maxctx + int(a.get("margin", 8192)) if maxctx else None
-        mml = F.get(flags, "--max-model-len")
+        mml = F.get(flags, max_len)
         c = cfg.copy()
         if target and (mml is None or _int(mml) is None or _int(mml) > target):
-            c.set_serve_flag("--max-model-len", str(target))
-            return Repair("config", "reduce_memory", sig.id, f"--max-model-len {mml} -> {target} (max context "
+            c.set_serve_flag(max_len, str(target))
+            return Repair("config", "reduce_memory", sig.id, f"{max_len} {mml} -> {target} (max context "
                           f"{maxctx} + {a.get('margin', 8192)})", config=c, from_step=a.get("from_step", "capture"))
-        gmu = _float(F.get(flags, "--gpu-memory-utilization")) or 0.9
+        gmu = _float(F.get(flags, frac)) or float(knobs.get("mem_fraction_default", 0.9))
         step = float(a.get("gpu_memory_utilization_step", 0.05))
         kv_small = any(s in text for s in ("stored in KV cache", "available KV cache memory", "KV cache is too small",
                                            "No available memory for the cache blocks"))
         new = round(gmu + step, 2) if kv_small else round(gmu - step, 2)
         if kv_small and new > 0.95 or not kv_small and new < float(a.get("gpu_memory_utilization_floor", 0.6)):
-            return self.escalate(sig, f"--max-model-len already {mml} and --gpu-memory-utilization {gmu} at its bound")
-        c.set_serve_flag("--gpu-memory-utilization", f"{new:g}")
+            return self.escalate(sig, f"{max_len} already {mml} and {frac} {gmu} at its bound")
+        c.set_serve_flag(frac, f"{new:g}")
         return Repair("config", "reduce_memory", sig.id,
-                      f"--gpu-memory-utilization {gmu:g} -> {new:g} ({'KV cache too small' if kv_small else 'OOM'})",
+                      f"{frac} {gmu:g} -> {new:g} ({'KV cache too small' if kv_small else 'OOM'})",
                       config=c, from_step=a.get("from_step", "capture"))
 
     def _retry(self, sig, text, cfg, ctx):
@@ -213,6 +224,21 @@ class Planner:
         return Repair("retry", "retry", sig.id, f"rerun from {ctx.get('failed_step') or 'scaffold'}",
                       config=cfg.copy(), from_step=ctx.get("failed_step") or "scaffold", phases=["run", "verify"],
                       backoff_s=sig.action.get("backoff_s", 0))
+
+
+def framework_of(cfg, spec=None):
+    """The serving framework the freeze runs (lower case): ``spec.framework`` (``{"name"}`` or a name), else
+    ``--framework``, else ``--framework-info``'s name, else ``vllm`` (the harness's default)."""
+    fw = (spec or {}).get("framework")
+    name = fw.get("name") if isinstance(fw, dict) else fw
+    if not name:
+        name = cfg.framework
+    if not name and cfg.framework_info:
+        try:
+            name = (json.loads(cfg.framework_info) or {}).get("name")
+        except (ValueError, AttributeError):
+            name = None
+    return str(name or "vllm").strip().lower()
 
 
 def _int(x):

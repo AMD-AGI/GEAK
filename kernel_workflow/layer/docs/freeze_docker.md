@@ -173,7 +173,13 @@ and the spec values init wrote, including `deploy_regime` when the harness keeps
   3. `--no-enable-prefix-caching` (an `--enable-prefix-caching` goes),
   4. `MK_SORTED_MOE_TOPK=1`, MoE layers only (the kind / target names MoE or the config has expert counts); the
      detail says whether the top-k-order symptom (noise below tol, ulp level) was seen.
-- **Memory.** `--max-model-len` down to the largest context + 8192 first, then `--gpu-memory-utilization`.
+
+  The rungs are per framework (`spec.framework.name`, else `--framework`, else vllm): rungs 1-4 are vLLM's (the
+  `VLLM_ROCM_USE_AITER_*` variables, `--no-enable-prefix-caching` and the `cases_vllm` top-k sort mean nothing to
+  SGLang); an SGLang freeze gets `--disable-radix-cache` and then escalates.
+- **Memory.** The max length down to the largest context + 8192 first, then the memory fraction (vLLM:
+  `--max-model-len`, `--gpu-memory-utilization`; SGLang: `--context-length`, `--mem-fraction-static`; the table's
+  `knobs`). A framework without knobs gives up with that reason instead of adding flags it does not know.
 - **from-kf.** Overrides need from-kf's `--env` / `--drop-flag` / `--serve-flag` / `--widths` / `--contexts` (A3);
   freeze_docker reads which options the harness has (`HarnessCaps`, from the source) and, without them, reports
   `FREEZE_DOCKER_UNSUPPORTED:` (signature `harness_capability`, a code repair) instead of editing the spec.

@@ -291,6 +291,33 @@ class PlannerTest(unittest.TestCase):
         r3 = self.decide("oom_kv", "HIP out of memory", r2.config)
         self.assertEqual(r3.level, "none")          # cap 3, escalate give_up
 
+    def test_sglang_ladder_and_memory_use_sglang_knobs(self):
+        sg = ["--tp-size", "4", "--context-length", "1048576"]
+        c = cfg(serve_flags=list(sg), env={}, framework="sglang")
+        r = self.decide("baseline_noise", "BASELINE_NOISE max_rel_err 1.0 is not well below tol 0.02", c,
+                        noise=1.0, failed_step="smoke")
+        self.assertEqual(r.rung, "no_radix_cache")         # no VLLM_ROCM_USE_AITER_* / --no-enable-prefix-caching
+        self.assertEqual(r.config.env, {})
+        self.assertIn("--disable-radix-cache", r.config.effective_serve_flags())
+        self.assertNotIn("--no-enable-prefix-caching", r.config.effective_serve_flags())
+        r = self.decide("baseline_noise", "BASELINE_NOISE ...", r.config, noise=1.0)
+        self.assertEqual((r.level, r.escalated), ("code", True))
+        self.assertIn("framework sglang", r.detail)
+        # the spec's framework wins over the config's (an init path without --framework)
+        spec = {"framework": {"name": "sglang"}, "serve_flags": sg, "env": {}, "contexts": [1024, 131072]}
+        r = Planner(self.t).decide(self.t.get("oom_kv"), "torch.OutOfMemoryError: HIP out of memory",
+                                   cfg(serve_flags=list(sg), env={}), self.ctx(spec=spec))
+        flags = r.config.effective_serve_flags()
+        self.assertEqual(F.get(flags, "--context-length"), str(131072 + 8192))
+        self.assertIsNone(F.get(flags, "--max-model-len"))
+        c = cfg(serve_flags=["--tp-size", "4", "--context-length", "139264"], env={}, framework="sglang")
+        r = Planner(self.t).decide(self.t.get("oom_kv"), "HIP out of memory", c, self.ctx())
+        self.assertEqual(F.get(r.config.effective_serve_flags(), "--mem-fraction-static"), "0.83")
+        self.assertIsNone(F.get(r.config.effective_serve_flags(), "--gpu-memory-utilization"))
+        r = Planner(self.t).decide(self.t.get("oom_kv"), "HIP out of memory", cfg(framework="trtllm"), self.ctx())
+        self.assertEqual(r.level, "none")
+        self.assertIn("trtllm", r.reason)
+
     def test_retry_and_cap(self):
         r = self.decide("timing_contended", "timing contended", cfg(), failed_step="smoke")
         self.assertEqual((r.level, r.from_step, r.phases), ("retry", "smoke", ["run", "verify"]))
