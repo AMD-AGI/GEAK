@@ -7,10 +7,15 @@ the layer kinds, and the deployed regime parsed once for every kind.
         [--env K=V ...] -- <deployed serve flags>
 
     freeze_plan.py from-kf <info-pack dir> --gpu-lock GPU_LOCK --gpu-pool 4 --tp-groups 4+5 [--model M] \
-        [--variant V] [--kind K] [--index N] [--out freeze_spec.json] [--steps 8] [--tol 0.02] ...
+        [--variant V] [--kind K] [--index N] [--out freeze_spec.json] [--steps 8] [--tol 0.02] \
+        [--deterministic] [--env K=V] [--drop-env K] [--drop-flag FLAG] [--serve-flag FLAG[=V]] \
+        [--widths 1,2] [--contexts 1024] ...
 
 ``from-kf`` (a KF L4 info pack instead of the plan, see ``from_kf``) writes the ``freeze_spec.json`` that
-``freeze_layer.py init --ut-mode lite`` writes, plus the pack's own facts under ``kf``.
+``freeze_layer.py init --ut-mode lite`` writes, plus the pack's own facts under ``kf``. The pack's regime is the
+deployment regime (``deploy_regime`` / ``kf.deploy_regime``); the freeze regime is it with the pack's
+``regime.freeze_overrides``, ``--deterministic`` and the explicit overrides applied in that order (A3,
+freeze_regime.py); with none of them it is the pack's regime unchanged.
 
 Writes ``<eval_dir>/plan_draft.json`` and prints it:
   eval_dir, device {gfx, target, marketing_name, physical_cu_count}, framework {name, commit,
@@ -40,6 +45,21 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_regime():
+    """scripts/freeze_regime.py (stdlib only; sys.path untouched), shared through sys.modules with freeze_layer."""
+    if "freeze_regime" not in sys.modules:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("freeze_regime", os.path.join(HERE, "freeze_regime.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["freeze_regime"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["freeze_regime"]
+
+
+FR = _load_regime()
+
 _SUBKEYS = ("text_config", "language_config", "llm_config")
 
 
@@ -292,6 +312,7 @@ def kf_init_args(pack, a):
     if not serve_flags:
         raise SystemExit("KF pack meta.regime has no serve_flags")
     serve_flags = shlex.split(serve_flags) if isinstance(serve_flags, str) else [str(x) for x in serve_flags]
+    deploy_env = {str(k): str(v) for k, v in (regime.get("env") or {}).items()}
     fw = dict(meta.get("framework") or {})
     name = regime.get("framework") or fw.get("name")
     if not name:
@@ -326,6 +347,9 @@ def kf_init_args(pack, a):
         # the served module path the pack names (meta / live_call_path layer_prefix, module_path, ...) beats an
         # inference from the checkpoint (freeze_layer init infers when neither is given)
         prefix, _field = _pack_prefix(meta, index)
+    cases, grid, widths, contexts = grid_override(cases, widths, contexts, a.widths, a.contexts)
+    freeze_flags, freeze_env, applied = freeze_regime_of(serve_flags, deploy_env, regime, a, name, model,
+                                                         meta.get("gfx") or "")
     argv = ["init", "--ut-mode", "lite", "--kind", kind, "--target", target, "--index", str(int(index)),
             "--layer-indices", ",".join(str(int(i)) for i in idxs), "--model", model, "--tp", str(tp),
             "--tp-groups", a.tp_groups, "--gpu-pool", a.gpu_pool, "--contexts", ",".join(map(str, contexts)),
@@ -339,14 +363,67 @@ def kf_init_args(pack, a):
         argv += ["--random-draws", str(a.random_draws)]
     if getattr(a, "synth_ref_timeout", None) is not None:
         argv += ["--synth-ref-timeout", str(a.synth_ref_timeout)]
-    for k, v in (regime.get("env") or {}).items():
+    for k, v in freeze_env.items():
         argv += ["--env", f"{k}={v}"]
+    deploy = FR.regime_record(serve_flags, deploy_env)
+    argv += ["--deploy-regime", json.dumps(deploy)]
+    if applied:
+        argv += ["--freeze-overrides", json.dumps(applied)]
     kf = {"pack": os.path.abspath(pack), "regime": regime, "cases": cases, "target_callable": target,
           "required_gpu_count": int(gpus) if gpus is not None else tp, "layer_variants": variants,
-          "live_call_path": meta.get("live_call_path")}
+          "live_call_path": meta.get("live_call_path"), "deploy_regime": deploy}
     if excluded:
         kf.update(excluded)
-    return argv + ["--"] + serve_flags, kf
+    if grid:
+        kf["grid_override"] = grid
+    return argv + ["--"] + freeze_flags, kf
+
+
+def _ints(text, what):
+    try:
+        out = [int(x) for x in str(text).split(",") if x.strip()]
+    except ValueError:
+        raise SystemExit(f"{what} wants a comma list of integers, got {text!r}")
+    if not out or any(x < 1 for x in out):
+        raise SystemExit(f"{what} wants a non-empty comma list of positive integers, got {text!r}")
+    return out
+
+
+def grid_override(cases, widths, contexts, want_widths="", want_contexts=""):
+    """A3: ``(cases, record, widths, contexts)`` with ``--widths`` / ``--contexts`` (comma lists; empty = the pack's,
+    after ``decode_split``) replacing the grid. Cases outside the new grid are dropped from the workload
+    (``record.dropped_cases`` / ``dropped_weight``); ``record`` is None without an override (nothing changes)."""
+    if not want_widths and not want_contexts:
+        return cases, None, widths, contexts
+    nw = _ints(want_widths, "--widths") if want_widths else list(widths)
+    nc = _ints(want_contexts, "--contexts") if want_contexts else list(contexts)
+    keep = [c for c in cases if int(c["width"]) in nw and int(c["context"]) in nc]
+    drop = [c for c in cases if c not in keep]
+    rec = {"widths": nw, "contexts": nc, "from_widths": list(widths), "from_contexts": list(contexts),
+           "dropped_cases": [{k: c.get(k) for k in ("sig", "step_type", "width", "context", "weight")} for c in drop],
+           "dropped_weight": sum(float(c["weight"]) for c in drop)}
+    return keep, rec, nw, nc
+
+
+def freeze_regime_of(serve_flags, env, regime, a, framework, model, gfx):
+    """A3: ``(freeze serve flags, freeze env, applied overrides)`` of the pack's deployment regime: the pack's
+    ``regime.freeze_overrides``, then ``--deterministic`` (knowledge/deterministic_regimes.json for the framework, the
+    model's architecture and ``meta.gfx``), then the explicit ``--env`` / ``--drop-env`` / ``--drop-flag`` /
+    ``--serve-flag`` (freeze_regime.py). Nothing given: the deployment regime unchanged, nothing applied."""
+    steps = []
+    if regime.get("freeze_overrides") is not None:
+        steps.append(("pack", regime["freeze_overrides"]))
+    try:
+        if a.deterministic:
+            ov = FR.deterministic_override(framework, FR.model_architecture(model), gfx)
+            if not ov.get("verified"):
+                print(f"[freeze_plan] --deterministic: entry {ov.get('key')} is not verified for this model "
+                      f"({ov.get('evidence')})", file=sys.stderr)
+            steps.append(("deterministic", ov))
+        steps.append(("cli", FR.cli_override(a.env, a.drop_env, a.drop_flag, a.serve_flag)))
+        return FR.compose(serve_flags, env, steps)
+    except FR.RegimeError as exc:
+        raise SystemExit(f"from-kf: {exc}")
 
 
 EXCLUDED_REASON = "the layer UT builds decode batches only (ForwardMode.DECODE / max_query_len=1)"
@@ -380,6 +457,21 @@ def decode_split(cases, widths, contexts):
     return keep, rec, [w for w in widths if w in kw], [x for x in contexts if x in kc]
 
 
+def glue_flag_values(argv, opts):
+    """``argv`` with ``OPT VALUE`` written ``OPT=VALUE`` for ``opts``: their values are serve flags (``--drop-flag
+    --enable-prefix-caching``), which argparse would otherwise take for options of its own."""
+    out, i = [], 0
+    argv = list(argv)
+    while i < len(argv):
+        if argv[i] in opts and i + 1 < len(argv):
+            out.append(f"{argv[i]}={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(argv[i])
+        i += 1
+    return out
+
+
 def from_kf(argv):
     """``freeze_plan.py from-kf <pack>``: write the pack's ``freeze_spec.json`` (``freeze_layer init --ut-mode
     lite`` builds it, so it is the direct path's spec) plus ``kf`` = the pack's regime, cases with their weights,
@@ -410,7 +502,20 @@ def from_kf(argv):
     ap.add_argument("--synth-ref-timeout", type=int, default=None,
                     help="seconds of one live-reference generation (spec synth_ref_timeout; default: estimated from "
                          "the cases and contexts, >= 3600; $MK_SYNTH_REF_TIMEOUT wins at run time)")
-    a = ap.parse_args(argv)
+    # A3: the freeze regime (and grid) when the pack's deployment regime is not deterministic enough to be the oracle
+    ap.add_argument("--env", action="append", default=[], metavar="K=V",
+                    help="freeze env: set / override K (repeat); the pack's env stays the deployment regime")
+    ap.add_argument("--drop-env", action="append", default=[], metavar="K", help="freeze env: remove K (repeat)")
+    ap.add_argument("--drop-flag", action="append", default=[], metavar="FLAG",
+                    help="freeze serve flags: remove FLAG and its value (repeat)")
+    ap.add_argument("--serve-flag", action="append", default=[], metavar="FLAG[=VALUE]",
+                    help="freeze serve flags: add FLAG, or set FLAG to VALUE (replacing it; repeat)")
+    ap.add_argument("--deterministic", action="store_true",
+                    help="apply the known deterministic freeze regime of (framework, model architecture, meta.gfx) "
+                         "from knowledge/deterministic_regimes.json (before --env / --drop-flag / --serve-flag)")
+    ap.add_argument("--widths", default="", help="comma list: freeze these widths instead of the pack's")
+    ap.add_argument("--contexts", default="", help="comma list: freeze these contexts instead of the pack's")
+    a = ap.parse_args(glue_flag_values(argv, ("--drop-flag", "--serve-flag")))
     if a.synth_ref_timeout is not None and a.synth_ref_timeout < 1:
         ap.error("--synth-ref-timeout must be >= 1 (seconds)")
     init_argv, kf = kf_init_args(a.pack, a)
@@ -438,6 +543,13 @@ def from_kf(argv):
             wl.update(normalization="decode cases only, weight / sum(decode weights)" if total > 0
                       else "none: the decode weights sum to 0",
                       excluded_step_types=kf["excluded_step_types"], excluded_weight=kf["excluded_weight"])
+        elif (kf.get("grid_override") or {}).get("dropped_cases"):
+            # A3: --widths / --contexts left some cases out: the kept weights, normalized to sum 1
+            total = sum(weights.values())
+            if total > 0:
+                wl["weights"] = {k: v / total for k, v in weights.items()}
+            wl["normalization"] = ("cases inside --widths x --contexts only, weight / sum(their weights)" if total > 0
+                                   else "none: the kept weights sum to 0")
         wl_path = os.path.join(os.path.dirname(out), "kf_workload.json")
         os.makedirs(os.path.dirname(wl_path), exist_ok=True)
         with open(wl_path + ".tmp", "w") as fh:

@@ -98,8 +98,8 @@ python3 $MK_SCRIPTS/freeze_layer.py init --task $TASK --ut-mode lite --kind $KIN
   --tp $TP --tp-groups $MK_TP_GROUPS --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK \
   --contexts 1024,20480,131072 --widths 1 [--prefix <module prefix>] [--framework sglang] \
   [--framework-info '<plan_draft framework json>'] [--gfx gfx942] [--workload weights.json] \
-  [--tokens text|random_ids] [--compress-ratios 4,128] [--synth-ref-timeout S] --env K=V ... \
-  -- <deployed serve flags>
+  [--tokens text|random_ids] [--compress-ratios 4,128] [--synth-ref-timeout S] [--deterministic] \
+  --env K=V ... -- <deployed serve flags>
 ```
 
 `--tokens text` (default) feeds one continuous stream of built-in text, sentence order
@@ -145,6 +145,30 @@ prefix when there is one (a note says when it replaces the spec's inferred prefi
 `--prefix` wins. A `layer weights do not match` whose names are quantization scales
 adds a hint to check the prefix.
 
+**Freeze regime and deployment regime (A3).** The native layer is the oracle, so the freeze
+must run it deterministically (`BASELINE_NOISE` at most `tol / 10`). A deployment tuned for speed
+often is not: on ROCm vLLM the AITER MoE / linear kernels accumulate atomically, and prefix caching
+on a hybrid model copies states the prefix engine does not model (GLM-5.3-Flash: BASELINE_NOISE
+60.99 against tol 0.02). The spec therefore keeps two regimes: the **freeze regime** (top-level
+`serve_flags` / `env`, parsed into `meta.regime`; every UT leg runs it) and the **deployment
+regime** (`deploy_regime = {"serve_flags": [...], "env": {...}}`, always written, equal to the
+freeze regime when nothing overrides it; copied to `meta.deploy_regime`, the handback's
+`handback.json`, and `kf.deploy_regime` for from-kf). The land / serving A/B runs the installed
+kernel under the deployment regime (`kernel_workflow/layer/docs/handback.md`). `init --deterministic`
+(and `from-kf --deterministic`) freezes under the known deterministic regime of the framework, the
+model's architecture (`config.json`) and `--gfx` (`kernel_workflow/layer/knowledge/deterministic_regimes.json`;
+GLM-5.3-Flash `Glm5NextForConditionalGeneration` on gfx942, verified: `VLLM_ROCM_USE_AITER_MOE=0`,
+`VLLM_ROCM_USE_AITER_LINEAR=0`, `MK_SORTED_MOE_TOPK=1`, `--no-enable-prefix-caching`; other vLLM
+models on gfx9 get the same as an unverified generic entry, with a warning; no entry is an error)
+applied to the deployed flags / env given, which stay the deployment regime. It is an explicit switch,
+not the default: without it a spec is what it always was (from-kf passes the pack's regime through),
+and turning AITER off changes the native the speedup is measured against. Every override applied is
+recorded in `freeze_spec.json` `freeze_overrides` (`[{source: pack | deterministic | cli, env,
+drop_env, drop_flags, serve_flags, + key / verified / evidence of a table entry}]`, absent without
+one) and in `meta.freeze_overrides`. `init --deploy-regime '<json>'` gives the deployment regime when
+the flags passed are already the freeze regime. Never hand-edit `freeze_spec.json`: rerun
+`init` / `from-kf` with the options.
+
 **KF L4 info pack.** `from-kf` writes the same spec `init` writes, plus the pack's facts
 under `kf` (regime, weighted cases, `target_callable`, `required_gpu_count`,
 `layer_variants`, `live_call_path`). Without `--workload`, the pack's `cases[].weight`
@@ -166,8 +190,22 @@ and the gate reports carry `excluded_step_types` (informational). It replaces `i
 ```bash
 python3 $MK_SCRIPTS/freeze_plan.py from-kf <pack> --tp-groups $MK_TP_GROUPS \
   --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK [--variant V] [--kind K] [--index N] \
-  [--model $MODEL] [--synth-ref-timeout S] --out $TASK/freeze_spec.json
+  [--model $MODEL] [--synth-ref-timeout S] [--deterministic] [--env K=V ...] [--drop-env K ...] [--drop-flag FLAG ...] \
+  [--serve-flag FLAG[=VALUE] ...] [--widths 1,2] [--contexts 1024,20480] \
+  --out $TASK/freeze_spec.json
 ```
+
+The pack's `meta.regime` is the deployment regime (`kf.regime` keeps it as given). The freeze
+regime is that with, in order: the pack's own `meta.regime.freeze_overrides` (`{"env": {K: V},
+"drop_env": [K], "drop_flags": [FLAG], "serve_flags": ["FLAG" | "FLAG=VALUE"]}`, every key optional),
+then `--deterministic`, then the explicit `--env K=V` (set / override), `--drop-env K`,
+`--drop-flag FLAG` (removes the flag and its value, any form) and `--serve-flag FLAG[=VALUE]`
+(adds a switch, or replaces the flag's value in place; `--no-X` and `--X` replace each other).
+`--drop-flag` / `--serve-flag` take a serve flag as their value (`--drop-flag --enable-prefix-caching`).
+`--widths` / `--contexts` replace the pack's grid (after the decode split); the cases outside it
+leave the workload (`kf.grid_override` = new and old lists, `dropped_cases`, `dropped_weight`;
+the kept weights are normalized to sum 1). With none of these options the spec is exactly what
+it was before, plus `deploy_regime` / `kf.deploy_regime`.
 
 **`profile_handoff.json`.** No converter: derive the `init` arguments by hand. Model,
 serve flags, environment and TP come from the workflow inputs (`MODEL_PATH`,
@@ -241,7 +279,12 @@ The same `run` continues with the judging steps:
   eager, random, graph_replay, sequence and independence checks; one `case w*_ctx*` line
   per timing case with speedup in 0.90-1.10 and `rank_ms` for every rank; a primed
   `GEAK_TIMING_RECEIPT` under `read-evict`; `BASELINE_NOISE` well below `tol` (recorded in
-  `meta.numerics.baseline_noise`). The native oracle leg screens every random / replay draw
+  `meta.numerics.baseline_noise`). A smoke that fails on BASELINE_NOISE adds a line
+  `BASELINE_NOISE_HINT: ...` with the deterministic-regime steps the freeze regime has not applied
+  yet, in the order to try them (one at a time, recording each BASELINE_NOISE):
+  `VLLM_ROCM_USE_AITER_MOE=0` (with `MK_SORTED_MOE_TOPK=1`), then `VLLM_ROCM_USE_AITER_LINEAR=0`,
+  then `--no-enable-prefix-caching`; or all at once with `--deterministic`. Apply them through
+  `init` / `from-kf` and rerun `run --from capture`; the deployment regime is unchanged. The native oracle leg screens every random / replay draw
   before it becomes a reference and redraws (seed + k*1000) a draw that cannot judge a candidate:
   a router near tie without an alternative branch, or an indexer top-k boundary tie (the k-th and
   (k+1)-th score of a row equal in a per-row top-k op the native call made, so the kept KV set is

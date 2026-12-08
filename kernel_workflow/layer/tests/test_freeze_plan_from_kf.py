@@ -229,7 +229,8 @@ class FromKfTest(unittest.TestCase):
     def test_step_type_less_or_all_decode_pack_adds_nothing(self):
         """No excluded case: the spec and kf_workload.json are what they were before decode-only (no new key; the
         byte comparison against the base code is in the K3 C2 run)."""
-        old_kf = ["cases", "layer_variants", "live_call_path", "pack", "regime", "required_gpu_count",
+        # + deploy_regime (A3: always written; = the pack's regime serve_flags / env without an override)
+        old_kf = ["cases", "deploy_regime", "layer_variants", "live_call_path", "pack", "regime", "required_gpu_count",
                   "target_callable"]
         for name, fn in (("decode", lambda m: None),
                          ("no step_type", lambda m: [c.pop("step_type") for c in m["cases"]]),

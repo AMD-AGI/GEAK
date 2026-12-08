@@ -30,6 +30,17 @@ only -> degrade, anything else -> block with a remedy per finding. Every framewo
 capability probe, never a version check (`tests/test_capability_probes.py`); every compat shim since 8dabd1e6 is
 declared as an alternative in the READS lists (instance-state / model-dependent reads: DESIGN.md §7.1).
 
+**Deterministic freeze regimes.** The known-issue lists below name the backends whose native path is run-to-run
+nondeterministic (the freeze's oracle must not be). The freeze regime that avoids them is data:
+`knowledge/deterministic_regimes.json` (`mk_deterministic_regimes/1`; per entry `framework`, `architecture`, `gfx`
+patterns, `verified`, `env`, `drop_flags`, `serve_flags`, `evidence`; the most specific match wins). `freeze_layer.py
+init --deterministic` / `freeze_plan.py from-kf --deterministic` apply it to the deployed regime and keep the deployed
+one as `deploy_regime` (layer-ut.md §2). It is an explicit switch, not the default: a spec without it is what it always
+was (the from-kf tests assert the pack's regime passes through), and turning a backend off changes the native the
+speedup is measured against, which the report has to say. Add an entry when a freeze on a new model / image needed one
+(with the evidence); a smoke that fails on BASELINE_NOISE prints `BASELINE_NOISE_HINT:` with the steps in the order to
+try them: AITER MoE off (with `MK_SORTED_MOE_TOPK=1`), then AITER linear off, then prefix caching off.
+
 Columns: **fw / src** = installed framework version and the source commit the tables compare with (V1:
 `meta.framework.src_commit`); **packages** = aiter / triton / torch / flydsl / hip / python.
 `pending` = not run yet; the run that fills it records the evidence path.
@@ -113,7 +124,11 @@ Columns: **fw / src** = installed framework version and the source commit the ta
     hand-written (no conv template; moe_experts has FP8_MAX 240, the deployment's e4m3fnuz quant uses 224).
   - deployment: `--tensor-parallel-size 4 --max-model-len 139264 --no-enable-prefix-caching`; env
     `VLLM_ROCM_USE_AITER=1 VLLM_ROCM_USE_AITER_MOE=0 VLLM_ROCM_USE_AITER_LINEAR=0 MK_SORTED_MOE_TOPK=1`. The speedup is
-    against this deterministic native (AITER MoE / linear off), not the default AITER deployment.
+    against this deterministic native (AITER MoE / linear off), not the default AITER deployment. This is the verified
+    entry `glm5next-gfx942-vllm` of `knowledge/deterministic_regimes.json`: freeze a pack deployed with AITER on and
+    prefix caching with `from-kf --deterministic` (the AITER deployment stays `deploy_regime`, the land / A/B regime).
+    Under the deployment regime itself (AITER MoE / linear on, prefix caching on) the freeze fails: BASELINE_NOISE
+    60.99 against tol 0.02.
   - compat: CPU parts ok apart from the known failures below; the default verdict `capture command rejected` is an
     artefact of the placeholder `/model` path (this vLLM validates it as an HF repo id): with a real model preset the
     capture command is accepted.

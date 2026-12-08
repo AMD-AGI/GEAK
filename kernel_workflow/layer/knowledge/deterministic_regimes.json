@@ -1,0 +1,28 @@
+{
+  "schema": "mk_deterministic_regimes/1",
+  "doc": "Freeze regimes that make the native layer run-to-run deterministic (the oracle and BASELINE_NOISE need it). Read by scripts/freeze_regime.py (freeze_plan.py from-kf --deterministic, freeze_layer.py init --deterministic); docs: kernel_workflow/layer/docs/framework_versions.md. An entry applies when its framework, architecture and gfx match ('*' = any); the most specific match wins (verified exact entries before the generic fallback). env = set / override, drop_flags = serve flags removed with their value, serve_flags = 'FLAG' or 'FLAG=VALUE' added / replaced.",
+  "regimes": [
+    {
+      "key": "glm5next-gfx942-vllm",
+      "framework": "vllm",
+      "architecture": "Glm5NextForConditionalGeneration",
+      "gfx": ["gfx942"],
+      "verified": true,
+      "env": {"VLLM_ROCM_USE_AITER_MOE": "0", "VLLM_ROCM_USE_AITER_LINEAR": "0", "MK_SORTED_MOE_TOPK": "1"},
+      "drop_flags": ["--enable-prefix-caching"],
+      "serve_flags": ["--no-enable-prefix-caching"],
+      "evidence": "GLM-5.3-Flash kda_moe layer 4, TP4 gfx942, image vllm-openai-rocm nightly-rocm101-70b67cf8 (2026-11-30): BASELINE_NOISE 0.0, FREEZE_VERIFY PASS; the AITER deployment regime gave BASELINE_NOISE 60.99 (tol 0.02)"
+    },
+    {
+      "key": "vllm-rocm-generic",
+      "framework": "vllm",
+      "architecture": "*",
+      "gfx": ["gfx9*"],
+      "verified": false,
+      "env": {"VLLM_ROCM_USE_AITER_MOE": "0", "VLLM_ROCM_USE_AITER_LINEAR": "0", "MK_SORTED_MOE_TOPK": "1"},
+      "drop_flags": ["--enable-prefix-caching"],
+      "serve_flags": ["--no-enable-prefix-caching"],
+      "evidence": "generic: the AITER MoE / linear kernels accumulate atomically (framework_versions.md known issues); not verified for this architecture"
+    }
+  ]
+}

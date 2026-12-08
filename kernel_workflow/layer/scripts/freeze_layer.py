@@ -4,7 +4,7 @@
     freeze_layer.py init --task T --ut-mode lite --kind K --target mod:Class --index N --layer-indices 1,2,3 \
         --model M --tp 4 --tp-groups 4+5+6+7 --gpu-pool 4 --contexts 1024,20480 --widths 1 \
         [--framework vllm|sglang] [--framework-info JSON] [--gfx gfx942] [--env K=V ...] [--workload PATH] [--tol 0.02] \
-        -- <deployed serve flags>
+        [--deterministic] [--deploy-regime JSON] -- <deployed serve flags>
     freeze_layer.py run --task T [--from STEP | --only STEP ...]
     freeze_layer.py status --task T
     freeze_layer.py result --task T     (the PHASE=freeze return; also written to T/freeze_result.json when done)
@@ -68,6 +68,22 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_here(name):
+    """``scripts/<name>.py`` as a module (stdlib-only helpers; sys.path untouched), shared through sys.modules."""
+    if name in sys.modules:
+        return sys.modules[name]
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+FR = _load_here("freeze_regime")
+
 STEPS = ("scaffold", "capture", "generate", "pin", "smoke", "controls", "static")
 # The driver's CUDA_VISIBLE_DEVICES as it started: importing vLLM here (engine_kwargs, the prefix steps) sets it from
 # HIP_VISIBLE_DEVICES on ROCm, and a GPU step's child that widens HIP_VISIBLE_DEVICES to its TP group would then see
@@ -1101,9 +1117,11 @@ def harness_has_timing_mode(task):
         return False
 
 
-def smoke_verdict(text, tol):
-    """(ok, why) for the stub-vs-native unittest output."""
-    why = []
+def smoke_verdict(text, tol, regime=None):
+    """(ok, why) for the stub-vs-native unittest output. ``regime`` (the freeze spec: serve_flags, env, framework):
+    a BASELINE_NOISE failure gets a ``BASELINE_NOISE_HINT:`` line (its own line, after the reasons) naming the
+    deterministic-regime steps that regime has not applied, in the order to try them (``freeze_regime.noise_hint``)."""
+    why, noisy = [], False
     if "CORRECTNESS: PASS" not in text:
         m = re.search(r"^(UT_HARNESS_INCOMPLETE\S*: .*)$", text, re.M)
         why.append(m.group(1) if m else "no 'CORRECTNESS: PASS'")
@@ -1135,7 +1153,13 @@ def smoke_verdict(text, tol):
         why.append("BASELINE_NOISE missing or without max_rel_err")
     elif err > float(tol) / 10:
         why.append(f"BASELINE_NOISE max_rel_err {err} is not well below tol {tol}: the native path is nondeterministic")
-    return not why, "; ".join(why)
+        noisy = True
+    out = "; ".join(why)
+    if noisy:
+        reg = regime or {}
+        fw = (reg.get("framework") or {}).get("name") if isinstance(reg.get("framework"), dict) else reg.get("framework")
+        out += "\n" + FR.noise_hint(reg.get("serve_flags") or [], reg.get("env") or {}, fw or "vllm")
+    return not why, out
 
 
 # ---------------------------------------------------------------------------
@@ -1557,6 +1581,12 @@ class Driver:
             meta["layer_harness"] = harness
         if s.get("synth_ref_timeout") is not None:   # A1: the vendored synth_ref.py reads it (resolve_timeout)
             meta["synth_ref_timeout"] = int(s["synth_ref_timeout"])
+        # A3: the deployment regime (land / serving A/B run there) next to the freeze regime meta.regime was parsed
+        # from; a spec written before A3 has neither key (its meta unchanged)
+        if isinstance(s.get("deploy_regime"), dict):
+            meta["deploy_regime"] = s["deploy_regime"]
+        if s.get("freeze_overrides"):
+            meta["freeze_overrides"] = s["freeze_overrides"]
         meta.update(ut_mode="lite", input_source="prefix")
         return meta
 
@@ -1777,13 +1807,16 @@ class Driver:
                                   lock_tries=LOCK_TRIES)
         meta_path = os.path.join(self.task, "meta.json")
         meta = _json(meta_path, {}) or {}
-        ok, why = smoke_verdict(text, meta.get("tol", 0.02))
+        ok, why = smoke_verdict(text, meta.get("tol", 0.02), regime=self.spec)
         if rc and ok:
             ok, why = False, f"unittest exit {rc}"
         if ok:
             meta.setdefault("numerics", {})["baseline_noise"] = baseline_noise(text)
             _write_json(meta_path, meta)
-        return ok, ("PASS" if ok else f"{why}; see {out}\n{self._tail(text)}")
+        if ok:
+            return True, "PASS"
+        why, _, hint = why.partition("\n")     # the BASELINE_NOISE_HINT line stays a line of its own
+        return False, f"{why}; see {out}\n" + (f"{hint}\n" if hint else "") + self._tail(text)
 
     def _verify(self, flag, out_name, gpu):
         cmd = [sys.executable, os.path.join(HERE, "verify_freeze.py"), "--task", "."] + flag
@@ -2376,6 +2409,14 @@ def main(argv=None):
                         "synth_ref.py; $MK_SYNTH_REF_TIMEOUT wins over it); default: estimated from the cases and "
                         "contexts, never below 3600")
     p.add_argument("--gpu-lock", default=os.environ.get("GPU_LOCK", ""))
+    p.add_argument("--deterministic", action="store_true",
+                   help="freeze under the known deterministic regime of (framework, model architecture, --gfx) "
+                        "(knowledge/deterministic_regimes.json) applied to the deployed flags / env given here; the "
+                        "given ones stay the deployment regime (freeze_spec.deploy_regime)")
+    p.add_argument("--deploy-regime", default="",
+                   help='the deployment regime JSON {"serve_flags": [...], "env": {...}} when the flags / env given '
+                        "here are already the freeze regime (freeze_plan.py from-kf passes it); default: the given ones")
+    p.add_argument("--freeze-overrides", default="", help=argparse.SUPPRESS)   # from-kf: the overrides it applied
     r = sub.add_parser("_generate", help=argparse.SUPPRESS)   # prefix: generate under the GPU lock (step_generate)
     r.add_argument("--task", required=True)
     r = sub.add_parser("run")
@@ -2432,14 +2473,31 @@ def main(argv=None):
             # nothing named a framework: the detected one (before fw_port: always vllm)
             fw = dict(fw, name=_frameworks().get(det["name"]).name)
         fw = record_packages(fw)
+        env, applied = _env_pairs(a.env), []
+        try:
+            deploy = FR.check_regime(json.loads(a.deploy_regime), "--deploy-regime") if a.deploy_regime \
+                else FR.regime_record(flags, env)
+            if a.freeze_overrides:
+                applied = [dict(x) for x in json.loads(a.freeze_overrides)]
+            if a.deterministic:
+                ov = FR.deterministic_override(fw.get("name") or "vllm", FR.model_architecture(a.model), a.gfx)
+                flags, env, more = FR.compose(flags, env, [("deterministic", ov)])
+                applied += more
+                if not ov.get("verified"):
+                    print(f"[freeze_layer] --deterministic: entry {ov.get('key')} is not verified for this model "
+                          f"({ov.get('evidence')})", file=sys.stderr)
+        except (ValueError, TypeError) as exc:   # RegimeError, a malformed JSON
+            raise SystemExit(f"freeze_layer init: {exc}")
         spec = {"kind": a.kind, "target": a.target, "index": a.index,
                 "layer_indices": [int(x) for x in a.layer_indices.split(",") if x],
                 "model": os.path.abspath(a.model), "tp": a.tp, "tp_groups": a.tp_groups, "gpu_pool": a.gpu_pool,
                 "contexts": [int(x) for x in a.contexts.split(",") if x],
                 "widths": [int(x) for x in a.widths.split(",") if x], "prefix": a.prefix, "steps": a.steps,
-                "capture_args": a.capture_arg, "framework": fw, "gfx": a.gfx, "env": _env_pairs(a.env),
+                "capture_args": a.capture_arg, "framework": fw, "gfx": a.gfx, "env": env,
                 "workload": a.workload, "tol": a.tol, "gpu_lock": os.path.abspath(a.gpu_lock),
-                "serve_flags": flags}
+                "serve_flags": flags, "deploy_regime": deploy}
+        if applied:     # A3: only when the freeze regime differs from the deployment's by an override
+            spec["freeze_overrides"] = applied
         _split_target(a.target)
         try:
             prefix, source, evidence = resolve_prefix(spec, a.prefix)
