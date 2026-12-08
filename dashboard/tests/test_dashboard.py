@@ -38,6 +38,20 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn("c10 this PR: +27%", gain["evidence"])
         self.assertEqual(gain["url"], PR)
 
+    def test_models_come_from_the_lead_and_collapse_spellings(self):
+        body = """Speeds up MegaMoE for DeepSeek-V4 on MI355X; served as DeepSeek-V4-Pro, image `rocm:deepseek-v4`.
+## Other networks
+GLM-5.2 1.07-1.21x, Qwen3.8 bit-exact.
+"""
+        d = extract("[ROCm] MegaMoE stage 1", [(PR, body), (COMMENT, "Also checked on Kimi-K3.1")])
+        self.assertEqual(d["models"], [{"text": "DeepSeek-V4-Pro", "url": PR}])
+        d = extract("[ROCm][Kimi-K3] AttnRes", [(PR, "## Setup\nKimi-K3.1-Pro FP4, image `kimi-k31`.")])
+        self.assertEqual([e["text"] for e in d["models"]], ["Kimi-K3.1-Pro"])
+        d = extract("[DSv4.1] Mono", [(PR, "Tuned decode.\n```\nvllm serve deepseek-ai/DeepSeek-V4.1-Flash --parser deepseek_v41\n```")])
+        self.assertEqual([e["text"] for e in d["models"]], ["DeepSeek-V4.1-Flash"])
+        d = extract("GLM-5.2 decode", [(PR, "Model: GLM-5.2, Kimi-K3.1")])
+        self.assertEqual([e["text"] for e in d["models"]], ["GLM-5.2", "Kimi-K3.1"])
+
     def test_calculated_gains_keep_unit_and_direction(self):
         body = """## End to end
 | Case | base output tok/s | opt output tok/s | base TTFT ms | opt TTFT ms |

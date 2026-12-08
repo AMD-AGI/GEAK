@@ -17,7 +17,7 @@ MODELS = re.compile(
     r"\b(?:DeepSeek(?:[- _](?:V[\d.]+|R1|Flash|Pro|Lite|Distill|Coder|Vision))+|"
     r"Qwen[ -]?\d[\w.-]*(?:[- ](?:MoE|Coder|Next|\d+B(?:-A\d+B)?))*|"
     r"Llama[- ]?\d[\w.-]*(?:[- ]\d+B)?|Muse[ _-]Spark|"
-    r"Mixtral(?:[- ]\d+x\d+B)?|Kimi[- ]K[\d.]+|MiniMax[- ]M[\d.]+|"
+    r"Mixtral(?:[- ]\d+x\d+B)?|(?:Kimi[- ]K|MiniMax[- ]M)[\d.]+(?:-(?:Pro|Flash|Lite|Base|Instruct|Thinking))*|"
     r"GPT[- ]OSS(?:[- ]\d+B)?|GLM[- ]\d[\w.-]*)\b", re.I)
 KERNELS = re.compile(
     r"\b(?:_?[A-Za-z][A-Za-z\d]*(?:_[a-zA-Z\d]+)*(?:_(?:kernel|attention|attn|gemm|mm|moe|norm|layer|topk|reduce|quant|fwd|bwd))"
@@ -64,6 +64,44 @@ def lines_of(body):
     body = re.sub(r"!?\[([^\]]*)\]\(https?://[^\s)]+\)", r"\1", body)
     return [" ".join(unescape(line).replace("**", "").replace("`", "").split()).strip()
             for line in body.splitlines()]
+
+
+def model_lines(body):
+    # Code holds paths, image tags and flags such as kimi-k31 or deepseek_v41, not the model under test.
+    body = re.sub(r"^(`{3,}|~{3,}).*?^\1\s*$", "", body or "", flags=re.M | re.S)
+    return lines_of(re.sub(r"`[^`\n]*`", " ", body))
+
+
+def lead(lines):
+    """The opening section: everything before the first heading that follows prose."""
+    for i, line in enumerate(lines):
+        if line.startswith("#") and any(l and not l.startswith("#") for l in lines[:i]):
+            return lines[:i]
+    return lines
+
+
+def mentioned_models(title, sources):
+    """Models named in the title and opening section, else anywhere in the description, else in comments,
+    else in code such as a serve command.
+
+    Spellings of one model collapse together, and a name that prefixes a more specific one (GLM-5 and
+    GLM-5.2, Kimi-K3 and Kimi-K3.1-Pro) gives way to it."""
+    body = model_lines(sources[0][1])
+    tiers = [[(sources[0][0], [title] + lead(body))], [(sources[0][0], body)],
+             [(url, model_lines(text)) for url, text in sources[1:]],
+             [(url, (text or "").splitlines()) for url, text in sources]]
+    for tier in tiers:
+        forms = {}
+        for url, lines in tier:
+            for line in lines:
+                for match in MODELS.finditer(line):
+                    name = "Muse Spark" if re.fullmatch(r"Muse[-_ ]Spark", match[0], re.I) else match[0]
+                    key = re.sub(r"[^a-z\d]", "", name.casefold())
+                    if key not in forms or (forms[key][0].islower() and not name.islower()):
+                        forms[key] = (name, url)
+        if forms:
+            return [v for k, v in forms.items() if not any(o != k and o.startswith(k) for o in forms)]
+    return []
 
 
 def scope(text):
@@ -141,8 +179,6 @@ def extract(title, sources):
                 header = line.strip("| ")
             if re.fullmatch(r"[:|\-\s]+", line):
                 continue
-            for match in MODELS.finditer(line):
-                add("models", match[0], url)
             for match in KERNELS.finditer(line):
                 add("kernels", match[0], url)
             for match in STAGES.finditer(line):
@@ -169,6 +205,9 @@ def extract(title, sources):
                             key = scope(heading)
                         if key:
                             add(key, clause, url)
+    if not fields["models"]:
+        for name, url in mentioned_models(title, sources):
+            add("models", name, url)
     for key, perf in (("kernel_gain", "kernel_perf"), ("model_gain", "model_perf")):
         declared = [e for e in fields[key] if changes(e["text"]) and not NON_RESULT.search(e["text"])]
         fields[key] = declared or tables[key] or [g for e in fields[perf] if (g := prose_gain(key, e))]

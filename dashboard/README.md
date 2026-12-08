@@ -86,6 +86,12 @@ evidence from the title, description and top-level comments by the opener or rec
 The extractor recognizes common kernel and model names, inference/training stages,
 benchmark sentences and scoped Markdown table rows. Unrecognized fields are shown as
 **Not reported**. Missing model-level data is never estimated from a kernel speedup.
+The model name comes from an explicit `Model:` line when one exists. Otherwise it is the
+model named in the title and opening section. If none is named there, the extractor falls
+back to the rest of the description, then to the comments, then to code such as a serve
+command. Spellings of one model are merged, and a more specific name replaces its prefix,
+so `GLM-5` and `GLM-5.2` show as `GLM-5.2`. Models mentioned only in later sections, such
+as other networks checked for correctness, are not listed.
 Gain ranges span cases of the same metric in one benchmark table. Expand a PR to see
 the cases, metrics and source links. When paired baseline and optimized columns give
 the same latency or throughput metric in the same units, the dashboard can calculate
