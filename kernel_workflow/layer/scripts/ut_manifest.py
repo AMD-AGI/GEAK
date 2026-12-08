@@ -141,12 +141,13 @@ def verify_of_spec(spec):
     return {"k": int(k), "q": int(k) + 1, "reqs": [int(r) for r in spec.get("verify_reqs") or []]}
 
 
-def require_decode_task(task, where):
+def require_decode_task(task, where, allow_verify=True):
     """``require_decode`` on every ``ut_manifest.json`` layer_cases[].regime and ``freeze_spec.json``
     kf.cases[].step_type of ``task`` (missing files: nothing to check). kf.excluded_cases are not cases.
-    ``target_verify`` passes on a task frozen with a speculative config (``task_verify``)."""
+    ``target_verify`` passes on a task frozen with a speculative config (``task_verify``) unless ``allow_verify`` is
+    False (a consumer that builds decode rows only, e.g. ``stage_gate`` / ``stage_cases``)."""
     task = os.path.abspath(task)
-    ver = bool(task_verify(task))
+    ver = bool(allow_verify) and bool(task_verify(task))
     man = _json(manifest_path(task), {})
     for c in (man.get("layer_cases") if isinstance(man, dict) else None) or []:
         if isinstance(c, dict):

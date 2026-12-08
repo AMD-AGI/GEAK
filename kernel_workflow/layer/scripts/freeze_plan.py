@@ -473,7 +473,7 @@ def kf_workload(kf):
         total = sum(weights.values())
         if total > 0:
             wl["weights"] = {k: v / total for k, v in weights.items()}
-        kept = ("decode + target_verify cases" if kf.get("verify") else "decode cases") if excluded else "cases"
+        kept = ("target_verify cases" if kf.get("verify") else "decode cases") if excluded else "cases"
         if grid.get("dropped_cases"):
             kept += " inside --widths x --contexts"
         notes.append(f"{kept} only, weight / sum(their weights)" if total > 0 else "none: the kept weights sum to 0")
@@ -514,8 +514,8 @@ EXCLUDED_REASON = "the layer UT builds decode batches only (ForwardMode.DECODE /
 # per step type, why from-kf does not freeze it (target_verify only when its k is unknown / does not divide the width)
 EXCLUDED_REASONS = {
     "draft": "the speculative draft step runs the MTP / draft module's own layer (e.g. GLM-5.3 layers.45), not this "
-             "layer; the layer UT builds decode and target_verify batches",
-    "prefill_chunk": "the layer UT builds decode and target_verify batches only (no prefill chunk)",
+             "layer; the layer UT builds target_verify batches of this layer",
+    "prefill_chunk": "the layer UT builds decode or target_verify batches only (no prefill chunk)",
 }
 VERIFY_NO_K = ("target_verify needs the speculative token count k (num_speculative_tokens of the pack's serve flags' "
                "--speculative-config, vLLM) and width % (k + 1) == 0; the layer UT builds vLLM verify "
@@ -543,40 +543,52 @@ def pack_spec_k(regime, serve_flags, framework):
     return k     # regime.speculative alone is not enough: the freeze's serve flags must carry the config itself
 
 
+SPEC_DECODE_REASON = ("a decode row of a speculative-decode deployment is a spec row (vLLM MambaHybridModelState: "
+                      "num_decode_draft_tokens 0, the previous step's accepted offset applied), not the plain decode "
+                      "batch the layer UT builds; the task freezes the target_verify batches")
+
+
 def phase_split(cases, widths, contexts, spec_k=None, framework=None):
-    """``(kept cases, kf exclusion keys, decode widths, contexts, verify request counts)``: ``decode_split`` plus the
-    ``target_verify`` cases whose width (tokens) is a multiple of q = spec_k + 1 when ``spec_k`` is known (a vLLM
-    pack with a speculative config), kept as verify cases of width / q requests. Without a kept verify case this is
-    exactly ``decode_split`` (and [] requests)."""
+    """``(kept cases, kf exclusion keys, decode widths, contexts, verify request counts)``. Without ``spec_k`` (no
+    speculative config, or not vLLM) this is exactly ``decode_split`` (and [] requests). With ``spec_k`` (a vLLM pack
+    whose serve flags carry a speculative config): the ``target_verify`` cases whose width (tokens) is a multiple of
+    q = spec_k + 1 are kept as verify cases of width / q requests; every other case is excluded with its reason --
+    decode too (``SPEC_DECODE_REASON``: in that deployment a decode row is a spec row). A spec pack without such a
+    verify case is an error."""
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     import ut_manifest
-    q = int(spec_k) + 1 if spec_k else None
-    ver = [c for c in cases if ut_manifest.is_verify(c.get("step_type")) and q and int(c["width"]) % q == 0]
-    if not ver:
+    if not spec_k:
         return decode_split(cases, widths, contexts) + ([],)
+    q = int(spec_k) + 1
+    ver = [c for c in cases if ut_manifest.is_verify(c.get("step_type")) and int(c["width"]) % q == 0]
     vid = {id(c) for c in ver}
-    keep = [c for c in cases if ut_manifest.is_decode(c.get("step_type")) or id(c) in vid]
-    drop = [c for c in cases if not (ut_manifest.is_decode(c.get("step_type")) or id(c) in vid)]
-    dec = [c for c in keep if id(c) not in vid]
+    drop = [c for c in cases if id(c) not in vid]
+
+    def reason(c):
+        st = c.get("step_type")
+        if ut_manifest.is_decode(st):
+            return f"step_type {st or 'decode'}: {SPEC_DECODE_REASON}"
+        if ut_manifest.is_verify(st):
+            return f"step_type {st}: {VERIFY_NO_K}"
+        return f"step_type {st}: " + EXCLUDED_REASONS.get(str(st), EXCLUDED_REASON)
+
+    if not ver:
+        types = sorted({str(c.get("step_type") or "decode") for c in cases})
+        raise SystemExit(f"KF pack: speculative config num_speculative_tokens {spec_k} but no target_verify case of a "
+                         f"width divisible by q = {q} (step_types {types}); {SPEC_DECODE_REASON}")
     reqs = sorted({int(c["width"]) // q for c in ver})
-    kc = {int(c["context"]) for c in keep}
     rec = {}
     if drop:
-        rec = {"excluded_cases": [{"sig": c.get("sig"), "step_type": c["step_type"], "width": c["width"],
-                                   "context": c["context"], "weight": c["weight"],
-                                   "reason": f"step_type {c['step_type']}: " + (
-                                       VERIFY_NO_K if ut_manifest.is_verify(c["step_type"])
-                                       else EXCLUDED_REASONS.get(str(c["step_type"]), EXCLUDED_REASON))}
-                                  for c in drop],
-               "excluded_step_types": sorted({str(c["step_type"]) for c in drop}),
+        rec = {"excluded_cases": [{"sig": c.get("sig"), "step_type": c.get("step_type") or "decode",
+                                   "width": c["width"], "context": c["context"], "weight": c["weight"],
+                                   "reason": reason(c)} for c in drop],
+               "excluded_step_types": sorted({str(c.get("step_type") or "decode") for c in drop}),
                "excluded_weight": sum(float(c["weight"]) for c in drop),
                "pack_widths": list(widths), "pack_context_buckets": list(contexts)}
-        if any(c.get("step_type") in (None, "") for c in dec):
-            rec["step_type_default"] = "no step_type: decode"
     rec["verify"] = {"k": int(spec_k), "q": q, "reqs": reqs, "widths": sorted({int(c["width"]) for c in ver})}
-    kw = {int(c["width"]) for c in dec}
-    return keep, rec, [w for w in widths if w in kw], [x for x in contexts if x in kc], reqs
+    kc = {int(c["context"]) for c in ver}
+    return ver, rec, [], [x for x in contexts if x in kc], reqs
 
 
 def decode_split(cases, widths, contexts):

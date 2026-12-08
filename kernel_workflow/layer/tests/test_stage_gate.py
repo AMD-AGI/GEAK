@@ -540,6 +540,18 @@ class DecodeOnlyTest(unittest.TestCase):
                 self.assertTrue(any(p.startswith("decode_only: non-decode case") and "stage_gate check" in p
                                     for p in r["problems"]), r["problems"])
 
+    def test_verify_layer_task_is_refused(self):
+        """D1: a layer task frozen with --spec-k runs target_verify in its layer harness, but stage_cases builds
+        decode rows only: the stage gate still refuses it before any leg."""
+        SS._write_json(os.path.join(self.layer, "freeze_spec.json"),
+                       {"spec_k": 3, "verify_reqs": [1],
+                        "kf": {"cases": [{"sig": "a", "step_type": "target_verify"}]}})
+        r, gpu = self.run_check()
+        self.assertFalse(gpu.called)
+        self.assertFalse(r["ok"])
+        self.assertTrue(any(p.startswith("decode_only: non-decode case") and "target_verify rows" in p
+                            for p in r["problems"]), r["problems"])
+
 
 if __name__ == "__main__":
     unittest.main()

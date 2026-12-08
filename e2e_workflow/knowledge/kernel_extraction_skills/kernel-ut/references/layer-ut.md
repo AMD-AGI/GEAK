@@ -176,8 +176,10 @@ verify batches: R requests x q = k + 1 tokens (the bonus token + k drafts), Mamb
 slots per request. `init --spec-k K --verify-reqs 1,2,4` (vLLM only) adds `target_verify` cases: sig
 `w<T>_ctx<C>_q<Q>` with T = R x q tokens (decode sigs `w<R>_ctx<C>` are unchanged, the timing regexes match both),
 manifest fields `reqs`, `q` and `accept` (a seeded acceptance schedule: per step and request the accepted drafts
-a in [0, k], every request takes both 0 and k). `--widths` (decode cases) is optional with `--spec-k` and defaults to
-none. The serve flags must carry the deployment's `--speculative-config '{"method":"mtp","num_speculative_tokens":K}'`
+a in [0, k], every request takes both 0 and k). `--widths` is refused with `--spec-k`, and vLLM serve flags with a
+`--speculative-config` are refused without `--spec-k`: in that deployment a decode row is a spec row
+(`num_decode_draft_tokens` 0, the previous accepted offset applied), not the plain decode batch the layer UT builds,
+so a spec task holds target_verify cases only. The serve flags must carry the deployment's `--speculative-config '{"method":"mtp","num_speculative_tokens":K}'`
 (init checks the k), so the prefix vehicle and every leg build their VllmConfig with it (reorder threshold, KDA conv
 state of 3 + k rows, spec blocks). The vehicle runs layers 0..L in genuine verify mode: per request the stream's next
 q tokens with the drafts after the accepted prefix replaced by seeded random ids, `num_accepted_tokens` 1 at the
@@ -191,7 +193,9 @@ last token's state, an initial state read from column 0 instead of num_accepted 
 A KF pack's `target_verify` cases are kept by from-kf when the pack is vLLM, its serve flags carry
 `--speculative-config` (k; `regime.speculative.num_speculative_tokens` must agree) and the case width is a multiple
 of k + 1: they become `--spec-k k --verify-reqs <width / (k + 1)>` and workload sigs `w<T>_ctx<C>_q<k+1>`
-(`kf.verify`); `draft` (the MTP module's own layer) and `prefill_chunk` stay excluded with their reasons.
+(`kf.verify`); `draft` (the MTP module's own layer), `prefill_chunk` and the pack's `decode` cases (spec rows,
+above) are excluded with their reasons; a spec pack without such a verify case is refused. The Contract stage path
+(`stage_gate` / `stage_cases`) builds decode rows only and still refuses a target_verify task.
 
 **KF L4 info pack.** `from-kf` writes the same spec `init` writes, plus the pack's facts
 under `kf` (regime, weighted cases, `target_callable`, `required_gpu_count`,

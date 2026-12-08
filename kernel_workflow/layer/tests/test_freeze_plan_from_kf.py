@@ -360,24 +360,36 @@ class FromKfVerifyTest(FromKfTest):
                          sorted(f"w{c['width']}_ctx{c['context']}_q6" for c in m["cases"]))
         self.assertEqual(sorted(wl), ["evidence", "weights"])
 
-    def test_mixed_vllm_pack_keeps_decode_and_verify(self):
+    def test_mixed_vllm_pack_keeps_verify_only(self):
         m = self._vllm(mixed=True)
         spec = self._run()
         kf = spec["kf"]
-        self.assertEqual(kf["excluded_step_types"], ["draft", "prefill_chunk"])
+        # a decode row of a speculative deployment is a spec row (0 drafts): excluded, never frozen as plain decode
+        self.assertEqual(kf["excluded_step_types"], ["decode", "draft", "prefill_chunk"])
         reasons = {e["step_type"]: e["reason"] for e in kf["excluded_cases"]}
         self.assertIn("draft module's own layer", reasons["draft"])
         self.assertIn("no prefill chunk", reasons["prefill_chunk"])
-        self.assertEqual(spec["widths"], [6, 12])
+        self.assertIn("is a spec row", reasons["decode"])
+        self.assertEqual(spec["widths"], [])
         self.assertEqual(spec["verify_reqs"], [3, 4, 5, 6])
         self.assertEqual(spec["spec_k"], self.K)
         wl = self._workload(spec)
-        kept = m["cases"][:6]
+        kept = m["cases"][2:6]
         self.assertAlmostEqual(sum(wl["weights"].values()), 1.0, places=12)
-        self.assertIn("w6_ctx212992", wl["weights"])
+        self.assertNotIn("w6_ctx212992", wl["weights"])
         self.assertIn("w18_ctx229376_q6", wl["weights"])
-        self.assertIn("target_verify", wl["normalization"])
+        self.assertEqual(wl["normalization"], "target_verify cases only, weight / sum(target_verify weights)")
         self.assertEqual(len(wl["weights"]), len(kept))
+        self.assertEqual(kf["cases"], kept)
+
+    def test_spec_pack_without_verify_case_is_refused(self):
+        def fn(m):
+            for c in m["cases"]:
+                c["step_type"] = "decode"
+        self._vllm()
+        self._edit(fn)
+        with self.assertRaisesRegex(SystemExit, "no target_verify case"):
+            self._run()
 
     def test_width_not_a_multiple_of_q_is_excluded(self):
         self._vllm(k=3, mixed=True)      # q 4: widths 12, 24, 36 divide, 18, 30 do not

@@ -2138,13 +2138,17 @@ def serve_spec_k(flags):
 
 def verify_meta(spec):
     """{k, q, reqs, decode_widths, widths} of a ``--spec-k`` spec (``widths`` = the token widths of every case:
-    decode widths + reqs x q, sorted), None for a decode-only spec."""
+    reqs x q, sorted; ``decode_widths`` always []), None for a decode-only spec. ValueError on a spec with decode
+    widths: a decode row of a speculative deployment is a spec row the layer UT does not build (``main``)."""
     k = spec.get("spec_k")
     if not k:
         return None
     q = int(k) + 1
     reqs = [int(r) for r in spec.get("verify_reqs") or []]
     dec = [int(w) for w in spec.get("widths") or []]
+    if dec:
+        raise ValueError(f"freeze spec has spec_k {k} and decode widths {dec}: a decode row of a speculative-decode "
+                         "deployment is a spec row (0 drafts), not the plain decode the layer UT builds")
     return {"k": int(k), "q": q, "reqs": reqs, "decode_widths": dec,
             "widths": sorted(set(dec) | {r * q for r in reqs})}
 
@@ -2469,8 +2473,8 @@ def main(argv=None):
     p.add_argument("--tp-groups", required=True)
     p.add_argument("--gpu-pool", required=True)
     p.add_argument("--contexts", required=True)
-    p.add_argument("--widths", default=None, help="decode widths (sequences of one token; default 1, with "
-                   "--spec-k none)")
+    p.add_argument("--widths", default=None, help="decode widths (sequences of one token; default 1; refused "
+                   "with --spec-k)")
     p.add_argument("--spec-k", type=int, default=None, help="speculative decode: num_speculative_tokens k; the task "
                    "gets target_verify cases of q = k + 1 tokens per request (the serve flags must carry "
                    f"{SPEC_CONFIG_FLAG} with the same k)")
@@ -2614,8 +2618,24 @@ def main(argv=None):
                                  f"{SPEC_CONFIG_FLAG} '{{\"method\":\"mtp\",\"num_speculative_tokens\":{a.spec_k}}}'")
             if not [x for x in a.verify_reqs.split(",") if x.strip()]:
                 ap.error("--spec-k needs --verify-reqs (requests per verify batch)")
+            if [x for x in widths_arg.split(",") if x.strip()]:
+                # vLLM's MambaHybridModelState hands a decode row of a speculative deployment num_decode_draft_tokens
+                # 0 (not -1): the GDN / KDA builders run it as a spec row (state column num_accepted - 1, the conv
+                # window shifted), not the plain decode the layer UT builds; such a case would check another path
+                ap.error("--widths with --spec-k: a decode row of a speculative-decode deployment is a spec row "
+                         "(0 drafts, the accepted offset applied), which the layer UT does not build; freeze its "
+                         "target_verify batches only (--verify-reqs)")
         elif a.verify_reqs:
             ap.error("--verify-reqs needs --spec-k")
+        elif str(fw.get("name") or "vllm").lower() == "vllm":
+            try:
+                sk = serve_spec_k(flags)
+            except ValueError as exc:
+                raise SystemExit(str(exc))
+            if sk is not None:
+                raise SystemExit(f"the serve flags carry {SPEC_CONFIG_FLAG} (num_speculative_tokens {sk}) but no "
+                                 f"--spec-k: every decode row of that deployment is a spec row, not the plain decode "
+                                 f"the layer UT builds; pass --spec-k {sk} --verify-reqs R,.. (target_verify cases)")
         if not [x for x in widths_arg.split(",") if x.strip()] and not a.spec_k:
             ap.error("--widths is empty and no --spec-k: nothing to freeze")
         spec = {"kind": a.kind, "target": a.target, "index": a.index,

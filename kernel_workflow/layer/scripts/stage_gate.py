@@ -487,9 +487,12 @@ def decode_only(task, meta, res):
         res["excluded_step_types"] = xs
     try:
         for d in dirs:
-            UM.require_decode_task(d, "stage_gate check")
+            # stage_cases builds decode rows only (regime decode, m = width sequences): a target_verify task (D1) is
+            # refused here even though its layer harness runs it
+            UM.require_decode_task(d, "stage_gate check", allow_verify=False)
     except RuntimeError as exc:
-        return [f"decode_only: {exc}"]
+        return [f"decode_only: {exc}" + ("; stage_cases does not build target_verify rows yet"
+                                         if UM.VERIFY in str(exc) else "")]
     return []
 
 
