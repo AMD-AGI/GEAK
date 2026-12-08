@@ -92,7 +92,7 @@ def main(argv):
                 return fail(step, "KeyError: 'layer weights do not match: missing=[\"self_attn.f_a_proj.weight_scale_inv\"] unexpected=[]'",
                             "Traceback (most recent call last):\nKeyError: \"layer weights do not match: missing=['self_attn.f_a_proj.weight_scale_inv'] unexpected=[]\"\n")
             t = int(os.environ.get("MK_SYNTH_REF_TIMEOUT") or 3600)
-            if t < 100:
+            if t < 3600:     # a real capture of the pruned TP4 model takes ~1 h: anything below the default fails
                 return fail(step, "synth_ref build exit 1: see out",
                             f"Traceback (most recent call last):\nTimeoutError: pool synth_ref: build exceeded {t}s\n")
         if step == "smoke":

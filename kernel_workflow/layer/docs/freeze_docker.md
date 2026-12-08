@@ -114,7 +114,7 @@ the A-fixes and the messages of a harness without them.
 | `harness_capability` | harness | `FREEZE_DOCKER_UNSUPPORTED:` (the harness lacks an option the config needs) | code repair | 1 |
 | `docker_error` | environment | `docker: Error response from daemon`, `Unable to find image` | give up | 0 |
 | `disk_full` | environment | `No space left on device`, `inline_container.cc ... unexpected pos` | give up | 0 |
-| `synth_ref_timeout` | config | `SYNTH_REF_TIMEOUT:`, `pool synth_ref: ... exceeded \d+s` | raise the timeout x2, x4, x4; rerun from `capture` (verify: rerun verify) | 3, then code |
+| `synth_ref_timeout` | config | `SYNTH_REF_TIMEOUT:`, `pool synth_ref: ... exceeded \d+s` | raise the timeout to max(limit x2 / x4 / x4, 3600 s, 2 x elapsed); rerun from `capture`, or from the later step that timed out (verify: rerun verify) | 3, then code |
 | `layer_prefix` | config | `LAYER_PREFIX_UNRESOLVED:`, `layer weights do not match`, `weight_scale_inv`, `FREEZE_PREFLIGHT: ... "weights"` | infer the prefix, re-init with `--prefix`, rerun from `scaffold` | 2, then code |
 | `oom_kv` | config | `out of memory`, `OutOfMemoryError`, `hipErrorOutOfMemory`, vLLM's KV-cache-too-small messages, `max-model-len ... larger than` | `--max-model-len` = max context + 8192; then `--gpu-memory-utilization` -0.05 (OOM) / +0.05 (KV too small); rerun from `capture` | 3 |
 | `baseline_noise` | config | `BASELINE_NOISE_HINT:`, `BASELINE_NOISE max_rel_err ... is not well below tol`, `native run-to-run noise ... >`, `UT_HARNESS_INCOMPLETE`, `FREEZE_PREFLIGHT: ... "determinism"` | the determinism ladder (below); rerun from `scaffold` | 4, then code |
@@ -139,7 +139,12 @@ the A-fixes and the messages of a harness without them.
 and the spec values init wrote, including `deploy_regime` when the harness keeps one).
 
 - **synth_ref timeout.** The new timeout goes to the phase env (`MK_SYNTH_REF_TIMEOUT`, read by every caller after
-  A1, above `meta.synth_ref_timeout`) and to `--synth-ref-timeout` when init / from-kf has it. When the timeout
+  A1, above `meta.synth_ref_timeout`) and to `--synth-ref-timeout` when init / from-kf has it. The new value is
+  `max(limit x factor, 3600 s, 2 x elapsed)` (factors 2, 4, 4): a start from a tiny limit (the B5 fault,
+  `--fault-timeout 30`) goes straight to the 3600 s default on the first raise (a GLM-5.3 capture takes about an
+  hour), and only then multiplies. A timeout in `capture` reruns from `capture`; one in a later step (`generate`,
+  `smoke`, `controls` run synth_ref too) resumes at that step with the run + verify phases only (the env value wins
+  over meta at run time, so no re-init / re-scaffold and no second capture). When the timeout
   message names another limit than the configured one, the harness does not honor the knob (a harness without A1:
   `synth_ref.build` fixed at 3600 s): that is a code repair, not another raise.
 - **Prefix.** The `infer_prefix` phase (in the image, so vLLM's mapper is the deployed one) asks, in order: the
@@ -252,8 +257,8 @@ python3 -m freeze_docker report /home/liuji/mk_glm53_mtp/eval/fi/freeze_docker/G
 ```
 
 Expected attempt sequence (the order the failures surface in; the CPU test `tests/test_freeze_docker_exec.py`
-replays it on a fake harness): `layer_prefix` (capture) → prefix inferred → `synth_ref_timeout` (x2, x4 until the
-build fits) → `baseline_noise` rungs `aiter_moe_off`, `aiter_linear_off`, `no_prefix_caching`, `sorted_moe_topk`
+replays it on a fake harness): `layer_prefix` (capture) → prefix inferred → `synth_ref_timeout` (30 s → 3600 s, the
+default a capture fits in) → `baseline_noise` rungs `aiter_moe_off`, `aiter_linear_off`, `no_prefix_caching`, `sorted_moe_topk`
 (BASELINE_NOISE recorded per attempt) → `FREEZE_VERIFY: PASS`. A harness without the A-fixes may also show
 `harness_capability` / a timeout escalation; with a patch library or an agent hook those become code repairs, whose
 patches land in `harness_patches/`.

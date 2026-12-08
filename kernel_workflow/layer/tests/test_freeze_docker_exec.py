@@ -200,16 +200,17 @@ class LoopTest(unittest.TestCase):
         self.assertIn("FREEZE_DOCKER: FROZEN_VERIFIED", out)
         atts = rep["attempts"]
         self.assertEqual([a.get("signature") for a in atts],
-                         ["layer_prefix", "synth_ref_timeout", "synth_ref_timeout", "baseline_noise",
+                         ["layer_prefix", "synth_ref_timeout", "baseline_noise",
                           "baseline_noise", "baseline_noise", "baseline_noise", None])
-        self.assertEqual([(a.get("repair") or {}).get("rung") for a in atts[3:7]],
+        self.assertEqual([(a.get("repair") or {}).get("rung") for a in atts[2:6]],
                          ["aiter_moe_off", "aiter_linear_off", "no_prefix_caching", "sorted_moe_topk"])
-        self.assertEqual([a["baseline_noise"] for a in atts[3:]], [60.99, 0.031, None, 0.00719, 0.0])
-        # attempt configs: the prefix inferred, the timeout raised x2 then x4, the regime made deterministic
+        self.assertEqual([a["baseline_noise"] for a in atts[2:]], [60.99, 0.031, None, 0.00719, 0.0])
+        # attempt configs: the prefix inferred, the timeout raised to the default (the fake capture needs >= 3600 s,
+        # like a real one), the regime made deterministic
         self.assertEqual(atts[0]["config"]["prefix"], "model.layers.4")
         self.assertEqual(atts[0]["prefix_inference"]["prefix"], "language_model.model.layers.4")
         self.assertEqual(atts[0]["prefix_inference"]["method"], "builtin_map")
-        self.assertEqual([a["config"]["synth_ref_timeout"] for a in atts[:4]], [30, 30, 60, 240])
+        self.assertEqual([a["config"]["synth_ref_timeout"] for a in atts[:3]], [30, 30, 3600])
         last = atts[-1]["config"]
         self.assertEqual(last["prefix"], "language_model.model.layers.4")
         self.assertEqual(last["env"]["VLLM_ROCM_USE_AITER_MOE"], "0")
@@ -217,7 +218,7 @@ class LoopTest(unittest.TestCase):
         self.assertNotIn("--enable-prefix-caching", last["serve_flags"])
         self.assertEqual(last["spec"]["env"]["MK_SORTED_MOE_TOPK"], "1")
         # resumed from the repair's step, never by editing the spec
-        self.assertEqual([a["from_step"] for a in atts[1:]], ["scaffold", "capture", "capture", "scaffold",
+        self.assertEqual([a["from_step"] for a in atts[1:]], ["scaffold", "capture", "scaffold",
                                                                "scaffold", "scaffold", "scaffold"])
         self.assertEqual([p["name"] for p in atts[0]["phases"]], ["plan", "spec", "run", "infer_prefix"])
         self.assertEqual([p["name"] for p in atts[-1]["phases"]], ["spec", "run", "verify"])

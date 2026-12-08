@@ -155,6 +155,27 @@ class PlannerTest(unittest.TestCase):
         r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: elapsed 1s, limit 115200s", c)
         self.assertEqual(r.level, "none")                               # code repair cap 1 reached
 
+    def test_timeout_from_a_tiny_start_jumps_to_the_default_first(self):
+        # the B5 fault (--fault-timeout 30): the first raise must reach a value a real capture fits in
+        r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: elapsed 31 s, limit 30 s (source: env)",
+                        cfg(synth_ref_timeout=30))
+        self.assertEqual((r.level, r.config.synth_ref_timeout, r.from_step), ("config", 3600, "capture"))
+        r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: elapsed 3601 s, limit 3600 s", r.config)
+        self.assertEqual(r.config.synth_ref_timeout, 14400)            # then the x4 rung
+        r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: elapsed 5000 s, limit 1000 s",
+                        cfg(synth_ref_timeout=1000))
+        self.assertEqual(r.config.synth_ref_timeout, 10000)            # 2 x elapsed when that is more
+
+    def test_timeout_in_a_later_step_resumes_there(self):
+        for step in ("generate", "smoke", "controls"):
+            p = Planner(self.t)
+            r = p.decide(self.t.get("synth_ref_timeout"), "SYNTH_REF_TIMEOUT: elapsed 3600 s, limit 3600 s",
+                         cfg(synth_ref_timeout=3600), self.ctx(failed_step=step))
+            self.assertEqual((r.from_step, r.phases, r.config.synth_ref_timeout), (step, ["run", "verify"], 7200))
+        r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: limit 3600 s", cfg(synth_ref_timeout=3600),
+                        failed_step="capture")
+        self.assertEqual((r.from_step, r.phases), ("capture", None))
+
     def test_timeout_not_honored_goes_to_code(self):
         r = self.decide("synth_ref_timeout", "TimeoutError: pool synth_ref: build exceeded 3600s",
                         cfg(synth_ref_timeout=30))
@@ -162,9 +183,9 @@ class PlannerTest(unittest.TestCase):
         self.assertIn("does not honor", r.detail)
 
     def test_timeout_in_verify_reruns_verify_only(self):
-        r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: limit 60s", cfg(synth_ref_timeout=60),
+        r = self.decide("synth_ref_timeout", "SYNTH_REF_TIMEOUT: limit 3600s", cfg(synth_ref_timeout=3600),
                         failed_phase="verify")
-        self.assertEqual((r.phases, r.from_step, r.config.synth_ref_timeout), (["verify"], None, 120))
+        self.assertEqual((r.phases, r.from_step, r.config.synth_ref_timeout), (["verify"], None, 7200))
 
     def test_ladder_order_and_noise(self):
         c = cfg()

@@ -10,7 +10,7 @@ attempts is the driver's cap.
 from __future__ import annotations
 
 from . import flags as F
-from .config import FreezeConfig, Unsupported  # noqa: F401  (re-exported for callers)
+from .config import STEPS, FreezeConfig, Unsupported, step_index  # noqa: F401  (re-exported for callers)
 from .signatures import synth_ref_limit
 
 
@@ -111,17 +111,28 @@ class Planner:
             # the harness timed out at another limit than the one configured: the knob is not wired (pre-A1)
             return self.code(sig, f"synth_ref timed out at {limit:g}s but {cur}s was configured: the harness does "
                                   "not honor MK_SYNTH_REF_TIMEOUT / --synth-ref-timeout", escalated=True)
-        base = cur or limit or a.get("default_timeout", 3600)
+        floor = int(a.get("default_timeout", 3600))
+        base = cur or limit or floor
         factors = a.get("factors") or [2]
         factor = factors[min(self.count(sig.id), len(factors) - 1)]
-        new = int(max(float(base) * factor, (elapsed or 0) * 2))
+        # never below the harness default: a start from a tiny limit (the B5 fault, --fault-timeout 30) must reach a
+        # value a real capture can finish in on the first raise, not after a x2 / x4 ladder from 30 s
+        new = int(max(float(base) * factor, floor, (elapsed or 0) * 2))
         c = cfg.copy()
         c.synth_ref_timeout = new
-        verify_only = ctx.get("failed_phase") == "verify"
-        return Repair("config", "raise_synth_ref_timeout", sig.id,
-                      f"synth_ref timeout {base:g}s -> {new}s (x{factor}; MK_SYNTH_REF_TIMEOUT / --synth-ref-timeout)",
-                      config=c, from_step=None if verify_only else a.get("from_step", "capture"),
-                      phases=["verify"] if verify_only else None)
+        phase, step = ctx.get("failed_phase"), ctx.get("failed_step")
+        how = f"x{factor}" if new == int(float(base) * factor) else f"at least {floor}s / 2 x elapsed"
+        detail = f"synth_ref timeout {base:g}s -> {new}s ({how}; MK_SYNTH_REF_TIMEOUT / --synth-ref-timeout)"
+        if phase == "verify":
+            return Repair("config", "raise_synth_ref_timeout", sig.id, detail, config=c, phases=["verify"])
+        start = a.get("from_step", "capture")
+        if phase == "run" and step and step_index(step) > step_index(start) and step in STEPS:
+            # the timeout hit a later step (generate / smoke / controls run synth_ref too): resume there, the capture
+            # stays; the run phase gets MK_SYNTH_REF_TIMEOUT, which wins over the meta value at run time (A1), so
+            # neither a re-init nor a re-scaffold is needed
+            return Repair("config", "raise_synth_ref_timeout", sig.id, detail + f"; resume at {step}", config=c,
+                          from_step=step, phases=["run", "verify"])
+        return Repair("config", "raise_synth_ref_timeout", sig.id, detail, config=c, from_step=start)
 
     def _infer_prefix(self, sig, text, cfg, ctx):
         # the driver runs the inference phase, then calls prefix_result()
