@@ -19,7 +19,8 @@
   ut_result.json    the accepting gate's verdict on exactly this kernel_src, with its sha256 and the top-level
                     required_gpu_count of support.json
   notes.md          the template's headings, filled from the contract / gate / refusals
-  handback.json     sha256 of every file, the source of each, the full refusal records
+  handback.json     sha256 of every file, the source of each, the full refusal records, the freeze and deployment
+                    regimes (``regimes_of``: the land / serving A/B runs the deployment regime)
 
 pack sources (§7.2):
   * kernel_src: the state the accept report installed. ``A`` is the ``fuse_gate.py walkback --out`` dir: its
@@ -181,6 +182,24 @@ def _layer(task):
     if not meta.get("layer_kind") or not bind.get("file") or not bind.get("impl_attr") or not bind.get("target"):
         raise SystemExit(f"{task}/meta.json: no layer_kind / candidate_bind (file, impl_attr, target): not a layer task")
     return meta, meta["layer_kind"], bind
+
+
+def regimes_of(task, meta):
+    """A3: ``{"freeze_regime", "deploy_regime", "deploy_regime_source"}`` of a layer task. The freeze regime is the one
+    the UT ran (``meta.regime`` serve_flags / env); the deployment regime is the one the land / serving A/B must run the
+    installed kernel under: ``meta.deploy_regime``, else ``freeze_spec.json`` ``deploy_regime`` / ``kf.deploy_regime``,
+    else (a task frozen before A3) the freeze regime itself."""
+    reg = meta.get("regime") or {}
+    freeze = {"serve_flags": list(reg.get("serve_flags") or []), "env": dict(reg.get("env") or {})}
+    spec = _json(os.path.join(task, "freeze_spec.json"), {}) or {}
+    for src, d in (("meta.deploy_regime", meta.get("deploy_regime")),
+                   ("freeze_spec.deploy_regime", spec.get("deploy_regime")),
+                   ("freeze_spec.kf.deploy_regime", (spec.get("kf") or {}).get("deploy_regime"))):
+        if isinstance(d, dict) and isinstance(d.get("serve_flags"), list):
+            return {"freeze_regime": freeze, "deploy_regime": {"serve_flags": list(d["serve_flags"]),
+                                                               "env": dict(d.get("env") or {})},
+                    "deploy_regime_source": src}
+    return {"freeze_regime": freeze, "deploy_regime": freeze, "deploy_regime_source": "meta.regime (no deploy_regime)"}
 
 
 def _uniq(xs):
@@ -647,8 +666,15 @@ def notes_md(kind, task, contract, gate, support, refusals, lhbnc):
               "(`mk_runtime.guard.parse_engagement`); no line at all means the adapter never ran (the overlay is not "
               "installed); the weight paths the kernel reads (kernel_src/mk_guard.json weights) and its lazy init are "
               "checked there too: a renamed weight, an init exception or a failed first launch is a refusal (native) on every "
-              "TP rank, never a crash",
-              "", f"## {heads[3]}", ""]
+              "TP rank, never a crash"]
+    rg = regimes_of(task, meta)
+    if rg["deploy_regime"] != rg["freeze_regime"]:   # A3: only for a task frozen under its own (deterministic) regime
+        fz, dp = rg["freeze_regime"], rg["deploy_regime"]
+        lines.append(f"- judged under the freeze regime (env {fz['env']}, serve flags {' '.join(fz['serve_flags'])}), "
+                     f"deployed under the deployment regime (env {dp['env']}, serve flags "
+                     f"{' '.join(dp['serve_flags'])}; handback.json deploy_regime): the land / serving A/B runs the "
+                     "deployment regime, where the native layers around this kernel are not deterministic")
+    lines += ["", f"## {heads[3]}", ""]
     lines += [f"- {r['what']}: {r.get('reason') or ''} (fallback {r.get('fallback', REFUSAL_FALLBACK)})" for r in refusals]
     if lhbnc.get("lhbnc"):
         lines.append(f"- NOTE: {lhbnc['refusal']['what']}: the handback check fails on this backend until the contract "
@@ -1284,14 +1310,14 @@ def pack(task, eval_dir, accept, out, contract=None):
             "ut_result.json": {"gate": rec.get("gate"), "task_run": os.path.join(task, "run", "ut_result.json")},
             "notes.md": {"template": "knowledge/handback_template/notes.md", "draft": True}},
         "refusals": full, "lhbnc": {k: v for k, v in lh.items() if k != "warnings"},
-        "packed_at": time.time(), **rewrite}
+        **regimes_of(task, meta), "packed_at": time.time(), **rewrite}
     _write_json(os.path.join(tmp, MANIFEST), manifest)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     os.rename(tmp, out)
     res.update(ok=True, kernel_src_sha256=ks_sha, files=sorted(files) + [MANIFEST], support=support,
                refusals=[r["what"] for r in full], lhbnc=lh["lhbnc"], accepted=rec.get("how"),
-               speedup=gate.get("speedup"))
+               speedup=gate.get("speedup"), deploy_regime=manifest["deploy_regime"])
     if rewrite:
         res.update(gated_kernel_src_sha256=rewrite["gated_kernel_src_sha256"], delivery_rewrite=sorted(rewritten))
     return res

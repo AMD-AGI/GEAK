@@ -26,7 +26,28 @@ Both commands print a single line of JSON and exit 0 on success, 1 otherwise. Th
 | `init.py` | `prepare(ctx)` | The template's notes + `mk_runtime.guard.prepare` (the framework check) + import of the fused module (section 5; currently no warm-up launch) |
 | `ut_result.json` | The result of the gate that accepted this kernel_src, `kernel_src_sha256` (+ `gated_kernel_src_sha256`, `delivery_rewrite` when pack rewrote the locator, section 3.1), top-level `required_gpu_count` (= `support.json`'s) | gate.json + the task's `run/ut_result.json` |
 | `notes.md` | The template's four headings: which kernels were fused, key design, accuracy, unsupported cases | `stages.json`, gate, refusals; the "key design" section is left for the agent to fill in |
-| `handback.json` | sha256 of every file, source of every file, full refusal records, LHBNC verdict | Added by us; KF may ignore it |
+| `handback.json` | sha256 of every file, source of every file, full refusal records, LHBNC verdict, `freeze_regime` / `deploy_regime` / `deploy_regime_source` (section 2.1) | Added by us; KF may ignore it |
+
+### 2.1 Freeze regime and deployment regime (A3)
+
+A task may be frozen under another regime than the one the model is deployed with (`init` / `from-kf --deterministic`,
+`--env`, `--drop-flag`, `--serve-flag`; `e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/references/layer-ut.md`
+§2): the UT, every gate and the speedup run the **freeze regime** (`meta.regime`), deterministic so that the native
+layer can be the oracle. `pack` writes both into `handback.json` (`regimes_of`): `freeze_regime` = `meta.regime`
+serve_flags / env, `deploy_regime` = `meta.deploy_regime`, else `freeze_spec.json` `deploy_regime` / `kf.deploy_regime`,
+else (a task frozen before A3) the freeze regime, with `deploy_regime_source` naming which; `pack`'s JSON returns
+`deploy_regime` too, and `notes.md` says so under accuracy when the two differ.
+
+The land and the serving A/B (e2e, KF) **must run the deployment regime** (`handback.json` `deploy_regime`: its serve
+flags and env, the overlay installing `mk_adapter.py` per `candidate_bind`), on both legs (native and installed), so
+the A/B measures what is deployed; the layer harness itself launches no deployment. The kernel is gated under the
+freeze regime only. Under the deployment regime the native layers around it are not deterministic (AITER MoE /
+linear), so the A/B checks output agreement statistically, never bit for bit, and reports its speedup against the
+deployed native (the gate's speedup is against the freeze regime's native). Switches of native backends the kernel
+replaces inside the layer (AITER MoE / linear) do not change what the kernel computes; a switch outside the layer that
+the UT does not model (prefix caching: the model runner copies state checkpoints at block boundaries) is covered by the
+A/B's output check only, so the A/B must run on the deployment regime and its agreement is the evidence that the
+kernel runs correctly there.
 
 ## 3. Which kernel_src to take
 
