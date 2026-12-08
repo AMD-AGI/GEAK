@@ -973,8 +973,7 @@ def generate(veh, meta, man, *, log=None):
             ids = token_ids(src, seed, w, ctx + steps, vocab=vocab, model_dir=veh.model_dir)
             t0 = time.time()
             eng.alloc(w, ctx + steps)
-            for a, b in chunks(ctx, chunk // w):
-                eng.run([ids[i, a:b] for i in range(w)], [a] * w)
+            _prefill_each(eng, ids, ctx, chunk)
             torch.cuda.synchronize(veh.device)
             t1 = time.time()
             eng.target_canon(False)     # the recorder canonicalises layer L's index sets itself (and records it)
@@ -1042,6 +1041,30 @@ def draft_tokens(seed, steps, reqs, q, vocab=None):
     return torch.randint(TOKEN_LO, hi, (int(steps), int(reqs), int(q)), generator=g, dtype=torch.int64)
 
 
+def _prefill_each(eng, ids, ctx, chunk):
+    """Prefill the ``ctx``-token history of every sequence of ``eng``'s current allocation (``ids[r, :ctx]``) one
+    sequence at a time, in chunks of ``chunk`` tokens (as a server admits requests at different times). A batched
+    prefill of R > 1 sequences in chunks of ``chunk // R`` puts a chunk WITH context under the sparse MLA's top-k (the
+    dense-MHA route), which needs an aiter varlen-MHA-with-LSE kernel the GLM-5.3 image does not ship (decode width 2
+    of the handback's fallback case, a target_verify case of 2-4 requests). One sequence (width 1) is prefilled exactly
+    as before (the same chunks, the same calls)."""
+    R = int(ids.shape[0])
+    if R == 1:
+        for a, b in chunks(ctx, chunk):
+            eng.run([ids[0, a:b]], [a])
+        return
+    full = {c.name: c.bt for c in eng.caches}
+    try:
+        for r in range(R):
+            for c in eng.caches:
+                c.bt = full[c.name][r:r + 1]
+            for a, b in chunks(ctx, chunk):
+                eng.run([ids[r, a:b]], [a])
+    finally:
+        for c in eng.caches:
+            c.bt = full[c.name]
+
+
 def _verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log):
     """One ``target_verify`` case of the manifest on the prefix vehicle (whose VllmConfig carries the deployment's
     speculative config, so every builder of layers 0..L is configured for 1 + k: reorder threshold, KDA conv-state
@@ -1064,19 +1087,7 @@ def _verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log):
     sched = case["accept"]["schedule"]
     t0 = time.time()
     eng.alloc(R, n, state_blocks=q)
-    # the history is prefilled one request at a time in chunks of ``chunk`` tokens (as a server admits requests at
-    # different times): a batched prefill of R > 1 short chunks puts a chunk WITH context under the sparse MLA's top-k
-    # (the dense-MHA route), which needs an aiter varlen-MHA-with-LSE kernel this image does not ship
-    full = {c.name: c.bt for c in eng.caches}
-    try:
-        for r in range(R):
-            for c in eng.caches:
-                c.bt = full[c.name][r:r + 1]
-            for a, b in chunks(ctx, chunk):
-                eng.run([ids[r, a:b]], [a])
-    finally:
-        for c in eng.caches:
-            c.bt = full[c.name]
+    _prefill_each(eng, ids, ctx, chunk)
     torch.cuda.synchronize(veh.device)
     t1 = time.time()
     eng.target_canon(False)

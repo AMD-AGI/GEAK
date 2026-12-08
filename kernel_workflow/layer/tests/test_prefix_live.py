@@ -58,6 +58,45 @@ class ChunksTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_TORCH, "torch")
+class PrefillEachTest(unittest.TestCase):
+    """_prefill_each: one sequence = the old chunks and calls; R > 1 sequences prefilled one at a time (each call sees
+    a one-row block table), and the engine's block tables restored afterwards (GLM-5.3: a batched prefill of short
+    chunks takes the sparse MLA dense-MHA route whose aiter kernel the image does not ship)."""
+
+    class _Arr:
+        def __init__(self, rows):
+            self.rows = rows
+            self.shape = (len(rows), len(rows[0]))
+
+        def __getitem__(self, k):
+            r, sl = k
+            return tuple(self.rows[r][sl])
+
+    class _Cache:
+        def __init__(self, name, rows):
+            self.name, self.bt = name, rows
+
+    class _Eng:
+        def __init__(self, n):
+            self.caches = [PrefillEachTest._Cache("a", [[i] for i in range(n)])]
+            self.calls = []
+
+        def run(self, toks, starts):
+            self.calls.append((self.caches[0].bt, [len(t) for t in toks], list(starts)))
+
+    def test_one_sequence_is_unchanged(self):
+        eng = self._Eng(1)
+        PL._prefill_each(eng, self._Arr([list(range(10))]), 9, 4)
+        self.assertEqual([c[1:] for c in eng.calls], [([4], [0]), ([3], [4]), ([2], [7])])
+        self.assertEqual([(a, b) for a, b in PL.chunks(9, 4)], [(0, 4), (4, 7), (7, 9)])
+
+    def test_sequences_one_at_a_time(self):
+        eng = self._Eng(2)
+        PL._prefill_each(eng, self._Arr([list(range(10)), list(range(10))]), 8, 4)
+        self.assertEqual(eng.calls, [([[0]], [4], [0]), ([[0]], [4], [4]), ([[1]], [4], [0]), ([[1]], [4], [4])])
+        self.assertEqual(eng.caches[0].bt, [[0], [1]])      # restored
+
+
 class TokenTest(unittest.TestCase):
     def test_random_ids_deterministic_and_in_range(self):
         a = PL.token_ids({"kind": "random_ids"}, 7, 2, 300)
