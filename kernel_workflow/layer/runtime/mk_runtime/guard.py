@@ -537,6 +537,12 @@ def load_spec(ks):
     spec = {"ks": ks, "framework": guard.get("framework"), "tensors": tensors, "kv_split": guard.get("kv_split"),
             "derived": derived, "kv_layout": kvl, "support": bool(isinstance(support, dict)), "weights": weights,
             "problems": problems}
+    if "spec_decode" in guard:  # D1: a kernel frozen on target_verify (MTP) batches; absent = unchanged
+        sd = guard.get("spec_decode")
+        if not isinstance(sd, dict) or not _is_int(sd.get("num_speculative_tokens")):
+            problems.append(f"{GUARD_FILE} spec_decode has no integer num_speculative_tokens")
+        else:
+            spec["spec_decode"] = dict(sd)
     if "desc" in guard:     # W1: a desc kernel (mk.desc/1); absent = the V3 spec, unchanged
         spec["desc"] = _desc_spec(ks, guard)
         problems += spec["desc"]["problems"]
@@ -1580,6 +1586,27 @@ def _run_interposed(fn, snap, g, world):
     return err, exc, dropped, reraise, abort, (ip["count"] if ip else None)
 
 
+def spec_decode_problems(owner, sd):
+    """D1: a kernel frozen for ``num_speculative_tokens`` k (mk_guard.json ``spec_decode``) runs only in a deployment
+    with the same k: every submodule of ``owner`` with an integer ``num_spec`` (vLLM's linear-attention / GDN / KDA
+    modules size their conv state and spec slots with it) must have k. None found: refused (the deployment's k is
+    unknown). [] without ``sd`` (a kernel frozen on decode only: unchanged)."""
+    if not sd:
+        return []
+    want = int(sd["num_speculative_tokens"])
+    got = set()
+    mods = owner.modules() if callable(getattr(owner, "modules", None)) else [owner]
+    for m in mods:
+        v = getattr(m, "num_spec", None)
+        if isinstance(v, int) and not isinstance(v, bool):
+            got.add(int(v))
+    if not got:
+        return [f"spec_decode: no submodule reports num_spec (the kernel was frozen for num_speculative_tokens {want})"]
+    if got != {want}:
+        return [f"spec_decode: the deployment's num_spec {sorted(got)} != {want} the kernel was frozen for"]
+    return []
+
+
 def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
     """The adapter's one line: True = run the monokernel; False = refused, run ``super().forward``. ``tensors`` is a
     callable (evaluated once, on the first call of this layer instance) or a dict ``{name: tensor}`` of exactly the
@@ -1610,7 +1637,7 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
     refusal = None
     try:
         ts = tensors() if callable(tensors) else tensors
-        layout = check_kv_layout(ts, spec)
+        layout = check_kv_layout(ts, spec) + spec_decode_problems(owner, spec.get("spec_decode"))
     except GuardRefusal as e:   # W5: refused, agreed with the peers, re-raised after the refusal is cached
         refusal, layout = e, [f"the adapter's tensors refused ({_one_line(e)})"]
     except Exception as e:  # noqa: BLE001 -- a renamed framework field: refuse, loudly

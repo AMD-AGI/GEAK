@@ -298,7 +298,7 @@ def dtypes_of(task, meta):
     return out
 
 
-def freeze_refusals(phases, widths, max_context, tp, fw=None, excluded_step_types=()):
+def freeze_refusals(phases, widths, max_context, tp, fw=None, excluded_step_types=(), verify=None):
     """The out-of-range cases every handback refuses, from the freeze params (the adapter's eligibility); with a
     framework ``version`` in ``fw`` (meta.framework), every other build of it (mk_runtime.guard). ``fw`` a list (W1:
     a desc kernel's ``support.json`` framework, the shim ranges): every build outside each entry's ``versions``.
@@ -316,6 +316,19 @@ def freeze_refusals(phases, widths, max_context, tp, fw=None, excluded_step_type
                              "mk_runtime.guard falls back to native on any other", "source": "freeze"})
     if phases == ["decode"]:
         rs.append({"what": "prefill / extend", "reason": "only decode steps were frozen and checked", "source": "freeze"})
+    elif verify and set(phases) <= {"decode", "target_verify"}:
+        # D1: a task frozen with --spec-k (meta.verify)
+        k = int(verify["k"])
+        rs.append({"what": "prefill / extend", "reason": "only decode / target_verify steps were frozen and checked",
+                   "source": "freeze"})
+        rs.append({"what": f"num_speculative_tokens != {k}",
+                   "reason": f"target_verify was frozen and checked with q = {k + 1} tokens per request only "
+                             "(mk_guard.json spec_decode)", "source": "freeze"})
+        rs.append({"what": f"target_verify rows with fewer than {k + 1} tokens or mixed with prefill rows",
+                   "reason": "only uniform pure verify batches were frozen and checked", "source": "freeze"})
+        if "decode" not in phases:
+            rs.append({"what": "decode (one token per request, no speculative decode)",
+                       "reason": "only target_verify steps were frozen and checked", "source": "freeze"})
     rs += [{"what": str(st), "reason": "KF step_type not frozen or checked (decode only); freeze_spec kf.excluded_cases",
             "source": "kf"} for st in excluded_step_types]
     rs += [{"what": f"width not in {widths}", "reason": "only these decode widths were frozen, contracted and checked",
@@ -379,7 +392,7 @@ def support_of(task, meta, contract, refusals, ks=None):
     phases = _phases(task)
     dfw = desc_framework(ks or os.path.join(task, "kernel_src"))     # W1: a desc kernel's shim ranges, else None
     full = freeze_refusals(phases, widths, max_context, tp, dfw if dfw is not None else meta.get("framework"),
-                           UM.excluded_step_types(task)) + [dict(r) for r in refusals]
+                           UM.excluded_step_types(task), verify=meta.get("verify")) + [dict(r) for r in refusals]
     support = {"phases": phases, "widths": widths, "max_context": int(max_context), "tp": [tp], "ep": [1],
                "required_gpu_count": tp, "dtypes": dtypes_of(task, meta),
                "layers": _ints(meta.get("layer_indices")) or [int(meta.get("representative_index") or 0)],

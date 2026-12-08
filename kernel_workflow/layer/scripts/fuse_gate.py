@@ -586,6 +586,16 @@ def guard_doc(task_like, contract=None, ks=None, extra_weights=None):
                             "tokens_per_entry": tpe, "align": GUARD_ALIGN,
                             "source": src}
         doc["kv_layout_source"] = "facts/kv.json"
+    ver = meta.get("verify") if isinstance(meta.get("verify"), dict) else None
+    if ver and ver.get("k"):
+        # D1: frozen on target_verify (MTP) batches: the runtime guard refuses another num_speculative_tokens
+        # (mk_runtime.guard.spec_decode_problems); a decode-only task's guard has no such key (unchanged)
+        man = _json(os.path.join(task_like, "ut_manifest.json"), {}) or {}
+        phases = sorted({str(c.get("regime") or "decode") for c in man.get("layer_cases") or []}) or [
+            "target_verify"]
+        doc["spec_decode"] = {"num_speculative_tokens": int(ver["k"]), "q": int(ver["k"]) + 1,
+                              "reqs": [int(r) for r in ver.get("reqs") or []], "phases": phases,
+                              "source": "meta.verify (freeze_layer init --spec-k)"}
     weights, unresolved, wsrc = guard_weights(task_like, stages, ks, extra_weights)
     if wsrc:
         doc["weights"] = weights

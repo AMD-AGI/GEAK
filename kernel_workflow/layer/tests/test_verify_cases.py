@@ -328,5 +328,36 @@ class VerifyMetadataTest(unittest.TestCase):
         self.assertFalse(hasattr(md["a"], "_mk_spec"))
 
 
+class GuardHandbackTest(unittest.TestCase):
+    def test_spec_decode_problems(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "runtime"))
+        from mk_runtime import guard as G
+        mod = lambda *vals: types.SimpleNamespace(modules=lambda: [types.SimpleNamespace(num_spec=v) for v in vals])  # noqa: E731
+        self.assertEqual(G.spec_decode_problems(mod(0), None), [])
+        self.assertEqual(G.spec_decode_problems(mod(3, 3), {"num_speculative_tokens": 3}), [])
+        self.assertTrue(G.spec_decode_problems(mod(1), {"num_speculative_tokens": 3}))
+        self.assertTrue(G.spec_decode_problems(mod(), {"num_speculative_tokens": 3}))
+
+    def test_guard_doc_records_spec_decode(self):
+        import fuse_gate as FG
+        with tempfile.TemporaryDirectory() as d:
+            t = _task(d, verify=(3, (1, 2)), widths=())
+            json.dump(UM.generate_prefix(t), open(UM.manifest_path(t), "w"))
+            doc = FG.guard_doc(t)
+            self.assertEqual(doc["spec_decode"]["num_speculative_tokens"], 3)
+            self.assertEqual(doc["spec_decode"]["phases"], ["target_verify"])
+        with tempfile.TemporaryDirectory() as d:
+            self.assertNotIn("spec_decode", FG.guard_doc(_task(d)))
+
+    def test_refusals(self):
+        import handback as HB
+        dec = HB.freeze_refusals(["decode"], [1], 1024, 4)
+        self.assertEqual(dec, HB.freeze_refusals(["decode"], [1], 1024, 4, verify=None))
+        ver = [r["what"] for r in HB.freeze_refusals(["target_verify"], [4], 1024, 4, verify={"k": 3})]
+        self.assertIn("num_speculative_tokens != 3", ver)
+        self.assertIn("prefill / extend", ver)
+        self.assertTrue(any(w.startswith("decode (") for w in ver))
+
+
 if __name__ == "__main__":
     unittest.main()
