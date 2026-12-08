@@ -98,7 +98,7 @@ python3 $MK_SCRIPTS/freeze_layer.py init --task $TASK --ut-mode lite --kind $KIN
   --tp $TP --tp-groups $MK_TP_GROUPS --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK \
   --contexts 1024,20480,131072 --widths 1 [--prefix <module prefix>] [--framework sglang] \
   [--framework-info '<plan_draft framework json>'] [--gfx gfx942] [--workload weights.json] \
-  [--tokens text|random_ids] [--compress-ratios 4,128] [--synth-ref-timeout S] [--deterministic] \
+  [--tokens text|random_ids] [--compress-ratios 4,128] [--synth-ref-timeout S] [--deterministic] [--no-preflight] \
   --env K=V ... -- <deployed serve flags>
 ```
 
@@ -191,7 +191,7 @@ and the gate reports carry `excluded_step_types` (informational). It replaces `i
 python3 $MK_SCRIPTS/freeze_plan.py from-kf <pack> --tp-groups $MK_TP_GROUPS \
   --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK [--variant V] [--kind K] [--index N] \
   [--model $MODEL] [--synth-ref-timeout S] [--deterministic] [--env K=V ...] [--drop-env K ...] [--drop-flag FLAG ...] \
-  [--serve-flag FLAG[=VALUE] ...] [--widths 1,2] [--contexts 1024,20480] \
+  [--serve-flag FLAG[=VALUE] ...] [--widths 1,2] [--contexts 1024,20480] [--no-preflight] \
   --out $TASK/freeze_spec.json
 ```
 
@@ -237,8 +237,8 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   `baseline_ref/`.
 - `capture` (historical name; it is the prefix generation, no server): prunes the
   checkpoint (`prune_checkpoint.py`, cached under `MK_PRUNE_CACHE`, pinned shard by shard
-  in `facts/checkpoint.json`), writes `meta.json`, `cases.py` and `ut_manifest.json`, then
-  runs `synth_ref.py build` under the lock to record the live reference into `cache/`
+  in `facts/checkpoint.json`), writes `meta.json`, `cases.py` and `ut_manifest.json`, runs
+  the **preflight** (A4, below), then runs `synth_ref.py build` under the lock to record the live reference into `cache/`
   (not pinned, regenerable). One generation has a timeout (`synth_ref.resolve_timeout`, the
   same for `capture`, `mp_harness` and `verify_freeze`): `synth_ref.py build --timeout S` >
   `MK_SYNTH_REF_TIMEOUT=S` > `meta.synth_ref_timeout` (`init` / `from-kf
@@ -255,6 +255,23 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   `--timeout`, the line says to rerun with a larger `--timeout` instead); raise it and rerun
   `--from capture`. `verify_freeze` builds twice more (the reproducibility check), each
   with the same limit.
+- The capture **preflight** (`freeze_preflight.py`, a few minutes before a build of up to two
+  hours) builds the reference of a reduced copy of the task (the shortest context at the
+  smallest width, one seed, 2 decode steps) twice, in two native processes: the first build is a
+  weight-load dry run of layer `<index>` from the pruned checkpoint (a wrong `--prefix` /
+  quantized-module mismatch, `layer weights do not match ... weight_scale_inv`), the comparison of
+  the two references catches a nondeterministic native layer: byte-identical layer inputs whose
+  outputs differ by more than `tol` (BASELINE_NOISE would fail far above its `tol / 10` bar), or
+  outputs that differ by more than `max(tol, 10 x the inputs' difference)` when the prefix layers
+  already differ; a difference between `tol / 10` and `tol` is a warning. A failure stops the capture
+  with a line `FREEZE_PREFLIGHT: {"ok": false, "check": "weights" | "determinism" | "build", ...,
+  "hint"}` (also in `$EVAL_DIR/preflight_<kind>.out` and
+  `$EVAL_DIR/capture/<task>/preflight/preflight.json`); a passing one is recorded in
+  `capture_result.json` `preflight`. It is not a step of its own (`freeze_status.json` keeps the
+  same steps), is skipped when the full reference cache is already complete, and is on by
+  default; `init` / `from-kf --no-preflight` (`freeze_spec.preflight: false`) or
+  `MK_FREEZE_PREFLIGHT=0` turn it off (`=1` forces it on), `MK_FREEZE_PREFLIGHT_TIMEOUT` (s,
+  default 1800) bounds each reduced build.
 - `generate`: derives compare / io / router-tie / index-set facts from the live reference,
   writes `facts/*.json`, the final `cases.py` / `meta.json` and the generated negative
   controls.

@@ -4,7 +4,7 @@
     freeze_layer.py init --task T --ut-mode lite --kind K --target mod:Class --index N --layer-indices 1,2,3 \
         --model M --tp 4 --tp-groups 4+5+6+7 --gpu-pool 4 --contexts 1024,20480 --widths 1 \
         [--framework vllm|sglang] [--framework-info JSON] [--gfx gfx942] [--env K=V ...] [--workload PATH] [--tol 0.02] \
-        [--deterministic] [--deploy-regime JSON] -- <deployed serve flags>
+        [--deterministic] [--deploy-regime JSON] [--no-preflight] -- <deployed serve flags>
     freeze_layer.py run --task T [--from STEP | --only STEP ...]
     freeze_layer.py status --task T
     freeze_layer.py result --task T     (the PHASE=freeze return; also written to T/freeze_result.json when done)
@@ -16,7 +16,9 @@
 rerun continues where the last one stopped; a rerun step makes every later step run again.
 
   scaffold  task_scaffold vendor, the stub adapter (kernel_src/mk_adapter.py), baseline_ref/
-  capture   the prefix reference (no server): pruned checkpoint, meta, cases.py, ut_manifest.json, synth_ref build
+  capture   the prefix reference (no server): pruned checkpoint, meta, cases.py, ut_manifest.json, the preflight
+            (freeze_preflight.py, A4: the shortest case built twice -- weights load, native determinism; off with
+            freeze_spec.preflight false / MK_FREEZE_PREFLIGHT=0), synth_ref build
   generate  cases.py (cases_vllm / cases_sglang DecoderCases), meta.json, the generated negative controls
   pin       task_scaffold pin
   smoke     unittest.py: CORRECTNESS PASS, stub timing within 0.90-1.10, receipt, noise << tol;
@@ -83,6 +85,16 @@ def _load_here(name):
 
 
 FR = _load_here("freeze_regime")
+FP = _load_here("freeze_preflight")
+
+
+def _load_task_module(task, name):
+    """``<task>/<name>.py`` (a vendored copy) as a fresh module."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"_fl_task_{name}", os.path.join(task, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 STEPS = ("scaffold", "capture", "generate", "pin", "smoke", "controls", "static")
 # The driver's CUDA_VISIBLE_DEVICES as it started: importing vLLM here (engine_kwargs, the prefix steps) sets it from
@@ -1653,6 +1665,11 @@ class Driver:
         probs = UM.problems(man, meta)
         if probs:
             return False, f"prefix manifest: {probs[:4]}"
+        pre = self._preflight(PL.FACTS_ENV)     # A4: weights load + native determinism on one short case
+        if not pre.get("ok"):
+            return False, (f"capture preflight failed ({pre.get('check')}): "
+                           f"{'; '.join(pre.get('problems') or []) or pre.get('error', '')}"[:1500]
+                           + f"; see {pre.get('out')}\n{FP.line({k: v for k, v in pre.items() if k != 'out'})}")
         uc = _frameworks()._UC
         ran_dir = os.path.join(task, PROBE_DIR)
         uc.clear_ran(ran_dir)       # the shim variants this build's rank processes take (ut_contract.dump_ran)
@@ -1671,6 +1688,9 @@ class Driver:
                "ranks": [{"rank": r, "n_steps": (v or {}).get("n_steps"), "layer_index": (v or {}).get("layer_index"),
                           "kv_caches": (v or {}).get("kv_caches") or []} for r, v in summ.items()],
                "shim_variants": uc.read_ran(ran_dir)}
+        if not pre.get("skipped"):  # A4: present only when the preflight ran
+            res["preflight"] = {k: pre.get(k) for k in ("ok", "check", "seconds", "max_rel_err_identical_inputs",
+                                                         "identical_input_steps", "steps", "warnings")}
         cap_dir = os.path.join(self.eval_dir, "capture", os.path.basename(task))
         os.makedirs(cap_dir, exist_ok=True)
         _write_json(os.path.join(cap_dir, "capture_result.json"), res)
@@ -1679,6 +1699,45 @@ class Driver:
                 f"prefix capture failed: {res['problems'] or 'missing rank summaries'}\n{self._tail(text)}"
         return True, (f"prefix (no server): {len(man['layer_cases'])} cases, pruned L{k} {os.path.basename(model_dir)}, "
                       f"{res['total_s']} s")
+
+    def _preflight(self, facts_env):
+        """A4 (freeze_preflight.py): before the full ``synth_ref.py build``, the reduced reference built twice under the
+        GPU lock (``<eval>/preflight_<kind>.out``, ``<eval>/capture/<task>/preflight/preflight.json``). Returns the
+        payload (``ok``; ``skipped`` when off or when the full reference cache is already complete: the build then
+        loads nothing)."""
+        on, why = FP.enabled(self.spec)
+        if not on:
+            print(f"[freeze_layer] capture preflight: skipped ({why})", flush=True)
+            return {"ok": True, "skipped": why}
+        try:
+            sr = _load_task_module(self.task, "synth_ref")
+            if sr.status(self.task).get("complete"):
+                return {"ok": True, "skipped": "the live reference cache is complete (the build reuses it)"}
+        except Exception:  # noqa: BLE001  (no cache yet / unreadable: run the preflight)
+            pass
+        work = os.path.join(self.eval_dir, "capture", os.path.basename(self.task), "preflight")
+        cmd = [sys.executable, os.path.join(HERE, "freeze_preflight.py"), "run", "--task", self.task, "--work", work,
+               "--tol", str(float(self.spec.get("tol", 0.02)))]
+        print("[freeze_layer] capture preflight: reduced reference x2 (weights load, native determinism)", flush=True)
+        # facts off: the preflight's builds write nothing into the task's facts / layer_weights / reference_io
+        rc, text, out = self._run(self._locked(cmd, group=False), "preflight", lock_tries=LOCK_TRIES,
+                                  env={facts_env: "0"})
+        res = FP.parse(text)
+        if res is None:
+            check = FP.classify_failure(text)
+            res = {"ok": False, "check": check, "error": f"no {FP.PREFIX} line (exit {rc}): {self._tail(text, 15)}",
+                   "hint": FP.failure_hint(check)}
+        elif not res.get("ok") and res.get("check") == "build" and FP.classify_failure(text) == "weights":
+            res.update(check="weights", hint=FP.failure_hint("weights"))
+        if rc and res.get("ok"):
+            res.update(ok=False, check="build", error=f"exit {rc}")
+        res["out"] = out
+        os.makedirs(work, exist_ok=True)
+        _write_json(os.path.join(work, "preflight.json"), res)
+        if res.get("ok"):
+            print(f"[freeze_layer] capture preflight: ok ({res.get('seconds')} s; "
+                  f"{len(res.get('warnings') or [])} warnings)", flush=True)
+        return res
 
     def step_generate(self):
         s, task = self.spec, self.task
@@ -1933,7 +1992,8 @@ LOCK_TIMEOUT_RE = re.compile(r"ERROR: (Failed to acquire GPU \S+ lock after|no f
                              r"|GPU \S+ still shows foreign work after)"
                              r"|GPU_GROUP: FAIL GPU \d+ of TP group .* (still locked after|shows foreign work)")
 # Output that only the wrapped command prints: it ran, so its failure is a verdict, not a lock timeout.
-VERDICT_RE = re.compile(r"^(FREEZE_VERIFY:|CORRECTNESS:|BASELINE_NOISE|SYNTH_REF_BUILD:|FREEZE_GENERATE:|\[prefix_live\] "
+VERDICT_RE = re.compile(r"^(FREEZE_VERIFY:|CORRECTNESS:|BASELINE_NOISE|SYNTH_REF_BUILD:|FREEZE_GENERATE:|FREEZE_PREFLIGHT:|"
+                        r"\[prefix_live\] "
                         r"|\[verify_freeze\] )", re.M)
 
 
@@ -2417,6 +2477,9 @@ def main(argv=None):
                    help='the deployment regime JSON {"serve_flags": [...], "env": {...}} when the flags / env given '
                         "here are already the freeze regime (freeze_plan.py from-kf passes it); default: the given ones")
     p.add_argument("--freeze-overrides", default="", help=argparse.SUPPRESS)   # from-kf: the overrides it applied
+    p.add_argument("--no-preflight", action="store_true",
+                   help="A4: skip the capture preflight (freeze_spec.preflight = false; env MK_FREEZE_PREFLIGHT=0 "
+                        "skips it too)")
     r = sub.add_parser("_generate", help=argparse.SUPPRESS)   # prefix: generate under the GPU lock (step_generate)
     r.add_argument("--task", required=True)
     r = sub.add_parser("run")
@@ -2498,6 +2561,8 @@ def main(argv=None):
                 "serve_flags": flags, "deploy_regime": deploy}
         if applied:     # A3: only when the freeze regime differs from the deployment's by an override
             spec["freeze_overrides"] = applied
+        if a.no_preflight:
+            spec["preflight"] = False
         _split_target(a.target)
         try:
             prefix, source, evidence = resolve_prefix(spec, a.prefix)

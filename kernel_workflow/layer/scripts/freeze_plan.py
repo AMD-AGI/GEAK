@@ -9,7 +9,7 @@ the layer kinds, and the deployed regime parsed once for every kind.
     freeze_plan.py from-kf <info-pack dir> --gpu-lock GPU_LOCK --gpu-pool 4 --tp-groups 4+5 [--model M] \
         [--variant V] [--kind K] [--index N] [--out freeze_spec.json] [--steps 8] [--tol 0.02] \
         [--deterministic] [--env K=V] [--drop-env K] [--drop-flag FLAG] [--serve-flag FLAG[=V]] \
-        [--widths 1,2] [--contexts 1024] ...
+        [--widths 1,2] [--contexts 1024] [--no-preflight] ...
 
 ``from-kf`` (a KF L4 info pack instead of the plan, see ``from_kf``) writes the ``freeze_spec.json`` that
 ``freeze_layer.py init --ut-mode lite`` writes, plus the pack's own facts under ``kf``. The pack's regime is the
@@ -369,6 +369,8 @@ def kf_init_args(pack, a):
     argv += ["--deploy-regime", json.dumps(deploy)]
     if applied:
         argv += ["--freeze-overrides", json.dumps(applied)]
+    if a.no_preflight:
+        argv += ["--no-preflight"]
     kf = {"pack": os.path.abspath(pack), "regime": regime, "cases": cases, "target_callable": target,
           "required_gpu_count": int(gpus) if gpus is not None else tp, "layer_variants": variants,
           "live_call_path": meta.get("live_call_path"), "deploy_regime": deploy}
@@ -515,6 +517,7 @@ def from_kf(argv):
                          "from knowledge/deterministic_regimes.json (before --env / --drop-flag / --serve-flag)")
     ap.add_argument("--widths", default="", help="comma list: freeze these widths instead of the pack's")
     ap.add_argument("--contexts", default="", help="comma list: freeze these contexts instead of the pack's")
+    ap.add_argument("--no-preflight", action="store_true", help="A4: freeze_spec.preflight = false")
     a = ap.parse_args(glue_flag_values(argv, ("--drop-flag", "--serve-flag")))
     if a.synth_ref_timeout is not None and a.synth_ref_timeout < 1:
         ap.error("--synth-ref-timeout must be >= 1 (seconds)")

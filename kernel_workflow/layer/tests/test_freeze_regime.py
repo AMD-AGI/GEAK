@@ -198,6 +198,7 @@ class InitTest(unittest.TestCase):
         self.assertEqual(spec["deploy_regime"], {"serve_flags": DEPLOY_FLAGS, "env": DEPLOY_ENV})
         self.assertEqual((spec["serve_flags"], spec["env"]), (DEPLOY_FLAGS, DEPLOY_ENV))
         self.assertNotIn("freeze_overrides", spec)
+        self.assertNotIn("preflight", spec)
 
     def test_deterministic_freezes_glm_under_the_verified_regime(self):
         spec = self._init("--gfx", "gfx942", "--deterministic")
@@ -214,10 +215,11 @@ class InitTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "no known deterministic"):
             self._init("--gfx", "gfx1100", "--deterministic")
 
-    def test_explicit_deploy_regime(self):
+    def test_explicit_deploy_regime_and_no_preflight(self):
         dep = {"serve_flags": ["--x"], "env": {"A": "1"}}
-        spec = self._init("--deploy-regime", json.dumps(dep))
+        spec = self._init("--deploy-regime", json.dumps(dep), "--no-preflight")
         self.assertEqual(spec["deploy_regime"], dep)
+        self.assertIs(spec["preflight"], False)
         with self.assertRaisesRegex(SystemExit, "a regime is"):
             self._init("--deploy-regime", json.dumps({"env": {}}))
 

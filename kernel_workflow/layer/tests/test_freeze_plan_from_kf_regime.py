@@ -107,6 +107,10 @@ class FromKfRegimeTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "integers"):
             self._run("--contexts", "a,b")
 
+    def test_no_preflight_is_passed_to_init(self):
+        self.assertIs(self._run("--no-preflight")["preflight"], False)
+        self.assertNotIn("preflight", self._run())
+
 
 if __name__ == "__main__":
     unittest.main()
