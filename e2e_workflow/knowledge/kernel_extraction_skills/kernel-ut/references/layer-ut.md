@@ -174,7 +174,7 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   --synth-ref-timeout S`) > an estimate. The estimate follows what the build does (one
   setup, then per manifest case x seed a prefill of width x ctx tokens through layers
   0..L and the decode steps): `2 x (600 + sum(30 + 2 x steps + 5e-5 x (L+1) x width x
-  ctx x (1 + ctx/131072)))` s, never below 3600 (GLM-5.3-Flash layer 4, w1 x
+  ctx x (1 + ctx/131072)))` s (SGLang: L+2 layers, its cut keeps layer L+1), never below 3600 (GLM-5.3-Flash layer 4, w1 x
   1024/20480/131072, built in 95 s: 3600; widths 6/12/18 x ctx 184521-289712: about
   10.4 h). An explicit value or the env var has no floor. A generation that runs out
   fails with one line, which the `capture` step puts first in its failure:

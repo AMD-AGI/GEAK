@@ -111,6 +111,20 @@ class EstimateTest(unittest.TestCase):
         self.assertGreater(big, 4 * SR.TIMEOUT_FLOOR_S)
         self.assertEqual(big % 60, 0)
 
+    def test_sglang_counts_the_kept_layer_after_l(self):
+        # SGLang's cut keeps layer L+1 (prefix_live_sglang.keep_layers): one more prefix layer than vLLM
+        d = _task(os.path.join(self.tmp, "fw"), [(6, 184521, 1)], index=4)
+        meta = json.load(open(os.path.join(d, "meta.json")))
+        sec_v, det_v = SR.estimate_timeout(d, dict(meta, framework={"name": "vllm"}))
+        self.assertEqual(det_v["layers"], 5)
+        self.assertEqual(SR.estimate_timeout(d, meta)[1]["layers"], 5)          # no framework record: vLLM
+        for fw in ({"name": "sglang"}, "SGLang"):
+            sec_s, det_s = SR.estimate_timeout(d, dict(meta, framework=fw))
+            self.assertEqual(det_s["layers"], 6)
+            self.assertGreater(det_s["raw_s"], det_v["raw_s"])
+            self.assertGreaterEqual(sec_s, sec_v)
+        self.assertEqual(SR.estimate_timeout(d, dict(meta, regime={"framework": "sglang"}))[1]["layers"], 6)
+
     def test_meta_grid_without_a_manifest(self):
         d = os.path.join(self.tmp, "nomani")
         os.makedirs(d)

@@ -102,14 +102,31 @@ def _manifest_runs(task, meta):
     return runs
 
 
+def _framework_name(meta):
+    """``frameworks.name_of`` for one meta (inlined: synth_ref.py is vendored alone): ``framework.name`` ->
+    ``framework`` (str) -> ``regime.framework`` -> "vllm"."""
+    fw = (meta or {}).get("framework")
+    if isinstance(fw, dict) and fw.get("name"):
+        return str(fw["name"]).strip().lower()
+    if isinstance(fw, str) and fw.strip():
+        return fw.strip().lower()
+    reg = (meta or {}).get("regime")
+    if isinstance(reg, dict) and reg.get("framework"):
+        return str(reg["framework"]).strip().lower()
+    return "vllm"
+
+
 def estimate_timeout(task, meta=None):
     """``(seconds, detail)``: the generation timeout this task's manifest needs (module comment above): ``EST_MARGIN x
     (EST_SETUP_S + sum over runs of EST_RUN_S + steps x EST_STEP_S + EST_TOKEN_LAYER_S x layers x width x ctx x (1 +
-    ctx / EST_QUAD_CTX))``, layers = representative_index + 1, rounded up to a minute, never below
-    ``TIMEOUT_FLOOR_S``. Monotonic in the runs, widths, contexts, steps and layers."""
+    ctx / EST_QUAD_CTX))``, layers = representative_index + 1 (+ 1 for SGLang, whose cut keeps layer L+1:
+    ``prefix_live_sglang.keep_layers``), rounded up to a minute, never below ``TIMEOUT_FLOOR_S``. Monotonic in the
+    runs, widths, contexts, steps and layers."""
     meta = meta if meta is not None else (_json(os.path.join(task, "meta.json"), {}) or {})
     runs = _manifest_runs(task, meta)
     layers = max(1, int(meta.get("representative_index") or 0) + 1)
+    if _framework_name(meta) == "sglang":
+        layers += 1
     raw = EST_SETUP_S
     for w, ctx, steps in runs:
         raw += EST_RUN_S + steps * EST_STEP_S + EST_TOKEN_LAYER_S * layers * w * ctx * (1.0 + ctx / EST_QUAD_CTX)
