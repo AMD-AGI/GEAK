@@ -26,6 +26,23 @@ Previously approved individual issues keep their registrations while they carry
 the `dashboard-member` label. Registrations in [members.json](members.json) also
 carry over. Each account appears once across all registration sources.
 
+## Submit a PR link
+
+Click **Submit PR link**, enter the upstream URL, and choose **Copy link and open
+GitHub**. Paste the copied link as a comment and submit it. You can also paste one
+URL directly into the [shared dashboard issue](https://github.com/AMD-AGI/GEAK/issues/689). The comment
+triggers a scan and keeps the link available to future scans. Repeated links count
+once. Each tracked repository can contribute PRs targeting any branch. Expand a
+row to see its **Target branch**. Links use the usual registered-author, co-author
+and PR status rules.
+
+An authenticated client can also post the URL to the same GitHub API endpoint:
+
+```sh
+gh api --method POST repos/AMD-AGI/GEAK/issues/689/comments \
+  -f body='https://github.com/AMD-AGI/AKLR/pull/221'
+```
+
 ## Run locally
 
 From the repository root, run:

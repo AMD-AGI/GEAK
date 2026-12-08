@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build
@@ -122,6 +123,24 @@ class BuildTests(unittest.TestCase):
     def test_registration_button_opens_shared_upstream_issue(self):
         self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/issues/689")
 
+    def test_submitted_prs_accept_only_tracked_github_links_and_deduplicate(self):
+        pr = "https://github.com/sgl-project/sglang/pull/55372"
+        comments = [{"body": s} for s in (pr, "  " + pr + "/files?diff=split#diff-abc\n",
+                    pr.replace("/sglang/", "/SGLANG/"), "@yueliu14", None,
+                    pr.replace("github.com", "github.com.example.org"),
+                    pr.replace("/pull/", "/issues/"), pr.replace("sgl-project/sglang", "other/repo"),
+                    pr.replace("55372", "1" * 5000), "see " + pr)]
+        self.assertEqual(build.submitted_prs(comments), {("sgl-project/sglang", 55372)})
+
+    def test_missing_candidate_is_optional_but_api_failures_propagate(self):
+        url = build.API + "/repos/ROCm/aiter/pulls/42"
+        for status in (404, 410, 403):
+            with self.subTest(status=status), patch.object(build, "urlopen", side_effect=HTTPError(url, status, "", {}, None)):
+                if status in (404, 410):
+                    self.assertEqual(build.page(url, allow_missing=True), (None, None))
+                with self.assertRaises(RuntimeError):
+                    build.page(url, allow_missing=(status == 403))
+
     def test_thread_members_need_a_self_comment_and_checked_confirmation(self):
         def comment(login, body, kind="User"):
             return {"body": body, "user": {"login": login, "type": kind}}
@@ -188,12 +207,14 @@ class BuildTests(unittest.TestCase):
                      (1, "Outside", False, "closed", "2026-02-01T00:00:00Z"), (2, "Alice", True, "open", None),
                      (3, "Alice", False, "closed", None), (4, "Outside", False, "open", None)]}
         pulls[1]["body"] += "\nCo-author: @Alice"
+        pulls[1]["base"] = {"ref": "release/next"}
 
-        def get(url):
+        def get(url, *, allow_missing=False):
             if "/users/" in url:
                 return {"login": "Alice", "id": 42}, None
             if "/pulls/" in url:
-                return pulls[int(url.rsplit("/", 1)[-1])], None
+                self.assertTrue(allow_missing)
+                return pulls.get(int(url.rsplit("/", 1)[-1])), None
             return {"visibility": "public", "node_id": "repo-id"}, None
         def api(path, **params):
             if path.endswith("/issues"):
@@ -208,13 +229,16 @@ class BuildTests(unittest.TestCase):
         with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
                 patch.object(build, "items", side_effect=api), \
                 patch.object(build, "authored_prs", return_value=[]), \
-                patch.object(build, "discover", return_value={(repo, 1), (repo, 2), (repo, 4)}):
+                patch.object(build, "discover", return_value={(repo, 2), (repo, 4)}):
             stale = {PR + "4": {"repo": repo, "number": 4, "author": "Outside",
                                 "co_authors": [{"login": "Alice", "url": PR + "/commits/old"}]}}
-            rows = build.collect(["alice"], stale, {(repo, 1), (repo, 3)})
+            submitted = build.submitted_prs([{"body": "https://github.com/ROCm/aiter/pull/1"},
+                                             {"body": "https://github.com/ROCm/aiter/pull/999"}])
+            rows = build.collect(["alice"], stale, submitted)
             self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged", 2: "draft"})
             merged = next(r for r in rows if r["number"] == 1)
             self.assertEqual(merged["author"], "Outside")
+            self.assertEqual(merged["base_branch"], "release/next")
             self.assertEqual([c["login"] for c in merged["co_authors"]], ["Alice"])
             self.assertEqual(merged["details"]["model_perf"], [{"text": "105 tok/s", "url": COMMENT}])
             self.assertEqual([e["kind"] for e in merged["reviews"]], ["commented", "approved"])

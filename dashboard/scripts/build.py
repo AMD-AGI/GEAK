@@ -25,6 +25,8 @@ REGISTRATION_ISSUE = 689
 MEMBER_LABEL = "dashboard-member"
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
+PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
+                    r"(?:/(?:files|changes|commits|checks))?/?(?:[?#][^\s]*)?", re.I)
 
 
 def read_members(path):
@@ -39,7 +41,7 @@ def read_members(path):
     return members
 
 
-def page(url, payload=None):
+def page(url, payload=None, *, allow_missing=False):
     if urlsplit(url).netloc != "api.github.com":
         raise ValueError("Unexpected GitHub API host")
     headers = {"Accept": "application/vnd.github.full+json", "User-Agent": "GEAK-upstream-dashboard",
@@ -55,6 +57,8 @@ def page(url, payload=None):
                 next_page = re.search(r'<([^>]+)>;\s*rel="next"', links)
                 return json.load(response), next_page[1] if next_page else None
         except HTTPError as error:
+            if allow_missing and error.code in {404, 410}:
+                return None, None
             limited = error.code in {403, 429} and (error.headers.get("Retry-After") or error.headers.get("X-RateLimit-Remaining") == "0")
             if attempt == 3 or (not limited and error.code not in {429, 500, 502, 503, 504}):
                 raise RuntimeError(f"GitHub returned HTTP {error.code} for {url}") from error
@@ -87,12 +91,18 @@ def confirmed_members(body):
     return members
 
 
-def thread_members():
+def thread_comments():
+    return items(f"/repos/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}/comments")
+
+
+def thread_members(comments=None):
     path = f"/repos/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}"
     issue, _ = page(API + path)
     # Only the shared issue body supplies confirmations. Comments supply the member's opt-in.
     confirmed = confirmed_members(issue.get("body") or "")
-    for comment in items(path + "/comments"):
+    if comments is None:
+        comments = thread_comments()
+    for comment in comments:
         user = comment.get("user") or {}
         if user.get("type") == "User":
             login = user["login"]
@@ -101,9 +111,9 @@ def thread_members():
                 yield login
 
 
-def registered_members():
+def registered_members(comments=None):
     members = {m.casefold(): m for m in read_members(ROOT / "members.json")}
-    for login in thread_members():
+    for login in thread_members(comments):
         members.setdefault(login.casefold(), login)
     for issue in items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all"):
         user = issue.get("user") or {}
@@ -147,18 +157,30 @@ def review_timeline(repo, number, discussion, reviewers):
     return sorted(events, key=lambda e: (e["at"], e["url"]))
 
 
+def tracked_pr(url):
+    match = PR_URL.fullmatch(url.strip()) if isinstance(url, str) else None
+    if match:
+        for repo in REPOS:
+            if repo.casefold() == match[1].casefold():
+                return repo, int(match[2])
+    return None
+
+
 def linked_prs(path):
     links = json.loads(path.read_text())
     if not isinstance(links, list):
         raise ValueError("pr-links.json must contain an array of GitHub PR URLs")
-    repos = {r.casefold(): r for r in REPOS}
     pairs = set()
     for url in links:
-        match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)/?", url) if isinstance(url, str) else None
-        if not match or match[1].casefold() not in repos:
+        pair = tracked_pr(url)
+        if not pair:
             raise ValueError(f"Expected a pull request in a tracked repository: {url}")
-        pairs.add((repos[match[1].casefold()], int(match[2])))
+        pairs.add(pair)
     return pairs
+
+
+def submitted_prs(comments):
+    return {pair for comment in comments if (pair := tracked_pr(comment.get("body")))}
 
 
 def collect(members, cache, links=()):
@@ -194,7 +216,10 @@ def collect(members, cache, links=()):
 
     records = []
     for repo, number in sorted(candidates):
-        pr, _ = page(f"{API}/repos/{repo}/pulls/{number}")
+        pr, _ = page(f"{API}/repos/{repo}/pulls/{number}", allow_missing=True)
+        if pr is None:
+            print(f"Skipping unavailable PR {repo}#{number}.")
+            continue
         if pr["state"] == "closed" and not pr["merged_at"]:
             continue
         opener = (pr.get("user") or {}).get("login") or "Deleted user"
@@ -209,6 +234,7 @@ def collect(members, cache, links=()):
         row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
                "author": author, "co_authors": coauthors, "state": state, "updated_at": updated,
                "created_at": pr["created_at"], "merged_at": pr["merged_at"], "closed_at": pr.get("closed_at"),
+               "base_branch": (pr.get("base") or {}).get("ref"),
                "description": pr.get("body_text") or pr.get("body") or "",
                "description_blocks": blocks,
                "reviews": review_timeline(repo, number, discussion, reviewers)}
@@ -258,11 +284,13 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--cache", type=Path, help="Previous data/prs.json from the same extractor version")
     args = parser.parse_args()
-    members = read_members(args.members) if args.members else registered_members()
+    comments = list(thread_comments())
+    members = read_members(args.members) if args.members else registered_members(comments)
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
-    rows = collect(members, cache, linked_prs(ROOT / "pr-links.json"))
+    links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments)
+    rows = collect(members, cache, links)
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "repositories": REPOS, "members": members, "prs": rows}
     write_site(snapshot, args.out)
