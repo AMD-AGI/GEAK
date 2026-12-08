@@ -199,10 +199,10 @@ function prDetail(pr) {
   original.className = "pr-link";
   meta.append(original, timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
   detail.append(meta);
-  if (coauthors(pr).length) {
+  if (pr.submitted_by || coauthors(pr).length) {
     const credits = element("div", "credit-links");
-    credits.append(element("span", "", "Co-authorship evidence"));
-    for (const person of coauthors(pr)) credits.append(link("@" + person.login + " ↗", person.url));
+    credits.append(link("Credits in PR description ↗", pr.url));
+    if (pr.submitted_by) credits.append(element("span", "", "Submitted by @" + pr.submitted_by));
     detail.append(credits);
   }
   detail.append(performancePanel(pr.details), evidencePanel(pr.details));

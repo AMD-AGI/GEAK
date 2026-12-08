@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from attribution import authored_prs, commit_authors, discover, team_credits
+from attribution import authored_prs, description_authors, discover
 from description import description_blocks
 from extract import extract
 
@@ -186,26 +186,20 @@ def collect(members, cache, links=()):
                     candidates.add((repo, issue["number"]))
     if os.environ.get("GITHUB_TOKEN"):
         candidates.update(authored_prs(members, repos_by_id, graphql))
-    candidates.update(discover(REPOS, profiles, page, items))
+    candidates.update(discover(REPOS, profiles, page))
     for old in cache.values():
         credited = [old["author"], *(c["login"] for c in old.get("co_authors", []))]
         if old["repo"] in REPOS and any(login.casefold() in registered for login in credited):
             candidates.add((old["repo"], old["number"]))
 
-    pulls, commits = {}, {}
+    records = []
     for repo, number in sorted(candidates):
         pr, _ = page(f"{API}/repos/{repo}/pulls/{number}")
         if pr["state"] == "closed" and not pr["merged_at"]:
             continue
-        key = repo, number
-        pulls[key] = pr
-        commits[key] = list(commit_authors(repo, pr, graphql if os.environ.get("GITHUB_TOKEN") else None, page, items))
-
-    credits = team_credits(profiles, pulls, commits)
-    records = []
-    for (repo, number), pr in pulls.items():
-        author = (pr.get("user") or {}).get("login") or "Deleted user"
-        coauthors = credits[repo, number]
+        opener = (pr.get("user") or {}).get("login") or "Deleted user"
+        blocks = description_blocks(pr.get("body_html"))
+        author, coauthors = description_authors(pr, blocks, profiles)
         if author.casefold() not in registered and not coauthors:
             continue
         state = "merged" if pr["merged_at"] else ("draft" if pr["draft"] else "submitted")
@@ -216,17 +210,20 @@ def collect(members, cache, links=()):
                "author": author, "co_authors": coauthors, "state": state, "updated_at": updated,
                "created_at": pr["created_at"], "merged_at": pr["merged_at"], "closed_at": pr.get("closed_at"),
                "description": pr.get("body_text") or pr.get("body") or "",
-               "description_blocks": description_blocks(pr.get("body_html")),
+               "description_blocks": blocks,
                "reviews": review_timeline(repo, number, discussion, reviewers)}
+        if author.casefold() != opener.casefold():
+            row["submitted_by"] = opener
         old = cache.get(url)
         if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
-                old["updated_at"] == updated and old["state"] == state and old.get("co_authors") == coauthors and
+                old["updated_at"] == updated and old["state"] == state and old.get("author") == author and
+                old.get("submitted_by") == row.get("submitted_by") and old.get("co_authors") == coauthors and
                 datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
             row["details"] = old["details"]
             row["extracted_at"] = old["extracted_at"]
         else:
             sources = [(url, pr.get("body") or "")]
-            authors = {author.casefold(), *(c["login"].casefold() for c in coauthors)}
+            authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
             for comment in discussion:
                 if (comment.get("user") or {}).get("login", "").casefold() in authors:
                     sources.append((comment["html_url"], comment.get("body") or ""))

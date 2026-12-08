@@ -93,36 +93,30 @@ Projected kernel speedup is 2.5x.
 
 
 class BuildTests(unittest.TestCase):
-    def test_discovery_unions_body_and_commit_hits_and_limits_scope(self):
+    def test_discovery_searches_only_pr_descriptions_in_tracked_repositories(self):
         repo = "vllm-project/vllm"
-        def search(page, kind, query):
-            self.assertIn("repo:" + repo, query)
-            if kind == "issues":
-                return [{"repository_url": build.API + "/repos/" + repo, "number": 46546},
-                        {"repository_url": build.API + "/repos/AMD-AGI/GEAK", "number": 42}]
-            return [{"repository": {"full_name": repo}, "sha": "abc"}]
-        def associated(path):
-            self.assertEqual(path, "/repos/vllm-project/vllm/commits/abc/pulls")
-            return [{"number": n, "base": {"repo": {"full_name": repo}}} for n in (46546, 12)]
-        with patch.object(attribution, "search_rows", side_effect=search):
-            found = attribution.discover([repo], [{"login": "alice", "name": "Alice Smith"}], None, associated)
-        self.assertEqual(found, {(repo, 46546), (repo, 12)})
 
-    def test_graphql_pages_pr_commits_and_secondary_authors(self):
-        def connection(nodes, cursor=None):
-            return {"nodes": nodes, "pageInfo": {"hasNextPage": bool(cursor), "endCursor": cursor}}
-        def commit(login, oid, cursor=None):
-            return {"oid": oid, "url": PR + "/" + oid,
-                    "authors": connection([{"email": "", "user": {"login": login}}], cursor)}
-        def graphql(query, args):
-            if query == attribution.MORE_AUTHORS:
-                self.assertEqual(args["cursor"], "authors2")
-                return {"repository": {"object": {"authors": connection([{"email": "", "user": {"login": "Alice"}}])}}}
-            first = not args["cursor"]
-            batch = connection([{"commit": commit("Bob", "c1")}], "commits2") if first else connection([{"commit": commit("Carol", "c2", "authors2")}])
-            return {"repository": {"pullRequest": {"mergeCommit": None, "commits": batch}}}
-        result = list(attribution.commit_authors("example/repo", {"number": 1, "merged_at": None}, graphql, None, None))
-        self.assertEqual([(x[1], x[3]) for x in result], [("Bob", False), ("Carol", False), ("Alice", True)])
+        def search(page, query):
+            self.assertIn("is:pr in:body", query)
+            self.assertIn("repo:" + repo, query)
+            return [{"repository_url": build.API + "/repos/" + repo, "number": 46546},
+                    {"repository_url": build.API + "/repos/other/repo", "number": 42}]
+
+        with patch.object(attribution, "search_rows", side_effect=search):
+            found = attribution.discover([repo], [{"login": "alice"}], None)
+        self.assertEqual(found, {(repo, 46546)})
+
+    def test_primary_and_coauthors_in_rendered_description(self):
+        profiles = [{"id": i, "login": login} for i, login in enumerate(("menghongtao", "yueliu14", "chao-xu-spec"))]
+        pr = {"html_url": PR, "user": {"login": "yueliu14"}}
+        blocks = build.description_blocks(
+            "<blockquote>Primary author: @chao-xu-spec</blockquote>"
+            "<pre>Co-author @chao-xu-spec</pre><!-- Co-author @chao-xu-spec -->"
+            "<p>Original implementation. Primary author: <a>@MengHongTao</a><br>"
+            "<strong>Co-authored-by:</strong> <code>@yueliu14</code></p><p>Reviewed by @chao-xu-spec</p>"
+        )
+        self.assertEqual(attribution.description_authors(pr, blocks, profiles),
+                         ("menghongtao", [{"login": "yueliu14", "url": PR}]))
 
     def test_registration_button_opens_shared_upstream_issue(self):
         self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/issues/689")
@@ -192,6 +186,8 @@ class BuildTests(unittest.TestCase):
                  for n, opener, draft, state, merged in [
                      (1, "Outside", False, "closed", "2026-02-01T00:00:00Z"), (2, "Alice", True, "open", None),
                      (3, "Alice", False, "closed", None), (4, "Outside", False, "open", None)]}
+        pulls[1]["body"] += "\nCo-author: @Alice"
+
         def get(url):
             if "/users/" in url:
                 return {"login": "Alice", "id": 42}, None
@@ -208,15 +204,13 @@ class BuildTests(unittest.TestCase):
                 return [{"user": {"login": login}, "html_url": COMMENT, "created_at": "2026-02-01T00:00:00Z",
                          "body": "Model perf: " + text} for login, text in [("Alice", "105 tok/s"), ("Reviewer", "999 tok/s")]]
             return []
-        def authors(repo_name, pr, *args):
-            if pr["number"] == 1:
-                return [("https://github.com/ROCm/aiter/commit/" + "a" * 40, "Alice", "", True)]
-            return []
         with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
-                patch.object(build, "items", side_effect=api), patch.object(build, "commit_authors", side_effect=authors), \
+                patch.object(build, "items", side_effect=api), \
                 patch.object(build, "authored_prs", return_value=[]), \
                 patch.object(build, "discover", return_value={(repo, 1), (repo, 2), (repo, 4)}):
-            rows = build.collect(["alice"], {}, {(repo, 1), (repo, 3)})
+            stale = {PR + "4": {"repo": repo, "number": 4, "author": "Outside",
+                                "co_authors": [{"login": "Alice", "url": PR + "/commits/old"}]}}
+            rows = build.collect(["alice"], stale, {(repo, 1), (repo, 3)})
             self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged", 2: "draft"})
             merged = next(r for r in rows if r["number"] == 1)
             self.assertEqual(merged["author"], "Outside")
@@ -233,17 +227,23 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(build.collect([], cache), [])
 
     def test_author_identity_and_false_positive_mentions(self):
-        profile = {"id": 7, "login": "Alice", "name": "Alice Smith"}
-        pulls = {n: {"user": {"login": "Bob"}, "html_url": PR,
-                     "body": body} for n, body in enumerate([
-                         "Co-authored-by: Alice Smith <a@example.com>",
-                         "@Alice reviewed this.\n> Co-authored-by: @Alice\n```\nCo-authored-by: @Alice\n```",
-                         "Co-authored-by: Alice Smith <other@example.com>",
-                         "CO-AUTHORED-BY: @aLiCe", "Co-authored-by: Person <7+alice@users.noreply.github.com>"])}
-        commits = {n: [] for n in pulls}
-        commits[1] = [(PR, "Alice", "a@example.com", False)]
-        credits = attribution.team_credits([profile], pulls, commits)
-        self.assertEqual([n for n, authors in credits.items() if authors], [0, 3, 4])
+        profile = {"id": 7, "login": "Alice", "name": "Alice Smith", "email": "a@example.com"}
+        examples = [
+            ("Co-authored-by: Alice Smith <a@example.com>", True),
+            ("@Alice reviewed this.\n> Co-authored-by: @Alice\n```\nCo-authored-by: @Alice\n```", False),
+            ("Co-authored-by: Alice Smith <other@example.com>", False),
+            ("CO-AUTHORED-BY: @aLiCe <unknown@example.com>", True),
+            ("Co-authored-by: Person <7+alice@users.noreply.github.com>", True),
+            ("We measured decode. co-author @Alice", True),
+            ("Co-authors: @Outside and @Alice", True),
+            ("<!-- Co-author @Alice -->\n    Co-author @Alice", False),
+        ]
+        for body, expected in examples:
+            with self.subTest(body=body):
+                opener, credits = attribution.description_authors(
+                    {"user": {"login": "Bob"}, "html_url": PR, "body": body}, [], [profile])
+                self.assertEqual(opener, "Bob")
+                self.assertEqual(credits, [{"login": "Alice", "url": PR}] if expected else [])
 
     def test_metric_rows_include_token_throughput_latency_and_ttft(self):
         body = """## Benchmark (concurrency 64)

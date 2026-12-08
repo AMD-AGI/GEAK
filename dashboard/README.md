@@ -1,8 +1,8 @@
 # GEAK upstream contributions
 
-This public dashboard tracks PRs opened or co-authored by registered GitHub users in
+This public dashboard tracks PR contributions by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter and AMD-AGI/AKLR.
-The main page lists each PR once and shows its opener and registered co-authors.
+The main page lists each PR once and shows its primary author and registered co-authors.
 The author filter matches either role.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
@@ -42,14 +42,20 @@ Set `GITHUB_TOKEN` when a roster exceeds GitHub's unauthenticated API quota.
 ## Collection and evidence
 
 The collector checks the tracked repositories' creator listings and, when authenticated,
-cross-checks each member's PR index using those repositories' IDs. It also searches GitHub's
-PR-body and commit indexes for co-author credits. It checks candidates against the upstream PR
-commits, merge commit and explicit `Co-authored-by` lines in the description. A credit
-links to its source. GitHub account links, explicit handles and verified email matches
-establish identity. Display names help discover candidates. A contributor with several
-matching commits still receives a single credit. Unmerged branch commits can be
-absent from GitHub's search index. Add a public PR URL to [pr-links.json](pr-links.json)
-to check it directly using the same membership and credit rules.
+cross-checks each member's PR index using those repositories' IDs. It searches PR
+descriptions for registered users and reads explicit contribution credits from the
+description. Use a separate line for each role, for example:
+
+```text
+Primary author: @menghongtao
+Co-authored-by: @yueliu14
+```
+
+The primary author defaults to the GitHub account that opened the PR. When the
+description names a different primary author, the expanded row also identifies the
+submitter. Co-author credits accept GitHub handles, public profile emails and GitHub
+noreply addresses. Credits link to the PR description. Add a public PR URL to
+[pr-links.json](pr-links.json) to check its description directly.
 
 GitHub's merge timestamp gives the green Merged state. Open PRs use orange Submitted
 or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes it
