@@ -24,7 +24,10 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
 def read_members(path):
-    members = json.loads(path.read_text())
+    try:
+        members = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError('Use double quotes around each GitHub login in members.json, for example ["octocat"].') from error
     if not isinstance(members, list) or any(not isinstance(m, str) or not LOGIN.fullmatch(m) for m in members):
         raise ValueError("members.json must be an array of GitHub logins, without @")
     if len({m.lower() for m in members}) != len(members):

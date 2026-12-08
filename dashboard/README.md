@@ -12,8 +12,12 @@ PR provides the evidence for attributing a particular optimization to GEAK.
 ## Register your GitHub ID
 
 Edit [members.json](members.json), add your GitHub login as a JSON string in the array
-and open a pull request. A GEAK maintainer reviews the roster change. Once merged,
-your qualifying public PRs are included, including older merged PRs.
+and open a pull request. For example, the first entry can be `["octocat"]` and the next
+registration changes it to `["octocat", "github-user"]`. Keep the double quotes around each login.
+A change on a pull request builds a preview artifact. After the change reaches `main`,
+GitHub Actions rebuilds and deploys the public page. Refresh the page after that run completes.
+A local preview reflects the most recent local build. The scan includes qualifying PRs
+across the full history of the tracked repositories.
 Removing your login removes your team credit. Shared PRs remain visible through other registered contributors.
 
 ## Run locally
