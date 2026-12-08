@@ -203,6 +203,7 @@ class SpecMetaTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"MK_FW_DETECT": "off"})
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop(SR.TIMEOUT_ENV, None)   # a caller's export must not decide the resolution under test
 
     def tearDown(self):
         shutil.rmtree(self.task)
@@ -248,6 +249,7 @@ class FromKfTimeoutTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"MK_FW_DETECT": "off"})
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop(SR.TIMEOUT_ENV, None)   # a caller's export must not decide the resolution under test
         self.tmp = tempfile.mkdtemp()
         self.model = os.path.join(self.tmp, "model")
         os.makedirs(self.model)
