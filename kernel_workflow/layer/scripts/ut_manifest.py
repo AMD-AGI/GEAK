@@ -24,6 +24,14 @@ the same way. A deployment case's ``ctx`` is
 the bucket; its steps run at seq_len ctx + 1 .. ctx + steps (positions ctx .. ctx + steps - 1). Compress-edge
 cases (``--compress-ratios``) are correctness-only.
 
+Speculative-decode verify cases (``meta.verify`` = {k, q = k + 1, reqs}: ``freeze_layer init --spec-k K --verify-reqs
+R,..``): regime ``target_verify``, ``width`` = T = reqs x q TOKENS (the KF meaning), ``reqs`` requests of ``q`` query
+tokens each, sig ``w{T}_ctx{C}_q{Q}`` (``sig_of(T, C, "q{Q}")``: a decode ``w{R}_ctx{C}`` never collides and the
+``(^|_)w{T}(_|$)`` timing regexes still match), plus ``accept``: the seeded acceptance schedule (per step, per
+request, the number of accepted draft tokens a in [0, k]; ``verify_schedule``). Verify step t of request r has
+``num_accepted_tokens`` 1 at t = 0, else a_{t-1} + 1, and its next step starts a_t + 1 tokens later. The ``dims`` of a
+manifest with verify cases gain ``q``; a manifest without one is unchanged.
+
 Subcommands::
 
   ut_manifest.py generate --task T [--steps N] [--seed S] [--tokens text|random_ids] [--compress-ratios R,..] [--out PATH]
@@ -86,6 +94,7 @@ def sig_of(width, ctx, tag=None):
 
 
 DECODE = (None, "", "decode")   # a decode case: regime / KF step_type absent, empty or "decode"
+VERIFY = "target_verify"        # a speculative-decode verify case (q = k + 1 query tokens per request)
 
 
 def is_decode(value):
@@ -93,29 +102,60 @@ def is_decode(value):
     return value in DECODE
 
 
-def require_decode(value, where):
-    """K3 defence: raise RuntimeError when a non-decode regime / KF step_type (``prefill_chunk``, ``target_verify``,
-    ``draft``, ...) reaches ``where``. The layer UT builds decode batches only (ForwardMode.DECODE /
-    max_query_len=1); such a case is refused, never run as decode."""
-    if not is_decode(value):
-        raise RuntimeError(f"non-decode case ({value!r}) reached {where}: the layer UT builds decode batches only "
-                           "(ForwardMode.DECODE / max_query_len=1)")
-    return value
+def is_verify(value):
+    """True for a speculative-decode verify regime / KF ``step_type`` (``target_verify``)."""
+    return value == VERIFY
+
+
+def require_decode(value, where, verify=False):
+    """K3 defence: raise RuntimeError when a regime / KF step_type the layer UT does not build (``prefill_chunk``,
+    ``draft``, ...) reaches ``where``. The layer UT builds decode batches (ForwardMode.DECODE / max_query_len=1)
+    and, for a task frozen with a speculative config (``verify`` True: ``meta.verify`` / ``freeze_spec.spec_k``),
+    ``target_verify`` batches (q = k + 1 tokens per request); anything else is refused, never run as decode."""
+    if is_decode(value) or (verify and is_verify(value)):
+        return value
+    if verify:
+        raise RuntimeError(f"non-decode case ({value!r}) reached {where}: the layer UT builds decode and "
+                           f"{VERIFY} batches only")
+    raise RuntimeError(f"non-decode case ({value!r}) reached {where}: the layer UT builds decode batches only "
+                       "(ForwardMode.DECODE / max_query_len=1)" + (f"; {VERIFY} needs a task frozen with "
+                                                                   "--spec-k" if is_verify(value) else ""))
+
+
+def task_verify(task):
+    """The verify setup of ``task`` ({k, q, reqs}: ``meta.json`` verify, else ``freeze_spec.json`` spec_k /
+    verify_reqs), None for a decode-only task."""
+    task = os.path.abspath(task)
+    meta = _json(os.path.join(task, "meta.json"), {}) or {}
+    if isinstance(meta.get("verify"), dict) and meta["verify"].get("k"):
+        return dict(meta["verify"])
+    spec = _json(os.path.join(task, "freeze_spec.json"), {}) or {}
+    return verify_of_spec(spec)
+
+
+def verify_of_spec(spec):
+    """{k, q, reqs} of a freeze spec with ``spec_k`` (``freeze_layer init --spec-k``), else None."""
+    k = (spec or {}).get("spec_k") if isinstance(spec, dict) else None
+    if not k:
+        return None
+    return {"k": int(k), "q": int(k) + 1, "reqs": [int(r) for r in spec.get("verify_reqs") or []]}
 
 
 def require_decode_task(task, where):
     """``require_decode`` on every ``ut_manifest.json`` layer_cases[].regime and ``freeze_spec.json``
-    kf.cases[].step_type of ``task`` (missing files: nothing to check). kf.excluded_cases are not cases."""
+    kf.cases[].step_type of ``task`` (missing files: nothing to check). kf.excluded_cases are not cases.
+    ``target_verify`` passes on a task frozen with a speculative config (``task_verify``)."""
     task = os.path.abspath(task)
+    ver = bool(task_verify(task))
     man = _json(manifest_path(task), {})
     for c in (man.get("layer_cases") if isinstance(man, dict) else None) or []:
         if isinstance(c, dict):
-            require_decode(c.get("regime"), f"{where} (ut_manifest.json case {c.get('sig')})")
+            require_decode(c.get("regime"), f"{where} (ut_manifest.json case {c.get('sig')})", verify=ver)
     spec = _json(os.path.join(task, "freeze_spec.json"), {})
     kf = spec.get("kf") if isinstance(spec, dict) else None
     for c in (kf.get("cases") if isinstance(kf, dict) else None) or []:
         if isinstance(c, dict):
-            require_decode(c.get("step_type"), f"{where} (freeze_spec.json kf case {c.get('sig')})")
+            require_decode(c.get("step_type"), f"{where} (freeze_spec.json kf case {c.get('sig')})", verify=ver)
 
 
 def excluded_step_types(task):
@@ -165,6 +205,45 @@ def topk_files(task):
     return out
 
 
+VERIFY_ACCEPT_SALT = 500     # the acceptance schedule's rng seed = the case seed + this (prefix_live.verify_start /
+                             # verify_accepted / VERIFY_DRAFT_SALT replay it: the task does not vendor this file)
+
+
+def verify_sig(reqs, q, ctx):
+    """The sig of a verify case: ``w{T}_ctx{C}_q{Q}`` with T = reqs x q tokens."""
+    return sig_of(int(reqs) * int(q), ctx, f"q{int(q)}")
+
+
+def verify_schedule(seed, reqs, k, steps):
+    """[steps][reqs] accepted draft counts a in [0, k], seeded (Python's ``random.Random(seed)``: stable across
+    versions). Every request accepts 0 AND k at two distinct steps among the first ``steps - 1`` (so the next step
+    reads both extremes: num_accepted 1 and k + 1); the other steps are uniform in [0, k]."""
+    import random
+    rng = random.Random(int(seed))
+    k, steps, reqs = int(k), int(steps), int(reqs)
+    out = [[rng.randint(0, k) for _ in range(reqs)] for _ in range(steps)]
+    if steps >= 3 and k >= 1:
+        for r in range(reqs):
+            i, j = rng.sample(range(steps - 1), 2)
+            out[i][r], out[j][r] = 0, k
+    return out
+
+
+def verify_cases(contexts, reqs_list, k, steps, seed0):
+    """The ``target_verify`` deployment cases: reqs x contexts, each with its acceptance schedule."""
+    q = int(k) + 1
+    out, n = [], 0
+    for r in reqs_list:
+        for c in contexts:
+            seed = int(seed0) + n
+            out.append({"sig": verify_sig(r, q, c), "regime": VERIFY, "width": int(r) * q, "reqs": int(r), "q": q,
+                        "ctx": int(c), "steps": int(steps), "seeds": [seed], "roles": ["timing", "correctness"],
+                        "accept": {"seed": seed + VERIFY_ACCEPT_SALT,
+                                   "schedule": verify_schedule(seed + VERIFY_ACCEPT_SALT, r, k, steps)}})
+            n += 1
+    return out
+
+
 def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="checkpoint",
                     compress_ratios=None):
     """The manifest of an ``input_source: prefix`` task (U10): contexts x widths, freeze_spec steps - 1 per run,
@@ -177,7 +256,12 @@ def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="
     meta = _json(os.path.join(task, "meta.json"), {}) or {}
     spec = _json(os.path.join(task, "freeze_spec.json"), {}) or {}
     contexts = [int(c) for c in meta.get("context_buckets") or spec.get("contexts") or []]
-    widths = [int(w) for w in meta.get("widths") or spec.get("widths") or [1]]
+    ver = meta.get("verify") if isinstance(meta.get("verify"), dict) and meta["verify"].get("k") else None
+    if ver:
+        # a verify task: meta.widths are the TOKEN widths of every case; the decode widths are the spec's (may be [])
+        widths = [int(w) for w in spec.get("widths") or []]
+    else:
+        widths = [int(w) for w in meta.get("widths") or spec.get("widths") or [1]]
     if not contexts:
         raise ValueError("no context buckets (meta.context_buckets / freeze_spec.contexts)")
     if tokens not in TOKEN_KINDS:
@@ -191,7 +275,11 @@ def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="
             cases.append({"sig": sig_of(w, c), "regime": "decode", "width": w, "ctx": c, "steps": steps,
                           "seeds": [int(seed) + k], "roles": ["timing", "correctness"]})
             k += 1
-    cases += compress_cases(contexts, widths, compress_ratios, steps, int(seed))
+    if ver:
+        cases += verify_cases(contexts, ver.get("reqs") or [], int(ver["k"]), steps, int(seed) + k)
+    if not cases:
+        raise ValueError("no decode width and no verify request count: nothing to freeze")
+    cases += compress_cases(contexts, widths, compress_ratios, steps, int(seed)) if widths else []
     weights = dict(meta["workload"]["weights"]) if (meta.get("workload") or {}).get("weights") else None
     tp = int(meta.get("tp") or 1)
     gen = {"script": "prefix_live.py", "version": None, "synth_ref": None}
@@ -238,7 +326,8 @@ def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="
     workload.update({k: v for k, v in (meta.get("workload") or {}).items()
                      if k in ("normalization", "excluded_step_types", "excluded_weight", "grid_override")})
     return {
-        "schema": SCHEMA, "dims": list(DIMS), "seed": int(seed), "input_source": "prefix", "layer_cases": cases,
+        "schema": SCHEMA, "dims": list(DIMS) + (["q"] if ver else []), "seed": int(seed), "input_source": "prefix",
+        "layer_cases": cases,
         "sequence": {"steps": SEQ_STEPS, "min_steps": MIN_STEPS, "from": deploy[0]["sig"]},
         "eager_per_sig": EAGER_PER_SIG,
         "inputs": {"tokens": tok, "layer_args": "the truncated model's own call of the layer (prefix layers 0..L-1)"},
@@ -273,7 +362,9 @@ def problems(manifest, meta=None):
         for k in ("sig", "regime", "width", "ctx", "steps", "seeds", "roles"):
             if c.get(k) in (None, [], ""):
                 out.append(f"case {c.get('sig')}: no {k}")
-        if c.get("regime") not in (None, "decode"):
+        if is_verify(c.get("regime")):
+            out += verify_problems(c)
+        elif c.get("regime") not in (None, "decode"):
             out.append(f"case {c.get('sig')}: regime {c.get('regime')!r} (only decode is generated)")
         if int(c.get("steps") or 0) < 1:
             out.append(f"case {c.get('sig')}: steps < 1")
@@ -305,6 +396,29 @@ def problems(manifest, meta=None):
         out.append(f"inputs.tokens.order {tsrc.get('order')!r} ({' | '.join(TEXT_ORDERS)})")
     if any(c.get("centered_steps") for c in cases):
         out.append("centered_steps in a prefix manifest (its inputs are the model's own, never drawn)")
+    return out
+
+
+def verify_problems(c):
+    """Why a ``target_verify`` case is malformed ([] = fine): T = reqs x q, q >= 2, the sig, the schedule's shape and
+    range (a in [0, q - 1])."""
+    out, sig = [], c.get("sig")
+    try:
+        r, q, w = int(c.get("reqs") or 0), int(c.get("q") or 0), int(c.get("width") or 0)
+    except (TypeError, ValueError):
+        return [f"case {sig}: reqs / q / width not integers"]
+    if q < 2 or r < 1:
+        out.append(f"case {sig}: target_verify needs q >= 2 and reqs >= 1 (q {q}, reqs {r})")
+    if w != r * q:
+        out.append(f"case {sig}: width {w} != reqs {r} x q {q} (a verify case's width is its token count)")
+    if sig != verify_sig(r, q, c.get("ctx") or 0):
+        out.append(f"case {sig}: sig != {verify_sig(r, q, c.get('ctx') or 0)}")
+    sched = (c.get("accept") or {}).get("schedule")
+    if not isinstance(sched, list) or len(sched) != int(c.get("steps") or 0) \
+            or any(not isinstance(x, list) or len(x) != r for x in sched):
+        out.append(f"case {sig}: accept.schedule is not [steps][reqs]")
+    elif any(not 0 <= int(a) <= q - 1 for x in sched for a in x):
+        out.append(f"case {sig}: an accepted count outside [0, {q - 1}]")
     return out
 
 

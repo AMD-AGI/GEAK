@@ -3,8 +3,8 @@
 
     freeze_layer.py init --task T --ut-mode lite --kind K --target mod:Class --index N --layer-indices 1,2,3 \
         --model M --tp 4 --tp-groups 4+5+6+7 --gpu-pool 4 --contexts 1024,20480 --widths 1 \
-        [--framework vllm|sglang] [--framework-info JSON] [--gfx gfx942] [--env K=V ...] [--workload PATH] [--tol 0.02] \
-        [--deterministic] [--deploy-regime JSON] [--no-preflight] -- <deployed serve flags>
+        [--spec-k K --verify-reqs 1,2,4] [--framework vllm|sglang] [--framework-info JSON] [--gfx gfx942] [--env K=V ...] \
+        [--workload PATH] [--tol 0.02] [--deterministic] [--deploy-regime JSON] [--no-preflight] -- <deployed serve flags>
     freeze_layer.py run --task T [--from STEP | --only STEP ...]
     freeze_layer.py status --task T
     freeze_layer.py result --task T     (the PHASE=freeze return; also written to T/freeze_result.json when done)
@@ -801,6 +801,8 @@ def layer_prefix(spec, capture_result=None, task=None, notes=None):
 def render_cases(spec, cases_module="cases_vllm"):
     cfg = {"target": spec["target"], "prefix": spec["prefix"], "contexts": spec["contexts"],
            "widths": spec["widths"]}
+    if spec.get("spec_k"):     # a verify task only: every decode task's cases.py is byte-identical to before
+        cfg["verify"] = {"k": int(spec["spec_k"]), "reqs": [int(r) for r in spec.get("verify_reqs") or []]}
     return f'''"""Layer task cases for {spec["kind"]} ({MARK}).
 
 Every hook is {cases_module}.DecoderCases (vendored, pinned): the layer runs with the args it was
@@ -1566,9 +1568,10 @@ class Driver:
             regime = deployed_regime(s["serve_flags"], s.get("env") or {}, s["model"], s["tp"])
         regime["engine"] = engine
         mod, cls = _split_target(s["target"])
+        ver = verify_meta(s)
         meta = {
             "model_path": s["model"], "tp": int(s["tp"]), "tp_groups": s["tp_groups"],
-            "widths": s["widths"], "context_buckets": s["contexts"], "layer_kind": s["kind"],
+            "widths": ver["widths"] if ver else s["widths"], "context_buckets": s["contexts"], "layer_kind": s["kind"],
             "layer_indices": s["layer_indices"], "representative_index": int(s["index"]),
             "target_callable": f"{s['target']}.forward",
             "candidate_bind": {"kind": "rebind", "target": s["target"], "impl_module": "mk_adapter",
@@ -1580,6 +1583,8 @@ class Driver:
         }
         if boundaries is not None:
             meta["stage_boundaries_captured"] = list(boundaries)
+        if ver:     # only a verify task carries the key (a decode task's meta is byte-identical to before)
+            meta["verify"] = {k: ver[k] for k in ("k", "q", "reqs", "decode_widths")}
         harness = self._layer_harness()
         if harness:     # U3: only such tasks carry the key (every other meta byte-identical to before)
             meta["layer_harness"] = harness
@@ -1625,7 +1630,7 @@ class Driver:
         os.makedirs(os.path.join(task, "facts"), exist_ok=True)
         _write_json(os.path.join(task, "facts", f"{PL.CKPT_FACT}.json"), PL.checkpoint_facts(pm, model_dir, k, sha=True))
         t_prune = time.time() - t0
-        maxlen = max(int(c) for c in s["contexts"]) + int(s.get("steps", 8)) + 256
+        maxlen = max(int(c) for c in s["contexts"]) + int(s.get("steps", 8)) * (int(s.get("spec_k") or 0) + 1) + 256
         if sglang:
             # the SGLang serve command of the cut: meta.regime.engine is parsed from it
             cmd = _frameworks().sglang_serve_command(model_dir, s["tp"], 0, s["serve_flags"], maxlen,
@@ -1640,7 +1645,7 @@ class Driver:
         meta = self._base_meta(cmd, {}, _capture_boundaries(s))
         _write_json(meta_path, meta)
         cases = os.path.join(task, "cases.py")
-        require_decode_spec(s, "freeze_layer capture")
+        require_decode_spec(s, "freeze_layer capture", verify=bool(s.get("spec_k")))
         if _generated(cases):
             SP = _served_prefix()
             try:
@@ -1652,7 +1657,7 @@ class Driver:
         man = UM.generate_prefix(task, tokens=str(s.get("tokens") or "text"),
                                  weights_source=str(s.get("weights_source") or "checkpoint"),
                                  compress_ratios=s.get("compress_ratios") or None)
-        require_decode_manifest(man, "freeze_layer capture")
+        require_decode_manifest(man, "freeze_layer capture", verify=bool(s.get("spec_k")))
         _write_json(UM.manifest_path(task), man)
         probs = UM.problems(man, meta)
         if probs:
@@ -1804,7 +1809,7 @@ class Driver:
             notes.append("io " + ", ".join(f"{a['name']}={a['role']}" + (f"/{a['sub']}" if a.get("sub") else "")
                                            for a in meta["io"]["args"]))
         cases = os.path.join(task, "cases.py")
-        require_decode_spec(s, "freeze_layer generate")
+        require_decode_spec(s, "freeze_layer generate", verify=bool(s.get("spec_k")))
         if _generated(cases):
             SP = _served_prefix()
             try:
@@ -2024,7 +2029,7 @@ def lite_convert(task):
     meta.update(ut_mode="lite", input_source="prefix")
     _write_json(meta_path, meta)
     man = UM.load(task)
-    require_decode_manifest(man, "freeze_layer generate")
+    require_decode_manifest(man, "freeze_layer generate", verify=bool(meta.get("verify")))
     probs = UM.problems(man, meta) + F.check(task, meta)
     if probs:
         return False, f"lite prefix: {probs[:4]}"
@@ -2080,9 +2085,10 @@ def run_status(status):
     return None
 
 
-def require_decode_spec(spec, where):
+def require_decode_spec(spec, where, verify=False):
     """K3 defence: RuntimeError (ut_manifest.require_decode) when the spec's kf.cases[].step_type or its workload's
-    cases[].step_type is not decode: the cases / manifest rendered from it are decode only, never such a case."""
+    cases[].step_type is not decode (``verify``, a ``--spec-k`` spec: or target_verify): the cases / manifest
+    rendered from it are decode (and verify) only, never such a case."""
     sys.path.insert(0, HERE) if HERE not in sys.path else None
     import ut_manifest as UM
     kf = spec.get("kf") if isinstance(spec.get("kf"), dict) else {}
@@ -2092,15 +2098,55 @@ def require_decode_spec(spec, where):
                        ("workload cases", wl.get("cases") if isinstance(wl, dict) else None)):
         for c in cases if isinstance(cases, list) else []:
             if isinstance(c, dict):
-                UM.require_decode(c.get("step_type"), f"{where} ({src} {c.get('sig')})")
+                UM.require_decode(c.get("step_type"), f"{where} ({src} {c.get('sig')})", verify=verify)
 
 
-def require_decode_manifest(man, where):
-    """K3 defence: RuntimeError when a ut_manifest layer case's regime is not decode."""
+def require_decode_manifest(man, where, verify=False):
+    """K3 defence: RuntimeError when a ut_manifest layer case's regime is not decode (``verify``: or
+    target_verify)."""
     sys.path.insert(0, HERE) if HERE not in sys.path else None
     import ut_manifest as UM
     for c in (man or {}).get("layer_cases") or []:
-        UM.require_decode(c.get("regime"), f"{where} (ut_manifest case {c.get('sig')})")
+        UM.require_decode(c.get("regime"), f"{where} (ut_manifest case {c.get('sig')})", verify=verify)
+
+
+SPEC_CONFIG_FLAG = "--speculative-config"
+
+
+def serve_spec_k(flags):
+    """num_speculative_tokens of the ``--speculative-config`` JSON in vLLM serve ``flags`` (``--flag JSON`` or
+    ``--flag=JSON``), None without one. ValueError on a config that is not JSON or names no token count."""
+    flags = [str(x) for x in flags or []]
+    for i, f in enumerate(flags):
+        val = None
+        if f == SPEC_CONFIG_FLAG and i + 1 < len(flags):
+            val = flags[i + 1]
+        elif f.startswith(SPEC_CONFIG_FLAG + "="):
+            val = f.split("=", 1)[1]
+        if val is None:
+            continue
+        try:
+            cfg = json.loads(val)
+        except ValueError as exc:
+            raise ValueError(f"{SPEC_CONFIG_FLAG} {val!r} is not JSON: {exc}") from None
+        n = cfg.get("num_speculative_tokens") if isinstance(cfg, dict) else None
+        if not isinstance(n, int) or n < 1:
+            raise ValueError(f"{SPEC_CONFIG_FLAG} {val!r} names no num_speculative_tokens >= 1")
+        return int(n)
+    return None
+
+
+def verify_meta(spec):
+    """{k, q, reqs, decode_widths, widths} of a ``--spec-k`` spec (``widths`` = the token widths of every case:
+    decode widths + reqs x q, sorted), None for a decode-only spec."""
+    k = spec.get("spec_k")
+    if not k:
+        return None
+    q = int(k) + 1
+    reqs = [int(r) for r in spec.get("verify_reqs") or []]
+    dec = [int(w) for w in spec.get("widths") or []]
+    return {"k": int(k), "q": q, "reqs": reqs, "decode_widths": dec,
+            "widths": sorted(set(dec) | {r * q for r in reqs})}
 
 
 def write_run_fields(task, status=None, spec=None):
@@ -2423,7 +2469,13 @@ def main(argv=None):
     p.add_argument("--tp-groups", required=True)
     p.add_argument("--gpu-pool", required=True)
     p.add_argument("--contexts", required=True)
-    p.add_argument("--widths", default="1")
+    p.add_argument("--widths", default=None, help="decode widths (sequences of one token; default 1, with "
+                   "--spec-k none)")
+    p.add_argument("--spec-k", type=int, default=None, help="speculative decode: num_speculative_tokens k; the task "
+                   "gets target_verify cases of q = k + 1 tokens per request (the serve flags must carry "
+                   f"{SPEC_CONFIG_FLAG} with the same k)")
+    p.add_argument("--verify-reqs", default="", help="with --spec-k: comma list of requests per verify batch "
+                   "(width = reqs x (k + 1) tokens)")
     p.add_argument("--prefix", default="",
                    help="the layer's served module prefix, e.g. language_model.model.layers.4 (default: inferred from "
                         "the checkpoint's weight names through the architecture's hf_to_vllm_mapper; "
@@ -2546,11 +2598,31 @@ def main(argv=None):
                           f"({ov.get('evidence')})", file=sys.stderr)
         except (ValueError, TypeError) as exc:   # RegimeError, a malformed JSON
             raise SystemExit(f"freeze_layer init: {exc}")
+        widths_arg = a.widths if a.widths is not None else ("" if a.spec_k else "1")
+        if a.spec_k is not None:
+            if str(fw.get("name") or "vllm").lower() != "vllm":
+                raise SystemExit(f"--spec-k: target_verify cases are built for vLLM only (framework {fw.get('name')})")
+            try:
+                sk = serve_spec_k(flags)
+            except ValueError as exc:
+                raise SystemExit(str(exc))
+            if a.spec_k < 1:
+                ap.error("--spec-k must be >= 1")
+            if sk != a.spec_k:
+                raise SystemExit(f"--spec-k {a.spec_k} but the serve flags' {SPEC_CONFIG_FLAG} gives "
+                                 f"num_speculative_tokens {sk}: pass the deployment's speculative config, e.g. "
+                                 f"{SPEC_CONFIG_FLAG} '{{\"method\":\"mtp\",\"num_speculative_tokens\":{a.spec_k}}}'")
+            if not [x for x in a.verify_reqs.split(",") if x.strip()]:
+                ap.error("--spec-k needs --verify-reqs (requests per verify batch)")
+        elif a.verify_reqs:
+            ap.error("--verify-reqs needs --spec-k")
+        if not [x for x in widths_arg.split(",") if x.strip()] and not a.spec_k:
+            ap.error("--widths is empty and no --spec-k: nothing to freeze")
         spec = {"kind": a.kind, "target": a.target, "index": a.index,
                 "layer_indices": [int(x) for x in a.layer_indices.split(",") if x],
                 "model": os.path.abspath(a.model), "tp": a.tp, "tp_groups": a.tp_groups, "gpu_pool": a.gpu_pool,
                 "contexts": [int(x) for x in a.contexts.split(",") if x],
-                "widths": [int(x) for x in a.widths.split(",") if x], "prefix": a.prefix, "steps": a.steps,
+                "widths": [int(x) for x in widths_arg.split(",") if x], "prefix": a.prefix, "steps": a.steps,
                 "capture_args": a.capture_arg, "framework": fw, "gfx": a.gfx, "env": env,
                 "workload": a.workload, "tol": a.tol, "gpu_lock": os.path.abspath(a.gpu_lock),
                 "serve_flags": flags, "deploy_regime": deploy}
@@ -2566,6 +2638,8 @@ def main(argv=None):
         spec.update(prefix=prefix, prefix_source=source, prefix_evidence=evidence)
         spec.update(ut_mode="lite", weights_source=a.weights_source or "checkpoint", input_source="prefix")
         spec.update(tokens=a.tokens, compress_ratios=[int(x) for x in a.compress_ratios.split(",") if x.strip()])
+        if a.spec_k:    # only a verify spec carries the keys (a decode spec is byte-identical to before)
+            spec.update(spec_k=int(a.spec_k), verify_reqs=[int(x) for x in a.verify_reqs.split(",") if x.strip()])
         if a.random_draws is not None:   # only when given
             if a.random_draws < 1:
                 ap.error("--random-draws must be >= 1")

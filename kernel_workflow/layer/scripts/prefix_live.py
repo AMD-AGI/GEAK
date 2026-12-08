@@ -695,14 +695,29 @@ class Engine:
     def _kv_layout(self, modules, specs, configs=None):
         return self.lc.vllm_resolve_kv_layout(self.veh.vcfg, [m.get_attn_backend() for m in modules], specs, configs)
 
-    def alloc(self, width, n_max):
+    @staticmethod
+    def is_state(c):
+        """A Mamba-style state cache (a ``MambaSpec``: shapes / dtypes per block, one state per block)."""
+        return bool(getattr(c.spec, "shapes", None)) and bool(getattr(c.spec, "dtypes", None))
+
+    def alloc(self, width, n_max, state_blocks=None):
         """Fresh zeroed caches for ``width`` sequences of up to ``n_max`` tokens: sequence i owns compact blocks
-        [i * bps, (i + 1) * bps) of each cache (bps = ceil(n_max / block size)), one extra block unused."""
+        [i * bps, (i + 1) * bps) of each cache (bps = ceil(n_max / block size)), one extra block unused.
+        ``state_blocks`` (speculative decode, 1 + k): every state cache gives each sequence that many blocks, as the
+        Mamba manager allocates ``1 + num_speculative_blocks`` without prefix caching (one sequence = one block of
+        ``max_model_len`` tokens, plus k spec blocks: the verify kernels write the state after token t of a step into
+        column t and read the next step's from column num_accepted - 1)."""
         import torch
         from vllm.v1.kv_cache_interface import KVCacheTensor, compute_layout_strides, create_kv_cache_views
         self.free()
         for c in self.caches:
             bps = (int(n_max) + c.bs - 1) // c.bs
+            if state_blocks and self.is_state(c):
+                if bps != 1:
+                    raise PrefixError(f"cache {c.name}: {n_max} tokens need {bps} state blocks of {c.bs} tokens; "
+                                      "a speculative-decode state row is 1 + k blocks of one sequence each (no prefix "
+                                      "caching)")
+                bps = int(state_blocks)
             nb = int(width) * bps + 1     # the extra block is block 0, vLLM's null block (below)
             # one layer's tensor placed as the engine core's planner places it (kv_cache_planning: the padded page,
             # the layout's strides -- e.g. K/V-outermost for ROCM_ATTN, block-outermost for the DeepSeek-V4 caches)
@@ -734,10 +749,14 @@ class Engine:
             except Exception:
                 c.module.kv_cache = torch.empty(0, device=self.device)
 
-    def metadata(self, starts, qlens):
+    def metadata(self, starts, qlens, accepted=None):
         """({cache: metadata}, {cache: slot mapping}, positions) of one call: sequence r already holds ``starts[r]``
         tokens and adds ``qlens[r]`` (all >= 2: a prefill chunk; all 1: a decode step), as the worker's
-        ``build_attn_metadata`` builds them (token-unit slots, per-token positions, exact seq_lens)."""
+        ``build_attn_metadata`` builds them (token-unit slots, per-token positions, exact seq_lens).
+        ``accepted`` (a speculative-decode verify step: q = k + 1 tokens per request, the bonus token + k drafts):
+        the previous step's accepted count per request; no row is prefilling and the Mamba-style builders also get
+        ``num_accepted_tokens`` / ``num_decode_draft_tokens_cpu`` = q - 1 (``fw_vllm.spec_builder_kwargs``, as the
+        worker's model state passes them; the other builders get the common metadata only)."""
         import numpy as np
         import torch
         from vllm.v1.attention.backend import CommonAttentionMetadata
@@ -750,6 +769,12 @@ class Engine:
         pos = torch.cat([torch.arange(int(s), int(s) + x, dtype=torch.int64) for s, x in zip(starts, q)])
         pos_dev, qsl_dev, sl_dev = pos.to(self.device), qsl.to(self.device), sl_cpu.to(self.device)
         md, slots, t2r = {}, {}, None
+        verify = accepted is not None
+        if verify:
+            fw = self.cv._fw()
+            acc_dev = torch.tensor([int(a) for a in accepted], dtype=torch.int32, device=self.device)
+            drafts = torch.tensor([x - 1 for x in q], dtype=torch.int32)
+            is_pref = torch.zeros(R, dtype=torch.bool)
         for c in self.caches:
             if c.slots:
                 blk = torch.cat([c.bt[r].long()[torch.arange(int(s), int(s) + x, device=self.device) // c.bs]
@@ -761,9 +786,12 @@ class Engine:
                 query_start_loc=qsl_dev, query_start_loc_cpu=qsl, seq_lens=sl_dev, seq_lens_cpu_upper_bound=sl_cpu,
                 num_reqs=R, num_actual_tokens=T, max_query_len=max(q), max_seq_len=max(lens),
                 block_table_tensor=c.bt, slot_mapping=slot, causal=True, positions=pos_dev,
-                is_prefilling=torch.tensor([x > 1 for x in q], dtype=torch.bool),
+                is_prefilling=is_pref if verify else torch.tensor([x > 1 for x in q], dtype=torch.bool),
                 req_idx=np.arange(R, dtype=np.int32), _token_to_req_indices_cache=t2r))
-            md[c.name] = c.group.build_metadata(cm)
+            kw = fw.spec_builder_kwargs(c.group, R, acc_dev, drafts, is_pref) if verify else {}
+            md[c.name] = c.group.build_metadata(cm, **kw)
+            if kw:
+                fw.mark_spec(md[c.name], cm, q[0], acc_dev, drafts)
             if not hasattr(md[c.name], "block_table") and not hasattr(md[c.name], "_mk_common"):
                 try:     # the recorder reads a state cache's block table / seq_lens here
                     md[c.name]._mk_common = cm
@@ -773,16 +801,18 @@ class Engine:
             slots[c.name] = slot
         return md, slots, pos_dev
 
-    def run(self, ids, starts):
+    def run(self, ids, starts, accepted=None):
         """One forward of the truncated model (embedding .. layer L) on ``ids`` ([R] tensors, sequence r's new
-        tokens at positions starts[r] ..)."""
+        tokens at positions starts[r] ..). ``accepted``: a speculative-decode verify step (``metadata``)."""
         import torch
         from vllm.config import set_current_vllm_config
         from vllm.forward_context import set_forward_context
         q = [int(x.numel()) for x in ids]
         if len(set(q)) != 1 or (q[0] == 1) != all(x == 1 for x in q):
             raise PrefixError(f"one call mixes query lengths {q}")
-        md, slots, pos = self.metadata(starts, q)
+        if accepted is not None and (q[0] < 2 or len(accepted) != len(q)):
+            raise PrefixError(f"a verify step needs q >= 2 tokens and one accepted count per request ({q}, {accepted})")
+        md, slots, pos = self.metadata(starts, q, accepted)
         input_ids = torch.cat([x.reshape(-1) for x in ids]).to(device=self.device, dtype=torch.int32)
         with set_current_vllm_config(self.veh.vcfg), torch.no_grad():
             with set_forward_context(md, self.veh.vcfg, num_tokens=sum(q), slot_mapping=slots):
@@ -936,6 +966,9 @@ def generate(veh, meta, man, *, log=None):
     timing = []
     try:
         for case, seed in cases:
+            if case.get("regime") == VERIFY_REGIME:
+                timing.append(_verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log))
+                continue
             w, ctx, steps = int(case["width"]), int(case["ctx"]), int(case["steps"])
             ids = token_ids(src, seed, w, ctx + steps, vocab=vocab, model_dir=veh.model_dir)
             t0 = time.time()
@@ -972,6 +1005,89 @@ def generate(veh, meta, man, *, log=None):
     ref["_prefix"] = {"timing": timing, "tokens": src, "version": VERSION, "chunk": chunk,
                       "canonicalised_layers": eng.canonicalised_layers}
     return ref
+
+
+VERIFY_REGIME = "target_verify"     # ut_manifest.VERIFY
+VERIFY_DRAFT_SALT = 7919            # the rejected draft tokens' rng seed = the case seed + this
+
+
+def verify_start(case, t):
+    """Start position (tokens already in the sequence) of every request at verify step ``t`` of a ``target_verify``
+    manifest case (``ctx`` + the tokens of the earlier steps' accepted prefixes: a_u + 1 each)."""
+    sched = case["accept"]["schedule"]
+    return [int(case["ctx"]) + sum(int(sched[u][r]) + 1 for u in range(t)) for r in range(int(case["reqs"]))]
+
+
+def verify_accepted(case, t):
+    """``num_accepted_tokens`` of every request at verify step ``t`` (1 at the first step after the prefill, as
+    vLLM initialises a request; else a_{t-1} + 1 = the previous step's accepted drafts + its bonus token)."""
+    if t == 0:
+        return [1] * int(case["reqs"])
+    return [int(a) + 1 for a in case["accept"]["schedule"][t - 1]]
+
+
+def spec_tokens(vcfg):
+    """num_speculative_tokens of the vehicle's VllmConfig (0 without a speculative config)."""
+    sc = getattr(vcfg, "speculative_config", None)
+    return int(getattr(sc, "num_speculative_tokens", 0) or 0) if sc is not None else 0
+
+
+def draft_tokens(seed, steps, reqs, q, vocab=None):
+    """[steps, reqs, q] seeded token ids for the REJECTED draft positions of a verify case (uniform in the capture's
+    prompt range, clipped to the vocabulary): a rejected draft differs from the stream's next token, so the state the
+    verify step writes after it (and the conv rows) is not the state the next step continues from."""
+    import torch
+    g = torch.Generator(device="cpu").manual_seed(int(seed) % (2 ** 62))
+    hi = min(TOKEN_HI, int(vocab)) if vocab else TOKEN_HI
+    return torch.randint(TOKEN_LO, hi, (int(steps), int(reqs), int(q)), generator=g, dtype=torch.int64)
+
+
+def _verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log):
+    """One ``target_verify`` case of the manifest on the prefix vehicle (whose VllmConfig carries the deployment's
+    speculative config, so every builder of layers 0..L is configured for 1 + k: reorder threshold, KDA conv-state
+    width, spec blocks): ``reqs`` sequences, fresh caches with 1 + k state blocks each, the token history prefilled
+    as for a decode case, then ``steps`` verify calls recorded on layer L. Step t: request r's q = k + 1 query
+    tokens at positions start .. start + k are the stream's next token (the bonus token) followed by k drafts, of
+    which the first a_t (the manifest's seeded schedule) are the stream's own next tokens (accepted) and the rest
+    seeded random ids (rejected, ``draft_tokens``); ``num_accepted_tokens`` 1 at t = 0, else a_{t-1} + 1; the next
+    step starts a_t + 1 tokens later. Every layer 0..L runs the genuine verify path (attention KV of the rejected
+    positions is rewritten by the next step, as in the server)."""
+    import torch
+    R, q, ctx, steps = int(case["reqs"]), int(case["q"]), int(case["ctx"]), int(case["steps"])
+    k = spec_tokens(veh.vcfg)
+    if k != q - 1:
+        raise PrefixError(f"case {case['sig']}: q {q} needs num_speculative_tokens {q - 1}, the vehicle's speculative "
+                          f"config gives {k} (the task's serve flags carry --speculative-config)")
+    n = ctx + steps * q + q
+    ids = token_ids(src, seed, R, n, vocab=vocab, model_dir=veh.model_dir)
+    drafts = draft_tokens(seed + VERIFY_DRAFT_SALT, steps, R, q, vocab)
+    sched = case["accept"]["schedule"]
+    t0 = time.time()
+    eng.alloc(R, n, state_blocks=q)
+    for a, b in chunks(ctx, chunk // R):
+        eng.run([ids[i, a:b] for i in range(R)], [a] * R)
+    torch.cuda.synchronize(veh.device)
+    t1 = time.time()
+    eng.target_canon(False)
+    rec.install()
+    try:
+        for t in range(steps):
+            starts, acc = verify_start(case, t), verify_accepted(case, t)
+            qids = []
+            for r in range(R):
+                x = ids[r, starts[r]:starts[r] + q].clone()
+                a = int(sched[t][r])
+                x[a + 1:] = drafts[t, r, a + 1:]
+                qids.append(x)
+            eng.run(qids, starts, accepted=acc)
+        torch.cuda.synchronize(veh.device)
+    finally:
+        rec.remove()
+        eng.target_canon(True)
+    log(f"case {case['sig']} seed {seed}: prefill {R}x{ctx} tokens {t1 - t0:.1f}s, {steps} verify steps of "
+        f"{R}x{q} tokens {time.time() - t1:.1f}s")
+    return {"sig": case["sig"], "seed": seed, "prefill_s": round(t1 - t0, 2), "decode_s": round(time.time() - t1, 2),
+            "tokens": R * ctx, "verify": {"reqs": R, "q": q}}
 
 
 # ---------------------------------------------------------------------------------------------------------

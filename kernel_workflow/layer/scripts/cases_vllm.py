@@ -178,19 +178,48 @@ def step_seq_lens(extra):
     return [int(kw["seq_len"]) for kw in ex.get("kv_window") or []]
 
 
-def steps_near(ref, ctx, slack=8, width=1):
+def step_spec(extra):
+    """The speculative-decode verify record of a step (``layer_capture.spec_record``: {q, num_accepted_tokens,
+    num_decode_draft_tokens}, the state cache's), None for a decode step."""
+    ex = extra or {}
+    if isinstance(ex.get("kv_caches"), list):
+        return next((e["spec_decode"] for e in _cache_entries(ex) if isinstance(e.get("spec_decode"), dict)), None)
+    sp = ex.get("spec_decode")
+    return sp if isinstance(sp, dict) else None
+
+
+def step_q(extra):
+    """Query tokens per sequence of a captured step: q of a verify step, else 1."""
+    sp = step_spec(extra)
+    return int(sp["q"]) if sp else 1
+
+
+VERIFY_SLACK_STEPS = 16     # a verify case's steps start within this many q-token steps of its context bucket
+
+
+def steps_near(ref, ctx, slack=8, width=1, q=1):
     """Indices of captured steps at context bucket ``ctx`` (seq_len within ``slack`` of ctx+1)
-    and batch ``width``, in recorded order."""
+    and batch ``width``, in recorded order. ``q`` > 1: verify steps of ``width`` requests of q tokens each, whose
+    start (seq_len - q) lies in [ctx, ctx + slack + VERIFY_SLACK_STEPS * q] (each step starts a_t + 1 <= q tokens
+    after the previous one); a decode lookup (q 1) never takes a verify step."""
     refuse_multi_cache(ref)
     out = []
+
+    def near(L):
+        if q == 1:
+            return abs(L - (ctx + 1)) <= slack
+        return ctx <= L - q <= ctx + slack + VERIFY_SLACK_STEPS * q
+
     for i, s in enumerate(ref["steps"]):
+        if step_q(s.get("extra")) != q:
+            continue
         if isinstance((s.get("extra") or {}).get("kv_caches"), list):  # several caches: the step's seq_lens
             sl = step_seq_lens(s.get("extra"))
-            if len(sl) == width and sl and abs(sl[0] - (ctx + 1)) <= slack:
+            if len(sl) == width and sl and near(sl[0]):
                 out.append(i)
             continue
         kws = (s.get("extra") or {}).get("kv_window") or []
-        if len(kws) == width and kws and abs(int(kws[0]["seq_len"]) - (ctx + 1)) <= slack:
+        if len(kws) == width and kws and near(int(kws[0]["seq_len"])):
             out.append(i)
     return out
 
@@ -485,11 +514,11 @@ def ctor_streams(ctor):
 
 
 def step_num_tokens(step, torch):
-    """Tokens of a captured decode step: one per sequence (``extra.seq_lens``), else the first tensor
-    argument's leading dim, else 1."""
+    """Tokens of a captured decode step: one per sequence (``extra.seq_lens``; a verify step q per sequence), else
+    the first tensor argument's leading dim, else 1."""
     sl = (step.get("extra") or {}).get("seq_lens")
     if sl is not None and len(sl):
-        return len(sl)
+        return len(sl) * step_q(step.get("extra"))
     for x in list(step.get("args") or []) + list((step.get("kwargs") or {}).values()):
         if torch.is_tensor(x) and x.dim():
             return int(x.shape[0])
@@ -628,14 +657,15 @@ def cache_geometry(rec, spec, uses_slot_mapping=None):
             else bool(uses_slot_mapping)}
 
 
-def plan_run(windows, block_size):
+def plan_run(windows, block_size, span=None):
     """Compact layout of ONE cache for a run of consecutive decode steps (one step: an eager case).
 
     ``windows``: per step the cache's ``kv_window`` (per sequence ``{seq_len, first_block, ...}``). Each
     sequence's compact blocks span its first step's window first block to the block of its last step's
     token, so a block-4 state cache may cross blocks inside a run; one extra scratch block takes the
-    logical blocks before the window. Returns (n_blocks, scratch, rows, n_logical), rows[i] =
-    (first_logical, last_logical, first_compact)."""
+    logical blocks before the window. ``span`` (a speculative-decode state cache: q = 1 + k): every sequence's row is
+    ``span`` blocks from its first block (the state columns 0..k). Returns (n_blocks, scratch, rows, n_logical),
+    rows[i] = (first_logical, last_logical, first_compact)."""
     w = len(windows[0])
     if not w or any(len(x) != w for x in windows):
         raise ValueError(f"steps of a run have different batch widths {[len(x) for x in windows]}")
@@ -649,26 +679,29 @@ def plan_run(windows, block_size):
             raise ValueError(f"sequence {i}: a later step's window starts at block {bad[0]}, before the first "
                              f"step's {first} (not a run of consecutive decode steps)")
         last = max((int(x[i]["seq_len"]) - 1) // block_size for x in windows)
+        if span:
+            last = max(last, first + int(span) - 1)
         rows.append((first, last, nxt))
         nxt += last - first + 1
     return nxt + 1, nxt, rows, max(r[1] for r in rows) + 1
 
 
-def token_slots(rows, seq_lens, block_size, uses_slot_mapping=True):
-    """The worker's slot mapping of a decode batch (one token per sequence at position seq_len - 1) on a
+def token_slots(rows, seq_lens, block_size, uses_slot_mapping=True, q=1):
+    """The worker's slot mapping of a decode batch (one token per sequence at position seq_len - 1; ``q`` > 1, a
+    verify batch: q tokens per sequence at positions seq_len - q .. seq_len - 1) on a
     compact layout: ``compact block * block_size + pos % block_size`` in TOKEN units whatever the
     cache's entry unit (compressed caches derive their entry slots in their builders, e.g.
     ``get_compressed_slot_mapping``); PAD_SLOT_ID for a spec without slot mapping."""
     out = []
     for (first, last, base), L in zip(rows, seq_lens):
-        if not uses_slot_mapping:
-            out.append(PAD_SLOT_ID)
-            continue
-        pos = int(L) - 1
-        lb = pos // block_size
-        if not first <= lb <= last:
-            raise ValueError(f"position {pos} is in logical block {lb}, outside the planned blocks {first}..{last}")
-        out.append((base + lb - first) * block_size + pos % block_size)
+        for pos in range(int(L) - int(q), int(L)):
+            if not uses_slot_mapping:
+                out.append(PAD_SLOT_ID)
+                continue
+            lb = pos // block_size
+            if not first <= lb <= last:
+                raise ValueError(f"position {pos} is in logical block {lb}, outside the planned blocks {first}..{last}")
+            out.append((base + lb - first) * block_size + pos % block_size)
     return out
 
 
@@ -846,11 +879,18 @@ class MultiKV:
     (``reuse_md``) rebuilds only when another batch's build rewrote the builders' buffers since its own, so
     an eager timing window holds the layer, not the metadata builders (the server builds once per step)."""
 
-    def __init__(self, bufs, tables, slots, seq_lens, positions):
+    def __init__(self, bufs, tables, slots, seq_lens, positions, q=1, accepted=None):
         self.bufs, self.tables, self.slots = bufs, tables, slots
         self.seq_lens, self.positions = seq_lens, positions
+        # a speculative-decode verify batch (fw_vllm.verify_group_metadata): q tokens per sequence and the previous
+        # step's accepted count per sequence (``accepted``, int32 [n]); a decode batch: q 1, accepted None
+        self.q, self.accepted = int(q), accepted
         self.md = self.md_graph = None
         self.reuse_md = False
+
+    @property
+    def num_tokens(self):
+        return int(self.seq_lens.numel()) * self.q
 
     @property
     def caches(self):
@@ -1098,17 +1138,25 @@ class LayerEnv:
         return alloc_cache(c.spec, c.module, n_blocks, self.kv_layout, c.page_shape, c.page_dtype, torch,
                            self.device, c.name)
 
-    def _tables(self, c, rows, scratch, n_logical, seq_lens):
+    def _tables(self, c, rows, scratch, n_logical, seq_lens, q=1):
         import torch
         bt = block_table(rows, scratch, n_logical, torch, self.device)
-        slots = torch.tensor(token_slots(rows, seq_lens, c.block_size, c.uses_slot_mapping), dtype=torch.int64,
+        slots = torch.tensor(token_slots(rows, seq_lens, c.block_size, c.uses_slot_mapping, q=q), dtype=torch.int64,
                              device=self.device)
         return bt, slots
 
-    def _multi(self, bufs, tables, slots, seq_lens):
+    def _multi(self, bufs, tables, slots, seq_lens, q=1, accepted=None):
         import torch
         sl = torch.tensor([int(x) for x in seq_lens], dtype=torch.int32, device=self.device)
-        return MultiKV(bufs, tables, slots, sl, (sl - 1).to(torch.int64))
+        if q == 1:
+            return MultiKV(bufs, tables, slots, sl, (sl - 1).to(torch.int64))
+        pos = torch.cat([torch.arange(int(L) - q, int(L), dtype=torch.int64) for L in seq_lens]).to(self.device)
+        acc = torch.tensor([int(a) for a in accepted], dtype=torch.int32, device=self.device)
+        return MultiKV(bufs, tables, slots, sl, pos, q=q, accepted=acc)
+
+    @staticmethod
+    def _spec_of(recs):
+        return spec_of_records(recs)
 
     def run_kv(self, extras):
         """[MultiKV] for a run of consecutive captured decode steps (``extras``: their ``extra`` dicts; one
@@ -1121,31 +1169,39 @@ class LayerEnv:
             if len({tuple(v) for v in per.values()}) != 1:
                 raise ValueError(f"caches of one step disagree on seq_lens: {per}")
             seqs.append(next(iter(per.values())))
+        specs = [self._spec_of(r) for r in recs]     # (q, accepted) per step: a verify run, or (1, None)
+        if len({q for q, _ in specs}) != 1:
+            raise ValueError(f"a run mixes decode and verify steps (q {[q for q, _ in specs]})")
+        q = specs[0][0]
         bufs, plans = {}, {}
         for c in self.caches:
             wins = [r[c.name]["kv_window"] for r in recs]
-            n_blocks, scratch, rows, n_logical = plan_run(wins, c.block_size)
+            n_blocks, scratch, rows, n_logical = plan_run(wins, c.block_size,
+                                                          span=q if q > 1 and c.geom.get("state") else None)
             view, bound = self._alloc(c, n_blocks)
             for kw, (first, last, base) in zip(wins[0], rows):
                 p = same_dtype(kw["pages"], bound).to(self.device)
                 bound[base:base + p.shape[0]].copy_(p)
             bufs[c.name], plans[c.name] = (view, bound), (rows, scratch, n_logical)
         out = []
-        for sl in seqs:
+        for sl, (q, acc) in zip(seqs, specs):
             tables, slots = {}, {}
             for c in self.caches:
-                tables[c.name], slots[c.name] = self._tables(c, *plans[c.name], sl)
-            out.append(self._multi(bufs, tables, slots, sl))
+                tables[c.name], slots[c.name] = self._tables(c, *plans[c.name], sl, q=q)
+            out.append(self._multi(bufs, tables, slots, sl, q=q, accepted=acc))
         return out
 
-    def fresh_multi_kv(self, seq_lens, n_max, recs):
+    def fresh_multi_kv(self, seq_lens, n_max, recs, q=1, accepted=None):
         """A MultiKV laid out from position 0 for sequences that grow to ``n_max`` tokens: per cache,
         sequence i owns ``bps = ceil(n_max / block_size)`` compact blocks seeded with the first ``bps``
-        pages (cycled) of the step records ``recs``'s window, a new cache per call (``fresh_kv``'s rule)."""
+        pages (cycled) of the step records ``recs``'s window, a new cache per call (``fresh_kv``'s rule).
+        ``q`` > 1: a verify batch (``accepted`` per sequence), a state cache's row the q = 1 + k state columns."""
         import torch
         bufs, tables, slots = {}, {}, {}
         for c in self.caches:
             bps = (int(n_max) - 1) // c.block_size + 1
+            if q > 1 and c.geom.get("state"):
+                bps = max(bps, int(q))
             w = len(seq_lens)
             # block 0 unused (vLLM's null block, see plan_run)
             rows = [(0, bps - 1, 1 + i * bps) for i in range(w)]
@@ -1155,8 +1211,8 @@ class LayerEnv:
                 bound[1 + i * bps:1 + (i + 1) * bps].copy_(
                     same_dtype(p[torch.arange(bps) % p.shape[0]], bound).to(self.device))
             bufs[c.name] = (view, bound)
-            tables[c.name], slots[c.name] = self._tables(c, rows, w * bps + 1, bps, seq_lens)
-        return self._multi(bufs, tables, slots, seq_lens)
+            tables[c.name], slots[c.name] = self._tables(c, rows, w * bps + 1, bps, seq_lens, q=q)
+        return self._multi(bufs, tables, slots, seq_lens, q=q, accepted=accepted)
 
     def build_metadata(self, kv, graph=False):
         """{cache name: metadata} for ``kv``, one ``CommonAttentionMetadata`` per cache with what the worker
@@ -1185,7 +1241,7 @@ class LayerEnv:
         ``num_tokens``, else one per sequence)."""
         import torch
         fw = _fw()
-        n = int(kv.seq_lens.numel()) if kv is not None else 1
+        n = (kv.num_tokens if isinstance(kv, MultiKV) else int(kv.seq_lens.numel())) if kv is not None else 1
         self.call_tokens(num_tokens or n)
         if kv is None:
             return fw.forward_context(None, self.vllm_config, num_tokens=num_tokens or 1)
@@ -1427,18 +1483,42 @@ def follows(prev, step, block_size):
     return True
 
 
+def spec_of_records(recs):
+    """(q, accepted list) of a step's cache records (the state cache's ``spec_decode``), (1, None) for decode."""
+    sp = next((r["spec_decode"] for r in recs.values() if isinstance(r, dict) and isinstance(r.get("spec_decode"), dict)),
+              None)
+    if sp is None:
+        return 1, None
+    acc = sp["num_accepted_tokens"]
+    return int(sp["q"]), [int(a) for a in (acc.tolist() if hasattr(acc, "tolist") else acc)]
+
+
+def _rec_spec(recs):
+    return next((r["spec_decode"] for r in recs.values() if isinstance(r.get("spec_decode"), dict)), None)
+
+
 def follows_caches(prev, step):
     """``follows`` for a per-cache layer (``prev`` / ``step``: {cache name: record}): the same caches, every
     sequence grew by one token in every cache, and no cache's window starts before its earlier start.
-    Block changes are fine: ``plan_run`` lays the compact blocks out for the whole run."""
+    Block changes are fine: ``plan_run`` lays the compact blocks out for the whole run. Verify steps (a state cache's
+    ``spec_decode``): both verify with the same q, and every sequence starts ``num_accepted`` tokens (the previous
+    step's accepted drafts + its bonus token) after the previous step's start."""
     if not prev or set(prev) != set(step):
         return False
+    sa, sb = _rec_spec(prev), _rec_spec(step)
+    if (sa is None) != (sb is None) or (sa is not None and int(sa["q"]) != int(sb["q"])):
+        return False
+    acc = None
+    if sb is not None:
+        acc = sb["num_accepted_tokens"]
+        acc = [int(x) for x in (acc.tolist() if hasattr(acc, "tolist") else acc)]
     for k in prev:
         a, b = prev[k].get("kv_window") or [], step[k].get("kv_window") or []
         if not a or len(a) != len(b):
             return False
-        for x, y in zip(a, b):
-            if int(y["seq_len"]) != int(x["seq_len"]) + 1 or int(y["first_block"]) < int(x["first_block"]):
+        for i, (x, y) in enumerate(zip(a, b)):
+            grow = 1 if acc is None else acc[i]
+            if int(y["seq_len"]) != int(x["seq_len"]) + grow or int(y["first_block"]) < int(x["first_block"]):
                 return False
     return True
 
@@ -1881,11 +1961,13 @@ class DecoderCases:
     """
 
     def __init__(self, task_dir, *, target, prefix, contexts, widths, eager_per_sig=2, seq_steps=5,
-                 min_seq_steps=4, fresh_steps=None, replay_draws=3, slack=8):
+                 min_seq_steps=4, fresh_steps=None, replay_draws=3, slack=8, verify=None):
         """``fresh_steps``: None = two block boundaries (2 * block_size + 2, below the sliding window);
-        0 = none."""
+        0 = none. ``verify`` ({k, reqs}: a task frozen with ``--spec-k``): target_verify sigs
+        ``w{reqs * (k + 1)}_ctx{c}_q{k + 1}`` next to the decode ``widths`` (which may be empty)."""
         self.task, self.target, self.prefix = task_dir, target, prefix
         self.contexts, self.widths = [int(c) for c in contexts], [int(w) for w in widths]
+        self.verify = dict(verify) if verify else None
         self.eager_per_sig, self.seq_steps, self.min_seq_steps = eager_per_sig, seq_steps, min_seq_steps
         self.fresh_steps = fresh_steps
         self.replay_draws, self.slack = replay_draws, slack
@@ -2163,7 +2245,8 @@ class DecoderCases:
         return self.env.ref["steps"]
 
     def sigs(self):
-        """[(sig, width, ctx, step indices)] for every width x context bucket."""
+        """[(sig, width, ctx, step indices)] for every width x context bucket; a verify task also every
+        (requests, q) x context bucket, width = requests x q tokens, sig ``w{T}_ctx{c}_q{q}``."""
         out = []
         for w in self.widths:
             for c in self.contexts:
@@ -2171,7 +2254,20 @@ class DecoderCases:
                 if not idxs:
                     raise RuntimeError(f"no captured step at width {w}, context {c}")
                 out.append((f"w{w}_ctx{c}", w, c, idxs))
+        if self.verify:
+            q = int(self.verify["k"]) + 1
+            for r in self.verify.get("reqs") or []:
+                for c in self.contexts:
+                    idxs = steps_near(self.env.ref, c, slack=self.slack, width=int(r), q=q)
+                    if not idxs:
+                        raise RuntimeError(f"no captured verify step of {r} requests x q {q}, context {c}")
+                    out.append((f"w{int(r) * q}_ctx{c}_q{q}", int(r) * q, c, idxs))
         return out
+
+    def _sig_q(self, sig):
+        """q of a sig (``_q<Q>`` suffix of a verify sig), 1 for decode."""
+        tail = str(sig).rsplit("_", 1)[-1]
+        return int(tail[1:]) if self.verify and tail.startswith("q") and tail[1:].isdigit() else 1
 
     def _dev(self, x):
         import torch
@@ -2184,6 +2280,9 @@ class DecoderCases:
         kws = ex.get("kv_window")
         if not kws:
             return None
+        if step_q(ex) > 1:
+            raise NotImplementedError("a target_verify step of a single-cache layer: the verify replay is built for "
+                                      "the per-cache path (LayerEnv.caches, e.g. a Mamba-style state cache) only")
         if int(ex.get("kv_block_dim", 0)) != 0:
             raise RuntimeError(f"kv_block_dim {ex.get('kv_block_dim')}: DecoderCases needs the block dim first")
         bs = int(ex["block_size"])
@@ -2329,8 +2428,12 @@ class DecoderCases:
         and a cache the candidate wrote at every position compounds them past tol. That the step
         writes its token right is ``kv_write_cases``'s check."""
         import torch
-        s = self.steps[self.sigs()[0][3][0]]
+        idxs0 = self.sigs()[0][3]
+        s = self.steps[idxs0[0]]
         if self._per_cache:
+            if step_q(s.get("extra")) > 1 and len(idxs0) > 1:
+                # a verify sig: its second step, whose pre-write state columns 0..k were all written by the first
+                s = self.steps[idxs0[1]]
             return self._fresh_multi(s, seed)
         ex = s.get("extra") or {}
         kws = ex.get("kv_window")
@@ -2364,7 +2467,9 @@ class DecoderCases:
 
     def _fresh_multi(self, s, seed):
         """``fresh_sequence`` of a per-cache layer: every cache laid out from position 0 in its own block size
-        (``fresh_multi_kv``), ``fresh_len`` steps unless ``fresh_steps`` says otherwise."""
+        (``fresh_multi_kv``), ``fresh_len`` steps unless ``fresh_steps`` says otherwise. A verify step ``s``: fresh
+        verify steps (q tokens per sequence at positions t - 1 .. t + q - 2), ``num_accepted`` cycling 1 .. q, each
+        on its own cache seeded from ``s``'s pre-write state columns."""
         import torch
         if self.fresh_steps == 0:
             return []
@@ -2372,6 +2477,9 @@ class DecoderCases:
         w = len(next(iter(recs.values()))["kv_window"])
         n = int(self.fresh_steps) if self.fresh_steps else fresh_len([c.geom for c in self.env.caches])
         g = torch.Generator(device=self.env.device).manual_seed(seed)
+        q, _ = spec_of_records(recs)
+        if q > 1:
+            return self._fresh_verify(s, recs, w, n, q, g)
 
         def at(x, pos):
             if torch.is_tensor(x) and not x.is_floating_point() and x.numel() == w:
@@ -2386,6 +2494,25 @@ class DecoderCases:
                 a, kw = self._positions_at(a, kw, t - 1)
                 out.append({"sig": f"fresh{t}", "args": (a, kw, kv), "ref": None})
                 continue
+            out.append({"sig": f"fresh{t}", "args": (tuple(at(x, t - 1) for x in a),
+                                                     {k: at(v, t - 1) for k, v in kw.items()}, kv), "ref": None})
+        return out
+
+    def _fresh_verify(self, s, recs, w, n, q, g):
+        """The verify half of ``_fresh_multi``: step t (1..n) starts at position t - 1 (seq_len t - 1 + q), its
+        positions arg per token, accepted (t - 1) % q + 1 for every sequence (so the steps read every state column)."""
+        import torch
+
+        def at(x, start):
+            if torch.is_tensor(x) and not x.is_floating_point() and x.numel() == w * q:
+                return torch.arange(start, start + q, dtype=x.dtype, device=x.device).repeat(w).view_as(x)
+            return x
+
+        out = []
+        for t in range(1, n + 1):
+            acc = [(t - 1) % q + 1] * w
+            kv = self.env.fresh_multi_kv([t - 1 + q] * w, n + q, recs, q=q, accepted=acc)
+            a, kw, _ = self.random_args(s, g, kv=kv)
             out.append({"sig": f"fresh{t}", "args": (tuple(at(x, t - 1) for x in a),
                                                      {k: at(v, t - 1) for k, v in kw.items()}, kv), "ref": None})
         return out
@@ -2430,8 +2557,8 @@ class DecoderCases:
         return kv.cache.view(dt).float().clone()
 
     def timing_cases(self, h, meta):
-        out = [{"sig": sig, "regime": "decode", "m": w, "args": self.args(self.steps[idxs[0]])}
-               for sig, w, _, idxs in self.sigs()]
+        out = [{"sig": sig, "regime": "target_verify" if self._sig_q(sig) > 1 else "decode", "m": w,
+                "args": self.args(self.steps[idxs[0]])} for sig, w, _, idxs in self.sigs()]
         if self._per_cache:  # a timing graph captures each case: its metadata built for that
             for c in out:
                 self.env.prepare_graph(c["args"][2])

@@ -785,6 +785,72 @@ def share_builder_workspace(group, workspace):
     return workspace
 
 
+# Speculative-decode verify batches (target_verify): the worker hands the Mamba-style builders (GDN / Mamba2 /
+# ShortConv) the per-request accepted-token count and draft count through its model state; the harness asks the same
+# class which kwargs a builder gets (no copy of its builder list).
+VLLM_READS_SPEC = {
+    "vllm.v1.worker.gpu.model_states.mamba_hybrid": ["MambaHybridAttnMetadata",
+                                                     "MambaHybridAttnMetadata.get_extra_attn_kwargs"],
+}
+
+
+def spec_builder_kwargs(group, n, num_accepted, num_draft_cpu, is_prefilling):
+    """The extra ``build`` kwargs the worker passes ``group``'s metadata builder for a batch of ``n`` requests with
+    drafts (``MambaHybridAttnMetadata.get_extra_attn_kwargs``: ``num_accepted_tokens`` [n] int32 on the device,
+    ``num_decode_draft_tokens_cpu`` [n] int32, -1 for a row without drafts; {} for any other builder)."""
+    from vllm.v1.worker.gpu.model_states.mamba_hybrid import MambaHybridAttnMetadata
+    m = MambaHybridAttnMetadata(is_prefilling=is_prefilling, num_accepted_tokens=num_accepted,
+                                num_decode_draft_tokens_cpu=num_draft_cpu)
+    return m.get_extra_attn_kwargs(group.get_metadata_builder(0), int(n))
+
+
+def verify_group_metadata(caches, kv, device):
+    """{cache name: metadata} of a speculative-decode verify batch ``kv`` (``q`` query tokens per request: the bonus
+    token + k drafts; ``accepted`` [n] the previous step's accepted count per request; ``seq_lens`` after the step;
+    per-token ``positions`` / ``slots``), as the worker builds it: ``query_start_loc`` = arange(n + 1) * q,
+    ``max_query_len`` q, no row prefilling; a Mamba-style builder also gets ``num_accepted_tokens`` and
+    ``num_decode_draft_tokens_cpu`` = q - 1 (``spec_builder_kwargs``). The metadata of a Mamba-style cache keeps the
+    common metadata (``_mk_common``) and the spec inputs (``_mk_spec``) for the recorder. Also the CUDA-graph build:
+    ``build_for_cudagraph_capture`` would set every row's accepted count to q (the capture placeholder the server
+    overwrites at replay), so a graph replays the batch's real metadata."""
+    import numpy as np
+    import torch
+    from vllm.v1.attention.backend import CommonAttentionMetadata
+    n, q = int(kv.seq_lens.numel()), int(kv.q)
+    qsl = torch.arange(n + 1, dtype=torch.int32) * q
+    sl_cpu = kv.seq_lens.detach().cpu()
+    qsl_dev = qsl.to(device)
+    acc = kv.accepted.to(device=device, dtype=torch.int32)
+    drafts = torch.full((n,), q - 1, dtype=torch.int32)
+    is_pref = torch.zeros(n, dtype=torch.bool)
+    md, t2r = {}, None
+    for c in caches:
+        cm = common_metadata(CommonAttentionMetadata, dict(
+            query_start_loc=qsl_dev, query_start_loc_cpu=qsl, seq_lens=kv.seq_lens,
+            seq_lens_cpu_upper_bound=sl_cpu, num_reqs=n, num_actual_tokens=n * q, max_query_len=q,
+            max_seq_len=int(sl_cpu.max()), block_table_tensor=kv.tables[c.name],
+            slot_mapping=kv.slots[c.name], causal=True, positions=kv.positions,
+            is_prefilling=is_pref, req_idx=np.arange(n, dtype=np.int32),
+            _token_to_req_indices_cache=t2r))
+        kw = spec_builder_kwargs(c.group, n, acc, drafts, is_pref)
+        md[c.name] = c.group.build_metadata(cm, **kw)
+        if kw:
+            mark_spec(md[c.name], cm, q, acc, drafts)
+        t2r = getattr(cm, "_token_to_req_indices_cache", None)
+    return md
+
+
+def mark_spec(md, cm, q, accepted, drafts):
+    """Keep a verify step's inputs on a Mamba-style cache's metadata (``_mk_common``, ``_mk_spec``) for
+    ``layer_capture``'s state record (its pre-write pages are the k + 1 state slots of every request)."""
+    try:
+        md._mk_common = cm
+        md._mk_spec = {"q": int(q), "num_accepted_tokens": accepted.detach().cpu().clone(),
+                       "num_decode_draft_tokens": drafts.detach().cpu().clone()}
+    except Exception:  # noqa: BLE001  (a frozen metadata class: the recorder then reports the missing record)
+        pass
+
+
 def decode_group_metadata(caches, kv, device, graph=False):
     """{cache name: metadata} of a decode batch ``kv`` (``seq_lens``, per-cache ``tables`` / ``slots``, ``positions``),
     one ``CommonAttentionMetadata`` per cache with what the worker passes for a decode batch
@@ -794,6 +860,8 @@ def decode_group_metadata(caches, kv, device, graph=False):
     import numpy as np
     import torch
     from vllm.v1.attention.backend import CommonAttentionMetadata
+    if int(getattr(kv, "q", 1) or 1) > 1:       # a target_verify batch (the decode path below is unchanged)
+        return verify_group_metadata(caches, kv, device)
     n = int(kv.seq_lens.numel())
     qsl = torch.arange(n + 1, dtype=torch.int32)
     sl_cpu = kv.seq_lens.detach().cpu()

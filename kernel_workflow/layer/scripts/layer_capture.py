@@ -1181,14 +1181,18 @@ def _legacy_kv_record(rec, cache_name, path, attn, am, window, torch):
         return rec
     bt, sl = bt.detach().cpu(), sl.detach().cpu()
     n = int(sl.shape[0])
-    rec["block_table"] = bt[:n, : max(1, (int(sl.max()) + bs - 1) // bs)].clone()
+    spec = spec_record(am) if state else None
+    if spec is not None:
+        # a speculative-decode verify step: the state row is 1 + k blocks (columns), every one read or written
+        rec["spec_decode"] = spec
+        rec["block_table"] = bt[:n, :int(spec["q"])].clone()
+    else:
+        rec["block_table"] = bt[:n, : max(1, (int(sl.max()) + bs - 1) // bs)].clone()
     pre = _STATE_PRE.pop(id(attn), None) if state else None
     pages = []
     for i in range(n):
         L = int(sl[i])
-        first_tok = max(0, L - w) if w else 0
-        b0, b1 = first_tok // bs, (L - 1) // bs
-        ids = bt[i, b0:b1 + 1].to(torch.long)
+        b0, ids = _state_window(bt[i], L, bs, w, spec, torch)
         if pre is not None and i < len(pre) and pre[i][0] == b0 and pre[i][1].shape[0] == ids.numel():
             pg = pre[i][1]
         else:
@@ -1284,6 +1288,28 @@ def _probe_dump(layer, args, kwargs):
         pass
 
 
+def spec_record(md):
+    """The verify-step record of a Mamba-style cache's metadata (``fw_vllm.mark_spec``: ``_mk_spec`` = {q,
+    num_accepted_tokens, num_decode_draft_tokens}), None for a decode / prefill step."""
+    sp = getattr(md, "_mk_spec", None)
+    if not isinstance(sp, dict) or int(sp.get("q") or 1) < 2:
+        return None
+    return {"q": int(sp["q"]), "num_accepted_tokens": sp["num_accepted_tokens"].detach().cpu().clone(),
+            "num_decode_draft_tokens": sp["num_decode_draft_tokens"].detach().cpu().clone()}
+
+
+def _state_window(bt_row, L, bs, w, spec, torch):
+    """(first block, block ids) a state-cache step reads and writes: a decode step the block of position L - 2 to
+    the block of L - 1 (``w`` = block_size + 1); a verify step (``spec``) the row's first q = k + 1 blocks (columns
+    0..k: the initial state of column num_accepted - 1, the state after token t into column t, the conv state in
+    column 0)."""
+    if spec is not None:
+        return 0, bt_row[:int(spec["q"])].to(torch.long)
+    first_tok = max(0, L - w) if w else 0
+    b0, b1 = first_tok // bs, (L - 1) // bs
+    return b0, bt_row[b0:b1 + 1].to(torch.long)
+
+
 # pre-write pages of Mamba-style state caches, {id(cache module): [(first_block, pages cpu) per sequence]},
 # taken by kv_window_extra's forward pre-hook. A state cache is not idempotent under a replayed step (the step's
 # update applies to whatever state it reads), so its record must hold the state the step READ: the post-write pages
@@ -1313,12 +1339,12 @@ def _snapshot_state_pre(layer):
         kvc = _kv_tensor(m.kv_cache)
         bs = _state_block_size(m)
         w = bs + 1
+        spec = spec_record(md)
         bt, sl = bt.detach().cpu(), sl.detach().cpu()
         out = []
         for i in range(int(sl.shape[0])):
             L = int(sl[i])
-            b0, b1 = max(0, L - w) // bs, (L - 1) // bs
-            ids = bt[i, b0:b1 + 1].to(torch.long)
+            b0, ids = _state_window(bt[i], L, bs, w, spec, torch)
             out.append((b0, kvc.index_select(0, ids.to(kvc.device)).detach().cpu().clone()))
         _STATE_PRE[id(m)] = out
 
