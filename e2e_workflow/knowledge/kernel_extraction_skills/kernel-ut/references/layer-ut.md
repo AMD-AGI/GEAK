@@ -115,26 +115,34 @@ Without `--prefix`, `init` (and `from-kf`) resolves it once and writes it into t
 
 - vLLM: the checkpoint's weight names of layer `<index>` (`model.safetensors.index.json`,
   else the safetensors headers; MTP and encoder towers skipped) through the architecture
-  class's `hf_to_vllm_mapper` (config.json `architectures` -> vLLM's registry; the
+  class's `hf_to_vllm_mapper` (config.json `architectures` -> vLLM's registry, looked up in a
+  child process with no GPU visible, timeout `MK_PREFIX_ARCH_TIMEOUT` s, default 600; the
   WeightsMapper rules regex, substr, prefix, suffix), cut at `layers.<index>`
   (`packed_modules_mapping` only renames leaves). GLM-5.3-Flash: checkpoint
   `model.language_model.layers.4` -> `language_model.model.layers.4`. An architecture without
   a mapper keeps the checkpoint names; without an importable architecture class only the
   plain `model.layers.<index>` is accepted.
-- SGLang (no generic name mapper): the old default `model.layers.<index>` is kept when the
-  checkpoint names agree (`model.layers.<index>` or a bare `layers.<index>`) or cannot be read.
+- SGLang (no generic name mapper): its models build `model.layers.<index>` and rename the
+  checkpoint names in `load_weights`, so that default is kept (`prefix_source: sglang_default`);
+  a wrapped checkpoint name (`model.language_model.layers.<index>`) is named in
+  `prefix_evidence` as unverified. Pass `--prefix` when the served model builds the layer elsewhere.
 - `from-kf`: a module path the pack names (`meta` or `meta.live_call_path` key `layer_prefix`,
   `module_prefix`, `module_path` or `prefix`; `{index}` substituted, another layer's index
   moved to `--index`) wins over the inference (`prefix_source: kf_pack`); `--prefix` wins
   over both.
 
-No silent fallback: when it cannot be inferred (wrapped names and no mapper, several candidate
-prefixes, a mapper that drops the layer) `init` fails with `LAYER_PREFIX_UNRESOLVED: <why>;
+No silent fallback (vLLM): when it cannot be inferred (wrapped names and no mapper, several
+candidate prefixes, a mapper that drops the layer) `init` fails with `LAYER_PREFIX_UNRESOLVED: <why>;
 pass ... --prefix`. A checkpoint whose weight names cannot be read at `init` leaves
 `prefix: ""` (`prefix_source: unresolved`) and `capture` infers again and fails the same way.
-`generate` checks an inferred prefix against the KV cache names the capture recorded (one
-`<...>layers.<index>` on every rank) and fails with `LAYER_PREFIX_UNRESOLVED` when they differ;
-an explicit `--prefix` wins. A `layer weights do not match` whose names are quantization scales
+What the capture records is the served model's own name for the layer: the capture vehicle's
+constructor prefix (`facts/prefix_rank<r>.json` `prefix`, read off its KV-cache registry names)
+and, for a multi-cache layer, the recorded KV cache names. The lite replay
+(`cases_vllm.LayerEnv.build`) refuses to rebuild a single-cache layer under another prefix than
+the vehicle's (`LAYER_PREFIX_UNRESOLVED: ... --prefix <vehicle prefix>`; a multi-cache layer is
+rebuilt under its recorded cache names anyway). `generate` writes cases.py with the recorded
+prefix when there is one (a note says when it replaces the spec's inferred prefix); an explicit
+`--prefix` wins. A `layer weights do not match` whose names are quantization scales
 adds a hint to check the prefix.
 
 **KF L4 info pack.** `from-kf` writes the same spec `init` writes, plus the pack's facts

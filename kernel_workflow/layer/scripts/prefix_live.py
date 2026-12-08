@@ -404,8 +404,10 @@ def build_vehicle(meta, *, mode, device, model_dir=None, k=None):
         torch.cuda.synchronize(dev)
     path, layer = find_layer(model, native, L)
     ctor = lc._CTOR.get(id(layer)) or {}
-    prefix = constructor_prefix(layer, vcfg, L) or path
-    return Vehicle(model=model, vcfg=vcfg, layer=layer, path=path, prefix=prefix, ctor=ctor, native=native, mode=mode, L=L,
+    cprefix = constructor_prefix(layer, vcfg, L)
+    prefix = cprefix or path
+    return Vehicle(model=model, vcfg=vcfg, layer=layer, path=path, prefix=prefix, prefix_registered=cprefix is not None,
+                   ctor=ctor, native=native, mode=mode, L=L,
                    k=int(k) if k is not None else None, model_dir=model_dir, device=dev,
                    seconds={"init": round(t1 - t0, 2), "load": round(t2 - t1, 2), "postprocess": round(time.time() - t2, 2)})
 
@@ -463,7 +465,8 @@ def weights_for(meta, device, task=None):
     try:
         p, index = payload(veh)
         info = {"seconds": dict(veh.seconds), "model_dir": veh.model_dir, "keep_layers": veh.k, "path": veh.path,
-                "prefix": veh.prefix, "index": veh.L}
+                "prefix": veh.prefix, "prefix_registered": bool(getattr(veh, "prefix_registered", False)),
+                "index": veh.L}
         return p, ctor_record(veh), index, info
     finally:
         veh.free()
@@ -521,7 +524,8 @@ def generate_for(task, meta, rank, device):
     info = {"rank": int(rank), "vehicle": dict(veh.seconds), "vehicle_s": round(t1 - t0, 2),
             "generate_s": round(t2 - t1, 2), "cases": timing.get("timing"), "model_dir": model_dir, "keep_layers": k,
             "prefill_chunk": timing.get("chunk"), "canonicalised_layers": timing.get("canonicalised_layers"),
-            "path": veh.path, "prefix": veh.prefix, "index": veh.L,
+            "path": veh.path, "prefix": veh.prefix,
+            "prefix_registered": bool(getattr(veh, "prefix_registered", False)), "index": veh.L,
             "n_steps": len(ref["steps"]), "max_mem_gib": round(torch.cuda.max_memory_allocated(device) / 2 ** 30, 2)}
     path = sr.save(task, rank, ref, meta)
     print(f"[prefix_live] rank {rank}: live reference {len(ref['steps'])} steps -> {path} (vehicle {t1 - t0:.1f}s, "

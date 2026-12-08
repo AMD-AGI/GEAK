@@ -721,14 +721,37 @@ def resolve_prefix(spec, explicit=""):
     return r["prefix"], r["source"], r["evidence"]
 
 
-def layer_prefix(spec, capture_result=None):
+def served_facts_prefix(task, index):
+    """The served prefix the lite capture's vehicle recorded for layer ``index`` (``facts/prefix_rank*.json``
+    ``prefix``: the constructor prefix its KV-cache registry names carry, ``prefix_live.constructor_prefix``), one
+    on every rank that has one; None when there is none (no facts, SGLang's facts, a vehicle prefix that is only the
+    module path: ``prefix_registered`` false) or the ranks disagree."""
+    found = set()
+    d = os.path.join(task or "", "facts")
+    files = sorted(f for f in os.listdir(d) if re.fullmatch(r"prefix_rank\d+\.json", f)) if task and os.path.isdir(d) else []
+    for f in files:
+        info = _json(os.path.join(d, f), {})
+        if not isinstance(info, dict):
+            continue
+        p = info.get("prefix")
+        if not isinstance(p, str) or not p or info.get("prefix_registered") is False:
+            continue
+        if info.get("index") is not None and int(info["index"]) != int(index):
+            continue
+        found.add(p)
+    return found.pop() if len(found) == 1 else None
+
+
+def layer_prefix(spec, capture_result=None, task=None, notes=None):
     """The layer's module path in the served model (``cases.py``'s prefix). ``spec["prefix"]``: as ``init`` /
     ``from-kf`` resolved it (``spec["prefix_source"]``: explicit ``--prefix``, the KF pack's field, the checkpoint's
-    names through the architecture's ``hf_to_vllm_mapper``, SGLang's default). A spec without one (written before
-    init resolved it, or its checkpoint was unreadable then) is inferred now (``served_prefix.infer``). The KV cache
-    names the capture recorded (``<...>layers.<index>``, one prefix on every rank) are the served model's own: an
-    inferred prefix must agree with them, an explicit one wins. No silent fallback: anything unresolved raises
-    ``served_prefix.PrefixUnresolved`` (``LAYER_PREFIX_UNRESOLVED: ...``, pass ``--prefix``)."""
+    names through the architecture's ``hf_to_vllm_mapper``, SGLang's default). An explicit one wins. Otherwise what
+    the capture recorded is the served model's own name for the layer and wins over an inferred one: the KV cache
+    names (``<...>layers.<index>``, one prefix on every rank; multi-cache layers) or the vehicle's constructor prefix
+    in ``task``'s ``facts/prefix_rank*.json`` (``served_facts_prefix``); a replacement is appended to ``notes``. A
+    spec without a prefix and nothing recorded (the lite capture step, an old spec) is inferred now
+    (``served_prefix.infer``). No silent fallback: anything unresolved raises ``served_prefix.PrefixUnresolved``
+    (``LAYER_PREFIX_UNRESOLVED: ...``, pass ``--prefix``)."""
     SP = _served_prefix()
     idx = int(spec["index"])
     pat = SP.layer_re(idx)
@@ -738,19 +761,20 @@ def layer_prefix(spec, capture_result=None):
             m = pat.match(str(kv.get("key") or ""))
             if m:
                 found.add(m.group(1))
-    recorded = found.pop() if len(found) == 1 else None
+    recorded, how = (found.pop(), "the capture's KV cache names") if len(found) == 1 else (None, "")
+    if recorded is None and task:
+        recorded, how = served_facts_prefix(task, idx), "the capture vehicle's constructor prefix (facts)"
     prefix, source = spec.get("prefix") or "", spec.get("prefix_source") or ""
     if prefix and source in ("", SP.EXPLICIT):      # explicit --prefix (or a spec from before prefix_source)
         return prefix
+    if recorded:                                     # the served model's own name for the layer
+        if prefix and recorded != prefix and notes is not None:
+            notes.append(f"prefix {recorded} from {how} replaces the {source or 'inferred'} prefix {prefix} of "
+                         f"freeze_spec.json")
+        return recorded
     if not prefix:
-        if recorded:                                 # the served model's own name for the layer
-            return recorded
         fw = str((spec.get("framework") or {}).get("name") or "vllm")
         prefix = SP.infer(spec.get("model") or "", idx, fw)["prefix"]
-    if recorded and recorded != prefix:
-        raise SP.PrefixUnresolved(f"the capture registered layer {idx}'s KV caches under {recorded!r} but the "
-                                  f"prefix inferred for the spec ({source or 'checkpoint'}) is {prefix!r}: rerun "
-                                  f"init / from-kf with --prefix {recorded}")
     return prefix
 
 
@@ -1706,7 +1730,7 @@ class Driver:
         if _generated(cases):
             SP = _served_prefix()
             try:
-                prefix = layer_prefix(s, res)
+                prefix = layer_prefix(s, res, task=task, notes=notes)
             except SP.PrefixUnresolved as exc:
                 return False, str(exc)
             with open(cases, "w") as fh:

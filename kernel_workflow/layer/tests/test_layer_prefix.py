@@ -212,14 +212,48 @@ class LayerPrefixTest(_CkptCase):
             self.assertEqual(FL.layer_prefix({"index": 4, "model": self.model, "prefix": ""}),
                              "language_model.model.layers.4")
 
-    def test_inferred_prefix_must_agree_with_the_capture(self):
+    def test_capture_names_replace_an_inferred_prefix(self):
+        # the capture's KV cache names are the served model's constructor prefix (MiMo: model.layers.<i> under a
+        # language_model wrapper); the capture already replayed a multi-cache layer under them
+        # (cases_vllm.recorded_prefix): generate takes them, with a note -- it does not fail after the capture
         spec = {"index": 4, "prefix": "language_model.model.layers.4", "prefix_source": "checkpoint"}
         self.assertEqual(FL.layer_prefix(spec), "language_model.model.layers.4")      # the lite capture path
-        self.assertEqual(FL.layer_prefix(spec, _res("language_model.model.layers.4.self_attn.attn")),
+        notes = []
+        self.assertEqual(FL.layer_prefix(spec, _res("language_model.model.layers.4.self_attn.attn"), notes=notes),
                          "language_model.model.layers.4")
-        with self.assertRaises(SP.PrefixUnresolved) as cm:
-            FL.layer_prefix(spec, _res("model.layers.4.self_attn.attn"))
-        self.assertIn("--prefix model.layers.4", str(cm.exception))
+        self.assertEqual(notes, [])
+        self.assertEqual(FL.layer_prefix(spec, _res("model.layers.4.self_attn.attn"), notes=notes), "model.layers.4")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("replaces the checkpoint prefix language_model.model.layers.4", notes[0])
+        # explicit --prefix still wins
+        self.assertEqual(FL.layer_prefix(dict(spec, prefix_source="explicit"), _res("model.layers.4.self_attn.attn")),
+                         "language_model.model.layers.4")
+
+    def _facts(self, task, *infos):
+        os.makedirs(os.path.join(task, "facts"), exist_ok=True)
+        for r, info in enumerate(infos):
+            with open(os.path.join(task, "facts", f"prefix_rank{r}.json"), "w") as fh:
+                json.dump(info, fh)
+
+    def test_single_cache_layer_uses_the_capture_facts(self):
+        # a single-cache capture records no kv_caches: the vehicle's constructor prefix (facts) is the served name
+        task = os.path.join(self.tmp, "task")
+        spec = {"index": 4, "prefix": "model.layers.4", "prefix_source": "checkpoint", "model": self.model}
+        self._facts(task, *[{"prefix": "language_model.model.layers.4", "prefix_registered": True, "index": 4}] * 2)
+        notes = []
+        self.assertEqual(FL.layer_prefix(spec, {"ranks": [{}, {}]}, task=task, notes=notes),
+                         "language_model.model.layers.4")
+        self.assertIn("constructor prefix (facts)", notes[0])
+        # facts agree -> no note; facts of another layer / a module path only / ranks disagree -> not used
+        self.assertEqual(FL.served_facts_prefix(task, 4), "language_model.model.layers.4")
+        self.assertIsNone(FL.served_facts_prefix(task, 5))
+        self._facts(task, {"prefix": "language_model.model.layers.4", "prefix_registered": False, "index": 4})
+        os.remove(os.path.join(task, "facts", "prefix_rank1.json"))
+        self.assertIsNone(FL.served_facts_prefix(task, 4))
+        self._facts(task, {"prefix": "a.layers.4", "index": 4}, {"prefix": "b.layers.4", "index": 4})
+        self.assertIsNone(FL.served_facts_prefix(task, 4))
+        self.assertEqual(FL.layer_prefix(spec, None, task=task), "model.layers.4")
+        self.assertIsNone(FL.served_facts_prefix(os.path.join(self.tmp, "nope"), 4))
 
 
 class InitTest(_CkptCase):
@@ -317,6 +351,23 @@ class PackPrefixTest(unittest.TestCase):
             self.assertEqual(FP.main(base + ["--out", out, "--prefix", "x.layers.0"]), 0)
             s = json.load(open(out))
             self.assertEqual((s["prefix"], s["prefix_source"]), ("x.layers.0", "explicit"))
+
+
+class BuildPrefixCheckTest(unittest.TestCase):
+    """cases_vllm.LayerEnv.build: a single-cache layer rebuilt under another prefix than the vehicle's constructor
+    prefix is refused (the lite replay's quantization ignore lists would be keyed on the wrong name)."""
+
+    def test_check(self):
+        import cases_vllm as CV
+        info = {"prefix": "language_model.model.layers.4", "prefix_registered": True, "index": 4}
+        CV.check_build_prefix("language_model.model.layers.4", info)                      # agrees
+        CV.check_build_prefix("model.layers.4", info, recorded="language_model.model.layers.4")   # multi-cache
+        CV.check_build_prefix("model.layers.4", dict(info, prefix_registered=False))     # module path only
+        CV.check_build_prefix("model.layers.4", {})                                        # no vehicle info
+        with self.assertRaises(ValueError) as cm:
+            CV.check_build_prefix("model.layers.4", info)
+        self.assertTrue(str(cm.exception).startswith("LAYER_PREFIX_UNRESOLVED:"))
+        self.assertIn("--prefix language_model.model.layers.4", str(cm.exception))
 
 
 class _Proc:

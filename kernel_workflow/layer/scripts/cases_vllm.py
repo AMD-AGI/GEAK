@@ -150,6 +150,22 @@ def recorded_prefix(ref, index):
     return found.pop() if len(found) == 1 else None
 
 
+def check_build_prefix(prefix, info, recorded=None):
+    """Refuse to rebuild a single-cache layer under another prefix than the one the served model constructed it with
+    (``info``: ``prefix_live``'s vehicle info, ``prefix`` = the constructor prefix its KV-cache registry names carry,
+    ``prefix_registered``). vLLM keys the quantization ignore lists on that name: under another one a module the server
+    keeps in bf16 is built quantized (or the reverse) and the replay is not the served layer. A multi-cache layer
+    (``recorded``: its recorded cache keys' prefix) is rebuilt under the recorded one anyway. Raises ``ValueError``
+    whose text starts with ``LAYER_PREFIX_UNRESOLVED:``."""
+    info = info or {}
+    served = info.get("prefix")
+    if recorded or not served or info.get("prefix_registered") is False or served == prefix:
+        return
+    raise ValueError(f"LAYER_PREFIX_UNRESOLVED: the served model constructs layer {info.get('index')} as {served!r} "
+                     f"(its KV cache registry names) but cases.py rebuilds it as {prefix!r}; rerun freeze_layer.py "
+                     f"init / freeze_plan.py from-kf with --prefix {served}")
+
+
 def step_seq_lens(extra):
     """[seq_len] of a step: the step's ``seq_lens`` with several caches, else the legacy kv_window's."""
     ex = extra or {}
@@ -925,7 +941,9 @@ class LayerEnv:
         # freeze_layer.layer_prefix's rule on the recorded cache keys: a multi-cache layer is replayed under the
         # prefix its caches are registered by (its keys must match the rebuilt layer's); a single cache keeps
         # cases.py's (the dump rule -- the rebuilt config's quantization ignore lists are keyed on it)
-        prefix = recorded_prefix(ref, self.prefix_info.get("index")) or prefix
+        recorded = recorded_prefix(ref, self.prefix_info.get("index"))
+        check_build_prefix(prefix, self.prefix_info, recorded)
+        prefix = recorded or prefix
         if ctor is None:
             self.ctor_extras = {}
         else:
