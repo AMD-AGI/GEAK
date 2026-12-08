@@ -1046,7 +1046,7 @@ def _verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log):
     """One ``target_verify`` case of the manifest on the prefix vehicle (whose VllmConfig carries the deployment's
     speculative config, so every builder of layers 0..L is configured for 1 + k: reorder threshold, KDA conv-state
     width, spec blocks): ``reqs`` sequences, fresh caches with 1 + k state blocks each, the token history prefilled
-    as for a decode case, then ``steps`` verify calls recorded on layer L. Step t: request r's q = k + 1 query
+    request by request (chunks of ``chunk`` tokens), then ``steps`` verify calls recorded on layer L. Step t: request r's q = k + 1 query
     tokens at positions start .. start + k are the stream's next token (the bonus token) followed by k drafts, of
     which the first a_t (the manifest's seeded schedule) are the stream's own next tokens (accepted) and the rest
     seeded random ids (rejected, ``draft_tokens``); ``num_accepted_tokens`` 1 at t = 0, else a_{t-1} + 1; the next
@@ -1064,8 +1064,19 @@ def _verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log):
     sched = case["accept"]["schedule"]
     t0 = time.time()
     eng.alloc(R, n, state_blocks=q)
-    for a, b in chunks(ctx, chunk // R):
-        eng.run([ids[i, a:b] for i in range(R)], [a] * R)
+    # the history is prefilled one request at a time in chunks of ``chunk`` tokens (as a server admits requests at
+    # different times): a batched prefill of R > 1 short chunks puts a chunk WITH context under the sparse MLA's top-k
+    # (the dense-MHA route), which needs an aiter varlen-MHA-with-LSE kernel this image does not ship
+    full = {c.name: c.bt for c in eng.caches}
+    try:
+        for r in range(R):
+            for c in eng.caches:
+                c.bt = full[c.name][r:r + 1]
+            for a, b in chunks(ctx, chunk):
+                eng.run([ids[r, a:b]], [a])
+    finally:
+        for c in eng.caches:
+            c.bt = full[c.name]
     torch.cuda.synchronize(veh.device)
     t1 = time.time()
     eng.target_canon(False)
