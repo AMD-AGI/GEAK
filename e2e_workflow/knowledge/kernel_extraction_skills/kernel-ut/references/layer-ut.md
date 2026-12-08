@@ -171,12 +171,34 @@ one) and in `meta.freeze_overrides`. `init --deploy-regime '<json>'` gives the d
 the flags passed are already the freeze regime. Never hand-edit `freeze_spec.json`: rerun
 `init` / `from-kf` with the options.
 
+**Speculative decode (MTP, `target_verify`).** In an MTP / spec-decode deployment the layer's decode steps are
+verify batches: R requests x q = k + 1 tokens (the bonus token + k drafts), Mamba-style state caches with 1 + k state
+slots per request. `init --spec-k K --verify-reqs 1,2,4` (vLLM only) adds `target_verify` cases: sig
+`w<T>_ctx<C>_q<Q>` with T = R x q tokens (decode sigs `w<R>_ctx<C>` are unchanged, the timing regexes match both),
+manifest fields `reqs`, `q` and `accept` (a seeded acceptance schedule: per step and request the accepted drafts
+a in [0, k], every request takes both 0 and k). `--widths` (decode cases) is optional with `--spec-k` and defaults to
+none. The serve flags must carry the deployment's `--speculative-config '{"method":"mtp","num_speculative_tokens":K}'`
+(init checks the k), so the prefix vehicle and every leg build their VllmConfig with it (reorder threshold, KDA conv
+state of 3 + k rows, spec blocks). The vehicle runs layers 0..L in genuine verify mode: per request the stream's next
+q tokens with the drafts after the accepted prefix replaced by seeded random ids, `num_accepted_tokens` 1 at the
+first step then a_{t-1} + 1, the next step a_t + 1 tokens later; the Mamba builders get `num_accepted_tokens` /
+`num_decode_draft_tokens_cpu` as the worker's model state passes them. The recorder keeps the pre-write pages of all
+q state columns of every request plus the spec inputs (`extra.spec_decode`); the replay rebuilds the same metadata,
+the sequence check runs consecutive verify steps, and the KV-write check runs fresh verify steps (accepted cycling
+1..q) comparing every state column and the conv rows. `meta.verify` = {k, q, reqs, decode_widths}; `meta.widths` are
+the TOKEN widths of every case. Add hand controls for the verify-only paths (e.g. a recurrence that writes only the
+last token's state, an initial state read from column 0 instead of num_accepted - 1, a conv window at offset 0).
+A KF pack's `target_verify` cases are kept by from-kf when the pack is vLLM, its serve flags carry
+`--speculative-config` (k; `regime.speculative.num_speculative_tokens` must agree) and the case width is a multiple
+of k + 1: they become `--spec-k k --verify-reqs <width / (k + 1)>` and workload sigs `w<T>_ctx<C>_q<k+1>`
+(`kf.verify`); `draft` (the MTP module's own layer) and `prefill_chunk` stay excluded with their reasons.
+
 **KF L4 info pack.** `from-kf` writes the same spec `init` writes, plus the pack's facts
 under `kf` (regime, weighted cases, `target_callable`, `required_gpu_count`,
 `layer_variants`, `live_call_path`). Without `--workload`, the pack's `cases[].weight`
 (summed per `w<width>_ctx<context>`) is written to `<dir of --out>/kf_workload.json`
 (`{"weights": ..., "evidence": "<pack>/meta.json cases[].weight"}`) and becomes the task's
-workload; an explicit `--workload` wins. Decode only: the layer UT builds decode batches
+workload; an explicit `--workload` wins. Decode only (but see target_verify below): the layer UT builds decode batches
 (`ForwardMode.DECODE` / `max_query_len=1`), so cases whose `step_type` is not absent, empty or
 `decode` (`prefill_chunk`, `target_verify`, `draft`) are not frozen. They go to
 `kf.excluded_cases` (`sig, step_type, width, context, weight, reason`) with

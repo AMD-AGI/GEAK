@@ -117,7 +117,7 @@ dir packed before K2 is not changed until it is re-packed.
 
 | Key | Source |
 |---|---|
-| `phases` | The regimes appearing in `ut_manifest.json` (currently only `decode`: the layer UT builds decode batches only) |
+| `phases` | The regimes appearing in `ut_manifest.json` (`decode`; `target_verify` for a task frozen with `--spec-k`) |
 | `widths` | `meta.widths` ∩ `widths` in the Contract's `stages.json` (`meta.widths` if the Contract does not specify it) |
 | `max_context` | The maximum of `meta.context_buckets`; the smaller of the two if the Contract specifies `max_context` |
 | `tp`, `ep` | `[meta.tp]`, `[1]` |
@@ -137,6 +137,12 @@ under its KF name (`prefill_chunk`, `target_verify`, `draft`), source `kf`, fall
 derives the list the same way, so a dropped one is "refusals lack". A task without `kf.excluded_step_types` gets no such refusal.
 `pack` refuses a task that still has a non-decode case (`ut_manifest.json` regime or `freeze_spec.json` `kf.cases[].step_type`;
 `ut_manifest.require_decode_task`).
+
+**Verify tasks (D1).** A task frozen with `--spec-k k` (`meta.verify`) also refuses `num_speculative_tokens != k`,
+target_verify rows with fewer than k + 1 tokens or mixed with prefill rows, and plain decode when only target_verify
+was frozen; `fuse_gate prepare` writes `mk_guard.json` `spec_decode` {num_speculative_tokens, q, reqs, phases} and
+`mk_runtime.guard.admit` refuses a layer whose submodules' `num_spec` differ from k (or report none). A decode-only
+task's guard and refusals are unchanged.
 
 **Writing refusals to disk (§7.3 item 1)**: the Contract (`layer_architect`) writes `contracts/<kind>/refusals.json` in the Contract directory:
 
