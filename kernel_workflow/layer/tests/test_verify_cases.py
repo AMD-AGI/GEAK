@@ -109,6 +109,8 @@ class ManifestVerifyTest(unittest.TestCase):
             t = _task(d, verify=(3, (1,)), widths=())
             json.dump(UM.generate_prefix(t), open(UM.manifest_path(t), "w"))
             UM.require_decode_task(t, "here")
+            with self.assertRaisesRegex(RuntimeError, "target_verify"):    # stage_gate: decode rows only
+                UM.require_decode_task(t, "here", allow_verify=False)
             json.dump({"steps": 8}, open(os.path.join(t, "freeze_spec.json"), "w"))
             os.remove(os.path.join(t, "meta.json"))
             with self.assertRaisesRegex(RuntimeError, "target_verify"):
@@ -168,15 +170,21 @@ class InitTest(unittest.TestCase):
                                                 "widths": [4, 8, 16]})
         txt = FL.render_cases(dict(spec, prefix="p"))
         self.assertIn('"verify": {"k": 3, "reqs": [1, 2, 4]}', txt)
-        spec = self._init("--spec-k", "3", "--verify-reqs", "2", "--widths", "1", flags=tuple(SPEC_FLAG))
-        self.assertEqual(FL.verify_meta(spec)["widths"], [1, 8])
+        spec = self._init("--spec-k", "3", "--verify-reqs", "2", "--widths", "", flags=tuple(SPEC_FLAG))
+        self.assertEqual(FL.verify_meta(spec)["widths"], [8])
+        with self.assertRaisesRegex(ValueError, "spec row"):     # a hand-made spec with decode widths
+            FL.verify_meta(dict(spec, widths=[1]))
 
     def test_verify_spec_refusals(self):
         for extra, flags, msg in ((("--spec-k", "3", "--verify-reqs", "1"), ("--tensor-parallel-size", "4"),
                                    "num_speculative_tokens None"),
                                   (("--spec-k", "2", "--verify-reqs", "1"), tuple(SPEC_FLAG), "gives num_spec"),
                                   (("--verify-reqs", "1"), tuple(SPEC_FLAG), None),
-                                  (("--spec-k", "3"), tuple(SPEC_FLAG), None)):
+                                  (("--spec-k", "3"), tuple(SPEC_FLAG), None),
+                                  # a decode row of a spec deployment is a spec row (0 drafts): never plain decode
+                                  (("--spec-k", "3", "--verify-reqs", "1", "--widths", "1"), tuple(SPEC_FLAG), None),
+                                  ((), tuple(SPEC_FLAG), "no --spec-k"),
+                                  (("--widths", "1,2"), tuple(SPEC_FLAG), "no --spec-k")):
             with self.subTest(extra=extra):
                 with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
                     self._init(*extra, flags=flags)
@@ -357,6 +365,26 @@ class GuardHandbackTest(unittest.TestCase):
         self.assertIn("num_speculative_tokens != 3", ver)
         self.assertIn("prefill / extend", ver)
         self.assertTrue(any(w.startswith("decode (") for w in ver))
+
+    def test_refusals_per_phase(self):
+        """A decode width and a verify token count never stand in for each other (decode 1 + verify 1 request x 4
+        tokens must not admit a decode batch of 4 sequences)."""
+        import handback as HB
+        dec = [r["what"] for r in HB.freeze_refusals(["decode"], [1, 4], 1024, 4, excluded_step_types=["draft"])]
+        self.assertIn("width not in [1, 4]", dec)
+        rs = HB.freeze_refusals(["decode", "target_verify"], [1, 4], 1024, 4, excluded_step_types=["draft"],
+                                verify={"k": 3, "reqs": [1], "decode_widths": [1]})
+        what = [r["what"] for r in rs]
+        self.assertIn("decode width not in [1]", what)
+        self.assertIn("target_verify requests not in [1] (tokens not in [4])", what)
+        self.assertNotIn("width not in [1, 4]", what)
+        draft = next(r for r in rs if r["what"] == "draft")
+        self.assertNotIn("decode only", draft["reason"])
+        self.assertIn("decode, target_verify", draft["reason"])
+        only = [r["what"] for r in HB.freeze_refusals(["target_verify"], [4, 8], 1024, 4,
+                                                      verify={"k": 3, "reqs": [1, 2], "decode_widths": []})]
+        self.assertFalse(any(w.startswith("decode width") for w in only))
+        self.assertIn("target_verify requests not in [1, 2] (tokens not in [4, 8])", only)
 
 
 if __name__ == "__main__":

@@ -329,11 +329,27 @@ def freeze_refusals(phases, widths, max_context, tp, fw=None, excluded_step_type
         if "decode" not in phases:
             rs.append({"what": "decode (one token per request, no speculative decode)",
                        "reason": "only target_verify steps were frozen and checked", "source": "freeze"})
-    rs += [{"what": str(st), "reason": "KF step_type not frozen or checked (decode only); freeze_spec kf.excluded_cases",
-            "source": "kf"} for st in excluded_step_types]
-    rs += [{"what": f"width not in {widths}", "reason": "only these decode widths were frozen, contracted and checked",
-            "source": "freeze"},
-           {"what": f"tp != {tp}", "reason": "the kernel is built and checked for one TP group size", "source": "freeze"},
+    if verify:
+        # D1: refused per phase -- a decode width and a verify batch's token count T = requests x q never stand in for
+        # each other (a decode batch of T sequences was not frozen because some verify batch has T tokens)
+        q = int(verify["k"]) + 1
+        reqs = sorted(int(r) for r in verify.get("reqs") or [])
+        dec = sorted(int(w) for w in verify.get("decode_widths") or [])
+        rs += [{"what": str(st), "reason": f"KF step_type not frozen or checked (the task froze {', '.join(phases)} "
+                                          "only); freeze_spec kf.excluded_cases", "source": "kf"}
+               for st in excluded_step_types]
+        if "decode" in phases:
+            rs.append({"what": f"decode width not in {dec}",
+                       "reason": "only these decode widths were frozen, contracted and checked", "source": "freeze"})
+        rs.append({"what": f"target_verify requests not in {reqs} (tokens not in {[r * q for r in reqs]})",
+                   "reason": f"only these verify batches (requests x q = {q} tokens) were frozen and checked",
+                   "source": "freeze"})
+    else:
+        rs += [{"what": str(st), "reason": "KF step_type not frozen or checked (decode only); freeze_spec "
+                                          "kf.excluded_cases", "source": "kf"} for st in excluded_step_types]
+        rs.append({"what": f"width not in {widths}", "reason": "only these decode widths were frozen, contracted and "
+                                                               "checked", "source": "freeze"})
+    rs += [{"what": f"tp != {tp}", "reason": "the kernel is built and checked for one TP group size", "source": "freeze"},
            {"what": f"context > {max_context}", "reason": "no context bucket above it was frozen and checked",
             "source": "freeze"},
            {"what": "expert parallel (ep > 1)", "reason": "the layer task runs tensor parallel only", "source": "freeze"}]
@@ -399,6 +415,10 @@ def support_of(task, meta, contract, refusals, ks=None):
                "refusals": _uniq(r["what"] for r in full),
                "framework": dfw if dfw is not None else FG.framework_stamp(meta),
                "kv_layout": kv_layout_of(ks or os.path.join(task, "kernel_src"))}
+    ver = meta.get("verify") if isinstance(meta.get("verify"), dict) and meta["verify"].get("k") else None
+    if ver:     # D1: widths are TOKEN widths of verify batches (requests x q); only a verify task has the key
+        support["spec_decode"] = {"num_speculative_tokens": int(ver["k"]), "q": int(ver["k"]) + 1,
+                                  "reqs": _ints(ver.get("reqs")), "decode_widths": _ints(ver.get("decode_widths"))}
     return support, full
 
 
