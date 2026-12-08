@@ -36,6 +36,57 @@ def edit(overlay, old, new):
         fh.write(text.replace(old, new))
 
 
+class PatchVerificationTest(unittest.TestCase):
+    """A patch is ``passed`` only once a later attempt ran past where its failure happened."""
+
+    def setUp(self):
+        from freeze_docker.config import FreezeConfig
+        from freeze_docker.driver import Driver
+        from freeze_docker.signatures import Table
+        self.tmp = tempfile.mkdtemp()
+        cfg = FreezeConfig(source="init", model="/m", gpus="0+1", task=os.path.join(self.tmp, "e", "layers", "t"),
+                           serve_flags=["--tensor-parallel-size", "2"])
+        self.d = Driver(cfg, run_dir=os.path.join(self.tmp, "run"), source_repo=self.tmp, table=Table(),
+                        executor_factory=lambda root: None, log=lambda *a: None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def status(self):
+        return [e["verification"]["status"] for e in self.d.recorder.load()["patches"]]
+
+    def settle(self, n, sig, **att):
+        att = dict(att, n=n)
+        self.d.report["attempts"].append(att)
+        self.d.verify_patches(att, sig)
+
+    def test_settled_by_progress(self):
+        self.d.report["attempts"].append({"n": 1, "failed_phase": "run", "failed_step": "smoke"})
+        self.d.recorder.record("rank_crash", "rank 2 exited -11", "diff", ["f"], "agent", 1)
+        for att in ({"failed_phase": "spec"},                                   # FREEZE_DOCKER_UNSUPPORTED
+                    {"failed_phase": "run", "failed_step": None},               # gpu lease / docker error
+                    {"failed_phase": "run", "failed_step": "capture"},          # stopped before smoke
+                    {"failed_phase": "run", "failed_step": "smoke"}):           # at smoke again, another signature
+            self.settle(len(self.d.report["attempts"]) + 1, "gpu_lock_timeout", **att)
+            self.assertEqual(self.status(), ["pending"], att)
+        self.settle(6, "timing_contended", failed_phase="run", failed_step="controls")     # past smoke
+        self.assertEqual(self.status(), ["passed"])
+        self.d.recorder.record("verify_fail", "FREEZE_VERIFY: FAIL", "diff", ["f"], "agent", 6)
+        self.d.report["attempts"][-1].update(failed_phase="verify", failed_step=None)
+        self.settle(7, "gpu_lock_timeout", failed_phase="verify")
+        self.assertEqual(self.status(), ["passed", "pending"])
+        self.settle(8, "verify_fail", failed_phase="verify")
+        self.assertEqual(self.status(), ["passed", "failed"])
+
+    def test_final_pass_settles_all(self):
+        self.d.report["attempts"].append({"n": 1, "failed_phase": "run", "failed_step": "smoke"})
+        self.d.recorder.record("rank_crash", "x", "diff", ["f"], "agent", 1)
+        att = {"n": 2, "ok": True}
+        self.d.report["attempts"].append(att)
+        self.d.verify_patches(att, final_ok=True)
+        self.assertEqual(self.status(), ["passed"])
+
+
 class OverlayTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

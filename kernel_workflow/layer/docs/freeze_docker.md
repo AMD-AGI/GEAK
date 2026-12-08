@@ -241,8 +241,10 @@ config), `fault_inject`, `limits`, `code_repair`, `overlay`, `patches`, and per 
 
 `harness_patches/patches.json` (`freeze_docker.patches/1`): `source_repo`, `source_head`, `overlay`, and per patch
 `id`, `file`, `signature`, `source` (`patch_lib:<file>` / `agent`), `attempt`, `evidence`, `changed_files`, `created`,
-`verification` (`pending` until a later attempt: `passed` when the signature is gone or the freeze verified, `failed`
-when the same signature comes back). To take the patches into the branch, review them, then in the source repo:
+`verification` (`pending` until a later attempt settles it: `passed` when the freeze verified, or when a later attempt
+failed with another signature *after* getting past the phase / step where the patched failure happened, so the
+patched code ran; `failed` when the same signature comes back; an attempt that stopped earlier, such as an
+unsupported spec, a GPU lease or docker error, or an earlier step, leaves it `pending`). To take the patches into the branch, review them, then in the source repo:
 `git apply --check <run>/harness_patches/0*.patch && git apply <run>/harness_patches/0*.patch`, run the tests, and
 commit by hand.
 
