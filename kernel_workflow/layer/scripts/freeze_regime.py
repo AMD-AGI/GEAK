@@ -244,16 +244,36 @@ def _specificity(e):
     return (e.get("architecture") not in (None, "*"), any("*" not in str(g) for g in gfx if g), bool(e.get("verified")))
 
 
+def normalize_gfx(gfx):
+    """The bare gfx name of a target (``gfx942:sramecc+:xnack-`` -> ``gfx942``; '' stays '')."""
+    return str(gfx or "").split(":", 1)[0].strip().lower()
+
+
+def plan_gfx(task):
+    """(gfx, where): ``device.gfx`` of the run's ``plan_draft.json`` (``freeze_plan.py`` writes it; the task is
+    ``<eval_dir>/layers/<task>``), normalized; ('', '') when there is none. Reads a file only (no GPU)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(task))), "plan_draft.json")
+    try:
+        with open(path) as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return "", ""
+    g = normalize_gfx(((d.get("device") or {}) if isinstance(d, dict) else {}).get("gfx"))
+    return (g, path) if g else ("", "")
+
+
 def lookup(framework, architecture, gfx, table=None):
     """The best entry for (framework, architecture, gfx), or None. RegimeError when gfx is unknown and only gfx-bound
-    entries would match (pass ``--gfx``)."""
+    entries would match (pass ``--gfx``). ``gfx`` may carry target features (``gfx942:sramecc+:xnack-``)."""
     regimes = load_table() if table is None else table
+    gfx = normalize_gfx(gfx)
     fw = str(framework or "vllm").lower()
     cands = [e for e in regimes if isinstance(e, dict) and str(e.get("framework", "*")).lower() in (fw, "*")
              and _match(e.get("architecture", "*"), architecture)]
     if not gfx and any(e.get("gfx") not in (None, "*", ["*"]) for e in cands):
-        raise RegimeError("--deterministic: the device gfx is unknown (pass --gfx, or a KF pack with meta.gfx): the "
-                          "known deterministic regimes are per gfx")
+        raise RegimeError("--deterministic: the device gfx is unknown (pass --gfx, run freeze_plan.py first so "
+                          "<eval_dir>/plan_draft.json records device.gfx, or a KF pack with meta.gfx): the known "
+                          "deterministic regimes are per gfx")
     cands = [e for e in cands if _match(e.get("gfx", "*"), gfx)]
     if not cands:
         return None

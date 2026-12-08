@@ -348,8 +348,12 @@ def kf_init_args(pack, a):
         # inference from the checkpoint (freeze_layer init infers when neither is given)
         prefix, _field = _pack_prefix(meta, index)
     cases, grid, widths, contexts = grid_override(cases, widths, contexts, a.widths, a.contexts)
-    freeze_flags, freeze_env, applied = freeze_regime_of(serve_flags, deploy_env, regime, a, name, model,
-                                                         meta.get("gfx") or "")
+    gfx = meta.get("gfx") or ""
+    if not gfx and a.deterministic:     # the pack has no gfx: the run's plan_draft.json (freeze_plan) may
+        gfx, where = FR.plan_gfx(os.path.dirname(os.path.abspath(a.out)))
+        if gfx:
+            print(f"[freeze_plan] --deterministic: gfx {gfx} from {where}", file=sys.stderr)
+    freeze_flags, freeze_env, applied = freeze_regime_of(serve_flags, deploy_env, regime, a, name, model, gfx)
     argv = ["init", "--ut-mode", "lite", "--kind", kind, "--target", target, "--index", str(int(index)),
             "--layer-indices", ",".join(str(int(i)) for i in idxs), "--model", model, "--tp", str(tp),
             "--tp-groups", a.tp_groups, "--gpu-pool", a.gpu_pool, "--contexts", ",".join(map(str, contexts)),

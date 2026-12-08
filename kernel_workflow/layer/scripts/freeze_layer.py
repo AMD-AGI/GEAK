@@ -2459,7 +2459,8 @@ def main(argv=None):
                         "contexts, never below 3600")
     p.add_argument("--gpu-lock", default=os.environ.get("GPU_LOCK", ""))
     p.add_argument("--deterministic", action="store_true",
-                   help="freeze under the known deterministic regime of (framework, model architecture, --gfx) "
+                   help="freeze under the known deterministic regime of (framework, model architecture, --gfx; "
+                        "default the device.gfx of <eval_dir>/plan_draft.json) "
                         "(knowledge/deterministic_regimes.json) applied to the deployed flags / env given here; the "
                         "given ones stay the deployment regime (freeze_spec.deploy_regime)")
     p.add_argument("--deploy-regime", default="",
@@ -2532,7 +2533,12 @@ def main(argv=None):
             if a.freeze_overrides:
                 applied = [dict(x) for x in json.loads(a.freeze_overrides)]
             if a.deterministic:
-                ov = FR.deterministic_override(fw.get("name") or "vllm", FR.model_architecture(a.model), a.gfx)
+                gfx = a.gfx
+                if not gfx:     # the GUIDE's init passes no --gfx: the run's plan_draft.json (freeze_plan) has it
+                    gfx, where = FR.plan_gfx(task)
+                    if gfx:
+                        print(f"[freeze_layer] --deterministic: gfx {gfx} from {where}", file=sys.stderr)
+                ov = FR.deterministic_override(fw.get("name") or "vllm", FR.model_architecture(a.model), gfx)
                 flags, env, more = FR.compose(flags, env, [("deterministic", ov)])
                 applied += more
                 if not ov.get("verified"):

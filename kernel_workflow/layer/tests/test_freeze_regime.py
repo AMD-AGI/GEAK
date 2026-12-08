@@ -180,8 +180,8 @@ class InitTest(unittest.TestCase):
         with open(os.path.join(self.model, "config.json"), "w") as fh:
             json.dump({"architectures": ["Glm5NextForConditionalGeneration"]}, fh)
 
-    def _init(self, *extra, flags=DEPLOY_FLAGS, env=DEPLOY_ENV):
-        task = os.path.join(self.tmp, "task")
+    def _init(self, *extra, flags=DEPLOY_FLAGS, env=DEPLOY_ENV, task=None):
+        task = task or os.path.join(self.tmp, "task")
         argv = ["init", "--task", task, "--ut-mode", "lite", "--kind", "kda_moe", "--target", "m.x:Layer",
                 "--index", "4", "--layer-indices", "4,5", "--model", self.model, "--tp", "4", "--tp-groups",
                 "0+1+2+3", "--gpu-pool", "0", "--contexts", "1024", "--framework", "vllm", "--gpu-lock",
@@ -214,6 +214,27 @@ class InitTest(unittest.TestCase):
             self._init("--deterministic")
         with self.assertRaisesRegex(SystemExit, "no known deterministic"):
             self._init("--gfx", "gfx1100", "--deterministic")
+
+    def test_deterministic_without_gfx_reads_the_plan_draft(self):
+        """Review A3 #4: the GUIDE's init passes no --gfx; freeze_plan's <eval>/plan_draft.json has device.gfx (with
+        target features, normalized)."""
+        ev = os.path.join(self.tmp, "eval")
+        os.makedirs(os.path.join(ev, "layers"))
+        with open(os.path.join(ev, "plan_draft.json"), "w") as fh:
+            json.dump({"device": {"gfx": "gfx942:sramecc+:xnack-"}}, fh)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            spec = self._init("--deterministic", task=os.path.join(ev, "layers", "kda_moe"))
+        self.assertEqual(spec["freeze_overrides"][0]["key"], "glm5next-gfx942-vllm")
+        self.assertEqual(spec["env"], GLM_ENV)
+        self.assertIn("plan_draft.json", err.getvalue())
+
+    def test_gfx_with_target_features_matches_the_exact_entry(self):
+        self.assertEqual(FR.normalize_gfx("gfx942:sramecc+:xnack-"), "gfx942")
+        self.assertEqual(FR.normalize_gfx(None), "")
+        e = FR.lookup("vllm", "Glm5NextForConditionalGeneration", "gfx942:sramecc+:xnack-")
+        self.assertEqual((e["key"], e["verified"]), ("glm5next-gfx942-vllm", True))
+        self.assertEqual(FR.plan_gfx(os.path.join(self.tmp, "nowhere", "t")), ("", ""))
 
     def test_explicit_deploy_regime_and_no_preflight(self):
         dep = {"serve_flags": ["--x"], "env": {"A": "1"}}

@@ -156,7 +156,9 @@ freeze regime when nothing overrides it; copied to `meta.deploy_regime`, the han
 `handback.json`, and `kf.deploy_regime` for from-kf). The land / serving A/B runs the installed
 kernel under the deployment regime (`kernel_workflow/layer/docs/handback.md`). `init --deterministic`
 (and `from-kf --deterministic`) freezes under the known deterministic regime of the framework, the
-model's architecture (`config.json`) and `--gfx` (`kernel_workflow/layer/knowledge/deterministic_regimes.json`;
+model's architecture (`config.json`) and the gfx (`--gfx` / the pack's `meta.gfx`, else `device.gfx` of
+`<eval_dir>/plan_draft.json` written by `freeze_plan.py`; a feature suffix such as `gfx942:sramecc+:xnack-`
+is ignored; no gfx at all is an error) (`kernel_workflow/layer/knowledge/deterministic_regimes.json`;
 GLM-5.3-Flash `Glm5NextForConditionalGeneration` on gfx942, verified: `VLLM_ROCM_USE_AITER_MOE=0`,
 `VLLM_ROCM_USE_AITER_LINEAR=0`, `MK_SORTED_MOE_TOPK=1`, `--no-enable-prefix-caching`; other vLLM
 models on gfx9 get the same as an unverified generic entry, with a warning; no entry is an error)

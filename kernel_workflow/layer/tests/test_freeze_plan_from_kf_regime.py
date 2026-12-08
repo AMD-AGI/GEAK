@@ -89,6 +89,24 @@ class FromKfRegimeTest(unittest.TestCase):
         self.assertEqual([(o["source"], o.get("key")) for o in spec["freeze_overrides"]],
                          [("deterministic", "glm5next-gfx942-vllm"), ("cli", None)])
 
+    def test_deterministic_pack_without_gfx_reads_the_plan_draft(self):
+        """Review A3 #4: a pack without meta.gfx; the run's plan_draft.json has the full target name."""
+        with open(os.path.join(self.model, "config.json"), "w") as fh:
+            json.dump({"architectures": ["Glm5NextForConditionalGeneration"]}, fh)
+
+        def vllm(m):
+            m["regime"].update(framework="vllm", env={}, serve_flags="--tensor-parallel-size 2")
+            m["framework"] = dict(m["framework"], name="vllm")
+            m.pop("gfx", None)
+        self._edit(vllm)
+        ev = os.path.join(self.tmp, "eval")
+        os.makedirs(os.path.join(ev, "layers"))
+        with open(os.path.join(ev, "plan_draft.json"), "w") as fh:
+            json.dump({"device": {"gfx": "gfx942:sramecc+:xnack-"}}, fh)
+        with contextlib.redirect_stderr(io.StringIO()):
+            spec = self._run("--deterministic", out=os.path.join(ev, "layers", "k", "freeze_spec.json"))
+        self.assertEqual(spec["freeze_overrides"][0]["key"], "glm5next-gfx942-vllm")
+
     def test_widths_contexts_override_the_grid(self):
         m = self.meta
         w0, c0 = m["cases"][0]["width"], m["cases"][0]["context"]
