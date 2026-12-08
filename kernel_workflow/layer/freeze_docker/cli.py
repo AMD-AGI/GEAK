@@ -32,6 +32,60 @@ SOURCE_REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 DEFAULT_PASS_ENV = ("MK_POOL_PARALLEL", "HF_HOME", "GEAK_GPU_POOL_WAIT", "MK_KEEP_RANK_LOGS")
 
 
+DEFAULT_LOCK_DIR = "/tmp/team_gpu_locks"
+# mounts that belong to the container itself (never the host's directory under the same name)
+PRIVATE_FSTYPES = ("overlay", "aufs", "proc", "sysfs", "devpts", "mqueue", "cgroup", "cgroup2")
+
+
+def in_container():
+    return os.path.exists("/.dockerenv")
+
+
+def _mountinfo():
+    try:
+        with open("/proc/self/mountinfo") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def mount_of(path, mountinfo):
+    """``(mount point, root, fstype)`` of the mount holding ``path`` (longest mount-point prefix), or None."""
+    path = os.path.abspath(path)
+    best = None
+    for line in (mountinfo or "").splitlines():
+        parts = line.split()
+        if " - " not in line or len(parts) < 7:
+            continue
+        root, mnt = parts[3], parts[4]
+        fstype = line.split(" - ", 1)[1].split()[0]
+        if path == mnt or path.startswith(mnt.rstrip("/") + "/"):
+            if best is None or len(mnt) >= len(best[0]):
+                best = (mnt, root, fstype)
+    return best
+
+
+def lock_dir_problem(path, explicit, container, mountinfo):
+    """Why ``path`` cannot serialize the sibling containers with the jobs of the container the driver runs in, or
+    None. Outside a container the host's dir is the containers' (same-name mount). Inside one the default
+    ``/tmp/team_gpu_locks`` is this container's private /tmp while the siblings get the host's: the lock dir must be
+    given explicitly and live on a mount from the host (not the container's root fs / its own tmpfs)."""
+    if not container:
+        return None
+    if not explicit:
+        return (f"the driver runs in a container and no --lock-dir / KERNEL_EXTRACT_LOCK_DIR is given: the default "
+                f"{DEFAULT_LOCK_DIR} is this container's private /tmp, the sibling containers would lock the host's "
+                "and the two never serialize")
+    m = mount_of(path, mountinfo)
+    if m is None:
+        return None     # no mount table to judge by
+    mnt, root, fstype = m
+    if mnt == "/" or fstype in PRIVATE_FSTYPES or (fstype == "tmpfs" and root == "/"):
+        return (f"--lock-dir {path} is on this container's own {fstype} mount {mnt} (not a directory mounted from "
+                "the host under the same name), so the sibling containers lock another directory")
+    return None
+
+
 def _env_pairs(items):
     out = {}
     for it in items:
@@ -98,7 +152,9 @@ def run_parser():
                         "explicitly, for a harness whose A2 inference would fix an empty one by itself)")
     e = ap.add_argument_group("execution")
     e.add_argument("--prune-cache", default=os.environ.get("MK_PRUNE_CACHE", ""))
-    e.add_argument("--lock-dir", default=os.environ.get("KERNEL_EXTRACT_LOCK_DIR", "/tmp/team_gpu_locks"))
+    e.add_argument("--lock-dir", default="",
+                   help=f"GPU lock dir (default $KERNEL_EXTRACT_LOCK_DIR or {DEFAULT_LOCK_DIR}); --docker from inside a "
+                        "container needs one the host sees under the same path")
     e.add_argument("--mount", action="append", default=[], help="extra path to mount (docker; repeat)")
     e.add_argument("--pass-env", action="append", default=list(DEFAULT_PASS_ENV),
                    help="forward this variable when set (repeat)")
@@ -164,6 +220,14 @@ def cmd_run(argv):
         argv, flags = argv[:i], argv[i + 1:]
     a = run_parser().parse_args(argv)
     from .driver import Driver
+    explicit = bool(a.lock_dir or os.environ.get("KERNEL_EXTRACT_LOCK_DIR"))
+    a.lock_dir = os.path.abspath(a.lock_dir or os.environ.get("KERNEL_EXTRACT_LOCK_DIR") or DEFAULT_LOCK_DIR)
+    if a.docker:
+        why = lock_dir_problem(a.lock_dir, explicit, in_container(), _mountinfo())
+        if why:
+            print(f"FREEZE_DOCKER_REFUSED: {why}. Pass --lock-dir (or export KERNEL_EXTRACT_LOCK_DIR) on a host-mounted "
+                  "path, e.g. under the task root, and use the same dir for the in-place jobs of this container")
+            return 2
     cfg = build_config(a, flags)
     run_dir = os.path.abspath(a.run or os.path.join(cfg.eval_dir, "freeze_docker", os.path.basename(cfg.task)))
     fault = FAULT.apply(cfg, a.fault_timeout, a.fault_prefix) if a.fault_inject else None

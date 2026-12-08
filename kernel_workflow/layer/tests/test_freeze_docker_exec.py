@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from _fd_helpers import LAYER, fake_model, fake_pack, fake_source, git, load
 
@@ -83,9 +84,47 @@ class CommandTest(unittest.TestCase):
             self.assertIsNotNone(proc.poll())
 
 
+MOUNTINFO = """\
+1 0 0:1 / / rw - overlay overlay rw
+2 1 0:2 / /dev/shm rw - tmpfs shm rw
+3 1 259:2 /home/u/proj /home/u/proj rw - ext4 /dev/nvme1n1p2 rw
+4 1 0:3 /u_cache /dev/shm/u_cache rw - tmpfs tmpfs rw
+5 1 259:3 / /mnt/data rw - xfs /dev/nvme2n1 rw
+6 1 0:4 / /proc rw - proc proc rw
+"""
+
+
+class LockDirTest(unittest.TestCase):
+    def test_lock_dir_problem(self):
+        self.assertIsNone(cli.lock_dir_problem("/tmp/team_gpu_locks", False, False, MOUNTINFO))   # on the host
+        self.assertIn("no --lock-dir", cli.lock_dir_problem("/tmp/team_gpu_locks", False, True, MOUNTINFO))
+        for bad in ("/tmp/team_gpu_locks", "/dev/shm/locks", "/proc/x"):
+            self.assertIn("own", cli.lock_dir_problem(bad, True, True, MOUNTINFO), bad)
+        for good in ("/home/u/proj/locks", "/dev/shm/u_cache/locks", "/mnt/data/locks"):
+            self.assertIsNone(cli.lock_dir_problem(good, True, True, MOUNTINFO), good)
+        self.assertEqual(cli.mount_of("/home/u/proj/a/b", MOUNTINFO), ("/home/u/proj", "/home/u/proj", "ext4"))
+
+    def test_docker_mode_in_a_container_refuses_the_default_lock_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            argv = ["run", "--docker", "--dry-run", "--model", fake_model(d), "--gpus", "0+1+2+3", "--task",
+                    os.path.join(d, "eval", "layers", "t"), "--kind", "kda_moe", "--target", "m:L", "--index", "4",
+                    "--layer-indices", "4", "--contexts", "1024", "--"] + KDA_FLAGS
+            env = {k: v for k, v in os.environ.items() if k != "KERNEL_EXTRACT_LOCK_DIR"}
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cli, "in_container", lambda: True), \
+                    mock.patch.object(cli, "_mountinfo", lambda: MOUNTINFO):
+                rc, out = run_cli(argv)
+                self.assertEqual(rc, 2)
+                self.assertIn("FREEZE_DOCKER_REFUSED:", out)
+                rc, out = run_cli(argv[:1] + ["--lock-dir", "/home/u/proj/locks"] + argv[1:])
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(json.loads(out)["phases"][2]["env"]["KERNEL_EXTRACT_LOCK_DIR"], "/home/u/proj/locks")
+                rc, out = run_cli(argv[:1] + ["--in-place"] + argv[2:])     # in-place: no sibling containers
+                self.assertEqual(rc, 0, out)
+
+
 class DryRunTest(unittest.TestCase):
     def test_docker_dry_run(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "in_container", lambda: False):
             model = fake_model(d)
             task = os.path.join(d, "eval", "layers", "glm_kda_moe_tp4_task")
             rc, out = run_cli(["run", "--docker", "--dry-run", "--model", model, "--gpus", "0+1+2+3", "--task", task,

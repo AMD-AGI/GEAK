@@ -97,8 +97,13 @@ of init / from-kf). `gpu_lock.sh <leader>` leases the leader by its physical id 
 `tp_group_lock.py` widens the lease to the group on the lock files of `KERNEL_EXTRACT_LOCK_DIR`, which is bind-mounted
 at the same path, so the leases serialize with every other user of the host's GPUs (`-e KERNEL_EXTRACT_LOCK_DIR`).
 Remapping (a container with `HIP_VISIBLE_DEVICES=<group>`, ids `0..TP-1` inside) would make the recorded `tp_groups`
-and the lock-file names disagree with the host's. When the driver runs in a container, pass a `--lock-dir` that
-is the host's (the default `/tmp/team_gpu_locks` of a container is not).
+and the lock-file names disagree with the host's. When the driver runs in a container (`/.dockerenv`), `--docker`
+refuses (`FREEZE_DOCKER_REFUSED:`, exit 2) unless the lock dir is given explicitly (`--lock-dir` or
+`KERNEL_EXTRACT_LOCK_DIR`) and sits on a mount from the host (`/proc/self/mountinfo`: not the container's root
+overlay, its own tmpfs such as `/dev/shm`, or `/proc` etc.). The default `/tmp/team_gpu_locks` is this container's
+private `/tmp` while the sibling containers lock the host's, so the two never serialize. Use a dir under a
+same-name mount (for example `/home/liuji/mk_glm53_mtp/gpu_locks`), and export the same `KERNEL_EXTRACT_LOCK_DIR` for
+the in-place jobs of this container.
 
 **Phase env**: `MK_TP_GROUPS`, `GPU_POOL`, `GPU_LOCK`, `KERNEL_EXTRACT_LOCK_DIR`, `MK_PRUNE_CACHE`,
 `HF_HUB_OFFLINE` (default 1), `PYTHONDONTWRITEBYTECODE=1`, `MK_SYNTH_REF_TIMEOUT` when a timeout is configured, and the
