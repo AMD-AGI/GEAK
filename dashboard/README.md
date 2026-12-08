@@ -1,7 +1,8 @@
 # GEAK upstream contributions
 
 This public dashboard tracks PR contributions by registered GitHub users in
-vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter and AMD-AGI/AKLR.
+vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter, ROCm/FlyDSL, Inferact/amd-kernels
+(the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
 The main page lists each PR once and shows its primary author and registered co-authors.
 The author filter matches either role.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
