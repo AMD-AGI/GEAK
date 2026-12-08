@@ -184,6 +184,19 @@ class CompareTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("inputs differ by", p["problems"][0])
 
+    def test_nondeterministic_prefix_layers_fail(self):
+        """GLM-5.3 fault injection (AITER MoE / linear on): the prefix layers' outputs differ run to run by a large
+        element error (max_rel_err ~5) in a small norm one (~0.02-0.045); the outputs by ~3.7. An inputs-relative bar
+        (max(tol, 10 x inputs)) passes it, but the native oracle is nondeterministic: fail as "determinism"."""
+        x2 = self.x.clone()
+        x2[0, 0] = -x2[0, 0] * 6 + 1.0         # one element moved by several times the tensor's scale
+        rows = PF.compare_refs({"steps": [_step(self.x, self.y)]}, {"steps": [_step(x2, self.y * 1.01)]}, 0.02)
+        self.assertGreater(rows[0]["in_max"], PF.INPUT_MAX_BAR)
+        ok, p = PF.verdict(rows, 0.02)
+        self.assertFalse(ok)
+        self.assertEqual(p["check"], "determinism")
+        self.assertIn("the native model is nondeterministic", p["problems"][0])
+
     def test_structural_differences_fail(self):
         a = {"steps": [_step(self.x, self.y)]}
         b = {"steps": [{"args": [torch.tensor([3, 5]), self.x], "kwargs": {}, "out": self.y}]}

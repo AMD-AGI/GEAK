@@ -27,7 +27,10 @@ Determinism rule (``verdict``; ``tol`` = the task's tol):
 - a step whose inputs differ (the prefix layers are nondeterministic themselves, so this layer's own noise cannot be
   isolated) fails when the outputs differ by more than ``max(tol, AMPLIFY x the inputs' difference)``, measured both
   norm-wise (``norm_rel_err``) and element-wise (``max_rel_err``, the smoke's metric: a flipped expert or an atomic
-  accumulation is a large element error inside a small norm error); a difference of the inputs alone is a warning;
+  accumulation is a large element error inside a small norm error); a difference of the inputs alone is a warning,
+  unless the inputs themselves differ element-wise by more than ``INPUT_MAX_BAR`` (``max_rel_err`` 1.0): the prefix
+  layers run the same framework kernels, so an atomic accumulation there means a nondeterministic native oracle,
+  which an inputs-relative bar can never see (GLM-5.3 under AITER MoE / linear: inputs 4.6-5.0);
 - a step whose non-float inputs differ, or whose shapes / structure differ, fails (the two builds did not run the
   same case).
 
@@ -59,6 +62,10 @@ PREFIX = "FREEZE_PREFLIGHT:"
 CHECKS = ("weights", "determinism", "build")   # the only ``check`` values (A4 contract + the shared extra "build")
 STEPS = 2
 AMPLIFY = 10.0
+# the prefix layers' own run-to-run difference (this layer's inputs) above which the native model counts as
+# nondeterministic: an accumulation-order difference moves elements by ulps, an atomic MoE / linear accumulation or a
+# flipped expert by their whole scale (GLM-5.3 under AITER MoE / linear: 4.6-5.0)
+INPUT_MAX_BAR = 1.0
 NOISE_FRACTION = 0.1          # the smoke's BASELINE_NOISE bar is tol * NOISE_FRACTION
 # entries of the task not linked into the preflight copy (rebuilt, written or not needed)
 SKIP = ("cache", "reference_io", "layer_weights", "_cand_overlay", "__pycache__", "run", "controls", "preflight",
@@ -347,7 +354,15 @@ def verdict(rows, tol, amplify=AMPLIFY, noise_fraction=NOISE_FRACTION):
             lim = max(tol, amplify * r["in_nrm"])
             in_max = r.get("in_max") or 0.0
             lim_max = max(tol, amplify * in_max)
-            if not r["out_nrm"] <= lim:
+            if not in_max <= INPUT_MAX_BAR:
+                # the prefix layers run the same framework kernels (MoE, linear, attention) as this layer: when they
+                # are nondeterministic run to run at the shortest context, so is the native oracle, and an inputs-
+                # relative bar (below) can never see it (GLM-5.3 under AITER MoE / linear: inputs 0.018-0.045 norm,
+                # max_rel_err 5.0; smoke BASELINE_NOISE 1.01)
+                problems.append(f"{at}: the prefix layers' outputs (this layer's inputs) differ run to run by "
+                                f"max_rel_err {_fin(in_max)} > {INPUT_MAX_BAR:g} (norm {_fin(r['in_nrm'])}): the native "
+                                f"model is nondeterministic in this regime")
+            elif not r["out_nrm"] <= lim:
                 problems.append(f"{at}: inputs differ by {_fin(r['in_nrm'])} (norm), outputs by {_fin(r['out_nrm'])} > "
                                 f"max(tol, {amplify:g} x inputs) = {_fin(lim)}")
             elif not r["out_max"] <= lim_max:

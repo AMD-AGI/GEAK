@@ -272,7 +272,9 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   (`max_rel_err`): byte-identical layer inputs whose outputs differ by more than `tol / 10` (the
   BASELINE_NOISE bar), or, when the prefix layers already make the inputs differ, outputs that
   differ by more than `max(tol, 10 x the inputs' difference)`, element-wise or norm-wise (a flipped
-  expert or an atomic accumulation is a large element error inside a small norm error). A failure
+  expert or an atomic accumulation is a large element error inside a small norm error), or inputs that
+  themselves differ element-wise by more than 1.0 (`max_rel_err`; the prefix layers run the same framework
+  kernels, so the native oracle is nondeterministic -- GLM-5.3 under AITER MoE / linear: 4.6-5.0). A failure
   stops the capture with a line `FREEZE_PREFLIGHT: {"ok": false, "check": "weights" | "determinism"
   | "build", ..., "hint"}` (also in `$EVAL_DIR/preflight_<kind>.out` and
   `$EVAL_DIR/capture/<task>/preflight/preflight.json`); `check` is one of these three values only:
