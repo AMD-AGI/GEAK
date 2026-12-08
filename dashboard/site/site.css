@@ -113,9 +113,6 @@ footer a{text-decoration:none;font-weight:600}
 .coauthor{display:block;margin-top:4px;font-size:11px;line-height:1.35;color:#536784}
 .model-name{display:flex;flex-wrap:wrap;gap:4px}
 .model-chip{display:inline-block;width:fit-content;border:1px solid #cccaed;border-radius:5px;padding:4px 7px;color:#55468c;background:#f2effb;font-size:11px;font-weight:650;line-height:1.35}
-.model-chip[data-tone="1"]{color:#1d6070;background:#eaf6f7;border-color:#b8dbdd}
-.model-chip[data-tone="2"]{color:#745127;background:#f9f3e8;border-color:#e5d4b9}
-.model-chip[data-tone="3"]{color:#325c94;background:#edf3fd;border-color:#c7d8ed}
 .detail{background:#f8fafd;padding:18px 22px 24px}
 .detail h3{font-size:16px;letter-spacing:-.02em;margin:0 0 12px}
 .detail-meta,.credit-links,.review-meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap}

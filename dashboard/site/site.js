@@ -256,9 +256,7 @@ function prCard(pr) {
   status.dataset.state = pr.state;
   const model = labeledCell("Model name", "model-name");
   for (const value of pr.details.models) {
-    const chip = element("span", "model-chip", value.text);
-    chip.dataset.tone = String(Array.from(value.text.toLowerCase()).reduce((sum, c) => sum + c.codePointAt(0), 0) % 4);
-    model.append(chip);
+    model.append(element("span", "model-chip", value.text));
   }
   if (!pr.details.models.length) model.append(element("span", "missing", "Not reported"));
   heading.append(identity, author, element("span", "repo", repoName), status, model,
