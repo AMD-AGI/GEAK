@@ -1,0 +1,4 @@
+{
+  "notes": "freeze_docker's patch library: harness patches (git apply-able at the repo root) tried, in order, before the agent hook for a failure of one of their signatures. Entry: {\"file\": \"<name>.patch\", \"signatures\": [\"<signature id>\", ...], \"evidence\": \"<optional regex the failure text must match>\", \"description\": \"...\"}. A run's <run>/harness_patches dir (patches.json) can be passed as --patch-lib too. Empty: a patch reviewed into the branch is no longer needed here.",
+  "patches": []
+}
