@@ -98,7 +98,8 @@ python3 $MK_SCRIPTS/freeze_layer.py init --task $TASK --ut-mode lite --kind $KIN
   --tp $TP --tp-groups $MK_TP_GROUPS --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK \
   --contexts 1024,20480,131072 --widths 1 [--prefix <module prefix>] [--framework sglang] \
   [--framework-info '<plan_draft framework json>'] [--gfx gfx942] [--workload weights.json] \
-  [--tokens text|random_ids] [--compress-ratios 4,128] --env K=V ... -- <deployed serve flags>
+  [--tokens text|random_ids] [--compress-ratios 4,128] [--synth-ref-timeout S] --env K=V ... \
+  -- <deployed serve flags>
 ```
 
 `--tokens text` (default) feeds one continuous stream of built-in text, sentence order
@@ -132,7 +133,7 @@ and the gate reports carry `excluded_step_types` (informational). It replaces `i
 ```bash
 python3 $MK_SCRIPTS/freeze_plan.py from-kf <pack> --tp-groups $MK_TP_GROUPS \
   --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK [--variant V] [--kind K] [--index N] \
-  [--model $MODEL] --out $TASK/freeze_spec.json
+  [--model $MODEL] [--synth-ref-timeout S] --out $TASK/freeze_spec.json
 ```
 
 **`profile_handoff.json`.** No converter: derive the `init` arguments by hand. Model,
@@ -167,7 +168,20 @@ until a `--from` run finishes; use `--only` for diagnosis only). The build steps
   checkpoint (`prune_checkpoint.py`, cached under `MK_PRUNE_CACHE`, pinned shard by shard
   in `facts/checkpoint.json`), writes `meta.json`, `cases.py` and `ut_manifest.json`, then
   runs `synth_ref.py build` under the lock to record the live reference into `cache/`
-  (not pinned, regenerable).
+  (not pinned, regenerable). One generation has a timeout (`synth_ref.resolve_timeout`, the
+  same for `capture`, `mp_harness` and `verify_freeze`): `synth_ref.py build --timeout S` >
+  `MK_SYNTH_REF_TIMEOUT=S` > `meta.synth_ref_timeout` (`init` / `from-kf
+  --synth-ref-timeout S`) > an estimate. The estimate follows what the build does (one
+  setup, then per manifest case x seed a prefill of width x ctx tokens through layers
+  0..L and the decode steps): `2 x (600 + sum(30 + 2 x steps + 5e-5 x (L+1) x width x
+  ctx x (1 + ctx/131072)))` s, never below 3600 (GLM-5.3-Flash layer 4, w1 x
+  1024/20480/131072, built in 95 s: 3600; widths 6/12/18 x ctx 184521-289712: about
+  10.4 h). An explicit value or the env var has no floor. A generation that runs out
+  fails with one line, which the `capture` step puts first in its failure:
+  `SYNTH_REF_TIMEOUT: elapsed E s, limit L s (source: ...) ... Raise it: export
+  MK_SYNTH_REF_TIMEOUT=... or ... --synth-ref-timeout S`; raise it and rerun
+  `--from capture`. `verify_freeze` builds twice more (the reproducibility check), each
+  with the same limit.
 - `generate`: derives compare / io / router-tie / index-set facts from the live reference,
   writes `facts/*.json`, the final `cases.py` / `meta.json` and the generated negative
   controls.

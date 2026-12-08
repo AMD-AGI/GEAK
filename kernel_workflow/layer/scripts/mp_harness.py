@@ -2098,7 +2098,7 @@ def main(task_dir, argv=None):
         r = sr.build(ref_task, widen=False)
     except Exception as exc:  # noqa: BLE001
         r = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-    print("UT_LITE_REF: " + json.dumps({k: r.get(k) for k in ("ok", "built", "key", "seconds", "error")}))
+    print("UT_LITE_REF: " + json.dumps({k: r.get(k) for k in ("ok", "built", "key", "seconds", "timeout", "error")}))
     if not r.get("ok"):
         if lease is not None:
             lease.release()

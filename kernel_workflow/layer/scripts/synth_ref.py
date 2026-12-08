@@ -20,6 +20,11 @@ Subcommands::
   synth_ref.py status --task T                             the cache key and which ranks are cached
   synth_ref.py gc     --task T                             delete stale cache files
   synth_ref.py repro  --task T                             build twice, byte-compare every rank (verify_freeze)
+
+Timeout of one generation (the native pool's setup, which is the whole generation): ``resolve_timeout`` -- the
+explicit ``--timeout`` / ``timeout=`` > ``$MK_SYNTH_REF_TIMEOUT`` > ``meta.synth_ref_timeout`` (``freeze_layer.py init``
+/ ``freeze_plan.py from-kf --synth-ref-timeout S``) > ``estimate_timeout`` (never below 3600 s). A generation that
+runs out fails with one ``SYNTH_REF_TIMEOUT:`` line (elapsed, limit, its source, how to raise it).
 """
 
 from __future__ import annotations
@@ -53,6 +58,102 @@ DEV_TREE_HINT = "use the development tree (monokernel_workflow_ut-lite) for ut_m
 
 class LiteRefError(RuntimeError):
     """A lite task whose live reference cannot be produced or found (a clear refusal, never a silent ref)."""
+
+
+class SynthRefTimeout(LiteRefError):
+    """The generation ran past its timeout (the message is one ``SYNTH_REF_TIMEOUT:`` line)."""
+
+
+# ---------------------------------------------------------------------------------------------------------
+# the generation timeout (no torch)
+# ---------------------------------------------------------------------------------------------------------
+TIMEOUT_ENV = "MK_SYNTH_REF_TIMEOUT"
+TIMEOUT_META_KEY = "synth_ref_timeout"
+TIMEOUT_TOKEN = "SYNTH_REF_TIMEOUT:"
+TIMEOUT_FLOOR_S = 3600
+# estimate_timeout: what one build does (prefix_live.generate, every rank in parallel): one setup (rank processes,
+# the pruned checkpoint loaded, the vehicle built), then per manifest run (case x seed) a fresh cache, a chunked
+# prefill of width x ctx tokens through the prefix layers 0..L and ``steps`` decode steps. The prefill dominates: its
+# cost is linear in the tokens and the layers, and attention adds a term growing with the context (quadratic per
+# sequence; linear-attention / sparse layers are cheaper, so this is an upper bound). Calibration: GLM-5.3-Flash
+# layer 4 (L+1 = 5 layers, w1 x ctx 1024/20480/131072, gfx942 TP4) built in 95 s total; the constants below put
+# that task at ~14 min raw, 27 min with the margin (the floor wins: 1 h), and a KF pack's widths 6/12/18 x ctx
+# 184521/219418/289712 (which ran past the old fixed 3600 s) at ~10.4 h.
+EST_SETUP_S = 600.0             # rank spawn + pruned checkpoint load + vehicle build (+ JIT warmup)
+EST_RUN_S = 30.0                # per run: cache alloc, recorder install, decode steps, the save
+EST_STEP_S = 2.0                # per decode step of a run
+EST_TOKEN_LAYER_S = 5e-5        # prefill seconds per token per prefix layer at short context
+EST_QUAD_CTX = 131072           # the context at which the attention term equals the linear term
+EST_MARGIN = 2.0
+
+
+def _manifest_runs(task, meta):
+    """[(width, ctx, steps)] per generated run: the manifest's cases x seeds, else meta widths x context_buckets."""
+    man = _json(os.path.join(task, "ut_manifest.json"), {}) or {}
+    runs = []
+    for c in man.get("layer_cases") or []:
+        try:
+            w, ctx, steps = int(c.get("width") or 1), int(c["ctx"]), int(c.get("steps") or 8)
+        except (KeyError, TypeError, ValueError):
+            continue
+        runs += [(w, ctx, steps)] * max(1, len(c.get("seeds") or [0]))
+    if not runs:
+        runs = [(int(w), int(c), 8) for w in (meta.get("widths") or [1]) for c in (meta.get("context_buckets") or [])]
+    return runs
+
+
+def estimate_timeout(task, meta=None):
+    """``(seconds, detail)``: the generation timeout this task's manifest needs (module comment above): ``EST_MARGIN x
+    (EST_SETUP_S + sum over runs of EST_RUN_S + steps x EST_STEP_S + EST_TOKEN_LAYER_S x layers x width x ctx x (1 +
+    ctx / EST_QUAD_CTX))``, layers = representative_index + 1, rounded up to a minute, never below
+    ``TIMEOUT_FLOOR_S``. Monotonic in the runs, widths, contexts, steps and layers."""
+    meta = meta if meta is not None else (_json(os.path.join(task, "meta.json"), {}) or {})
+    runs = _manifest_runs(task, meta)
+    layers = max(1, int(meta.get("representative_index") or 0) + 1)
+    raw = EST_SETUP_S
+    for w, ctx, steps in runs:
+        raw += EST_RUN_S + steps * EST_STEP_S + EST_TOKEN_LAYER_S * layers * w * ctx * (1.0 + ctx / EST_QUAD_CTX)
+    est = int(math.ceil(EST_MARGIN * raw / 60.0) * 60)
+    sec = max(TIMEOUT_FLOOR_S, est)
+    return sec, {"runs": len(runs), "layers": layers, "tokens": sum(w * c for w, c, _ in runs),
+                 "max_ctx": max([c for _, c, _ in runs] or [0]), "raw_s": round(raw, 1), "estimate_s": est,
+                 "floor_s": TIMEOUT_FLOOR_S}
+
+
+def _positive(v, what):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        x = float("nan")
+    if not x > 0 or math.isinf(x):
+        raise LiteRefError(f"{what} = {v!r}: the synth_ref timeout must be a positive number of seconds")
+    return int(math.ceil(x))
+
+
+def resolve_timeout(task, meta=None, explicit=None):
+    """``(seconds, source)`` of one generation: ``explicit`` (``--timeout`` / ``timeout=``) > ``$MK_SYNTH_REF_TIMEOUT``
+    > ``meta.synth_ref_timeout`` > ``estimate_timeout`` (>= ``TIMEOUT_FLOOR_S``). A set but invalid value is an error,
+    never silently replaced by the next source."""
+    if explicit is not None:
+        return _positive(explicit, "--timeout"), "explicit --timeout"
+    env = os.environ.get(TIMEOUT_ENV)
+    if env is not None and env.strip():
+        return _positive(env, f"${TIMEOUT_ENV}"), f"${TIMEOUT_ENV}"
+    meta = meta if meta is not None else (_json(os.path.join(task, "meta.json"), {}) or {})
+    if meta.get(TIMEOUT_META_KEY) is not None:
+        return _positive(meta[TIMEOUT_META_KEY], f"meta.{TIMEOUT_META_KEY}"), f"meta.{TIMEOUT_META_KEY}"
+    sec, d = estimate_timeout(task, meta)
+    return sec, (f"estimate ({d['runs']} runs x {d['layers']} layers, {d['tokens']} prefill tokens, max ctx "
+                 f"{d['max_ctx']}; floor {TIMEOUT_FLOOR_S} s)")
+
+
+def timeout_message(elapsed, limit, source, what=""):
+    """The one-line ``SYNTH_REF_TIMEOUT:`` failure: elapsed, limit, its source and how to raise it."""
+    return (f"{TIMEOUT_TOKEN} elapsed {elapsed:.0f} s, limit {limit} s (source: {source}): the native pool did not "
+            f"finish generating the live reference{f' ({what})' if what else ''}. Raise it: export "
+            f"{TIMEOUT_ENV}={max(2 * int(limit), TIMEOUT_FLOOR_S)} (wins over meta), or re-init the task with "
+            f"freeze_layer.py init / freeze_plan.py from-kf --synth-ref-timeout S (meta.{TIMEOUT_META_KEY}), or "
+            f"synth_ref.py build --timeout S; then rerun freeze_layer.py run --from capture")
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -232,10 +333,11 @@ def _load(task, name):
     return m
 
 
-def build(task, *, force=False, timeout=3600, cache_to=None, widen=True):
+def build(task, *, force=False, timeout=None, cache_to=None, widen=True):
     """Generate every rank's cache with one native RankPool (the task's baseline overlay). ``cache_to``: write
     into another dir (``repro``). ``widen`` False: the caller already holds the TP group and set
-    HIP_VISIBLE_DEVICES to it (verify_freeze, mp_harness.main)."""
+    HIP_VISIBLE_DEVICES to it (verify_freeze, mp_harness.main). ``timeout``: seconds of the generation (None:
+    ``resolve_timeout``); running out raises ``SynthRefTimeout``."""
     task = os.path.abspath(task)
     meta = _json(os.path.join(task, "meta.json"), {}) or {}
     if not is_lite(meta):
@@ -253,6 +355,7 @@ def build(task, *, force=False, timeout=3600, cache_to=None, widen=True):
                 p = cache_path(task, r, st["key"])
                 if os.path.isfile(p):
                     os.remove(p)
+        limit, source = resolve_timeout(task, meta, timeout)
         mp = _load(task, "mp_harness")
         os.environ["MK_TASK_DIR"] = task
         # the native leg's overlay (harness_lib.build_candidate_overlay's baseline half; not rebuilt here, so a
@@ -270,9 +373,11 @@ def build(task, *, force=False, timeout=3600, cache_to=None, widen=True):
         if group:
             os.environ["HIP_VISIBLE_DEVICES"] = ",".join(str(g) for g in group)
         try:
-            pool = mp.RankPool(task, base, label="synth_ref", timeout=timeout)
+            pool = mp.RankPool(task, base, label="synth_ref", timeout=limit)
             try:
                 pool.wait_ready()
+            except TimeoutError as exc:
+                raise SynthRefTimeout(timeout_message(time.time() - t0, limit, source, str(exc))) from exc
             finally:
                 pool.close(kill=False)
         finally:
@@ -283,6 +388,7 @@ def build(task, *, force=False, timeout=3600, cache_to=None, widen=True):
         st = status(task)
         return {"ok": st["complete"], "built": True, "key": st["key"], "ranks": st["ranks"],
                 "seconds": round(time.time() - t0, 1), "dir": st["dir"],
+                "timeout": {"seconds": limit, "source": source},
                 "pool_profile": getattr(pool, "profile", None)}
     finally:
         for k, v in old.items():
@@ -292,7 +398,7 @@ def build(task, *, force=False, timeout=3600, cache_to=None, widen=True):
                 os.environ[k] = v
 
 
-def repro(task, timeout=3600, widen=True):
+def repro(task, timeout=None, widen=True):
     """Two independent generations (two native pools, two cache dirs): every rank's file byte-identical."""
     task = os.path.abspath(task)
     meta = _json(os.path.join(task, "meta.json"), {}) or {}
@@ -541,7 +647,9 @@ def main(argv=None):
     for name in ("build", "ensure", "status", "gc", "repro"):
         p = sub.add_parser(name)
         p.add_argument("--task", required=True)
-        p.add_argument("--timeout", type=int, default=3600)
+        p.add_argument("--timeout", type=float, default=None,
+                       help=f"seconds of one generation (default: ${TIMEOUT_ENV}, else meta.{TIMEOUT_META_KEY}, else "
+                            f"the estimate from the manifest, >= {TIMEOUT_FLOOR_S})")
         if name == "build":
             p.add_argument("--force", action="store_true")
     a = ap.parse_args(argv)
@@ -559,6 +667,9 @@ def main(argv=None):
     except LiteRefError as e:
         r = {"ok": False, "error": str(e)}
     print(json.dumps(r, indent=1, default=str))
+    err = str(r.get("error") or "")
+    if err.startswith(TIMEOUT_TOKEN):
+        print(err)      # its own line: freeze_layer's capture step (and freeze_docker) read it
     print(f"SYNTH_REF_{a.cmd.upper()}: {'PASS' if r.get('ok') else 'FAIL'}")
     return 0 if r.get("ok") else 1
 

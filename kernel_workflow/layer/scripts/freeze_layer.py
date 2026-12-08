@@ -308,6 +308,8 @@ TIE_DRAWS = 200
 # "router flip only" control (scale_attn_norm on DSv4) is seen by random only on
 # some draws, so more draws = more cases, never a looser check (USER_DECISIONS D1.3). init --random-draws overrides.
 RANDOM_DRAWS_LITE = 8
+# the line synth_ref.py build prints when the generation ran out of time (synth_ref.TIMEOUT_TOKEN)
+SYNTH_REF_TIMEOUT_TOKEN = "SYNTH_REF_TIMEOUT:"
 # The only UT this port freezes (design v3 §5.3); the rest stays in the development tree.
 UT_MODE, INPUT_SOURCE = "lite", "prefix"
 DEV_TREE_HINT = ("this GEAK port freezes UT-lite (--ut-mode lite --input-source prefix) only; use the development "
@@ -322,6 +324,12 @@ def require_lite(rec, what):
         raise SystemExit(f"{what}: ut_mode {mode!r}: {DEV_TREE_HINT}")
     if src is not None and src != INPUT_SOURCE:
         raise SystemExit(f"{what}: input_source {src!r}: {DEV_TREE_HINT}")
+
+
+def synth_ref_timeout_line(text):
+    """The last ``SYNTH_REF_TIMEOUT:`` line of a ``synth_ref.py build`` output (None: it did not run out of time)."""
+    return next((ln.strip() for ln in reversed((text or "").splitlines())
+                 if ln.lstrip().startswith(SYNTH_REF_TIMEOUT_TOKEN)), None)
 
 
 def random_draws_for(spec):
@@ -1479,6 +1487,8 @@ class Driver:
         harness = self._layer_harness()
         if harness:     # U3: only such tasks carry the key (every other meta byte-identical to before)
             meta["layer_harness"] = harness
+        if s.get("synth_ref_timeout") is not None:   # A1: the vendored synth_ref.py reads it (resolve_timeout)
+            meta["synth_ref_timeout"] = int(s["synth_ref_timeout"])
         meta.update(ut_mode="lite", input_source="prefix")
         return meta
 
@@ -1547,12 +1557,14 @@ class Driver:
                                                 task], group=False), "capture", lock_tries=LOCK_TRIES,
                                   env={PL.FACTS_ENV: "1", uc.RAN_DIR_ENV: ran_dir})
         ok = rc == 0 and "SYNTH_REF_BUILD: PASS" in text
+        # A1: a generation that ran out of time says so on one line (elapsed, limit, its source, how to raise it)
+        tmo = synth_ref_timeout_line(text)
         summ = {r: _json(os.path.join(task, "reference_io", f"rank{r}.json")) for r in range(int(s["tp"]))}
         res = {"ok": ok and all(summ.values()), "input_source": "prefix", "server": None, "task": task,
                "layer": int(s["index"]), "tp": int(s["tp"]), "contexts": s["contexts"], "widths": s["widths"],
                "steps": s.get("steps", 8), "model_dir": model_dir, "keep_layers": k, "prune_s": round(t_prune, 1),
                "serve_cmd": cmd, "total_s": round(time.time() - t0, 1),
-               "problems": [] if ok else [f"synth_ref build exit {rc}: see {out}"],
+               "problems": [] if ok else ([tmo] if tmo else []) + [f"synth_ref build exit {rc}: see {out}"],
                "ranks": [{"rank": r, "n_steps": (v or {}).get("n_steps"), "layer_index": (v or {}).get("layer_index"),
                           "kv_caches": (v or {}).get("kv_caches") or []} for r, v in summ.items()],
                "shim_variants": uc.read_ran(ran_dir)}
@@ -1560,7 +1572,8 @@ class Driver:
         os.makedirs(cap_dir, exist_ok=True)
         _write_json(os.path.join(cap_dir, "capture_result.json"), res)
         if not res["ok"]:
-            return False, f"prefix capture failed: {res['problems'] or 'missing rank summaries'}\n{self._tail(text)}"
+            return False, ((tmo + "\n") if tmo else "") + \
+                f"prefix capture failed: {res['problems'] or 'missing rank summaries'}\n{self._tail(text)}"
         return True, (f"prefix (no server): {len(man['layer_cases'])} cases, pruned L{k} {os.path.basename(model_dir)}, "
                       f"{res['total_s']} s")
 
@@ -2278,6 +2291,10 @@ def main(argv=None):
                    help="input_source prefix: comma list of the layer's KV compress ratios (adds the compress-edge case)")
     p.add_argument("--random-draws", type=int, default=None,
                    help=f"draws per context of the random check (meta.random_draws); default {RANDOM_DRAWS_LITE}")
+    p.add_argument("--synth-ref-timeout", type=int, default=None,
+                   help="seconds of one live-reference generation (spec/meta synth_ref_timeout, read by the vendored "
+                        "synth_ref.py; $MK_SYNTH_REF_TIMEOUT wins over it); default: estimated from the cases and "
+                        "contexts, never below 3600")
     p.add_argument("--gpu-lock", default=os.environ.get("GPU_LOCK", ""))
     r = sub.add_parser("_generate", help=argparse.SUPPRESS)   # prefix: generate under the GPU lock (step_generate)
     r.add_argument("--task", required=True)
@@ -2350,6 +2367,10 @@ def main(argv=None):
             if a.random_draws < 1:
                 ap.error("--random-draws must be >= 1")
             spec["random_draws"] = int(a.random_draws)
+        if a.synth_ref_timeout is not None:   # only when given (A1)
+            if a.synth_ref_timeout < 1:
+                ap.error("--synth-ref-timeout must be >= 1 (seconds)")
+            spec["synth_ref_timeout"] = int(a.synth_ref_timeout)
         _write_json(os.path.join(task, "freeze_spec.json"), spec)
         print(json.dumps(spec, indent=2))
         return 0

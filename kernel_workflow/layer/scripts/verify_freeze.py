@@ -613,13 +613,18 @@ def check_lite_gpu(task, meta, rep, need_kv=True, repro=True):
         b = sr.build(task, widen=False)
     except Exception as exc:  # noqa: BLE001
         b = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-    info = {"build": {k: b.get(k) for k in ("ok", "built", "key", "seconds", "error")}}
+    info = {"build": {k: b.get(k) for k in ("ok", "built", "key", "seconds", "timeout", "error")}}
     rep.info["ut_lite_gpu"] = info
     if not b.get("ok"):
         rep.err(f"UT-lite: the live reference could not be generated: {b.get('error') or b}")
         return False
     if repro:
-        r = sr.repro(task, widen=False)
+        try:
+            r = sr.repro(task, widen=False)
+        except Exception as exc:  # noqa: BLE001  (SYNTH_REF_TIMEOUT: one generation ran out; its line says how to raise it)
+            info["repro"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            rep.err(f"UT-lite: the reproducibility generation failed: {exc}")
+            return False
         info["repro"] = {k: r.get(k) for k in ("ok", "identical_ranks", "differing_ranks", "tensor_diff")}
         st = r.get("statistical")
         if st is not None:

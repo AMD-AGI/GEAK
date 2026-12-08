@@ -324,6 +324,8 @@ def kf_init_args(pack, a):
             argv += [k, str(v)]
     if a.random_draws is not None:
         argv += ["--random-draws", str(a.random_draws)]
+    if getattr(a, "synth_ref_timeout", None) is not None:
+        argv += ["--synth-ref-timeout", str(a.synth_ref_timeout)]
     for k, v in (regime.get("env") or {}).items():
         argv += ["--env", f"{k}={v}"]
     kf = {"pack": os.path.abspath(pack), "regime": regime, "cases": cases, "target_callable": target,
@@ -390,6 +392,9 @@ def from_kf(argv):
     ap.add_argument("--workload", default="", help="workload JSON (default: the pack's cases[].weight)")
     ap.add_argument("--compress-ratios", default="")
     ap.add_argument("--random-draws", type=int, default=None)
+    ap.add_argument("--synth-ref-timeout", type=int, default=None,
+                    help="seconds of one live-reference generation (spec synth_ref_timeout; default: estimated from "
+                         "the cases and contexts, >= 3600; $MK_SYNTH_REF_TIMEOUT wins at run time)")
     a = ap.parse_args(argv)
     init_argv, kf = kf_init_args(a.pack, a)
     if HERE not in sys.path:
