@@ -48,6 +48,7 @@ class HarnessCaps:
         kf = _from_kf_source(fp)
         self.init_synth_ref_timeout = '"--synth-ref-timeout"' in fl
         self.init_deterministic = '"--deterministic"' in fl
+        self.init_deploy_regime = '"--deploy-regime"' in fl
         self.kf_synth_ref_timeout = '"--synth-ref-timeout"' in kf
         self.kf_deterministic = '"--deterministic"' in kf
         self.kf_env = '"--env"' in kf
@@ -85,7 +86,7 @@ class FreezeConfig:
     FIELDS = ("source", "model", "gpus", "tp", "task", "kind", "target", "index", "layer_indices", "contexts", "widths",
               "framework", "tol", "steps", "init_args", "kf_pack", "variant", "kf_args", "serve_flags", "env",
               "drop_flags", "set_flags", "prefix", "synth_ref_timeout", "deterministic", "plan", "expected_gfx",
-              "image_digest", "framework_src", "framework_info", "gfx")
+              "image_digest", "framework_src", "framework_info", "gfx", "deploy_regime")
 
     def __init__(self, **kw):
         self.source = "init"
@@ -119,6 +120,9 @@ class FreezeConfig:
         self.framework_src = ""
         self.framework_info = ""   # json text (from plan_draft.json)
         self.gfx = ""
+        # init: the deployment regime {"serve_flags", "env"} the run started from (pin_deploy_regime); repairs change
+        # serve_flags / env / the flag ops, never this. kf: unused (from-kf records the pack's own deploy regime)
+        self.deploy_regime = None
         for k, v in kw.items():
             if k not in self.FIELDS:
                 raise TypeError(f"FreezeConfig: unknown field {k}")
@@ -147,6 +151,22 @@ class FreezeConfig:
     def default_prefix(self):
         return f"model.layers.{self.index}" if self.index is not None else ""
 
+    def pin_deploy_regime(self):
+        """init: record the starting regime (flags after the user's drop / set ops, the env) as the deployment
+        regime, once; the repairs then only change the freeze regime handed to init."""
+        if self.source == "init" and self.deploy_regime is None:
+            self.deploy_regime = {"serve_flags": list(self.effective_serve_flags()),
+                                  "env": {str(k): str(v) for k, v in self.env.items()}}
+        return self.deploy_regime
+
+    def regime_differs(self):
+        """init: the flags / env handed to init are no longer the deployment regime (a repair changed them)."""
+        d = self.deploy_regime
+        if self.source != "init" or not d:
+            return False
+        return (list(d.get("serve_flags") or []) != list(self.effective_serve_flags())
+                or dict(d.get("env") or {}) != {str(k): str(v) for k, v in self.env.items()})
+
     def effective_serve_flags(self):
         """init: the flags handed to init after the drop / set ops; kf: the ops alone (the pack holds the base)."""
         return F.apply_ops(self.serve_flags, self.drop_flags, [tuple(x) for x in self.set_flags])
@@ -170,6 +190,7 @@ class FreezeConfig:
                "contexts": self.contexts, "widths": self.widths}
         if self.source == "init":
             out["serve_flags"] = self.effective_serve_flags()
+            out["deploy_regime"] = copy.deepcopy(self.deploy_regime)
         if spec:
             out["spec"] = {"env": spec.get("env"), "serve_flags": spec.get("serve_flags"),
                            "prefix": spec.get("prefix"), "contexts": spec.get("contexts"),
@@ -242,6 +263,13 @@ class FreezeConfig:
         flags = self.effective_serve_flags()
         if not flags:
             raise Unsupported("init needs the deployed serve flags (after --)")
+        if self.regime_differs():
+            # a repair changed the flags / env given to init: without --deploy-regime init would record the freeze
+            # regime as the deployment one (freeze_spec.deploy_regime), and land / A/B would run the wrong regime
+            if not caps.init_deploy_regime:
+                raise Unsupported("freeze_layer init has no --deploy-regime (GUIDE A3 not in this harness): a repaired "
+                                  "freeze regime would replace the deployment regime in the spec")
+            argv += ["--deploy-regime", json.dumps(self.deploy_regime, sort_keys=True)]
         return argv + ["--"] + flags
 
     def kf_argv(self, scripts, gpu_lock, caps):

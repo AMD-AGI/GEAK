@@ -33,6 +33,7 @@ class Driver:
                  max_code_repairs=2, code_repair=True, poll_s=30.0, timeout_s=12 * 3600, phase_timeout_s=None,
                  prune_cache="", lock_dir="", pass_env=(), from_step=None, resume=False, fault_inject=None,
                  log=print):
+        cfg.pin_deploy_regime()      # init: the starting regime is the deployment one; repairs change the freeze one
         self.cfg = cfg
         self.run_dir = os.path.abspath(run_dir)
         self.source_repo = os.path.abspath(source_repo)

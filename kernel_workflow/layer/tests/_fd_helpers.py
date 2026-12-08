@@ -30,6 +30,7 @@ def git(repo, *args):
 
 
 FAKE_FREEZE_LAYER = r'''
+# init accepts "--deploy-regime" (A3; the marker line HarnessCaps reads)
 import json, os, sys
 STEPS = ("scaffold", "capture", "generate", "pin", "smoke", "controls", "static")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,7 +60,10 @@ def main(argv):
     if cmd == "init":
         jw(os.path.join(task, "freeze_spec.json"), {"kind": a["--kind"], "index": int(a["--index"]),
             "prefix": a.get("--prefix", ""), "env": env, "serve_flags": flags, "tol": 0.02,
-            "contexts": [int(x) for x in a["--contexts"].split(",")], "gpu_lock": a["--gpu-lock"]})
+            "contexts": [int(x) for x in a["--contexts"].split(",")], "gpu_lock": a["--gpu-lock"],
+            "framework": {"name": a.get("--framework") or "vllm"},
+            "deploy_regime": json.loads(a["--deploy" + "-regime"]) if "--deploy" + "-regime" in a
+            else {"serve_flags": flags, "env": env}})
         print("init ok")
         return 0
     spec = json.load(open(os.path.join(task, "freeze_spec.json")))
@@ -142,14 +146,17 @@ print("plan ok")
 FAKE_GPU_LOCK = "#!/bin/bash\nshift\nexec \"$@\"\n"
 
 
-def fake_source(root, with_pkg=True):
-    """A git repo laid out like GEAK with the fake harness (and a copy of the real freeze_docker package)."""
+def fake_source(root, with_pkg=True, deploy_regime=True):
+    """A git repo laid out like GEAK with the fake harness (and a copy of the real freeze_docker package);
+    ``deploy_regime=False``: a pre-A3 init without ``--deploy-regime``."""
     src = os.path.join(root, "geak_src")
     scripts = os.path.join(src, "kernel_workflow", "layer", "scripts")
     os.makedirs(scripts)
     os.makedirs(os.path.join(src, "kernel_workflow", "scripts"))
     for name, body in (("freeze_layer.py", FAKE_FREEZE_LAYER), ("verify_freeze.py", FAKE_VERIFY),
                        ("freeze_plan.py", FAKE_PLAN)):
+        if not deploy_regime:
+            body = body.replace('# init accepts "--deploy-regime" (A3; the marker line HarnessCaps reads)', "")
         with open(os.path.join(scripts, name), "w") as fh:
             fh.write(textwrap.dedent(body))
     with open(os.path.join(src, "kernel_workflow", "scripts", "gpu_lock.sh"), "w") as fh:

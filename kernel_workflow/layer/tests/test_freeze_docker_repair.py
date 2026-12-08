@@ -1,6 +1,7 @@
 """freeze_docker: repair selection (config-level actions, the BASELINE_NOISE ladder order, retry caps and
 escalation), serve-flag operations and the init / from-kf commands the config turns into."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -29,7 +30,8 @@ def cfg(**kw):
 class Caps:
     """HarnessCaps stand-in: everything on (after A1-A4) or off (today)."""
     def __init__(self, on):
-        for k in ("init_synth_ref_timeout", "init_deterministic", "kf_synth_ref_timeout", "kf_deterministic",
+        for k in ("init_synth_ref_timeout", "init_deterministic", "init_deploy_regime", "kf_synth_ref_timeout",
+                  "kf_deterministic",
                   "kf_env", "kf_drop_flag", "kf_serve_flag", "kf_grid", "preflight"):
             setattr(self, k, on)
         self.prefix_fn = "infer_layer_prefix" if on else None
@@ -73,6 +75,24 @@ class CommandTest(unittest.TestCase):
         argv = cfg(synth_ref_timeout=7200, deterministic=True).init_argv("/g/s", "/g/l", Caps(True))
         self.assertEqual(argv[argv.index("--synth-ref-timeout") + 1], "7200")
         self.assertIn("--deterministic", argv)
+
+    def test_init_keeps_the_deploy_regime(self):
+        c = cfg(serve_flags=FLAGS + ["--enable-prefix-caching"])
+        deploy = c.pin_deploy_regime()
+        self.assertEqual(deploy, {"serve_flags": FLAGS + ["--enable-prefix-caching"],
+                                  "env": {"VLLM_ROCM_USE_AITER": "1"}})
+        self.assertNotIn("--deploy-regime", c.init_argv("/g/s", "/g/l", Caps(False)))   # unchanged: init's default
+        c.set_env("VLLM_ROCM_USE_AITER_MOE", "0")
+        c.set_serve_flag("--no-enable-prefix-caching")
+        with self.assertRaises(Unsupported):
+            c.init_argv("/g/s", "/g/l", Caps(False))     # pre-A3 init would lose the deployment regime
+        argv = c.init_argv("/g/s", "/g/l", Caps(True))
+        self.assertEqual(json.loads(argv[argv.index("--deploy-regime") + 1]), deploy)
+        self.assertIn("VLLM_ROCM_USE_AITER_MOE=0", argv)
+        self.assertIn("--no-enable-prefix-caching", argv[argv.index("--") + 1:])
+        self.assertEqual(c.copy().deploy_regime, deploy)
+        c.pin_deploy_regime()
+        self.assertEqual(c.deploy_regime, deploy)        # pinned once
 
     def test_kf_argv(self):
         c = cfg(source="kf", kf_pack="/p", serve_flags=[], env={}, kind="", index=None, layer_indices="",

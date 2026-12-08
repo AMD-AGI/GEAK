@@ -217,6 +217,14 @@ class LoopTest(unittest.TestCase):
         self.assertIn("--no-enable-prefix-caching", last["serve_flags"])
         self.assertNotIn("--enable-prefix-caching", last["serve_flags"])
         self.assertEqual(last["spec"]["env"]["MK_SORTED_MOE_TOPK"], "1")
+        # the deployment regime stays the starting one in every spec: the repairs change the freeze regime only
+        start = {"serve_flags": KDA_FLAGS + ["--enable-prefix-caching"],
+                 "env": {"VLLM_ROCM_USE_AITER": "1", "VLLM_ROCM_USE_AITER_MOE": "1", "VLLM_ROCM_USE_AITER_LINEAR": "1"}}
+        self.assertEqual(rep["inputs"]["deploy_regime"], start)
+        for a in atts:
+            self.assertEqual(a["config"]["spec"]["deploy_regime"], start)
+        self.assertIn("--deploy-regime", atts[-1]["phases"][0]["argv"])
+        self.assertNotIn("--deploy-regime", atts[0]["phases"][1]["argv"])     # unchanged regime: init's default
         # resumed from the repair's step, never by editing the spec
         self.assertEqual([a["from_step"] for a in atts[1:]], ["scaffold", "capture", "scaffold",
                                                                "scaffold", "scaffold", "scaffold"])
@@ -231,6 +239,18 @@ class LoopTest(unittest.TestCase):
         procs = json.load(open(os.path.join(self.run_dir, "processes.json")))
         self.assertTrue(all(p["pgid"] for p in procs))
         self.assertEqual(git(self.src, "status", "--porcelain"), "")
+
+    def test_regime_repair_without_deploy_regime_option_is_unsupported(self):
+        # a pre-A3 init would record the repaired (freeze) regime as the deployment one: refuse, do not lose it
+        shutil.rmtree(self.src)
+        os.makedirs(os.path.join(self.tmp, "pre_a3"))
+        self.src = fake_source(os.path.join(self.tmp, "pre_a3"), deploy_regime=False)
+        rc, out = run_cli(self.argv("--prefix", "language_model.model.layers.4", "--no-code-repair"))
+        self.assertEqual(rc, 1)
+        atts = self.report()["attempts"]
+        self.assertEqual([a.get("signature") for a in atts], ["baseline_noise", "harness_capability"])
+        self.assertIn("--deploy-regime", atts[-1]["unsupported"])
+        self.assertEqual([p["name"] for p in atts[-1]["phases"]], [])
 
     def test_code_repair_from_patch_library(self):
         os.environ["FAKE_HARNESS_BUG"] = "1"

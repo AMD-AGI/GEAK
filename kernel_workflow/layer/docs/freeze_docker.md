@@ -138,6 +138,14 @@ the A-fixes and the messages of a harness without them.
 `freeze_layer.py run --from STEP` resumes; the attempt records the config (env, serve flags, prefix, timeout, grid,
 and the spec values init wrote, including `deploy_regime` when the harness keeps one).
 
+- **Deployment regime vs freeze regime (direct arguments).** The serve flags and env the run starts from (after
+  `--drop-flag` / `--serve-flag` and `--fault-inject`) are pinned as the deployment regime (`inputs.deploy_regime`,
+  `attempts[].config.deploy_regime`); the repairs (ladder rungs, memory changes) only change the freeze regime handed
+  to init. As soon as the two differ, init gets `--deploy-regime '{"serve_flags": [...], "env": {...}}'` (A3), so
+  `freeze_spec.deploy_regime` stays the deployed one for land / A/B. An init without `--deploy-regime` would record the
+  freeze regime there instead: that is `FREEZE_DOCKER_UNSUPPORTED` (`harness_capability`), never a silent loss. The KF
+  path needs nothing: from-kf records the pack's deploy regime itself.
+
 - **synth_ref timeout.** The new timeout goes to the phase env (`MK_SYNTH_REF_TIMEOUT`, read by every caller after
   A1, above `meta.synth_ref_timeout`) and to `--synth-ref-timeout` when init / from-kf has it. The new value is
   `max(limit x factor, 3600 s, 2 x elapsed)` (factors 2, 4, 4): a start from a tiny limit (the B5 fault,
