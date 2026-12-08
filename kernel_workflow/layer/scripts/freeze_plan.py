@@ -242,6 +242,14 @@ def _need(meta, key, why):
     return meta[key]
 
 
+def _pack_prefix(meta, index):
+    """``(prefix, meta field)`` of the layer's served module path in a KF pack (``served_prefix.from_pack``)."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import served_prefix
+    return served_prefix.from_pack(meta, index)
+
+
 def kf_init_args(pack, a):
     """``(freeze_layer init argv, kf facts)`` of the KF L4 info pack ``pack`` (its ``meta.json`` and, when
     present, ``kernels/requested_kernel.json``) and the from-kf flags ``a``. What the pack does not say (this
@@ -313,12 +321,17 @@ def kf_init_args(pack, a):
     if not gpu_lock:
         raise SystemExit("--gpu-lock (or $GPU_LOCK) is required: the pack does not name this machine's GPU lock")
     cases, excluded, widths, contexts = decode_split(cases, widths, contexts)
+    prefix = a.prefix
+    if not prefix:
+        # the served module path the pack names (meta / live_call_path layer_prefix, module_path, ...) beats an
+        # inference from the checkpoint (freeze_layer init infers when neither is given)
+        prefix, _field = _pack_prefix(meta, index)
     argv = ["init", "--ut-mode", "lite", "--kind", kind, "--target", target, "--index", str(int(index)),
             "--layer-indices", ",".join(str(int(i)) for i in idxs), "--model", model, "--tp", str(tp),
             "--tp-groups", a.tp_groups, "--gpu-pool", a.gpu_pool, "--contexts", ",".join(map(str, contexts)),
             "--widths", ",".join(map(str, widths)), "--steps", str(a.steps), "--tol", str(a.tol),
             "--framework", str(name), "--framework-info", json.dumps(fw), "--gpu-lock", gpu_lock]
-    for k, v in (("--prefix", a.prefix), ("--gfx", meta.get("gfx") or ""), ("--workload", a.workload),
+    for k, v in (("--prefix", prefix), ("--gfx", meta.get("gfx") or ""), ("--workload", a.workload),
                  ("--compress-ratios", a.compress_ratios)):
         if v:
             argv += [k, str(v)]
@@ -386,7 +399,9 @@ def from_kf(argv):
     ap.add_argument("--tp-groups", required=True, help="this machine's TP group(s), e.g. 4+5")
     ap.add_argument("--gpu-pool", required=True)
     ap.add_argument("--gpu-lock", default="")
-    ap.add_argument("--prefix", default="")
+    ap.add_argument("--prefix", default="",
+                    help="the layer's served module prefix (default: the pack's meta layer_prefix / module_path / "
+                         "live_call_path field, else inferred from the checkpoint by freeze_layer init)")
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--tol", type=float, default=0.02)
     ap.add_argument("--workload", default="", help="workload JSON (default: the pack's cases[].weight)")
@@ -439,6 +454,10 @@ def from_kf(argv):
             raise SystemExit(f"freeze_layer init failed ({rc}): {buf.getvalue()[-1500:]}")
         with open(os.path.join(tmp, "freeze_spec.json")) as fh:
             spec = json.load(fh)
+    if not a.prefix:
+        _p, field = _pack_prefix(_load_json(os.path.join(a.pack, "meta.json"), "meta.json"), spec["index"])
+        if field:
+            spec.update(prefix_source="kf_pack", prefix_evidence=f"{kf['pack']}/meta.json {field}")
     spec["kf"] = kf
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out + ".tmp", "w") as fh:

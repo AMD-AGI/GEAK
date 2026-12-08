@@ -694,23 +694,64 @@ def carried_spec(task, names, steps, loaded, cfg):
     return spec
 
 
+def _served_prefix():
+    sys.path.insert(0, HERE)
+    try:
+        import served_prefix as SP
+    finally:
+        sys.path.pop(0)
+    return SP
+
+
+def resolve_prefix(spec, explicit=""):
+    """``(prefix, source, evidence)`` of the spec's layer at init: ``explicit`` (``--prefix``) as given, else inferred
+    from the checkpoint's weight names and the framework's name mapping (``served_prefix.infer``). A checkpoint whose
+    weight names cannot be read leaves ``("", "unresolved", why)``: ``layer_prefix`` infers again at capture time and
+    fails there (``LAYER_PREFIX_UNRESOLVED:``). Any other failure raises ``served_prefix.PrefixUnresolved``."""
+    SP = _served_prefix()
+    if explicit:
+        return explicit, SP.EXPLICIT, "--prefix"
+    fw = str((spec.get("framework") or {}).get("name") or "vllm")
+    try:
+        r = SP.infer(spec["model"], spec["index"], fw)
+    except SP.PrefixUnresolved as exc:
+        if exc.no_names:
+            return "", "unresolved", exc.why
+        raise
+    return r["prefix"], r["source"], r["evidence"]
+
+
 def layer_prefix(spec, capture_result=None):
-    """The layer's module path in the served model: ``spec["prefix"]`` when given, else read off the
-    KV cache names the capture recorded (a wrapper such as ``language_model.`` in front of
-    ``model.layers.<i>`` is kept), else ``model.layers.<index>``."""
-    if spec.get("prefix"):
-        return spec["prefix"]
+    """The layer's module path in the served model (``cases.py``'s prefix). ``spec["prefix"]``: as ``init`` /
+    ``from-kf`` resolved it (``spec["prefix_source"]``: explicit ``--prefix``, the KF pack's field, the checkpoint's
+    names through the architecture's ``hf_to_vllm_mapper``, SGLang's default). A spec without one (written before
+    init resolved it, or its checkpoint was unreadable then) is inferred now (``served_prefix.infer``). The KV cache
+    names the capture recorded (``<...>layers.<index>``, one prefix on every rank) are the served model's own: an
+    inferred prefix must agree with them, an explicit one wins. No silent fallback: anything unresolved raises
+    ``served_prefix.PrefixUnresolved`` (``LAYER_PREFIX_UNRESOLVED: ...``, pass ``--prefix``)."""
+    SP = _served_prefix()
     idx = int(spec["index"])
-    pat = re.compile(rf"^(.*?\blayers\.{idx})(?:\.|$)")
+    pat = SP.layer_re(idx)
     found = set()
     for rank in (capture_result or {}).get("ranks") or []:
         for kv in rank.get("kv_caches") or []:
             m = pat.match(str(kv.get("key") or ""))
             if m:
                 found.add(m.group(1))
-    if len(found) == 1:
-        return found.pop()
-    return f"model.layers.{idx}"
+    recorded = found.pop() if len(found) == 1 else None
+    prefix, source = spec.get("prefix") or "", spec.get("prefix_source") or ""
+    if prefix and source in ("", SP.EXPLICIT):      # explicit --prefix (or a spec from before prefix_source)
+        return prefix
+    if not prefix:
+        if recorded:                                 # the served model's own name for the layer
+            return recorded
+        fw = str((spec.get("framework") or {}).get("name") or "vllm")
+        prefix = SP.infer(spec.get("model") or "", idx, fw)["prefix"]
+    if recorded and recorded != prefix:
+        raise SP.PrefixUnresolved(f"the capture registered layer {idx}'s KV caches under {recorded!r} but the "
+                                  f"prefix inferred for the spec ({source or 'checkpoint'}) is {prefix!r}: rerun "
+                                  f"init / from-kf with --prefix {recorded}")
+    return prefix
 
 
 def render_cases(spec, cases_module="cases_vllm"):
@@ -1543,8 +1584,13 @@ class Driver:
         cases = os.path.join(task, "cases.py")
         require_decode_spec(s, "freeze_layer capture")
         if _generated(cases):
+            SP = _served_prefix()
+            try:
+                prefix = layer_prefix(s)
+            except SP.PrefixUnresolved as exc:
+                return False, str(exc)
             with open(cases, "w") as fh:
-                fh.write(render_cases(dict(s, prefix=layer_prefix(s)), cases_module=self._cases_module(meta)))
+                fh.write(render_cases(dict(s, prefix=prefix), cases_module=self._cases_module(meta)))
         man = UM.generate_prefix(task, tokens=str(s.get("tokens") or "text"),
                                  weights_source=str(s.get("weights_source") or "checkpoint"),
                                  compress_ratios=s.get("compress_ratios") or None)
@@ -1658,9 +1704,13 @@ class Driver:
         cases = os.path.join(task, "cases.py")
         require_decode_spec(s, "freeze_layer generate")
         if _generated(cases):
+            SP = _served_prefix()
+            try:
+                prefix = layer_prefix(s, res)
+            except SP.PrefixUnresolved as exc:
+                return False, str(exc)
             with open(cases, "w") as fh:
-                fh.write(render_cases(dict(s, prefix=layer_prefix(s, res)),
-                                      cases_module=self._cases_module(meta)))
+                fh.write(render_cases(dict(s, prefix=prefix), cases_module=self._cases_module(meta)))
             notes.append("cases.py generated")
         else:
             notes.append("cases.py hand-written (kept)")
@@ -2268,7 +2318,10 @@ def main(argv=None):
     p.add_argument("--gpu-pool", required=True)
     p.add_argument("--contexts", required=True)
     p.add_argument("--widths", default="1")
-    p.add_argument("--prefix", default="", help="the layer's module prefix (default model.layers.<index>)")
+    p.add_argument("--prefix", default="",
+                   help="the layer's served module prefix, e.g. language_model.model.layers.4 (default: inferred from "
+                        "the checkpoint's weight names through the architecture's hf_to_vllm_mapper; "
+                        "LAYER_PREFIX_UNRESOLVED when it cannot be)")
     p.add_argument("--steps", type=int, default=8, help="decode tokens captured per context x width")
     p.add_argument("--capture-arg", action="append", default=[],
                    help="recorder flag, e.g. --boundaries a,b (repeat; freeze_spec.capture_args)")
@@ -2364,6 +2417,11 @@ def main(argv=None):
                 "workload": a.workload, "tol": a.tol, "gpu_lock": os.path.abspath(a.gpu_lock),
                 "serve_flags": flags}
         _split_target(a.target)
+        try:
+            prefix, source, evidence = resolve_prefix(spec, a.prefix)
+        except _served_prefix().PrefixUnresolved as exc:
+            raise SystemExit(str(exc))
+        spec.update(prefix=prefix, prefix_source=source, prefix_evidence=evidence)
         spec.update(ut_mode="lite", weights_source=a.weights_source or "checkpoint", input_source="prefix")
         spec.update(tokens=a.tokens, compress_ratios=[int(x) for x in a.compress_ratios.split(",") if x.strip()])
         if a.random_draws is not None:   # only when given

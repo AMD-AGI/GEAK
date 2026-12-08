@@ -1976,8 +1976,13 @@ def restore_layer_weights(layer, path_or_payload, *, strict=True, postprocess=No
     res["seconds"] = {"load": round(t1 - t0, 3), "postprocess": round(t2 - t1, 3),
                       "copy": round(time.monotonic() - t2, 3)}
     if strict and (res["missing"] or res["unexpected"]):
+        scale = any(re.search(r"weight_scale(_inv)?\b|input_scale\b", str(t))
+                    for t in res["missing"] + res["unexpected"])
         raise KeyError(f"layer weights do not match: missing={res['missing'][:20]} "
-                       f"unexpected={res['unexpected'][:20]}")
+                       f"unexpected={res['unexpected'][:20]}"
+                       + (" (quantization scales differ: the layer was likely rebuilt under another prefix than the "
+                          "served one, so the quantization ignore lists did not match; check freeze_spec.json prefix "
+                          "/ pass --prefix)" if scale else ""))
     return res
 
 
