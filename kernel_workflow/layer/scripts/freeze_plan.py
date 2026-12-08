@@ -396,6 +396,8 @@ def from_kf(argv):
                     help="seconds of one live-reference generation (spec synth_ref_timeout; default: estimated from "
                          "the cases and contexts, >= 3600; $MK_SYNTH_REF_TIMEOUT wins at run time)")
     a = ap.parse_args(argv)
+    if a.synth_ref_timeout is not None and a.synth_ref_timeout < 1:
+        ap.error("--synth-ref-timeout must be >= 1 (seconds)")
     init_argv, kf = kf_init_args(a.pack, a)
     if HERE not in sys.path:
         sys.path.insert(0, HERE)

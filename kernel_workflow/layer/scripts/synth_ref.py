@@ -670,7 +670,7 @@ def main(argv=None):
     for name in ("build", "ensure", "status", "gc", "repro"):
         p = sub.add_parser(name)
         p.add_argument("--task", required=True)
-        p.add_argument("--timeout", type=float, default=None,
+        p.add_argument("--timeout", type=int, default=None,
                        help=f"seconds of one generation (default: ${TIMEOUT_ENV}, else meta.{TIMEOUT_META_KEY}, else "
                             f"the estimate from the manifest, >= {TIMEOUT_FLOOR_S})")
         if name == "build":

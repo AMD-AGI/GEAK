@@ -308,6 +308,23 @@ class FromKfTimeoutTest(unittest.TestCase):
         self.assertNotIn("synth_ref_timeout", self._run())
         self.assertEqual(self._run("--synth-ref-timeout", "28800")["synth_ref_timeout"], 28800)
 
+    def test_from_kf_rejects_a_non_positive_timeout_itself(self):
+        out = os.path.join(self.tmp, "task", "freeze_spec.json")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
+            FP.main(["from-kf", self.pack, "--out", out, "--model", self.model, "--gpu-pool", "2",
+                     "--tp-groups", "4+5", "--synth-ref-timeout", "0"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("freeze_plan.py from-kf", err.getvalue())   # its own usage, not the nested init's
+        self.assertIn("--synth-ref-timeout must be >= 1", err.getvalue())
+        self.assertFalse(os.path.exists(out))
+
+    def test_every_entry_point_takes_whole_seconds(self):
+        for argv in (["build", "--task", self.tmp, "--timeout", "1.5"],):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                SR.main(argv)
+
 
 if __name__ == "__main__":
     unittest.main()
