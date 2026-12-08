@@ -3,8 +3,9 @@
 A deterministic **Workflow** (JS-orchestrated multi-agent pipeline) that raises the **sglang/vllm/ATOM
 serving throughput** of an LLM on AMD Instinct MI GPUs and the validated Radeon AI PRO R9700
 (gfx1201, vLLM or SGLang only). Generic gfx1201 is an ISA identity, not a supported serving product.
-The Radeon Pro W7900 (gfx1100, target `w7900`) is vLLM-only, with product-scoped roofline peaks
-that have no BF16, FP8 or INT4 entry; any other gfx1100 board is refused.
+The Radeon Pro W7900 (gfx1100, target `w7900`) accepts vLLM or SGLang, with product-scoped
+roofline peaks that have no BF16, FP8 or INT4 entry; any other gfx1100 board is refused.
+SGLang requires an explicit W7900-compatible image; the default backend is still vLLM.
 It is a *system layer* built on top of — and recursively
 calling — the UNCHANGED single-kernel `kernel_workflow` (`../kernel_workflow/`). The single-kernel workflow's
 quality is preserved verbatim; this layer adds everything above the kernel: profiling a running
@@ -137,7 +138,7 @@ Workflow({
     workflow_dir: "<E2E_DIR>",                       // REQUIRED: this folder
     expected_gfx: "gfx950",                          // REQUIRED direct E2E identity
     expected_target: "unknown",                      // REQUIRED: r9700|r9600d|w7900|unknown; gfx1201 never implies a product; gfx1100 requires w7900
-    backend: "sglang",                               // optional: sglang|vllm|atom|hip_ep (selects scripts/adapters/<backend>.sh) on Instinct (default sglang); R9700 and R9600D are vllm or sglang only (default vllm); gfx115x is vllm or hip_ep (default vllm); W7900 is vllm-only
+    backend: "sglang",                               // optional: sglang|vllm|atom|hip_ep (selects scripts/adapters/<backend>.sh) on Instinct (default sglang); R9700, R9600D and W7900 accept vllm or sglang (default vllm); gfx115x is vllm or hip_ep (default vllm)
     launch_script: "<...>/launch.sh",                // optional; else the stack's default config
     kernel_workflow_dir: "<...>/workflows",          // optional; default = sibling kernel_workflow/
     budget: 4,            // max kernel-optimization tasks (kernel-layer tasks; config sweep is free)

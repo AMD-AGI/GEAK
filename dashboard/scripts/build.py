@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Build a static snapshot of public upstream PRs authored by registered GitHub users."""
+import argparse
+from datetime import datetime, timedelta, timezone
+from html import escape
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+from attribution import authored_prs, commit_authors, discover, team_credits
+from description import description_blocks
+from extract import extract
+
+ROOT = Path(__file__).resolve().parents[1]
+REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "ROCm/aiter", "AMD-AGI/AKLR")
+API = "https://api.github.com"
+REGISTRY_REPO = "AMD-AGI/GEAK"
+REGISTRATION_ISSUE = 689
+MEMBER_LABEL = "dashboard-member"
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
+
+
+def read_members(path):
+    try:
+        members = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise ValueError('Use double quotes around each GitHub login in members.json, for example ["octocat"].') from error
+    if not isinstance(members, list) or any(not isinstance(m, str) or not LOGIN.fullmatch(m) for m in members):
+        raise ValueError("members.json must be an array of GitHub logins, without @")
+    if len({m.lower() for m in members}) != len(members):
+        raise ValueError("Duplicate GitHub login")
+    return members
+
+
+def page(url, payload=None):
+    if urlsplit(url).netloc != "api.github.com":
+        raise ValueError("Unexpected GitHub API host")
+    headers = {"Accept": "application/vnd.github.full+json", "User-Agent": "GEAK-upstream-dashboard",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    if token := os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = "Bearer " + token
+    for attempt in range(4):
+        try:
+            with urlopen(Request(url, data=payload, headers=headers), timeout=40) as response:
+                links = response.headers.get("Link", "")
+                next_page = re.search(r'<([^>]+)>;\s*rel="next"', links)
+                return json.load(response), next_page[1] if next_page else None
+        except HTTPError as error:
+            limited = error.code in {403, 429} and (error.headers.get("Retry-After") or error.headers.get("X-RateLimit-Remaining") == "0")
+            if attempt == 3 or (not limited and error.code not in {429, 500, 502, 503, 504}):
+                raise RuntimeError(f"GitHub returned HTTP {error.code} for {url}") from error
+            delay = int(error.headers.get("Retry-After", 2 ** attempt))
+            if limited and error.headers.get("X-RateLimit-Remaining") == "0":
+                delay = max(delay, int(error.headers.get("X-RateLimit-Reset", 0)) - int(time.time()) + 1)
+            time.sleep(delay)
+        except URLError:
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def items(path, **params):
+    url = API + path + "?" + urlencode({**params, "per_page": 100})
+    while url:
+        batch, url = page(url)
+        yield from batch
+
+
+def confirmed_members(body):
+    members = set()
+    in_checklist = False
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith("#"):
+            in_checklist = line.casefold() == "## confirmed members"
+        elif in_checklist and (match := CONFIRMED_MEMBER.fullmatch(line)):
+            members.add(match[1].casefold())
+    return members
+
+
+def thread_members():
+    path = f"/repos/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}"
+    issue, _ = page(API + path)
+    # Only the shared issue body supplies confirmations. Comments supply the member's opt-in.
+    confirmed = confirmed_members(issue.get("body") or "")
+    for comment in items(path + "/comments"):
+        user = comment.get("user") or {}
+        if user.get("type") == "User":
+            login = user["login"]
+            requested = (comment.get("body") or "").strip().removeprefix("@")
+            if login.casefold() in confirmed and requested.casefold() == login.casefold():
+                yield login
+
+
+def registered_members():
+    members = {m.casefold(): m for m in read_members(ROOT / "members.json")}
+    for login in thread_members():
+        members.setdefault(login.casefold(), login)
+    for issue in items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all"):
+        user = issue.get("user") or {}
+        if issue["number"] == REGISTRATION_ISSUE or "pull_request" in issue or user.get("type") != "User":
+            continue
+        if any(label["name"].casefold() == MEMBER_LABEL for label in issue["labels"]):
+            login = user["login"]
+            members.setdefault(login.casefold(), login)
+    return sorted(members.values(), key=str.casefold)
+
+
+def graphql(query, variables):
+    result, _ = page(API + "/graphql", json.dumps({"query": query, "variables": variables}).encode())
+    if result.get("errors"):
+        raise RuntimeError("GitHub attribution query failed: " + str(result["errors"][0]["message"]))
+    return result["data"]
+
+
+def review_timeline(repo, number, discussion, reviewers):
+    prefix = f"/repos/{repo}/pulls/{number}"
+    events = []
+    for review in items(prefix + "/reviews"):
+        state, body = review["state"].lower(), review.get("body_text") or review.get("body") or ""
+        if not review.get("submitted_at") or state == "pending":
+            continue
+        user = (review.get("user") or {}).get("login") or "Deleted user"
+        reviewers.add(user.casefold())
+        if state == "commented" and not body.strip():
+            continue
+        events.append({"kind": state, "at": review["submitted_at"], "url": review["html_url"],
+                       "user": user, "body": body})
+    for comment in items(prefix + "/comments"):
+        events.append({"kind": "reply" if comment.get("in_reply_to_id") else "inline", "at": comment["created_at"], "url": comment["html_url"],
+                       "user": (comment.get("user") or {}).get("login", "Deleted user"),
+                       "path": comment["path"], "body": comment.get("body_text") or comment.get("body") or ""})
+    for comment in discussion:
+        user = (comment.get("user") or {}).get("login") or "Deleted user"
+        if user.casefold() in reviewers:
+            events.append({"kind": "commented", "at": comment["created_at"], "url": comment["html_url"],
+                           "user": user, "body": comment.get("body_text") or comment.get("body") or ""})
+    return sorted(events, key=lambda e: (e["at"], e["url"]))
+
+
+def linked_prs(path):
+    links = json.loads(path.read_text())
+    if not isinstance(links, list):
+        raise ValueError("pr-links.json must contain an array of GitHub PR URLs")
+    repos = {r.casefold(): r for r in REPOS}
+    pairs = set()
+    for url in links:
+        match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)/?", url) if isinstance(url, str) else None
+        if not match or match[1].casefold() not in repos:
+            raise ValueError(f"Expected a pull request in a tracked repository: {url}")
+        pairs.add((repos[match[1].casefold()], int(match[2])))
+    return pairs
+
+
+def collect(members, cache, links=()):
+    if not members:
+        return []
+    now = datetime.now(timezone.utc)
+    registered = {m.casefold() for m in members}
+    profiles = []
+    for member in members:
+        user, _ = page(f"{API}/users/{member}")
+        if user["login"].casefold() != member.casefold():
+            raise ValueError(f"Update the roster to the current GitHub login for {member}")
+        profiles.append(user)
+
+    candidates = set(links)
+    repos_by_id = {}
+    for repo in REPOS:
+        metadata, _ = page(f"{API}/repos/{repo}")
+        if metadata["visibility"] != "public":
+            raise ValueError(f"Expected a public upstream repository: {repo}")
+        repos_by_id[metadata["node_id"]] = repo
+        for member in members:
+            for issue in items(f"/repos/{repo}/issues", state="all", creator=member):
+                if "pull_request" in issue and (issue.get("user") or {}).get("login", "").casefold() == member.casefold():
+                    candidates.add((repo, issue["number"]))
+    if os.environ.get("GITHUB_TOKEN"):
+        candidates.update(authored_prs(members, repos_by_id, graphql))
+    candidates.update(discover(REPOS, profiles, page, items))
+    for old in cache.values():
+        credited = [old["author"], *(c["login"] for c in old.get("co_authors", []))]
+        if old["repo"] in REPOS and any(login.casefold() in registered for login in credited):
+            candidates.add((old["repo"], old["number"]))
+
+    pulls, commits = {}, {}
+    for repo, number in sorted(candidates):
+        pr, _ = page(f"{API}/repos/{repo}/pulls/{number}")
+        if pr["state"] == "closed" and not pr["merged_at"]:
+            continue
+        key = repo, number
+        pulls[key] = pr
+        commits[key] = list(commit_authors(repo, pr, graphql if os.environ.get("GITHUB_TOKEN") else None, page, items))
+
+    credits = team_credits(profiles, pulls, commits)
+    records = []
+    for (repo, number), pr in pulls.items():
+        author = (pr.get("user") or {}).get("login") or "Deleted user"
+        coauthors = credits[repo, number]
+        if author.casefold() not in registered and not coauthors:
+            continue
+        state = "merged" if pr["merged_at"] else ("draft" if pr["draft"] else "submitted")
+        url, updated = pr["html_url"], pr["updated_at"]
+        discussion = list(items(f"/repos/{repo}/issues/{number}/comments")) if pr.get("comments") else []
+        reviewers = {r["login"].casefold() for r in pr.get("requested_reviewers", [])}
+        row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
+               "author": author, "co_authors": coauthors, "state": state, "updated_at": updated,
+               "created_at": pr["created_at"], "merged_at": pr["merged_at"], "closed_at": pr.get("closed_at"),
+               "description": pr.get("body_text") or pr.get("body") or "",
+               "description_blocks": description_blocks(pr.get("body_html")),
+               "reviews": review_timeline(repo, number, discussion, reviewers)}
+        old = cache.get(url)
+        if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
+                old["updated_at"] == updated and old["state"] == state and old.get("co_authors") == coauthors and
+                datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
+            row["details"] = old["details"]
+            row["extracted_at"] = old["extracted_at"]
+        else:
+            sources = [(url, pr.get("body") or "")]
+            authors = {author.casefold(), *(c["login"].casefold() for c in coauthors)}
+            for comment in discussion:
+                if (comment.get("user") or {}).get("login", "").casefold() in authors:
+                    sources.append((comment["html_url"], comment.get("body") or ""))
+            row["details"] = extract(row["title"], sources)
+            row["extracted_at"] = now.isoformat(timespec="seconds")
+        records.append(row)
+    return sorted(records, key=lambda r: (r["updated_at"], r["repo"], r["number"]), reverse=True)
+
+
+def registration_url():
+    return f"https://github.com/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}"
+
+
+def write_site(snapshot, dest):
+    dest.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
+    (dest / "data").mkdir(exist_ok=True)
+    (dest / "data" / "prs.json").write_text(data + "\n", encoding="utf-8")
+    template = (ROOT / "site/index.html").read_text()
+    # Inline assets so the same artifact works in Pages and when opened directly from disk.
+    substitutions = {"STYLE": (ROOT / "site/site.css").read_text(),
+                     "APP": (ROOT / "site/site.js").read_text(),
+                     "REGISTER": escape(registration_url(), quote=True),
+                     "DATA": data.replace("<", "\\u003c")}
+    html = re.sub(r"@@(STYLE|APP|REGISTER|DATA)@@", lambda m: substitutions[m[1]], template)
+    (dest / "index.html").write_text(html, encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--members", type=Path, help="Use only this roster for a local preview")
+    parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    parser.add_argument("--cache", type=Path, help="Previous data/prs.json from the same extractor version")
+    args = parser.parse_args()
+    members = read_members(args.members) if args.members else registered_members()
+    cache = {}
+    if args.cache and args.cache.is_file():
+        cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
+    rows = collect(members, cache, linked_prs(ROOT / "pr-links.json"))
+    snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "repositories": REPOS, "members": members, "prs": rows}
+    write_site(snapshot, args.out)
+    if args.cache:
+        args.cache.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.out / "data/prs.json", args.cache)
+    print(f"Built {len(rows)} PRs across {len(REPOS)} repositories for {len(members)} registered members.")
+
+
+if __name__ == "__main__":
+    main()
