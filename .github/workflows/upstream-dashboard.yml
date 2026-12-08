@@ -3,6 +3,8 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+  issues:
+    types: [labeled, unlabeled]
   pull_request:
     branches: [main]
     paths:
@@ -17,15 +19,18 @@ on:
 permissions: {}
 
 concurrency:
-  group: upstream-dashboard-${{ github.event.pull_request.number || 'pages' }}
+  group: upstream-dashboard-${{ github.event.pull_request.number || (github.event_name == 'issues' && github.event.label.name != 'dashboard-member' && 'other-labels') || 'pages' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.ref == 'refs/heads/main' && (github.event_name != 'issues' || github.event.label.name == 'dashboard-member'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,8 +46,6 @@ jobs:
       - name: Collect PRs and render the dashboard
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DASHBOARD_ROSTER_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          DASHBOARD_ROSTER_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json
       - uses: actions/upload-pages-artifact@v3
         with:

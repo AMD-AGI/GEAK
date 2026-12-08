@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build
@@ -124,15 +125,28 @@ class BuildTests(unittest.TestCase):
         result = list(attribution.commit_authors("example/repo", {"number": 1, "merged_at": None}, graphql, None, None))
         self.assertEqual([(x[1], x[3]) for x in result], [("Bob", False), ("Carol", False), ("Alice", True)])
 
-    def test_registration_editor_matches_build_branch(self):
-        with patch.dict(build.os.environ, {"DASHBOARD_ROSTER_REPO": "AMD-AGI/GEAK", "DASHBOARD_ROSTER_BRANCH": "main"}):
-            self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/edit/main/dashboard/members.json")
-        with patch.dict(build.os.environ, {"DASHBOARD_ROSTER_REPO": "contributor/GEAK", "DASHBOARD_ROSTER_BRANCH": "feat/new-page"}):
-            self.assertEqual(build.registration_url(), "https://github.com/contributor/GEAK/edit/feat/new-page/dashboard/members.json")
-        with patch.dict(build.os.environ, clear=True), patch.object(
-            build.subprocess, "check_output", side_effect=["origin/dashboard/upstream-pr-tracker\n", "https://github.com/AMD-AGI/GEAK.git\n"]
-        ):
-            self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/edit/dashboard/upstream-pr-tracker/dashboard/members.json")
+    def test_registration_button_opens_prefilled_upstream_issue(self):
+        url = urlsplit(build.registration_url())
+        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "github.com", "/AMD-AGI/GEAK/issues/new"))
+        query = parse_qs(url.query)
+        self.assertEqual(query["title"], ["Dashboard registration"])
+        self.assertIn("public", query["body"][0])
+        self.assertNotIn("labels", query)
+
+    def test_approved_issue_authors_enroll_once_and_can_be_removed(self):
+        def issue(login, label="dashboard-member", **fields):
+            return {"user": {"login": login, "type": "User"}, "labels": [{"name": label}], **fields}
+
+        requests = [issue("Alice", state="closed", body="also add @Other"), issue("alice"),
+                    issue("Bob"), issue("Pending", label="question"),
+                    issue("PullAuthor", pull_request={}), issue("bot", user={"type": "Bot"}),
+                    issue("deleted", user=None)]
+        with patch.object(build, "read_members", return_value=["Bob", "Ethan"]), \
+                patch.object(build, "items", return_value=requests) as listed:
+            self.assertEqual(build.registered_members(), ["Alice", "Bob", "Ethan"])
+            listed.assert_called_once_with("/repos/AMD-AGI/GEAK/issues", labels="dashboard-member", state="all")
+            requests[0]["labels"] = requests[1]["labels"] = []
+            self.assertEqual(build.registered_members(), ["Bob", "Ethan"])
 
     def test_issue_pages_follow_next_link(self):
         with patch.object(build, "page", side_effect=[([1, 2], "next"), ([3], None)]) as get:

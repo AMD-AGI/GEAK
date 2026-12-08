@@ -2,15 +2,15 @@
 """Build a static snapshot of public upstream PRs authored by registered GitHub users."""
 import argparse
 from datetime import datetime, timedelta, timezone
+from html import escape
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from attribution import commit_authors, discover, team_credits
@@ -20,6 +20,8 @@ from extract import extract
 ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "ROCm/aiter", "AMD-AGI/AKLR")
 API = "https://api.github.com"
+REGISTRY_REPO = "AMD-AGI/GEAK"
+MEMBER_LABEL = "dashboard-member"
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
@@ -69,6 +71,19 @@ def items(path, **params):
     while url:
         batch, url = page(url)
         yield from batch
+
+
+def registered_members():
+    # Existing file registrations and approved issues can refer to the same account.
+    members = {m.casefold(): m for m in read_members(ROOT / "members.json")}
+    for issue in items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all"):
+        user = issue.get("user") or {}
+        if "pull_request" in issue or user.get("type") != "User":
+            continue
+        if any(label["name"].casefold() == MEMBER_LABEL for label in issue["labels"]):
+            login = user["login"]
+            members.setdefault(login.casefold(), login)
+    return sorted(members.values(), key=str.casefold)
 
 
 def graphql(query, variables):
@@ -186,25 +201,9 @@ def collect(members, cache, links=()):
 
 
 def registration_url():
-    repo = os.environ.get("DASHBOARD_ROSTER_REPO")
-    branch = os.environ.get("DASHBOARD_ROSTER_BRANCH")
-    if not (repo and branch):
-        repo, branch = "AMD-AGI/GEAK", "main"
-        try:
-            tracking = subprocess.check_output(
-                ["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd=ROOT,
-                text=True, stderr=subprocess.DEVNULL,
-            ).strip()
-            remote, _, upstream_branch = tracking.partition("/")
-            origin = subprocess.check_output(
-                ["git", "remote", "get-url", remote], cwd=ROOT, text=True, stderr=subprocess.DEVNULL,
-            ).strip().rstrip("/").removesuffix(".git")
-            match = re.fullmatch(r"(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+)", origin)
-            if match and upstream_branch:
-                repo, branch = match[1], upstream_branch
-        except (OSError, subprocess.CalledProcessError):
-            pass
-    return f"https://github.com/{quote(repo)}/edit/{quote(branch)}/dashboard/members.json"
+    query = urlencode({"title": "Dashboard registration",
+                       "body": "Please list my GitHub account and upstream contributions on the public GEAK dashboard."})
+    return f"https://github.com/{REGISTRY_REPO}/issues/new?{query}"
 
 
 def write_site(snapshot, dest):
@@ -216,7 +215,7 @@ def write_site(snapshot, dest):
     # Inline assets so the same artifact works in Pages and when opened directly from disk.
     substitutions = {"STYLE": (ROOT / "site/site.css").read_text(),
                      "APP": (ROOT / "site/site.js").read_text(),
-                     "REGISTER": registration_url(),
+                     "REGISTER": escape(registration_url(), quote=True),
                      "DATA": data.replace("<", "\\u003c")}
     html = re.sub(r"@@(STYLE|APP|REGISTER|DATA)@@", lambda m: substitutions[m[1]], template)
     (dest / "index.html").write_text(html, encoding="utf-8")
@@ -224,11 +223,11 @@ def write_site(snapshot, dest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--members", type=Path, default=ROOT / "members.json")
+    parser.add_argument("--members", type=Path, help="Use only this roster for a local preview")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--cache", type=Path, help="Previous data/prs.json from the same extractor version")
     args = parser.parse_args()
-    members = read_members(args.members)
+    members = read_members(args.members) if args.members else registered_members()
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}

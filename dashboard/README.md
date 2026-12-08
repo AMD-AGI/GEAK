@@ -11,14 +11,15 @@ PR provides the evidence for attributing a particular optimization to GEAK.
 
 ## Register your GitHub ID
 
-Edit [members.json](members.json), add your GitHub login as a JSON string in the array
-and open a pull request. For example, the first entry can be `["octocat"]` and the next
-registration changes it to `["octocat", "github-user"]`. Keep the double quotes around each login.
-A change on a pull request builds a preview artifact. After the change reaches `main`,
-GitHub Actions rebuilds and deploys the public page. Refresh the page after that run completes.
-A local preview reflects the most recent local build. The scan includes qualifying PRs
-across the full history of the tracked repositories.
-Removing your login removes your team credit. Shared PRs remain visible through other registered contributors.
+Click **Register GitHub ID** on the dashboard and submit the prefilled issue from your
+own GitHub account. You can also [open the registration issue directly](https://github.com/AMD-AGI/GEAK/issues/new?title=Dashboard+registration&body=Please+list+my+GitHub+account+and+upstream+contributions+on+the+public+GEAK+dashboard.).
+
+A maintainer confirms team membership and applies the `dashboard-member` label to
+the request. GitHub Actions then rebuilds the site using the issue author's login.
+The maintainer can close the issue after approval. The registration stays active
+while the label is present, and removing the label triggers another rebuild.
+Duplicate requests for the same login count once. Existing registrations in
+[members.json](members.json) carry over.
 
 ## Run locally
 
@@ -30,7 +31,7 @@ python3 dashboard/scripts/build.py
 
 Open `dashboard/dist/index.html` directly, or serve `dashboard/dist/` over HTTP.
 The same snapshot is available in `dashboard/dist/data/prs.json`.
-Use `--members /path/to/local-roster.json` to preview a different roster.
+Use `--members /path/to/local-roster.json` to preview exactly the accounts in a local JSON array.
 Set `GITHUB_TOKEN` when a roster exceeds GitHub's unauthenticated API quota.
 
 ## Collection and evidence
@@ -47,8 +48,7 @@ to check it directly using the same membership and credit rules.
 GitHub's merge timestamp gives the green Merged state. Open PRs use orange Submitted
 or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes it
 from the next snapshot. Reopening it restores the corresponding open state.
-After a complete scan succeeds, the entire snapshot is replaced. No username is
-registered by default.
+After a complete scan succeeds, the entire snapshot is replaced.
 
 Expand a row for UTC dates, the original PR link, benchmark highlights, the PR description
 and a chronological review timeline. The timeline includes published review decisions,
@@ -82,8 +82,9 @@ Model gain: <end-to-end relative change and benchmark conditions>
 
 Select **GitHub Actions** under **Settings → Pages → Build and deployment**.
 Pull requests that change the dashboard build a downloadable Pages artifact for review.
-The upstream-dashboard workflow runs on changes under `dashboard/` on main, on manual
-dispatch from main, and at minute 17 of every sixth UTC hour. It reads public GitHub
+The upstream-dashboard workflow runs when a registration label is added or removed,
+on changes under `dashboard/` on main, on manual dispatch from main, and at minute
+17 of every sixth UTC hour. It reads public GitHub
 metadata with the built-in token and publishes the generated site to the repository's
 Pages root. Each scan rechecks PR states and reuses unchanged field extractions.
 A successful deployment is served at [the GEAK Pages site](https://amd-agi.github.io/GEAK/).
