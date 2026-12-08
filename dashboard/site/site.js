@@ -308,7 +308,7 @@ function render() {
     const empty = element("div", "empty");
     const noTeam = !snapshot.members.length;
     empty.append(element("strong", "", noTeam ? "Register the first GitHub ID" : "No matching pull requests"),
-      element("p", "", noTeam ? "Open a registration issue to include your upstream PRs." :
+      element("p", "", noTeam ? "Comment with your GitHub ID in the registration issue." :
         ($("reset").hidden ? "Registered members have no PRs in these repositories yet." : "Try another repository, author or search term.")));
     $("list").append(empty);
   }

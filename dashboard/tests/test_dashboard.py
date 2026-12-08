@@ -4,7 +4,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build
@@ -125,28 +124,48 @@ class BuildTests(unittest.TestCase):
         result = list(attribution.commit_authors("example/repo", {"number": 1, "merged_at": None}, graphql, None, None))
         self.assertEqual([(x[1], x[3]) for x in result], [("Bob", False), ("Carol", False), ("Alice", True)])
 
-    def test_registration_button_opens_prefilled_upstream_issue(self):
-        url = urlsplit(build.registration_url())
-        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "github.com", "/AMD-AGI/GEAK/issues/new"))
-        query = parse_qs(url.query)
-        self.assertEqual(query["title"], ["Dashboard registration"])
-        self.assertIn("public", query["body"][0])
-        self.assertNotIn("labels", query)
+    def test_registration_button_opens_shared_upstream_issue(self):
+        self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/issues/689")
+
+    def test_thread_members_need_a_self_comment_and_checked_confirmation(self):
+        def comment(login, body, kind="User"):
+            return {"body": body, "user": {"login": login, "type": kind}}
+
+        path = "/repos/AMD-AGI/GEAK/issues/689"
+        thread = {"body": "## Instructions\n- [x] @Before\n## Confirmed members\r\n- [x] @ALICE\r\n- [X] @Bob\r\n"
+                          "- [ ] @Pending\n- [x] @Mentioned\n- [x] @Bot\n- [x] @NoComment\n## Archive\n- [x] @After"}
+        comments = [comment("Alice", " @alice\r\n"), comment("Bob", "boB"),
+                    comment("Pending", "@Pending"), comment("Stranger", "- [x] @Pending"),
+                    comment("Stranger", "@Mentioned"), comment("Mentioned", "please add @Mentioned"),
+                    comment("Mentioned", "@@Mentioned"), comment("Bot", "@Bot", "Bot"),
+                    comment("Before", "@Before"), comment("After", "After"), {"body": "@Deleted", "user": None}]
+        with patch.object(build, "page", return_value=(thread, None)) as get, \
+                patch.object(build, "items", return_value=comments) as listed:
+            self.assertEqual(list(build.thread_members()), ["Alice", "Bob"])
+            get.assert_called_once_with(build.API + path)
+            listed.assert_called_once_with(path + "/comments")
+            thread["body"] = thread["body"].replace("[x] @ALICE", "[ ] @ALICE")
+            comments[1]["body"] = "edited"
+            self.assertEqual(list(build.thread_members()), [])
+            del comments[0]
+            thread["body"] = thread["body"].replace("[ ] @ALICE", "[x] @ALICE")
+            self.assertEqual(list(build.thread_members()), [])
 
     def test_approved_issue_authors_enroll_once_and_can_be_removed(self):
         def issue(login, label="dashboard-member", **fields):
-            return {"user": {"login": login, "type": "User"}, "labels": [{"name": label}], **fields}
+            return {"number": 690, "user": {"login": login, "type": "User"}, "labels": [{"name": label}], **fields}
 
         requests = [issue("Alice", state="closed", body="also add @Other"), issue("alice"),
                     issue("Bob"), issue("Pending", label="question"),
                     issue("PullAuthor", pull_request={}), issue("bot", user={"type": "Bot"}),
-                    issue("deleted", user=None)]
+                    issue("deleted", user=None), issue("ThreadOwner", number=689)]
         with patch.object(build, "read_members", return_value=["Bob", "Ethan"]), \
+                patch.object(build, "thread_members", return_value=["Dave", "dave", "ethan"]), \
                 patch.object(build, "items", return_value=requests) as listed:
-            self.assertEqual(build.registered_members(), ["Alice", "Bob", "Ethan"])
+            self.assertEqual(build.registered_members(), ["Alice", "Bob", "Dave", "Ethan"])
             listed.assert_called_once_with("/repos/AMD-AGI/GEAK/issues", labels="dashboard-member", state="all")
             requests[0]["labels"] = requests[1]["labels"] = []
-            self.assertEqual(build.registered_members(), ["Bob", "Ethan"])
+            self.assertEqual(build.registered_members(), ["Bob", "Dave", "Ethan"])
 
     def test_issue_pages_follow_next_link(self):
         with patch.object(build, "page", side_effect=[([1, 2], "next"), ([3], None)]) as get:

@@ -4,7 +4,9 @@ on:
     - cron: '17 */6 * * *'
   workflow_dispatch:
   issues:
-    types: [labeled, unlabeled]
+    types: [edited, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
   pull_request:
     branches: [main]
     paths:
@@ -19,14 +21,19 @@ on:
 permissions: {}
 
 concurrency:
-  group: upstream-dashboard-${{ github.event.pull_request.number || (github.event_name == 'issues' && github.event.label.name != 'dashboard-member' && 'other-labels') || 'pages' }}
+  group: >-
+    upstream-dashboard-${{ github.event.pull_request.number ||
+    (github.event.issue && github.event.issue.number != 689 && github.event.label.name != 'dashboard-member' && 'other-issues') ||
+    'pages' }}
   cancel-in-progress: false
 
 jobs:
   build:
     if: >-
       github.event_name == 'pull_request' ||
-      (github.ref == 'refs/heads/main' && (github.event_name != 'issues' || github.event.label.name == 'dashboard-member'))
+      (github.ref == 'refs/heads/main' &&
+       (!github.event.issue || (github.repository == 'AMD-AGI/GEAK' &&
+        (github.event.issue.number == 689 || github.event.label.name == 'dashboard-member'))))
     runs-on: ubuntu-latest
     permissions:
       contents: read

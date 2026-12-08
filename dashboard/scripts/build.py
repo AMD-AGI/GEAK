@@ -21,8 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "ROCm/aiter", "AMD-AGI/AKLR")
 API = "https://api.github.com"
 REGISTRY_REPO = "AMD-AGI/GEAK"
+REGISTRATION_ISSUE = 689
 MEMBER_LABEL = "dashboard-member"
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 
 
 def read_members(path):
@@ -73,12 +75,39 @@ def items(path, **params):
         yield from batch
 
 
+def confirmed_members(body):
+    members = set()
+    in_checklist = False
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith("#"):
+            in_checklist = line.casefold() == "## confirmed members"
+        elif in_checklist and (match := CONFIRMED_MEMBER.fullmatch(line)):
+            members.add(match[1].casefold())
+    return members
+
+
+def thread_members():
+    path = f"/repos/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}"
+    issue, _ = page(API + path)
+    # Only the shared issue body supplies confirmations. Comments supply the member's opt-in.
+    confirmed = confirmed_members(issue.get("body") or "")
+    for comment in items(path + "/comments"):
+        user = comment.get("user") or {}
+        if user.get("type") == "User":
+            login = user["login"]
+            requested = (comment.get("body") or "").strip().removeprefix("@")
+            if login.casefold() in confirmed and requested.casefold() == login.casefold():
+                yield login
+
+
 def registered_members():
-    # Existing file registrations and approved issues can refer to the same account.
     members = {m.casefold(): m for m in read_members(ROOT / "members.json")}
+    for login in thread_members():
+        members.setdefault(login.casefold(), login)
     for issue in items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all"):
         user = issue.get("user") or {}
-        if "pull_request" in issue or user.get("type") != "User":
+        if issue["number"] == REGISTRATION_ISSUE or "pull_request" in issue or user.get("type") != "User":
             continue
         if any(label["name"].casefold() == MEMBER_LABEL for label in issue["labels"]):
             login = user["login"]
@@ -208,9 +237,7 @@ def collect(members, cache, links=()):
 
 
 def registration_url():
-    query = urlencode({"title": "Dashboard registration",
-                       "body": "Please list my GitHub account and upstream contributions on the public GEAK dashboard."})
-    return f"https://github.com/{REGISTRY_REPO}/issues/new?{query}"
+    return f"https://github.com/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}"
 
 
 def write_site(snapshot, dest):

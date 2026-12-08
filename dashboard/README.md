@@ -11,15 +11,20 @@ PR provides the evidence for attributing a particular optimization to GEAK.
 
 ## Register your GitHub ID
 
-Click **Register GitHub ID** on the dashboard and submit the prefilled issue from your
-own GitHub account. You can also [open the registration issue directly](https://github.com/AMD-AGI/GEAK/issues/new?title=Dashboard+registration&body=Please+list+my+GitHub+account+and+upstream+contributions+on+the+public+GEAK+dashboard.).
+Click **Register GitHub ID** and comment on the shared issue from your own account.
+On a single line, enter just your GitHub login, with or without the leading `@`
+(for example, `yueliu14`). [Open the registration issue](https://github.com/AMD-AGI/GEAK/issues/689).
 
-A maintainer confirms team membership and applies the `dashboard-member` label to
-the request. GitHub Actions then rebuilds the site using the issue author's login.
-The maintainer can close the issue after approval. The registration stays active
-while the label is present, and removing the label triggers another rebuild.
-Duplicate requests for the same login count once. Existing registrations in
-[members.json](members.json) carry over.
+A maintainer confirms team membership by adding a checked line such as
+`- [x] @yueliu14` under **Confirmed members** in the issue description. GitHub
+Actions rebuilds the dashboard when comments are added, edited or deleted, or when
+the maintainer edits the checklist. The login must match the comment author's
+GitHub account. Unchecking the entry or deleting the member's matching comments
+withdraws that thread registration.
+
+Previously approved individual issues keep their registrations while they carry
+the `dashboard-member` label. Registrations in [members.json](members.json) also
+carry over. Each account appears once across all registration sources.
 
 ## Run locally
 
@@ -83,9 +88,9 @@ Model gain: <end-to-end relative change and benchmark conditions>
 
 Select **GitHub Actions** under **Settings → Pages → Build and deployment**.
 Pull requests that change the dashboard build a downloadable Pages artifact for review.
-The upstream-dashboard workflow runs when a registration label is added or removed,
-on changes under `dashboard/` on main, on manual dispatch from main, and at minute
-17 of every sixth UTC hour. It reads public GitHub
+The upstream-dashboard workflow runs on shared registration issue activity, legacy
+registration label changes, dashboard changes on main, manual dispatch from main,
+and at minute 17 of every sixth UTC hour. It reads public GitHub
 metadata with the built-in token and publishes the generated site to the repository's
 Pages root. Each scan rechecks PR states and reuses unchanged field extractions.
 A successful deployment is served at [the GEAK Pages site](https://amd-agi.github.io/GEAK/).
