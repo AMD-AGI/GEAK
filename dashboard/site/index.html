@@ -12,13 +12,13 @@
     <section class="ledger" aria-labelledby="ledger-title">
       <div class="section-head"><h2 id="ledger-title">Pull requests</h2><span id="counter" aria-live="polite"></span><span class="timezone">Times in UTC</span><button type="button" id="show-submit" class="register" aria-expanded="false" aria-controls="submit-panel">Submit PR link</button></div>
       <div id="submit-panel" hidden>
-        <form id="submit-pr">
+        <form id="submit-pr" method="get" action="@@NEW_ISSUE@@">
           <label for="pr-url">Upstream PR URL</label>
-          <input type="url" id="pr-url" required placeholder="https://github.com/owner/repo/pull/123">
-          <button type="submit">Copy link and open GitHub</button>
+          <input type="url" id="pr-url" name="body" required placeholder="https://github.com/owner/repo/pull/123">
+          <input type="hidden" id="submit-title" name="title" data-prefix="@@SUBMISSION_PREFIX@@">
+          <button type="submit">Submit PR</button>
         </form>
-        <p>Paste the link as a comment in the <a id="submit-issue" href="@@REGISTER@@">shared dashboard issue</a> to submit it.</p>
-        <p id="submit-status" role="status"></p>
+        <p>On GitHub, click <strong>Create</strong> to submit the prefilled issue.</p>
       </div>
       <form class="filters" role="search" onsubmit="return false">
         <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search PRs, kernels, models…" autocomplete="off"></label>

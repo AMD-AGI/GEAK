@@ -28,15 +28,15 @@ carry over. Each account appears once across all registration sources.
 
 ## Submit a PR link
 
-Click **Submit PR link**, enter the upstream URL, and choose **Copy link and open
-GitHub**. Paste the copied link as a comment and submit it. You can also paste one
-URL directly into the [shared dashboard issue](https://github.com/AMD-AGI/GEAK/issues/689). The comment
-triggers a scan and keeps the link available to future scans. Repeated links count
-once. Each tracked repository can contribute PRs targeting any branch. Expand a
-row to see its **Target branch**. Links use the usual registered-author, co-author
-and PR status rules.
+Click **Submit PR link**, enter the upstream URL once, and click **Submit PR**.
+GitHub opens a new issue with the title and PR link already filled in. Click
+**Create** on GitHub to submit it and trigger a scan. A submission issue can be
+closed after creation and will still be included in future scans.
 
-An authenticated client can also post the URL to the same GitHub API endpoint:
+You can also comment with a URL in the [shared dashboard issue](https://github.com/AMD-AGI/GEAK/issues/689).
+Both paths accept PRs targeting any branch of a tracked repository and deduplicate
+the same PR. Expand a row to see its **Target branch**. The usual registered-author,
+co-author and PR status rules apply. An authenticated client can submit in one call:
 
 ```sh
 gh api --method POST repos/AMD-AGI/GEAK/issues/689/comments \
@@ -111,9 +111,9 @@ Model gain: <end-to-end relative change and benchmark conditions>
 
 Select **GitHub Actions** under **Settings → Pages → Build and deployment**.
 Pull requests that change the dashboard build a downloadable Pages artifact for review.
-The upstream-dashboard workflow runs on shared registration issue activity, legacy
-registration label changes, dashboard changes on main, manual dispatch from main,
-and at minute 17 of every sixth UTC hour. It reads public GitHub
+The upstream-dashboard workflow runs when a submission issue is opened or edited,
+when the shared dashboard issue or a legacy registration label changes, on dashboard
+changes on main, on manual dispatch from main, and at minute 17 of every sixth UTC hour. It reads public GitHub
 metadata with the built-in token and publishes the generated site to the repository's
 Pages root. Each scan rechecks PR states and reuses unchanged field extractions.
 A successful deployment is served at [the GEAK Pages site](https://amd-agi.github.io/GEAK/).

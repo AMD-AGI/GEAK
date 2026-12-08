@@ -23,6 +23,7 @@ API = "https://api.github.com"
 REGISTRY_REPO = "AMD-AGI/GEAK"
 REGISTRATION_ISSUE = 689
 MEMBER_LABEL = "dashboard-member"
+SUBMISSION_PREFIX = "[Dashboard PR]"
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
@@ -111,11 +112,13 @@ def thread_members(comments=None):
                 yield login
 
 
-def registered_members(comments=None):
+def registered_members(comments=None, issues=None):
     members = {m.casefold(): m for m in read_members(ROOT / "members.json")}
     for login in thread_members(comments):
         members.setdefault(login.casefold(), login)
-    for issue in items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all"):
+    if issues is None:
+        issues = items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all")
+    for issue in issues:
         user = issue.get("user") or {}
         if issue["number"] == REGISTRATION_ISSUE or "pull_request" in issue or user.get("type") != "User":
             continue
@@ -181,6 +184,12 @@ def linked_prs(path):
 
 def submitted_prs(comments):
     return {pair for comment in comments if (pair := tracked_pr(comment.get("body")))}
+
+
+def submission_issues(issues):
+    """Read the prefilled form's issue bodies, including submissions maintainers have closed."""
+    return submitted_prs(issue for issue in issues if "pull_request" not in issue and
+                         issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()))
 
 
 def collect(members, cache, links=()):
@@ -273,8 +282,10 @@ def write_site(snapshot, dest):
     substitutions = {"STYLE": (ROOT / "site/site.css").read_text(),
                      "APP": (ROOT / "site/site.js").read_text(),
                      "REGISTER": escape(registration_url(), quote=True),
+                     "NEW_ISSUE": f"https://github.com/{REGISTRY_REPO}/issues/new",
+                     "SUBMISSION_PREFIX": escape(SUBMISSION_PREFIX, quote=True),
                      "DATA": data.replace("<", "\\u003c")}
-    html = re.sub(r"@@(STYLE|APP|REGISTER|DATA)@@", lambda m: substitutions[m[1]], template)
+    html = re.sub(r"@@([A-Z_]+)@@", lambda m: substitutions[m[1]], template)
     (dest / "index.html").write_text(html, encoding="utf-8")
 
 
@@ -285,11 +296,13 @@ def main():
     parser.add_argument("--cache", type=Path, help="Previous data/prs.json from the same extractor version")
     args = parser.parse_args()
     comments = list(thread_comments())
-    members = read_members(args.members) if args.members else registered_members(comments)
+    # Read directly from the repository so a newly opened issue is available before search indexing.
+    issues = [i for i in items(f"/repos/{REGISTRY_REPO}/issues", state="all") if "pull_request" not in i]
+    members = read_members(args.members) if args.members else registered_members(comments, issues)
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
-    links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments)
+    links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments) | submission_issues(issues)
     rows = collect(members, cache, links)
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "repositories": REPOS, "members": members, "prs": rows}

@@ -353,26 +353,19 @@ $("show-submit").addEventListener("click", () => {
 });
 $("pr-url").addEventListener("input", () => {
   $("pr-url").setCustomValidity("");
-  $("submit-status").textContent = "";
 });
-$("submit-pr").addEventListener("submit", async event => {
-  event.preventDefault();
+$("submit-pr").addEventListener("submit", event => {
   const field = $("pr-url");
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]{0,17})(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i.exec(field.value.trim());
   const repo = match && snapshot.repositories.find(name => name.toLowerCase() === match[1].toLowerCase());
   if (!repo) {
+    event.preventDefault();
     field.setCustomValidity("Enter a GitHub pull request URL from a repository tracked by this dashboard.");
     field.reportValidity();
     return;
   }
   field.value = "https://github.com/" + repo + "/pull/" + match[2];
-  try {
-    await navigator.clipboard.writeText(field.value);
-  } catch {
-    field.select();
-    $("submit-status").textContent = "Copy the selected URL, then open the shared issue above.";
-    return;
-  }
-  $("submit-issue").click();
+  const title = $("submit-title");
+  title.value = title.dataset.prefix + " " + repo + "#" + match[2];
 });
 render();

@@ -4,7 +4,7 @@ on:
     - cron: '17 */6 * * *'
   workflow_dispatch:
   issues:
-    types: [edited, labeled, unlabeled]
+    types: [opened, edited, labeled, unlabeled]
   issue_comment:
     types: [created, edited, deleted]
   pull_request:
@@ -23,7 +23,9 @@ permissions: {}
 concurrency:
   group: >-
     upstream-dashboard-${{ github.event.pull_request.number ||
-    (github.event.issue && github.event.issue.number != 689 && github.event.label.name != 'dashboard-member' && 'other-issues') ||
+    (github.event.issue && github.event.issue.number != 689 && github.event.label.name != 'dashboard-member' &&
+     !(github.event_name == 'issues' && (startsWith(github.event.issue.title, '[Dashboard PR]') ||
+       startsWith(github.event.changes.title.from, '[Dashboard PR]'))) && 'other-issues') ||
     'pages' }}
   cancel-in-progress: false
 
@@ -33,7 +35,9 @@ jobs:
       github.event_name == 'pull_request' ||
       (github.ref == 'refs/heads/main' &&
        (!github.event.issue || (github.repository == 'AMD-AGI/GEAK' &&
-        (github.event.issue.number == 689 || github.event.label.name == 'dashboard-member'))))
+        (github.event.issue.number == 689 || github.event.label.name == 'dashboard-member' ||
+         (github.event_name == 'issues' && (startsWith(github.event.issue.title, '[Dashboard PR]') ||
+          startsWith(github.event.changes.title.from, '[Dashboard PR]')))))))
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -132,6 +132,17 @@ class BuildTests(unittest.TestCase):
                     pr.replace("55372", "1" * 5000), "see " + pr)]
         self.assertEqual(build.submitted_prs(comments), {("sgl-project/sglang", 55372)})
 
+    def test_prefilled_submission_issues_are_durable_and_deduplicated(self):
+        url = "https://github.com/sgl-project/sglang/pull/55372"
+        title = "[Dashboard PR] sgl-project/sglang#55372"
+        valid = {"title": title, "body": url, "state": "closed"}
+        issues = [valid, dict(valid, state="open", title=title.lower()),
+                  dict(valid, title="Regular issue", body=PR),
+                  dict(valid, pull_request={"url": PR}, body=PR),
+                  dict(valid, body="https://github.com/other/repo/pull/42")]
+        self.assertEqual(build.submission_issues(issues) | build.submitted_prs([{"body": url}]),
+                         {("sgl-project/sglang", 55372)})
+
     def test_missing_candidate_is_optional_but_api_failures_propagate(self):
         url = build.API + "/repos/ROCm/aiter/pulls/42"
         for status in (404, 410, 403):
