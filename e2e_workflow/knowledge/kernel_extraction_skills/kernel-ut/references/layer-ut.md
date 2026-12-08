@@ -60,8 +60,11 @@ the same shapes (attention type and window, MoE vs dense, per-layer special case
 model source, because a code path the config does not show splits a kind. The
 representative index is the kind's smallest index other than 0 (layer 0 gets
 `residual=None` and runs another branch); layer 0 is a kind of its own or stays native.
-A layer kind with no KV-cache attention cannot be frozen on this path: report it as a
-blocker.
+A Mamba-style state cache (a linear-attention layer: a `MambaBase` module whose `kv_cache`
+is a tuple of state tensors) counts as the layer's KV cache and is frozen like one; deploy
+such a hybrid model with `--no-enable-prefix-caching` for the freeze
+(`kernel_workflow/layer/docs/framework_versions.md`). A layer kind with no cache of either
+sort cannot be frozen on this path: report it as a blocker.
 
 The task binds `meta.target_callable = <module>:<LayerClass>.forward` by rebinding the
 class to a subclass `Mk<LayerClass>` in `kernel_src/mk_adapter.py`. Prove that this class
@@ -93,14 +96,20 @@ to the API server. Then, per kind:
 python3 $MK_SCRIPTS/freeze_layer.py init --task $TASK --ut-mode lite --kind $KIND \
   --target <module>:<LayerClass> --index $INDEX --layer-indices 1,2,3 --model $MODEL \
   --tp $TP --tp-groups $MK_TP_GROUPS --gpu-pool $GPU_POOL --gpu-lock $GPU_LOCK \
-  --contexts 1024,20480,131072 --widths 1 [--framework sglang] \
+  --contexts 1024,20480,131072 --widths 1 [--prefix <module prefix>] [--framework sglang] \
   [--framework-info '<plan_draft framework json>'] [--gfx gfx942] [--workload weights.json] \
   [--tokens text|random_ids] [--compress-ratios 4,128] --env K=V ... -- <deployed serve flags>
 ```
 
 `--tokens text` (default) feeds one continuous stream of built-in text, sentence order
 shuffled per round; `--compress-ratios` adds a correctness-only compress-edge case for
-layers with compressed KV.
+layers with compressed KV. `--prefix` is the layer's module prefix (default
+`model.layers.<index>`). Pass the prefix the served model gives the layer (e.g.
+`language_model.model.layers.<index>`) when the checkpoint's quantization config lists
+modules to skip (`modules_to_not_convert` / `ignored_layers`): vLLM matches those names
+against the module's full name, so under another prefix a fused module whose parts are
+skipped is built quantized and the `capture` step fails with `layer weights do not match:
+missing=[... weight_scale_inv]`.
 
 **KF L4 info pack.** `from-kf` writes the same spec `init` writes, plus the pack's facts
 under `kf` (regime, weighted cases, `target_callable`, `required_gpu_count`,

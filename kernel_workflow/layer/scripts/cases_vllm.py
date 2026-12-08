@@ -1968,10 +1968,26 @@ class DecoderCases:
         self.tap.sync()
         return self.tap.gaps(n, s.device)
 
-    def _alt_branch(self, args, branch, gaps):
+    def _state_pages(self, kv):
+        """{cache name: copy of the bound raw pages} of ``kv``'s state caches ({} without one). A state cache is
+        not idempotent (a call applies its update to whatever state it reads), so a layer call that is not a
+        step of the run must put the state back."""
+        if not isinstance(kv, MultiKV):
+            return {}
+        return {c.name: kv.bufs[c.name][1].clone() for c in (getattr(self.env, "caches", None) or ())
+                if c.geom.get("state") and c.name in kv.bufs}
+
+    @staticmethod
+    def _set_state_pages(kv, pages):
+        for name, p in pages.items():
+            kv.bufs[name][1].copy_(p)
+
+    def _alt_branch(self, args, branch, gaps, pre=None):
         """The branch with each near-tie token routed to its (k+1)-th choice instead of the k-th (one
         extra call per token through the bias, one for all without); NaN rows elsewhere and where the
-        exchange left the output unchanged (the backend did not see it)."""
+        exchange left the output unchanged (the backend did not see it). ``pre`` (``_state_pages`` before the
+        step's own call): every extra call reads that state, as the step did; without it, the state the step
+        left. Either way the state caches are left as the step's ONE call wrote them."""
         import torch
         n = gaps.numel()
         alt = torch.full_like(branch, float("nan")).reshape(n, -1)
@@ -1982,9 +1998,17 @@ class DecoderCases:
         if not rows:
             return alt.view_as(branch)
         bnd = self.tap.boundary(n)
+        kv = args[2] if len(args) > 2 else None
+        post = self._state_pages(kv)        # the state after the step's one call
         for group in ([[r] for r in rows] if self.tap.bias is not None else [rows]):
-            with self.tap.exchanged(group, bnd):
-                o = leaves(self.call(args), torch)[self._branch()].reshape(n, -1)
+            if post:
+                self._set_state_pages(kv, pre if pre else post)
+            try:
+                with self.tap.exchanged(group, bnd):
+                    o = leaves(self.call(args), torch)[self._branch()].reshape(n, -1)
+            finally:
+                if post:
+                    self._set_state_pages(kv, post)
             alt[group] = o[group].to(alt.dtype)
         alt[(alt == branch.reshape(n, -1)).all(-1)] = float("nan")
         return alt.view_as(branch)
@@ -2066,8 +2090,9 @@ class DecoderCases:
             return self.call(args)
         if self._carried:
             return self._compare_call_carried(args)
-        a, kw, _ = args
+        a, kw, kv = args
         s = self._stream_in(a, kw)
+        pre = self._state_pages(kv)         # what this step reads (for the near-tie extra calls)
         if self.tap is not None:
             self.tap.reset()
             self.tap.active = True
@@ -2077,14 +2102,15 @@ class DecoderCases:
             if self.tap is not None:
                 self.tap.active = False
         gaps = self._gaps(s)
-        return out + (s, gaps, self._alt_branch(args, out[0], gaps))
+        return out + (s, gaps, self._alt_branch(args, out[0], gaps, **({"pre": pre} if pre else {})))
 
     def _compare_call_carried(self, args):
         """``compare_call`` of form ``carried``: outputs + the base of every increment output + (router gaps,
         near-tie alternative of the branch output) (``layer_compare.carried_err``)."""
         import torch
-        a, kw, _ = args
+        a, kw, kv = args
         raw = self._raw_bases(a, kw)
+        pre = self._state_pages(kv)         # what this step reads (for the near-tie extra calls)
         for t in self.stream_taps.values():
             t.start()
         if self.tap is not None:
@@ -2100,7 +2126,8 @@ class DecoderCases:
         bases = self._bases(raw)
         b = out[self._branch()]
         gaps = self._gaps(b)
-        alt = self._alt_branch(args, b, gaps) if self.compare.get("router") else torch.full_like(b, float("nan"))
+        alt = self._alt_branch(args, b, gaps, **({"pre": pre} if pre else {})) if self.compare.get("router") else \
+            torch.full_like(b, float("nan"))
         return out + bases + (gaps, alt)
 
     def capture_context(self):
@@ -2423,6 +2450,7 @@ class DecoderCases:
 
         def fill(case):
             cur["case"] = case
+            cur["pre"] = self._state_pages(kv)      # the state this case's replay reads
             for dst, src in zip(static_in, case["_vals"]):
                 dst.copy_(src)
             if self.tap is not None:
@@ -2455,7 +2483,8 @@ class DecoderCases:
             if stream is None:
                 return out
             gaps = self._gaps(stream)
-            alt = self._alt_branch(case_args(), out[0], gaps) if "case" in cur else \
+            pre = cur.get("pre")
+            alt = self._alt_branch(case_args(), out[0], gaps, **({"pre": pre} if pre else {})) if "case" in cur else \
                 torch.full_like(out[0], float("nan"))
             return out + (stream.clone(), gaps, alt)
 
