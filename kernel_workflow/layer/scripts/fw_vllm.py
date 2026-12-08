@@ -804,15 +804,16 @@ def spec_builder_kwargs(group, n, num_accepted, num_draft_cpu, is_prefilling):
     return m.get_extra_attn_kwargs(group.get_metadata_builder(0), int(n))
 
 
-def verify_group_metadata(caches, kv, device):
+def verify_group_metadata(caches, kv, device, graph=False):
     """{cache name: metadata} of a speculative-decode verify batch ``kv`` (``q`` query tokens per request: the bonus
     token + k drafts; ``accepted`` [n] the previous step's accepted count per request; ``seq_lens`` after the step;
     per-token ``positions`` / ``slots``), as the worker builds it: ``query_start_loc`` = arange(n + 1) * q,
     ``max_query_len`` q, no row prefilling; a Mamba-style builder also gets ``num_accepted_tokens`` and
     ``num_decode_draft_tokens_cpu`` = q - 1 (``spec_builder_kwargs``). The metadata of a Mamba-style cache keeps the
-    common metadata (``_mk_common``) and the spec inputs (``_mk_spec``) for the recorder. Also the CUDA-graph build:
-    ``build_for_cudagraph_capture`` would set every row's accepted count to q (the capture placeholder the server
-    overwrites at replay), so a graph replays the batch's real metadata."""
+    common metadata (``_mk_common``) and the spec inputs (``_mk_spec``) for the recorder. ``graph``: the CUDA-graph
+    capture build, as the server's (``build_metadata_for_cudagraph_capture``: a GDN-style builder takes every row's
+    accepted count as q, the placeholder); the server then rewrites the captured buffers with each step's real
+    metadata before a replay, which the harness does with ``copy_metadata`` (``cases_vllm.LayerEnv.refresh_graph``)."""
     import numpy as np
     import torch
     from vllm.v1.attention.backend import CommonAttentionMetadata
@@ -832,12 +833,65 @@ def verify_group_metadata(caches, kv, device):
             slot_mapping=kv.slots[c.name], causal=True, positions=kv.positions,
             is_prefilling=is_pref, req_idx=np.arange(n, dtype=np.int32),
             _token_to_req_indices_cache=t2r))
-        kw = spec_builder_kwargs(c.group, n, acc, drafts, is_pref)
-        md[c.name] = c.group.build_metadata(cm, **kw)
-        if kw:
-            mark_spec(md[c.name], cm, q, acc, drafts)
+        if graph:
+            md[c.name] = c.group.build_metadata_for_cudagraph_capture(cm)
+        else:
+            kw = spec_builder_kwargs(c.group, n, acc, drafts, is_pref)
+            md[c.name] = c.group.build_metadata(cm, **kw)
+            if kw:
+                mark_spec(md[c.name], cm, q, acc, drafts)
         t2r = getattr(cm, "_token_to_req_indices_cache", None)
     return md
+
+
+def copy_metadata(dst, src, path="md"):
+    """Rewrite the tensors of a captured metadata ``dst`` in place with the values of ``src`` (a fresh build of the
+    batch the graph replays next), as the server's FULL-graph builders copy each step's metadata into the persistent
+    buffers the graph was captured on (gdn_attn ``build``: spec_state_indices / spec_query_start_loc /
+    num_accepted_tokens ...). Recurses into dicts and metadata objects; the harness's own ``_mk*`` records are
+    skipped. ValueError when the replayed batch does not fit the capture (a tensor's shape / dtype or a host scalar
+    differs: the graph cannot take it)."""
+    import dataclasses
+    import torch
+    if torch.is_tensor(dst) or torch.is_tensor(src):
+        if not (torch.is_tensor(dst) and torch.is_tensor(src)) or dst.shape != src.shape or dst.dtype != src.dtype:
+            raise ValueError(f"{path}: the captured {_desc(dst)} cannot take {_desc(src)}")
+        if dst.data_ptr() != src.data_ptr() or dst.device != src.device:
+            dst.copy_(src)
+        return
+    if isinstance(dst, dict) and isinstance(src, dict):
+        if set(dst) != set(src):
+            raise ValueError(f"{path}: keys {sorted(map(str, dst))} != {sorted(map(str, src))}")
+        for k in dst:
+            copy_metadata(dst[k], src[k], f"{path}[{k!r}]")
+        return
+    if isinstance(dst, (list, tuple)) and isinstance(src, (list, tuple)):
+        if len(dst) != len(src):
+            raise ValueError(f"{path}: length {len(dst)} != {len(src)}")
+        for i, (a, b) in enumerate(zip(dst, src)):
+            copy_metadata(a, b, f"{path}[{i}]")
+        return
+    if dataclasses.is_dataclass(dst) and not isinstance(dst, type):
+        if type(dst) is not type(src):
+            raise ValueError(f"{path}: {type(dst).__name__} != {type(src).__name__}")
+        for f in dataclasses.fields(dst):
+            if not f.name.startswith("_"):
+                copy_metadata(getattr(dst, f.name), getattr(src, f.name), f"{path}.{f.name}")
+        return
+    if dst is None or src is None or isinstance(dst, (bool, int, float, str)):
+        if dst != src:
+            raise ValueError(f"{path}: captured {dst!r} != {src!r}")
+        return
+    if type(dst) is not type(src):
+        raise ValueError(f"{path}: {type(dst).__name__} != {type(src).__name__}")
+    for k, v in vars(dst).items() if hasattr(dst, "__dict__") else ():
+        if not k.startswith("_"):
+            copy_metadata(v, getattr(src, k, None), f"{path}.{k}")
+
+
+def _desc(x):
+    import torch
+    return f"tensor {tuple(x.shape)} {x.dtype}" if torch.is_tensor(x) else repr(x)
 
 
 def mark_spec(md, cm, q, accepted, drafts):
@@ -861,7 +915,7 @@ def decode_group_metadata(caches, kv, device, graph=False):
     import torch
     from vllm.v1.attention.backend import CommonAttentionMetadata
     if int(getattr(kv, "q", 1) or 1) > 1:       # a target_verify batch (the decode path below is unchanged)
-        return verify_group_metadata(caches, kv, device)
+        return verify_group_metadata(caches, kv, device, graph=graph)
     n = int(kv.seq_lens.numel())
     qsl = torch.arange(n + 1, dtype=torch.int32)
     sl_cpu = kv.seq_lens.detach().cpu()

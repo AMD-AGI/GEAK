@@ -664,7 +664,9 @@ def plan_run(windows, block_size, span=None):
     sequence's compact blocks span its first step's window first block to the block of its last step's
     token, so a block-4 state cache may cross blocks inside a run; one extra scratch block takes the
     logical blocks before the window. ``span`` (a speculative-decode state cache: q = 1 + k): every sequence's row is
-    ``span`` blocks from its first block (the state columns 0..k). Returns (n_blocks, scratch, rows, n_logical),
+    ``span`` blocks from its first block (the state columns 0..k), followed by one unused (zero) block, so the rows are
+    not one contiguous run of blocks (the server's block pool does not promise that either: a kernel that addresses
+    request r's columns as ``indices[0, 0] + r * q + t`` instead of through the table fails). Returns (n_blocks, scratch, rows, n_logical),
     rows[i] = (first_logical, last_logical, first_compact)."""
     w = len(windows[0])
     if not w or any(len(x) != w for x in windows):
@@ -682,7 +684,7 @@ def plan_run(windows, block_size, span=None):
         if span:
             last = max(last, first + int(span) - 1)
         rows.append((first, last, nxt))
-        nxt += last - first + 1
+        nxt += last - first + 1 + (1 if span else 0)    # a verify state row: one unused block after it (below)
     return nxt + 1, nxt, rows, max(r[1] for r in rows) + 1
 
 
@@ -1200,18 +1202,20 @@ class LayerEnv:
         bufs, tables, slots = {}, {}, {}
         for c in self.caches:
             bps = (int(n_max) - 1) // c.block_size + 1
+            stride = bps
             if q > 1 and c.geom.get("state"):
                 bps = max(bps, int(q))
+                stride = bps + 1        # one unused block after every verify state row (plan_run's span rule)
             w = len(seq_lens)
             # block 0 unused (vLLM's null block, see plan_run)
-            rows = [(0, bps - 1, 1 + i * bps) for i in range(w)]
-            view, bound = self._alloc(c, w * bps + 2)
+            rows = [(0, bps - 1, 1 + i * stride) for i in range(w)]
+            view, bound = self._alloc(c, w * stride + 2)
             for i, kw in enumerate(recs[c.name]["kv_window"][:w]):
                 p = kw["pages"]
-                bound[1 + i * bps:1 + (i + 1) * bps].copy_(
+                bound[1 + i * stride:1 + i * stride + bps].copy_(
                     same_dtype(p[torch.arange(bps) % p.shape[0]], bound).to(self.device))
             bufs[c.name] = (view, bound)
-            tables[c.name], slots[c.name] = self._tables(c, rows, w * bps + 1, bps, seq_lens, q=q)
+            tables[c.name], slots[c.name] = self._tables(c, rows, w * stride + 1, bps, seq_lens, q=q)
         return self._multi(bufs, tables, slots, seq_lens, q=q, accepted=accepted)
 
     def build_metadata(self, kv, graph=False):
@@ -1227,6 +1231,19 @@ class LayerEnv:
         capture); a capturing ``forward`` uses it."""
         if isinstance(kv, MultiKV):
             kv.md_graph = self.build_metadata(kv, graph=True)
+            if kv.q > 1:     # a verify batch: the capture build holds the placeholder (accepted q), the real values
+                self.refresh_graph(kv)  # go into its tensors, as the server's FULL-graph buffers before a replay
+        return kv
+
+    def refresh_graph(self, kv):
+        """Rewrite ``kv``'s captured metadata (``md_graph``) in place with a fresh build of ``kv`` as it is now (its
+        ``accepted``, tables, seq_lens): what the server's builders copy into the persistent buffers the graph was
+        captured on before each replay (``fw_vllm.copy_metadata``). A graph that read its metadata at capture instead
+        of from those buffers replays stale values."""
+        if kv.md_graph is None:
+            raise RuntimeError("refresh_graph before prepare_graph")
+        real = self.build_metadata(kv)
+        _fw().copy_metadata(kv.md_graph, real)
         return kv
 
     def bind(self, kv):
@@ -1491,6 +1508,32 @@ def spec_of_records(recs):
         return 1, None
     acc = sp["num_accepted_tokens"]
     return int(sp["q"]), [int(a) for a in (acc.tolist() if hasattr(acc, "tolist") else acc)]
+
+
+def fresh_accepted(t, reqs, q):
+    """``num_accepted_tokens`` of fresh verify step t (1..) per request: request i reads state column
+    (t - 1 + i) % q, so the steps cycle every column and the requests of one batch differ."""
+    return [(int(t) - 1 + i) % int(q) + 1 for i in range(int(reqs))]
+
+
+def replay_accepted(accs, chosen):
+    """The accepted vectors the verify graph replay presents, the captured step's (``chosen``) first, then the other
+    steps' distinct vectors (``accs``, in recorded order): every vector after the first differs from it."""
+    out = [list(chosen)]
+    for a in accs:
+        if list(a) not in out:
+            out.append(list(a))
+    return out
+
+
+def pick_replay_step(accs):
+    """Index into ``accs`` (the accepted vectors of a sig's steps, recorded order) of the step a verify graph replay
+    captures: the most distinct values across requests, then the fewest 1s (not the first step, whose rows all read
+    column 0), then the earliest."""
+    def key(i):
+        a = list(accs[i])
+        return (-len(set(a)), sum(1 for x in a if x == 1), i)
+    return min(range(len(accs)), key=key)
 
 
 def _rec_spec(recs):
@@ -2264,6 +2307,16 @@ class DecoderCases:
                     out.append((f"w{int(r) * q}_ctx{c}_q{q}", int(r) * q, c, idxs))
         return out
 
+    def _run_sigs(self):
+        """The sigs the sequence / fresh / kv_write checks take their run from, in order of preference: ``sigs()``;
+        a verify task the verify sigs with the most requests first (then the smallest context), so the state writes
+        of every request row r > 0 and per-request accepted counts are checked, not only a single-request batch."""
+        sigs = self.sigs()
+        if not self.verify:
+            return sigs
+        ver = sorted((x for x in sigs if self._sig_q(x[0]) > 1), key=lambda x: (-x[1], x[2]))
+        return ver + [x for x in sigs if self._sig_q(x[0]) == 1]
+
     def _sig_q(self, sig):
         """q of a sig (``_q<Q>`` suffix of a verify sig), 1 for decode."""
         tail = str(sig).rsplit("_", 1)[-1]
@@ -2383,7 +2436,7 @@ class DecoderCases:
             return recs[k]
 
         best = []
-        for sig, _, _, idxs in self.sigs():
+        for sig, _, _, idxs in self._run_sigs():
             run = consecutive_run(self.steps, idxs, None, self.seq_steps,
                                   follow=lambda a, b: follows_caches(rec(a), rec(b)))
             if len(run) >= self.min_seq_steps:
@@ -2428,7 +2481,7 @@ class DecoderCases:
         and a cache the candidate wrote at every position compounds them past tol. That the step
         writes its token right is ``kv_write_cases``'s check."""
         import torch
-        idxs0 = self.sigs()[0][3]
+        idxs0 = self._run_sigs()[0][3]
         s = self.steps[idxs0[0]]
         if self._per_cache:
             if step_q(s.get("extra")) > 1 and len(idxs0) > 1:
@@ -2500,7 +2553,8 @@ class DecoderCases:
 
     def _fresh_verify(self, s, recs, w, n, q, g):
         """The verify half of ``_fresh_multi``: step t (1..n) starts at position t - 1 (seq_len t - 1 + q), its
-        positions arg per token, accepted (t - 1) % q + 1 for every sequence (so the steps read every state column)."""
+        positions arg per token, request i's accepted (t - 1 + i) % q + 1 (``fresh_accepted``: the steps read every
+        state column and requests of one batch read different columns)."""
         import torch
 
         def at(x, start):
@@ -2510,7 +2564,7 @@ class DecoderCases:
 
         out = []
         for t in range(1, n + 1):
-            acc = [(t - 1) % q + 1] * w
+            acc = fresh_accepted(t, w, q)
             kv = self.env.fresh_multi_kv([t - 1 + q] * w, n + q, recs, q=q, accepted=acc)
             a, kw, _ = self.random_args(s, g, kv=kv)
             out.append({"sig": f"fresh{t}", "args": (tuple(at(x, t - 1) for x in a),
@@ -2581,6 +2635,15 @@ class DecoderCases:
         rebuilt between replays without re-tracing); only the floating-point args change."""
         import torch
         sig, _, _, idxs = max(self.sigs(), key=lambda x: (x[1], x[2]))
+        accs = None
+        if self._per_cache and self._sig_q(sig) > 1:
+            # a verify sig: capture a step with mixed accepted counts (not the first, all 1), then replay it with the
+            # accepted vectors of the sig's other steps rewritten into the captured metadata (refresh_graph), as the
+            # server replays one graph for every step: a graph that froze the capture's values fails
+            vecs = [spec_of_records(self.env.cache_records(self.steps[i].get("extra") or {}))[1] for i in idxs]
+            j = pick_replay_step(vecs)
+            idxs = [idxs[j]] + [i for n, i in enumerate(idxs) if n != j]
+            accs = replay_accepted(vecs, vecs[j])
         s = self.steps[idxs[0]]
         s_args, s_kw, kv = self.args(s)
         if isinstance(kv, MultiKV):  # the metadata the graph replays, built once before its capture
@@ -2589,12 +2652,13 @@ class DecoderCases:
         static_in = [t for t in leaves((s_args, s_kw), torch) if t.is_floating_point()]
         static_out = [torch.zeros_like(t) for t in leaves(self.ref_out(s), torch)]
         if self._carried:
-            return self._replay_carried(sig, s, s_args, s_kw, kv, static_in, static_out)
+            return self._replay_carried(sig, s, s_args, s_kw, kv, static_in, static_out, accs)
         stream = self._stream_in(s_args, s_kw).clone() if self.compare else None
         cur = {}
 
         def fill(case):
             cur["case"] = case
+            self._set_replay_accepted(kv, case)     # a verify replay: this case's accepted counts
             cur["pre"] = self._state_pages(kv)      # the state this case's replay reads
             for dst, src in zip(static_in, case["_vals"]):
                 dst.copy_(src)
@@ -2633,31 +2697,40 @@ class DecoderCases:
                 torch.full_like(out[0], float("nan"))
             return out + (stream.clone(), gaps, alt)
 
-        cases = []
-        for j in range(self.replay_draws):
-            g = torch.Generator(device=self.env.device).manual_seed(self._replay_seed(j))
-            a, kw, _ = self.random_args(s, g, kv=kv)
-            cases.append({"sig": sig, "_vals": [t for t in leaves((a, kw), torch) if t.is_floating_point()],
-                          "ref": None})
-        return {"fill": fill, "run": run, "read_out": read_out, "cases": cases, "capture_idx": 0}
+        return {"fill": fill, "run": run, "read_out": read_out, "cases": self._replay_cases(s, sig, kv, accs),
+                "capture_idx": 0}
 
-    def _replay_cases(self, s, sig, kv):
+    def _replay_cases(self, s, sig, kv, accs=None):
+        """``replay_draws`` fresh draws of ``s``'s float args; a verify replay (``accs``: accepted vectors, the
+        captured step's first) at least one case per vector, case j with ``accs[j % len]`` (``_acc``, sig suffix
+        ``_acc<a0-a1-..>``)."""
         import torch
         cases = []
-        for j in range(self.replay_draws):
+        for j in range(max(self.replay_draws, len(accs or []))):
             g = torch.Generator(device=self.env.device).manual_seed(self._replay_seed(j))
             a, kw, _ = self.random_args(s, g, kv=kv)
-            cases.append({"sig": sig, "_vals": [t for t in leaves((a, kw), torch) if t.is_floating_point()],
-                          "ref": None})
+            acc = None if accs is None else accs[j % len(accs)]
+            cases.append({"sig": sig if acc is None else f"{sig}_acc{'-'.join(map(str, acc))}",
+                          "_vals": [t for t in leaves((a, kw), torch) if t.is_floating_point()], "ref": None,
+                          **({} if acc is None else {"_acc": acc})})
         return cases
 
-    def _replay_carried(self, sig, s, s_args, s_kw, kv, static_in, static_out):
+    def _set_replay_accepted(self, kv, case):
+        """A verify replay case: ``kv``'s accepted counts := the case's, the captured metadata rewritten
+        (``LayerEnv.refresh_graph``); nothing for any other case."""
+        import torch
+        if case.get("_acc") is not None:
+            kv.accepted.copy_(torch.tensor(case["_acc"], dtype=kv.accepted.dtype, device=kv.accepted.device))
+            self.env.refresh_graph(kv)
+
+    def _replay_carried(self, sig, s, s_args, s_kw, kv, static_in, static_out, accs=None):
         """``replay`` of form ``carried``: the bases (paired inputs copied before the layer runs, fold outputs
         through their taps, both recorded in the graph) and the router gaps are read back with the outputs."""
         import torch
         raw = {k: t.clone() for k, t in self._raw_bases(s_args, s_kw).items()}
 
         def fill(case):
+            self._set_replay_accepted(kv, case)
             for dst, src in zip(static_in, case["_vals"]):
                 dst.copy_(src)
             if self.tap is not None:
@@ -2687,5 +2760,5 @@ class DecoderCases:
             b = out[self._branch()]
             return out + self._bases(raw) + (self._gaps(b), torch.full_like(b, float("nan")))
 
-        return {"fill": fill, "run": run, "read_out": read_out, "cases": self._replay_cases(s, sig, kv),
+        return {"fill": fill, "run": run, "read_out": read_out, "cases": self._replay_cases(s, sig, kv, accs),
                 "capture_idx": 0}

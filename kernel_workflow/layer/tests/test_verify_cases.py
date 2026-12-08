@@ -64,7 +64,8 @@ class ManifestVerifyTest(unittest.TestCase):
                     self.assertIn(0, col)
                     self.assertIn(3, col)
             self.assertEqual(UM.problems(m, json.load(open(os.path.join(t, "meta.json")))), [])
-            self.assertEqual(m["sequence"]["from"], "w4_ctx1024_q4")
+            # the sequence / fresh / kv_write checks run from the most requests (every row r > 0 checked)
+            self.assertEqual(m["sequence"]["from"], "w16_ctx1024_q4")
             # deterministic
             self.assertEqual(UM.sha(m), UM.sha(UM.generate_prefix(t)))
 
@@ -229,7 +230,8 @@ class ReplayPlanTest(unittest.TestCase):
     def test_plan_run_span_and_slots(self):
         wins = [[{"seq_len": 1028, "first_block": 0}, {"seq_len": 1028, "first_block": 0}]]
         self.assertEqual(CV.plan_run(wins, 139264), (4, 3, [(0, 0, 1), (0, 0, 2)], 1))
-        self.assertEqual(CV.plan_run(wins, 139264, span=4), (10, 9, [(0, 3, 1), (0, 3, 5)], 4))
+        # a verify state row: q columns + one unused block after it (rows not one contiguous run)
+        self.assertEqual(CV.plan_run(wins, 139264, span=4), (12, 11, [(0, 3, 1), (0, 3, 6)], 4))
         rows = [(0, 3, 1), (0, 3, 5)]
         self.assertEqual(CV.token_slots(rows, [6, 6], 16, q=1), [16 + 5, 5 * 16 + 5])
         self.assertEqual(CV.token_slots(rows, [6, 6], 16, q=3), [16 + 3, 16 + 4, 16 + 5, 80 + 3, 80 + 4, 80 + 5])
@@ -309,7 +311,8 @@ class VerifyMetadataTest(unittest.TestCase):
                 return types.SimpleNamespace()
 
             def build_metadata_for_cudagraph_capture(self, cm):
-                raise AssertionError("a verify batch never takes the capture build")
+                calls.append((cm, "capture"))
+                return types.SimpleNamespace()
 
         def kwargs(group, n, acc, drafts, is_pref):
             return {"num_accepted_tokens": acc, "num_decode_draft_tokens_cpu": drafts} if group.mamba else {}
@@ -324,8 +327,14 @@ class VerifyMetadataTest(unittest.TestCase):
         with unittest.mock.patch.dict(sys.modules, {"vllm.v1.attention.backend": mod}), \
                 unittest.mock.patch.object(FW, "spec_builder_kwargs", kwargs), \
                 unittest.mock.patch.object(FW, "common_metadata", lambda cls, kw: cls(**kw)):
-            md = FW.decode_group_metadata(caches, kv, "cpu", graph=True)
-        (cm, kw), (cm2, kw2) = calls
+            md = FW.decode_group_metadata(caches, kv, "cpu")
+            # the graph build is the server's capture build (accepted placeholder), refreshed before a replay
+            calls_eager = list(calls)
+            del calls[:]
+            FW.decode_group_metadata(caches, kv, "cpu", graph=True)
+            self.assertEqual([k for _, k in calls], ["capture", "capture"])
+            self.assertEqual(calls[0][0].max_query_len, 4)
+        (cm, kw), (cm2, kw2) = calls_eager
         self.assertEqual(cm.query_start_loc_cpu.tolist(), [0, 4, 8])
         self.assertEqual((cm.num_reqs, cm.num_actual_tokens, cm.max_query_len), (2, 8, 4))
         self.assertFalse(bool(cm.is_prefilling.any()))
@@ -334,6 +343,71 @@ class VerifyMetadataTest(unittest.TestCase):
         self.assertEqual(kw2, {})
         self.assertEqual(md["s"]._mk_spec["q"], 4)
         self.assertFalse(hasattr(md["a"], "_mk_spec"))
+
+
+class VerifyRunChoiceTest(unittest.TestCase):
+    """Which verify steps the sequence / fresh / kv_write / graph-replay checks take."""
+
+    def test_fresh_accepted_differs_per_request(self):
+        self.assertEqual(CV.fresh_accepted(1, 1, 4), [1])
+        self.assertEqual([CV.fresh_accepted(t, 4, 4) for t in (1, 2)], [[1, 2, 3, 4], [2, 3, 4, 1]])
+        cols = {a - 1 for t in range(1, 5) for a in CV.fresh_accepted(t, 2, 4)}
+        self.assertEqual(cols, {0, 1, 2, 3})
+
+    def test_run_sigs_most_requests_first(self):
+        dc = CV.DecoderCases("/x", target="m:C", prefix="p", contexts=[1024, 20480], widths=[],
+                             verify={"k": 3, "reqs": [1, 2, 4]})
+        sigs = [("w4_ctx1024_q4", 4, 1024, [0]), ("w4_ctx20480_q4", 4, 20480, [1]),
+                ("w16_ctx1024_q4", 16, 1024, [2]), ("w16_ctx20480_q4", 16, 20480, [3])]
+        with unittest.mock.patch.object(CV.DecoderCases, "sigs", lambda self: sigs):
+            self.assertEqual([x[0] for x in dc._run_sigs()],
+                             ["w16_ctx1024_q4", "w16_ctx20480_q4", "w4_ctx1024_q4", "w4_ctx20480_q4"])
+        dec = CV.DecoderCases("/x", target="m:C", prefix="p", contexts=[1024], widths=[1, 8])
+        dsigs = [("w1_ctx1024", 1, 1024, [0]), ("w8_ctx1024", 8, 1024, [1])]
+        with unittest.mock.patch.object(CV.DecoderCases, "sigs", lambda self: dsigs):
+            self.assertEqual(dec._run_sigs(), dsigs)    # decode: unchanged order
+
+    def test_replay_step_and_vectors(self):
+        accs = [[1, 1, 1, 1], [4, 1, 4, 4], [1, 4, 2, 4], [3, 4, 2, 1], [1, 4, 1, 4]]
+        j = CV.pick_replay_step(accs)
+        self.assertEqual(j, 3)                 # most distinct values, never the all-1 first step
+        vecs = CV.replay_accepted(accs, accs[j])
+        self.assertEqual(vecs[0], accs[3])
+        self.assertEqual(len(vecs), 5)
+        self.assertTrue(all(v != vecs[0] for v in vecs[1:]))
+        self.assertEqual(CV.replay_accepted([[2, 2], [2, 2]], [2, 2]), [[2, 2]])
+
+
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class CopyMetadataTest(unittest.TestCase):
+    """fw_vllm.copy_metadata: a captured metadata rewritten in place with the next replay's values (the server's
+    persistent FULL-graph buffers)."""
+
+    def test_copy_in_place(self):
+        import dataclasses
+        import fw_vllm as FW
+
+        @dataclasses.dataclass
+        class M:
+            n: int
+            acc: object
+            idx: object
+            nested: object = None
+            _mk_spec: object = None
+
+        cap = M(2, torch.tensor([4, 4], dtype=torch.int32), torch.tensor([[1, 2], [6, 7]]), {"x": torch.zeros(2)})
+        acc_ptr = cap.acc.data_ptr()
+        real = M(2, torch.tensor([1, 3], dtype=torch.int32), torch.tensor([[1, 2], [6, 7]]), {"x": torch.ones(2)},
+                 _mk_spec={"q": 4})
+        FW.copy_metadata({"s": cap}, {"s": real})
+        self.assertEqual(cap.acc.tolist(), [1, 3])
+        self.assertEqual(cap.acc.data_ptr(), acc_ptr)       # in place: the graph's pointer keeps reading it
+        self.assertEqual(cap.nested["x"].tolist(), [1.0, 1.0])
+        self.assertIsNone(cap._mk_spec)
+        with self.assertRaisesRegex(ValueError, "captured 2 != 3"):
+            FW.copy_metadata(cap, M(3, real.acc, real.idx, real.nested))
+        with self.assertRaisesRegex(ValueError, "cannot take"):
+            FW.copy_metadata(cap, M(2, torch.tensor([1, 3, 4], dtype=torch.int32), real.idx, real.nested))
 
 
 @unittest.skipUnless(HAVE_TORCH, "torch")

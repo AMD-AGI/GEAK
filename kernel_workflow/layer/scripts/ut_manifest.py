@@ -329,7 +329,7 @@ def generate_prefix(task, *, steps=None, seed=0, tokens="text", weights_source="
     return {
         "schema": SCHEMA, "dims": list(DIMS) + (["q"] if ver else []), "seed": int(seed), "input_source": "prefix",
         "layer_cases": cases,
-        "sequence": {"steps": SEQ_STEPS, "min_steps": MIN_STEPS, "from": deploy[0]["sig"]},
+        "sequence": {"steps": SEQ_STEPS, "min_steps": MIN_STEPS, "from": sequence_from(deploy)},
         "eager_per_sig": EAGER_PER_SIG,
         "inputs": {"tokens": tok, "layer_args": "the truncated model's own call of the layer (prefix layers 0..L-1)"},
         "kv": {"fill": "prefill", "writer": "the layer itself (prefill of the case's token history, every cache)",
@@ -398,6 +398,16 @@ def problems(manifest, meta=None):
     if any(c.get("centered_steps") for c in cases):
         out.append("centered_steps in a prefix manifest (its inputs are the model's own, never drawn)")
     return out
+
+
+def sequence_from(deploy):
+    """The case the sequence / fresh / kv_write checks run from (``cases_vllm.DecoderCases._run_sigs``): the first
+    deployment case; with verify cases the one with the most requests, then the smallest context (every request row
+    and per-request accepted counts checked, not a single-request batch)."""
+    ver = [c for c in deploy if is_verify(c.get("regime"))]
+    if ver:
+        return min(ver, key=lambda c: (-int(c["reqs"]), int(c["ctx"])))["sig"]
+    return deploy[0]["sig"]
 
 
 def verify_problems(c):
