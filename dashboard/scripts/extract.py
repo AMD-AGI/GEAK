@@ -72,22 +72,12 @@ def model_lines(body):
     return lines_of(re.sub(r"`[^`\n]*`", " ", body))
 
 
-def lead(lines):
-    """The opening section: everything before the first heading that follows prose."""
-    for i, line in enumerate(lines):
-        if line.startswith("#") and any(l and not l.startswith("#") for l in lines[:i]):
-            return lines[:i]
-    return lines
-
-
 def mentioned_models(title, sources):
-    """Models named in the title and opening section, else anywhere in the description, else in comments,
-    else in code such as a serve command.
+    """Every model the title and description name, else the comments, else code such as a serve command.
 
     Spellings of one model collapse together, and a name that prefixes a more specific one (GLM-5 and
     GLM-5.2, Kimi-K3 and Kimi-K3.1-Pro) gives way to it."""
-    body = model_lines(sources[0][1])
-    tiers = [[(sources[0][0], [title] + lead(body))], [(sources[0][0], body)],
+    tiers = [[(sources[0][0], [title] + model_lines(sources[0][1]))],
              [(url, model_lines(text)) for url, text in sources[1:]],
              [(url, (text or "").splitlines()) for url, text in sources]]
     for tier in tiers:

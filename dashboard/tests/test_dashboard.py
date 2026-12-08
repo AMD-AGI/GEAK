@@ -38,13 +38,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn("c10 this PR: +27%", gain["evidence"])
         self.assertEqual(gain["url"], PR)
 
-    def test_models_come_from_the_lead_and_collapse_spellings(self):
-        body = """Speeds up MegaMoE for DeepSeek-V4 on MI355X; served as DeepSeek-V4-Pro, image `rocm:deepseek-v4`.
+    def test_models_list_each_model_once_and_skip_code(self):
+        body = """Speeds up MegaMoE for DeepSeek-V4 on MI355X; served as DeepSeek-V4-Pro, image `rocm:glm-5.1`.
 ## Other networks
-GLM-5.2 1.07-1.21x, Qwen3.8 bit-exact.
+GLM-5.2 1.07-1.21x, glm_5.2 bit-exact.
 """
         d = extract("[ROCm] MegaMoE stage 1", [(PR, body), (COMMENT, "Also checked on Kimi-K3.1")])
-        self.assertEqual(d["models"], [{"text": "DeepSeek-V4-Pro", "url": PR}])
+        self.assertEqual([e["text"] for e in d["models"]], ["DeepSeek-V4-Pro", "GLM-5.2"])
         d = extract("[ROCm][Kimi-K3] AttnRes", [(PR, "## Setup\nKimi-K3.1-Pro FP4, image `kimi-k31`.")])
         self.assertEqual([e["text"] for e in d["models"]], ["Kimi-K3.1-Pro"])
         d = extract("[DSv4.1] Mono", [(PR, "Tuned decode.\n```\nvllm serve deepseek-ai/DeepSeek-V4.1-Flash --parser deepseek_v41\n```")])
