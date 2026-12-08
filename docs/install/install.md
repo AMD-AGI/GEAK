@@ -18,7 +18,7 @@ GEAK 4.3.0 requires the following software and hardware.
 
 | Requirement | Detail |
 |---|---|
-| **AMD Instinct™ MI GPU** | CDNA, gfx942 (MI300X) / gfx950 (MI350X/MI355X). Auto-detected. |
+| **AMD GPU** | See [supported hardware](../compatibility.md) for tested GPUs and ROCm versions. Auto-detected. |
 | **ROCm 6+** | `rocminfo` and `rocm-smi` must work. |
 | **A profiler** | One of `rocprof-compute`, `rocprofv3`, `rocprof` (also `omniperf` or `metrix`). Auto-detected. |
 | **Python 3.8+** | Tested on 3.12. |
@@ -83,7 +83,7 @@ command -v rocprof-compute || command -v rocprofv3 || command -v rocprof
 Expected output:
 
 - `claude --version` prints `2.1.177` or higher.
-- `rocminfo` lists your GPU name and a `gfx942` or `gfx950` target.
+- `rocminfo` lists your GPU name and a `gfx` target matching a [supported GPU](../compatibility.md).
 - At least one profiler command resolves without error.
 
 If `rocminfo` fails, your ROCm stack is not installed or not on PATH. If no profiler resolves, install `rocprof-compute` (preferred) or `rocprofv3`.

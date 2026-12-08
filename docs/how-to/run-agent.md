@@ -1,20 +1,20 @@
 ---
 myst:
     html_meta:
-        "description": "Run a GEAK v4 workflow from Claude Code: end-to-end sglang/vLLM serving-throughput optimization or single-kernel optimization, with depth modes and the accuracy gate."
+        "description": "Run a GEAK workflow from Claude Code: end-to-end sglang/vLLM serving-throughput optimization or single-kernel optimization, with depth modes and the accuracy gate."
         "keywords": "GEAK, run workflow, serving throughput, single kernel, Claude Code, Workflow, sglang, vLLM, deep mode, gsm8k"
 ---
 
 # Run a GEAK workflow
 
-GEAK v4 runs inside Claude Code, orchestrated by deterministic JS Workflows. There is no
+GEAK runs inside Claude Code, orchestrated by deterministic JS Workflows. There is no
 `pip install` and no CLI: launch Claude Code and describe the task; it invokes the `Workflow` tool.
 
 ## Prerequisites
 
 Before running a workflow, ensure the following are in place.
 
-- **AMD Instinct™ MI GPU**: CDNA (gfx942 / gfx950), auto-detected.
+- **AMD GPU**: See [supported hardware](../compatibility.md) for tested GPUs and ROCm versions. Auto-detected.
 - **ROCm 6+** with `rocminfo` and `rocm-smi`, and a profiler (`rocprof-compute` / `rocprofv3` / `rocprof`).
 - **Python 3.8+**.
 - **Claude Code ≥ 2.1.177** (dynamic Workflow feature). Check `claude --version`.

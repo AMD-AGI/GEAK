@@ -1,7 +1,7 @@
 ---
 myst:
     html_meta:
-        "description": "External integration contract for GEAK v4: the run_e2e.py command, handoff.json and result.json schemas, TraceLens autodiscovery, and measurement alignment with Hyperloom."
+        "description": "External integration contract for GEAK: the run_e2e.py command, handoff.json and result.json schemas, TraceLens autodiscovery, and measurement alignment with Hyperloom."
         "keywords": "GEAK, run_e2e, external orchestrator, Hyperloom, handoff.json, result.json, integration contract, kernel journey"
 ---
 
@@ -22,8 +22,8 @@ Run the external orchestrator entry point as follows.
 python interface/run_e2e.py <handoff.json> <result.json> [--dry-run]
 ```
 
-- Exit code `0`: `result.json.status` is `ok`, `no_gain` or `timeout`.
-- Exit code `1`: a crash; `result.json.status == "error"` with an `error` field.
+- Exit code `0`: status is `ok`, `no_gain`, or `timeout`. A `timeout` run exits `0` even when no gain was measured; use `status` to distinguish it from `ok`.
+- Exit code `1`: status is `error`; `result.json` includes an `error` field. `error` always exits `1`; `timeout` never does.
 - Exit code `2`: bad usage or unreadable handoff.
 - `--dry-run`: print the mapped `e2e_workflow.js` args and the prompt and
   exit `0` (no GPU work). Use this to validate the mapping in CI.
@@ -143,7 +143,7 @@ The workflow writes the following fields to the result file.
 ```jsonc
 {
   "schema_version": 2,
-  "status": "ok | no_gain | error",
+  "status": "ok | no_gain | timeout | error",
   "eval_dir": "/work/experiment/geak/e2e_<model>_<ts>",
   "baseline_throughput_tok_s": 1485.4,
   "final_throughput_tok_s": 1551.4,

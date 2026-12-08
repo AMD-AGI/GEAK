@@ -7,9 +7,9 @@ myst:
 
 # What is GEAK?
 
-GEAK (Generating Efficient AI-Centric Kernels) is a multi-agent GPU performance optimizer for AMD
-Instinct™ MI GPUs (CDNA; the on-box card is auto-detected). It ships two deterministic Workflows,
-driven by Claude Code:
+GEAK (Generating Efficient AI-Centric Kernels) is a multi-agent GPU performance optimizer for
+[supported AMD GPUs](compatibility.md) (the on-box card is auto-detected). It ships two deterministic
+Workflows, driven by Claude Code:
 
 | Workflow | Scope | What it optimizes |
 | --- | --- | --- |

@@ -1,7 +1,7 @@
 ---
 myst:
     html_meta:
-        "description": "Verified hardware, software, runtime, and backend combinations for GEAK 4.0.0, AMD Instinct and Radeon GPUs, ROCm, Claude Code, serving backends, kernel languages, and data types."
+        "description": "Verified hardware, software, runtime, and backend combinations for GEAK, AMD Instinct and Radeon GPUs, ROCm, Claude Code, serving backends, kernel languages, and data types."
         "keywords": "GEAK, compatibility, ROCm, AMD Instinct, MI300X, MI355X, Radeon 8060S, Strix Halo, gfx1151, RDNA3.5, Radeon AI PRO R9700, gfx1201, RDNA4, Radeon Pro W7900, gfx1100, RDNA3, sglang, vLLM, Triton, HIP, CK, FlyDSL, Claude Code"
 ---
 
@@ -12,12 +12,12 @@ JS-Workflow GPU optimizer; no pip package, no CLI). Only tested configurations a
 
 Use the following matrix to view the compatibility and system requirements:
 
-| AMD GPU | Arch | ROCm version | Python | Ubuntu |
-|---|---|---|---|---|
-| MI300X, MI325X, MI355X | CDNA3 `gfx942` / CDNA4 `gfx950` | 6.4.x, 7.0.x, 7.1.x, 7.2.x, 10.0.0 | 3.8, 3.12 | 22.04, 24.04 |
-| Radeon 8060S (Strix Halo APU) | RDNA3.5 `gfx1151` | 7.2.x, 10.0.0 | 3.12 | 22.04, 24.04 |
-| Radeon AI PRO R9700 | RDNA4 `gfx1201` | 10.0.0 | 3.14 | 24.04 |
-| Radeon Pro W7900 | RDNA3 `gfx1100` | 10.0.0 | 3.14 | 24.04 |
+| AMD GPU | Arch | ROCm version | Python | Ubuntu | Notes |
+|---|---|---|---|---|---|
+| MI300X, MI325X, MI355X | CDNA3 `gfx942` / CDNA4 `gfx950` | 6.4.x, 7.0.x, 7.1.x, 7.2.x, 10.0.0 | 3.8, 3.12 | 22.04, 24.04 | |
+| Radeon 8060S (Strix Halo APU) | RDNA3.5 `gfx1151` | 7.2.x, 10.0.0 | 3.12 | 22.04, 24.04 | |
+| Radeon AI PRO R9700 | RDNA4 `gfx1201` | 10.0.0 | 3.14 | 24.04 | vLLM only; sglang not tested |
+| Radeon Pro W7900 | RDNA3 `gfx1100` | 10.0.0 | 3.14 | 24.04 | |
 
 ```{note}
 - The on-box card is auto-detected (`rocminfo` / `rocm_agent_enumerator`); `PYTORCH_ROCM_ARCH` is pinned
