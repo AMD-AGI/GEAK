@@ -464,7 +464,13 @@ def compare_spec(task, layer_cls, steps, loaded, cfg, names=None):
     if names is None:
         return None
     if "hidden_states" in names and "residual" in names:      # the classic IO: exactly the old rule
-        return _decoder_residual_spec(task, names, steps, loaded, cfg)
+        spec = _decoder_residual_spec(task, names, steps, loaded, cfg)
+        if spec is not None:
+            return spec
+        # (D2) a layer called with hidden_states / residual that does not return the classic two tensors -- a
+        # hyper-connection (mHC) decoder layer (positions, hidden_states, residual, post, comb) returns four carried
+        # streams -- was left without a compare form (no router near-tie handling: a near-tie random draw failed
+        # every kernel whose router input differs from the native one by a rounding); its IO is the carried form's
     return carried_spec(task, names, steps, loaded, cfg)
 
 

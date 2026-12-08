@@ -179,6 +179,19 @@ class CarriedSpecTest(unittest.TestCase):
         self.assertNotIn("router", spec)
         self.assertEqual([a["name"] for a in spec["io"]["args"]], NAMES)
 
+    def test_hidden_states_residual_names_with_four_outputs_are_carried(self):
+        """An mHC decoder layer named like the classic IO (positions, hidden_states, residual, post, comb) whose
+        call returns four carried streams: the carried form (it was None: no compare, no router near-tie
+        handling). The classic two-output layer keeps decoder_residual."""
+        class GlmLike(object):
+            def forward(self, hidden_states, positions, input_ids, post=None, comb=None, residual=None):
+                raise NotImplementedError
+        spec = FL.compare_spec("/nonexistent", GlmLike, _hc_steps(), {}, {})
+        self.assertEqual(spec["form"], "carried")
+        self.assertEqual([o["rule"] for o in spec["outputs"]], ["own", "increment", "own", "own"])
+        self.assertEqual([a["name"] for a in spec["io"]["args"]],
+                         ["hidden_states", "positions", "input_ids", "post", "comb", "residual"])
+
     def test_no_fold_captured_falls_back_to_the_paired_arg(self):
         steps = _hc_steps(attn_scale=0.05)
         for s in steps:
