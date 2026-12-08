@@ -515,8 +515,13 @@ class Driver:
     def infer_prefix(self, att, cfg, sig, ctx):
         adir = os.path.join(self.run_dir, "attempts", f"{att['n']:04d}")
         out_json = os.path.join(adir, "prefix.json")
-        ph = Phase("infer_prefix", cfg.infer_prefix_argv(self.layer_dir, out_json), self.layer_dir,
-                   self.phase_env(cfg), adir)
+        try:
+            argv = cfg.infer_prefix_argv(self.layer_dir, out_json, cfg.layer_index(ctx.get("spec")))
+        except Unsupported as exc:
+            inferred = {"prefix": None, "error": str(exc)}
+            att["prefix_inference"] = dict(inferred, rc=None)
+            return self.planner.prefix_result(sig, cfg, inferred, ctx.get("spec"))
+        ph = Phase("infer_prefix", argv, self.layer_dir, self.phase_env(cfg), adir)
         ex = self.executor_factory(self.geak_root)
         rec = self.run_phase(ex, ph, self.tag(att["n"], "prefix"), att)
         inferred = read_json(out_json, None) or {"prefix": None,

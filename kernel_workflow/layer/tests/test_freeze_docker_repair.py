@@ -139,9 +139,30 @@ class CommandTest(unittest.TestCase):
                                  "VLLM_ROCM_USE_AITER_LINEAR": "1"})
         self.assertIn("--enable-prefix-caching", c.effective_serve_flags())
         self.assertNotIn("--no-enable-prefix-caching", c.effective_serve_flags())
-        self.assertEqual(c.prefix, "model.layers.4")
+        self.assertEqual(c.prefix, "")                   # GUIDE B5: the empty prefix
         self.assertEqual(c.synth_ref_timeout, 20)
         self.assertEqual(len(rec["faults"]), 3)
+        self.assertEqual(rec["prefix_mode"], "empty")
+        c = cfg(prefix="language_model.model.layers.4")
+        FAULT.apply(c, 20, "default")
+        self.assertEqual(c.prefix, "model.layers.4")     # explicit wrong prefix (a harness with A2)
+        with self.assertRaises(ValueError):
+            FAULT.apply(cfg(), 20, "bogus")
+
+    def test_layer_index_and_default_prefix_on_the_kf_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "meta.json"), "w") as fh:
+                json.dump({"representative_index": 4,
+                           "layer_variants": {"representative_per_variant": {"v1": 7}}}, fh)
+            c = cfg(source="kf", kf_pack=d, index=None, serve_flags=[], env={})
+            self.assertEqual(c.layer_index(), 4)
+            self.assertEqual(c.layer_index({"index": 9}), 9)        # the spec this attempt wrote wins
+            self.assertEqual(c.default_prefix({"index": 9}), "model.layers.9")
+            self.assertEqual(cfg(source="kf", kf_pack=d, index=None, variant="v1").layer_index(), 7)
+            argv = c.infer_prefix_argv("/L", "/o.json", c.layer_index({"index": 4}))
+            self.assertEqual(argv[argv.index("--index") + 1], "4")
+            with self.assertRaises(Unsupported):
+                cfg(source="kf", kf_pack="/nonexistent", index=None).infer_prefix_argv("/L", "/o.json", None)
 
 
 class PlannerTest(unittest.TestCase):
@@ -251,6 +272,13 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(r.level, "code")           # the prefix is already right: not a config problem
         r = self.p.prefix_result(sig, cfg(), {"prefix": None, "error": "ambiguous"})
         self.assertEqual(r.level, "code")
+        # KF without --index: "same prefix" compares against the spec's index default, not ''
+        kf = cfg(source="kf", kf_pack="/p", index=None, serve_flags=[], env={})
+        r = Planner(self.t).prefix_result(sig, kf, {"prefix": "model.layers.4"}, {"index": 4, "prefix": ""})
+        self.assertEqual(r.level, "code")
+        r = Planner(self.t).prefix_result(sig, kf, {"prefix": "language_model.model.layers.4", "method": "m"},
+                                          {"index": 4, "prefix": ""})
+        self.assertEqual((r.level, r.config.prefix), ("config", "language_model.model.layers.4"))
 
     def test_memory(self):
         c = cfg(serve_flags=["--tensor-parallel-size", "4", "--max-model-len", "1048576"])

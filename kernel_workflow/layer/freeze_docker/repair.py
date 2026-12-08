@@ -141,7 +141,7 @@ class Planner:
 
     def prefix_result(self, sig, cfg, inferred, spec=None):
         """The config repair for an inferred prefix (``inferred`` = prefix.infer's dict)."""
-        current = (spec or {}).get("prefix") or cfg.prefix or cfg.default_prefix()
+        current = (spec or {}).get("prefix") or cfg.prefix or cfg.default_prefix(spec)
         got = (inferred or {}).get("prefix")
         if not got:
             return self.escalate(sig, f"prefix inference failed: {(inferred or {}).get('error') or 'no answer'}")

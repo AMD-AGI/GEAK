@@ -136,6 +136,23 @@ print("FREEZE_VERIFY: PASS (0 errors) report=/dev/null")
 FAKE_PLAN = r'''
 import json, os, sys
 argv = sys.argv[1:]
+if argv[:1] == ["from-kf"]:
+    # from-kf (no overrides): the spec from the pack's meta.json, --prefix / --index when given
+    pack, opts = argv[1], {}
+    for i, k in enumerate(argv[2:]):
+        if k.startswith("--") and 2 + i + 1 < len(argv):
+            opts[k] = argv[2 + i + 1]
+    meta = json.load(open(os.path.join(pack, "meta.json")))
+    spec = {"kind": opts.get("--kind") or meta["layer_kind"],
+            "index": int(opts.get("--index") or meta["representative_index"]), "prefix": opts.get("--prefix", ""),
+            "env": dict(meta["regime"]["env"]), "serve_flags": list(meta["regime"]["serve_flags"]), "tol": 0.02,
+            "contexts": meta["context_buckets"], "gpu_lock": opts["--gpu-lock"],
+            "framework": {"name": meta.get("framework", "vllm")},
+            "kf": {"deploy_regime": meta["regime"]}, "deploy_regime": meta["regime"]}
+    os.makedirs(os.path.dirname(opts["--out"]), exist_ok=True)
+    json.dump(spec, open(opts["--out"], "w"))
+    print("from-kf ok")
+    sys.exit(0)
 ev = argv[argv.index("--eval-dir") + 1]
 os.makedirs(ev, exist_ok=True)
 json.dump({"framework": {"name": "vllm", "commit": "abc"}, "device": {"gfx": "gfx942"},
@@ -168,6 +185,20 @@ def fake_source(root, with_pkg=True, deploy_regime=True):
     git(src, "add", "-A")
     git(src, "commit", "-q", "-m", "base")
     return src
+
+
+def fake_pack(root, index=4, env=None, serve_flags=None, framework="vllm"):
+    """A minimal KF L4 info pack (meta.json only) for the fake from-kf."""
+    import json
+    p = os.path.join(root, "pack")
+    os.makedirs(p)
+    with open(os.path.join(p, "meta.json"), "w") as fh:
+        json.dump({"layer_kind": "kda_moe", "representative_index": index, "context_buckets": [1024, 20480],
+                   "framework": framework,
+                   "regime": {"env": env if env is not None else {"VLLM_ROCM_USE_AITER": "1"},
+                              "serve_flags": serve_flags if serve_flags is not None else
+                              ["--tensor-parallel-size", "4", "--max-model-len", "139264"]}}, fh)
+    return p
 
 
 def fake_model(root, prefix="model.language_model", index=4, arch="Glm5NextForConditionalGeneration"):

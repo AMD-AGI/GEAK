@@ -4,7 +4,7 @@
         (--kind K --target mod:Class --index N --layer-indices 4,5,6 --contexts 1024,20480 [--widths 1] ... -- <serve flags>
          | --kf-pack P [--variant V] [--kind K] [--index N] [--drop-flag F] [--serve-flag F[=V]] ...)
         [--env K=V ...] [--prefix P] [--synth-ref-timeout S] [--deterministic] [--patch-lib D] [--agent-cmd CMD]
-        [--fault-inject [--fault-timeout S]] [--dry-run]
+        [--fault-inject [--fault-timeout S] [--fault-prefix empty|default]] [--dry-run]
     python3 -m freeze_docker classify LOG [LOG ...]          the signatures of a log (JSON)
     python3 -m freeze_docker infer-prefix --model M --index N [--scripts S] [--out J]
     python3 -m freeze_docker report RUN_DIR                  a summary of <run>/freeze_docker_report.json
@@ -93,6 +93,9 @@ def run_parser():
     r.add_argument("--source-repo", default=SOURCE_REPO, help="the GEAK checkout (never modified)")
     r.add_argument("--fault-inject", action="store_true", help="start from the GUIDE B5 faults (see fault.py)")
     r.add_argument("--fault-timeout", type=int, default=30)
+    r.add_argument("--fault-prefix", choices=FAULT.PREFIX_MODES, default="empty",
+                   help="the prefix fault: empty (default, GUIDE B5: no --prefix) or default (model.layers.<index> "
+                        "explicitly, for a harness whose A2 inference would fix an empty one by itself)")
     e = ap.add_argument_group("execution")
     e.add_argument("--prune-cache", default=os.environ.get("MK_PRUNE_CACHE", ""))
     e.add_argument("--lock-dir", default=os.environ.get("KERNEL_EXTRACT_LOCK_DIR", "/tmp/team_gpu_locks"))
@@ -161,7 +164,7 @@ def cmd_run(argv):
     from .driver import Driver
     cfg = build_config(a, flags)
     run_dir = os.path.abspath(a.run or os.path.join(cfg.eval_dir, "freeze_docker", os.path.basename(cfg.task)))
-    fault = FAULT.apply(cfg, a.fault_timeout) if a.fault_inject else None
+    fault = FAULT.apply(cfg, a.fault_timeout, a.fault_prefix) if a.fault_inject else None
     table = Table(a.signatures)
     patch_lib = a.patch_lib if a.patch_lib and os.path.isdir(a.patch_lib) else ""
     drv = Driver(cfg, run_dir=run_dir, source_repo=a.source_repo, table=table,

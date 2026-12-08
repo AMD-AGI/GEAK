@@ -56,7 +56,7 @@ python3 -m freeze_docker report <run dir>             # one line per attempt
 | `--prune-cache`, `--lock-dir`, `--mount P`, `--pass-env NAME`, `--docker-arg A` | `$MK_PRUNE_CACHE`, `$KERNEL_EXTRACT_LOCK_DIR` or `/tmp/team_gpu_locks` | execution |
 | `--poll`, `--timeout-hours`, `--phase-timeout-hours` | 30 s, 12 h, none | polling and deadlines |
 | `--from STEP`, `--resume` | | first attempt: `run --from STEP` / keep the steps already ok (default: `--from scaffold` when the task has a `freeze_status.json`, since init has just rewritten the spec) |
-| `--fault-inject`, `--fault-timeout S` | off, 30 | section 7 |
+| `--fault-inject`, `--fault-timeout S`, `--fault-prefix empty\|default` | off, 30, empty | section 7 |
 
 Exit status 0 only for `frozen_verified` (the last line is `FREEZE_DOCKER: FROZEN_VERIFIED ...`).
 
@@ -161,8 +161,10 @@ and the spec values init wrote, including `deploy_regime` when the harness keeps
   (`model.safetensors.index.json`, else the safetensors headers: exactly one `<p>.layers.<index>` prefix, else
   ambiguous) mapped by the architecture class's `hf_to_vllm_mapper` (vLLM's `ModelRegistry`), else, without vLLM, a
   built-in map of the common wrapper prefixes (`model.language_model.` → `language_model.model.`). GLM-5.3-Flash:
-  checkpoint `model.language_model.layers.4` → served `language_model.model.layers.4`. An inferred prefix equal to
-  the one in use, or no answer, escalates to a code repair.
+  checkpoint `model.language_model.layers.4` → served `language_model.model.layers.4`. The layer index is the one
+  in the spec this attempt wrote (`spec.index`), else `--index`, else the KF pack's `meta.json` (a KF run needs no
+  `--index`); "the one in use" is the spec's prefix, else `--prefix`, else `model.layers.<that index>`. An inferred
+  prefix equal to the one in use, or no answer, escalates to a code repair.
 - **Determinism ladder** (BASELINE_NOISE, UT_HARNESS_INCOMPLETE, determinism preflight), one rung per attempt, in
   the order the user specified, skipping rungs the config / spec already has, and recording the BASELINE_NOISE each
   attempt measured (`attempts[].baseline_noise`; the noise before each rung is also in the repair detail):
@@ -245,8 +247,10 @@ and fix each:
 
 1. the deployment regime: `VLLM_ROCM_USE_AITER=1 VLLM_ROCM_USE_AITER_MOE=1 VLLM_ROCM_USE_AITER_LINEAR=1`, no
    `MK_SORTED_MOE_TOPK`, `--enable-prefix-caching`, no `--deterministic` → the BASELINE_NOISE ladder;
-2. `--prefix model.layers.<index>` passed explicitly (the old init default; explicit, so a harness with A2 inference
-   still builds the layer under the wrong name) → the prefix repair;
+2. the prefix, `--fault-prefix` (default `empty`): `empty` = no `--prefix`, as GUIDE B5 specifies (a harness without
+   A2 falls back to `model.layers.<index>` and the capture fails on the weights; a harness with A2 infers the prefix
+   itself, or stops with `LAYER_PREFIX_UNRESOLVED:`); `default` = `--prefix model.layers.<index>` passed explicitly,
+   so a harness with A2 inference still builds the layer under the wrong name → the prefix repair;
 3. `--fault-timeout` (default 30 s) as the synth_ref timeout → the timeout raise (needs A1: without it the harness
    ignores the knob and the attempt escalates to a code repair).
 

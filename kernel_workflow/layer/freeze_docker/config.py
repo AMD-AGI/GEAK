@@ -62,6 +62,13 @@ class HarnessCaps:
         return {k: v for k, v in vars(self).items() if k != "scripts_dir"}
 
 
+def _int_or_none(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return None
+
+
 def _read(path):
     try:
         with open(path) as fh:
@@ -148,8 +155,30 @@ class FreezeConfig:
     def eval_dir(self):
         return os.path.dirname(os.path.dirname(os.path.abspath(self.task)))
 
-    def default_prefix(self):
-        return f"model.layers.{self.index}" if self.index is not None else ""
+    def layer_index(self, spec=None):
+        """The representative layer index: the spec this attempt wrote (``spec["index"]``), else ``--index``, else
+        the KF pack's ``meta.json`` (``representative_per_variant[variant]`` / ``representative_index``); None when
+        none says."""
+        if (spec or {}).get("index") is not None:
+            return _int_or_none(spec["index"])
+        if self.index is not None:
+            return _int_or_none(self.index)
+        if self.source == "kf" and self.kf_pack:
+            try:
+                with open(os.path.join(self.kf_pack, "meta.json")) as fh:
+                    meta = json.load(fh)
+            except (OSError, ValueError):
+                return None
+            if self.variant:
+                return _int_or_none(((meta.get("layer_variants") or {}).get("representative_per_variant") or {})
+                                    .get(self.variant))
+            return _int_or_none(meta.get("representative_index"))
+        return None
+
+    def default_prefix(self, spec=None):
+        """The prefix a harness without inference falls back to (``model.layers.<index>``)."""
+        idx = self.layer_index(spec)
+        return f"model.layers.{idx}" if idx is not None else ""
 
     def pin_deploy_regime(self):
         """init: record the starting regime (flags after the user's drop / set ops, the env) as the deployment
@@ -322,10 +351,12 @@ class FreezeConfig:
         return ["bash", gpu_lock, self.leader, "python3", os.path.join(scripts, "verify_freeze.py"),
                 "--task", os.path.abspath(self.task)]
 
-    def infer_prefix_argv(self, layer_dir, out_json):
-        argv = ["python3", "-m", "freeze_docker", "infer-prefix", "--model", self.model, "--index", str(self.index),
+    def infer_prefix_argv(self, layer_dir, out_json, index):
+        """``index``: ``layer_index(spec)`` (a KF run may have no ``--index``)."""
+        if index is None:
+            raise Unsupported("prefix inference needs the layer index (none in the spec, --index or the KF pack)")
+        return ["python3", "-m", "freeze_docker", "infer-prefix", "--model", self.model, "--index", str(int(index)),
                 "--scripts", os.path.join(layer_dir, "scripts"), "--out", out_json]
-        return argv
 
     # -- facts --------------------------------------------------------------------------------------
 

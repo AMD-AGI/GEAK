@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from _fd_helpers import LAYER, fake_model, fake_source, git, load
+from _fd_helpers import LAYER, fake_model, fake_pack, fake_source, git, load
 
 FD = load()
 from freeze_docker import cli  # noqa: E402
@@ -207,7 +207,7 @@ class LoopTest(unittest.TestCase):
         self.assertEqual([a["baseline_noise"] for a in atts[2:]], [60.99, 0.031, None, 0.00719, 0.0])
         # attempt configs: the prefix inferred, the timeout raised to the default (the fake capture needs >= 3600 s,
         # like a real one), the regime made deterministic
-        self.assertEqual(atts[0]["config"]["prefix"], "model.layers.4")
+        self.assertEqual(atts[0]["config"]["prefix"], "")          # GUIDE B5: the empty prefix
         self.assertEqual(atts[0]["prefix_inference"]["prefix"], "language_model.model.layers.4")
         self.assertEqual(atts[0]["prefix_inference"]["method"], "builtin_map")
         self.assertEqual([a["config"]["synth_ref_timeout"] for a in atts[:3]], [30, 30, 3600])
@@ -239,6 +239,24 @@ class LoopTest(unittest.TestCase):
         procs = json.load(open(os.path.join(self.run_dir, "processes.json")))
         self.assertTrue(all(p["pgid"] for p in procs))
         self.assertEqual(git(self.src, "status", "--porcelain"), "")
+
+    def test_kf_prefix_repair_without_index(self):
+        # KF run, no --index: the inference takes the index from the spec from-kf wrote
+        pack = fake_pack(self.tmp, env={"VLLM_ROCM_USE_AITER": "1", "VLLM_ROCM_USE_AITER_MOE": "0",
+                                        "VLLM_ROCM_USE_AITER_LINEAR": "0", "MK_SORTED_MOE_TOPK": "1"},
+                         serve_flags=KDA_FLAGS + ["--no-enable-prefix-caching"])
+        rc, out = run_cli(["run", "--in-place", "--model", self.model, "--gpus", "0+1+2+3", "--task", self.task,
+                           "--run", self.run_dir, "--kf-pack", pack, "--source-repo", self.src, "--poll", "0.05",
+                           "--lock-dir", os.path.join(self.tmp, "locks"), "--no-code-repair"])
+        self.assertEqual(rc, 0, out[-3000:])
+        atts = self.report()["attempts"]
+        self.assertEqual([a.get("signature") for a in atts], ["layer_prefix", None])
+        argv = next(p["argv"] for p in atts[0]["phases"] if p["name"] == "infer_prefix")
+        self.assertEqual(argv[argv.index("--index") + 1], "4")
+        self.assertEqual(atts[0]["prefix_inference"]["prefix"], "language_model.model.layers.4")
+        self.assertIn("'model.layers.4' -> 'language_model.model.layers.4'", atts[0]["repair"]["detail"])
+        spec_argv = atts[1]["phases"][0]["argv"]
+        self.assertEqual(spec_argv[spec_argv.index("--prefix") + 1], "language_model.model.layers.4")
 
     def test_regime_repair_without_deploy_regime_option_is_unsupported(self):
         # a pre-A3 init would record the repaired (freeze) regime as the deployment one: refuse, do not lose it
