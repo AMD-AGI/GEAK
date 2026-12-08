@@ -9,8 +9,7 @@
 //      use_expert_skills=false, perf_knowledge_dir='', warm_start=off and the forwarded identity.
 //   B) FAIL-CLOSED identity. gfx1100 without the exact w7900 product, w7900 on another ISA, and a
 //      Setup result that disagrees are all refused before any serving or kernel work.
-//   C) SERVING BACKEND. There is no validated W7900 SGLang/ATOM image: vLLM is the default and the
-//      only accepted backend.
+//   C) SERVING BACKEND. vLLM is the default, SGLang is accepted, and ATOM is refused.
 //   D) Effective role inputs: the learned E2E KB is off and the CDNA tuning phase is disabled.
 //   E) No FP8 matrix lever: the fused-fp8 prompts name an in-register upcast on the W7900, not an
 //      fp8 WMMA GEMM, and the CDNA and R9700 text is unchanged.
@@ -119,7 +118,7 @@ const W7900_SETUP = { gfx: 'gfx1100', target: 'w7900', name: 'AMD Radeon Pro W79
       /expected_gfx=gfx1100 requires expected_target=w7900/],
     ['pass-through gfx1100 + unknown', { kernel_path: '/tmp/k', expected_gfx: 'gfx1100', expected_target: 'unknown' },
       /expected_gfx=gfx1100 requires expected_target=w7900/],
-    ['serving gfx1100 + unknown', { model_path: '/models/m', expected_gfx: 'gfx1100', expected_target: 'unknown' },
+    ['SGLang on gfx1100 + unknown', { model_path: '/models/m', backend: 'sglang', expected_gfx: 'gfx1100', expected_target: 'unknown' },
       /expected_gfx=gfx1100 requires expected_target=w7900/],
     ['serving w7900 on gfx1201', { model_path: '/models/m', ...W7900, expected_gfx: 'gfx1201' },
       /expected_target=w7900 requires expected_gfx=gfx1100/],
@@ -149,30 +148,26 @@ const W7900_SETUP = { gfx: 'gfx1100', target: 'w7900', name: 'AMD Radeon Pro W79
       'Setup has its own gfx1100 product check');
   }
 
-  console.log('\n# C. serving backend policy (no validated W7900 SGLang/ATOM image)');
-  for (const backend of ['sglang', 'atom']) {
-    const { run } = build({ model_path: '/models/m', backend, ...W7900 }, { stopAtFirstPhase: true });
-    const msg = await run();
-    ok(new RegExp(`W7900 E2E is vLLM-only \\(got backend=${backend}\\)`).test(msg),
-      `explicit backend=${backend} fails closed`, msg || 'no throw');
-  }
+  console.log('\n# C. W7900 serving backend policy');
   {
-    const { run } = build({ model_path: '/models/m', ...W7900 }, { stopAtFirstPhase: true });
+    const { run } = build({ model_path: '/models/m', backend: 'atom', ...W7900 }, { stopAtFirstPhase: true });
     const msg = await run();
-    ok(msg === PROBE_STOP, 'W7900 default backend is vllm, not sglang', msg || 'no throw');
+    ok(/W7900 E2E is vLLM or SGLang only \(got backend=atom\)/.test(msg),
+      'explicit backend=atom fails closed', msg || 'no throw');
   }
-  {
-    const { run } = build({ model_path: '/models/m', backend: 'vllm', ...W7900 }, { stopAtFirstPhase: true });
-    const msg = await run();
-    ok(msg === PROBE_STOP, 'explicit backend=vllm is accepted', msg || 'no throw');
+  const backendProbe = BODY.replace('const GPU_IDS =', 'return BACKEND;\nconst GPU_IDS =');
+  for (const [args, expected] of [[{}, 'vllm'], [{ backend: 'vllm' }, 'vllm'], [{ backend: 'sglang' }, 'sglang']]) {
+    const { run } = build({ model_path: '/models/m', ...args, ...W7900 }, { body: backendProbe });
+    const actual = await run();
+    ok(actual === expected, `backend=${args.backend || '(default)'} resolves to ${expected}`, actual);
   }
 
   console.log('\n# D. effective role inputs on a W7900 run');
   {
-    const { run, trace } = build({ model_path: '/models/m', ...W7900 },
+    const { run, trace } = build({ model_path: '/models/m', backend: 'sglang', ...W7900 },
       { stopAtPhase: 2, setupIdentity: W7900_SETUP });
     const msg = await run();
-    ok(msg === PROBE_STOP, 'W7900 setup reached the next phase', msg || 'no throw');
+    ok(msg === PROBE_STOP, 'W7900 SGLang setup reached the next phase', msg || 'no throw');
     const directorPrompt = (trace.agentPrompts.find((p) => p.label === 'director:setup') || {}).prompt || '';
     ok(/E2E_LEARNED_KB: off/.test(directorPrompt), 'the E2E learned KB is off', directorPrompt.slice(-400));
     ok(/EXPECTED_TARGET: w7900/.test(directorPrompt), 'the Director is told the expected product');
@@ -181,15 +176,13 @@ const W7900_SETUP = { gfx: 'gfx1100', target: 'w7900', name: 'AMD Radeon Pro W79
   {
     ok(BODY.includes("{ name: 'W7900', isa: /^gfx1100$/, isolate: true, matrixCore: 'WMMA' }"),
       'gfx1100 is an isolated WMMA family (GPU_FAMILIES)');
-    ok(BODY.includes('W7900: { vllmOnly: true, noFp8Matrix: true }'),
-      'the W7900 E2E family is vLLM-only and has no fp8 matrix op');
     ok(/const TUNING_SKILLSET_ENABLED = !GPU_FAMILY\.isolate/.test(BODY), 'the CDNA tuning skillset is off on isolated families');
     ok(/const TUNING_KB_ENABLED = !GPU_FAMILY\.isolate/.test(BODY), 'the CDNA tuning KB is off on isolated families');
     ok(/const USE_EXPERT_SKILLS = !GPU_FAMILY\.isolate/.test(BODY), 'expert skills are off on isolated families');
     ok(/if \(GPU_FAMILY\.isolate\) KERNEL_KNOWLEDGE_DIR = '';/.test(BODY), 'kernel knowledge dir is blanked on isolated families');
     ok(/MATRIX_CORE_NAME === 'WMMA'\s*\n\s*\? ' DIRECTION=wmma-layout/.test(BODY), 'deep steers use the WMMA layout direction');
     const meta = BODY.slice(0, BODY.indexOf('};'));
-    ok(/Radeon Pro W7900 \(gfx1100, vLLM only/.test(meta), 'meta names the W7900 and its vLLM-only constraint');
+    ok(/Radeon Pro W7900 \(gfx1100, vLLM or SGLang only/.test(meta), 'meta names the W7900 backend constraint');
     ok(/gfx1100 without the exact W7900 product is refused/.test(meta), 'meta states the gfx1100 refusal');
   }
 
@@ -212,7 +205,7 @@ const W7900_SETUP = { gfx: 'gfx1100', target: 'w7900', name: 'AMD Radeon Pro W79
   }
 
   console.log(failures === 0
-    ? '\nPASS: E2E isolates W7900 lanes, refuses other gfx1100 boards, and is vLLM-only on the W7900.'
+    ? '\nPASS: E2E isolates W7900 lanes, refuses other gfx1100 boards, and allows vLLM or SGLang on the W7900.'
     : `\nFAILED: ${failures} assertion(s).`);
   process.exit(failures === 0 ? 0 : 1);
 })();
