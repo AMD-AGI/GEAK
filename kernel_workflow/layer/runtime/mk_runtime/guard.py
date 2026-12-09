@@ -1978,6 +1978,12 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
         refusal, layout = e, [f"the adapter's tensors refused ({_one_line(e)})"]
     except Exception as e:  # noqa: BLE001 -- a renamed framework field: refuse, loudly
         layout = [f"the adapter's tensors could not be read ({type(e).__name__}: {e})"]
+        if "out of bounds" in str(e) and any(isinstance(t, dict) and t.get("span") is not None
+                                             for t in (spec.get("tensors") or {}).values()):
+            # GLM-5.3 e2e: a [pages, 1, 1, page stride] view of a padded state page that starts past the storage
+            # start runs past the storage end; the span view does not
+            layout[-1] += (" -- a whole-page view of a padded state page? build [pages, 1, 1, span] with the page "
+                           "stride (mk_runtime.guard.state_page_view)")
     dstat = None
     if desc is not None or spec.get("desc") is not None:
         dprob, dstat = _desc_layout(spec, desc)

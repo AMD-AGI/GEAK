@@ -195,6 +195,15 @@ class SpanAdmit(SpanBackendBase):
         self.assertNotIn("backend", self.engaged[0])     # the engagement line of an old spec is unchanged
         self.assertEqual(list(self.engaged[0]), list(G.ENGAGE_KEYS))
 
+    def test_whole_page_view_past_the_storage_gets_a_hint(self):
+        ks, _ = self.ks(caches=[dict(STATE, state_layout=LAYOUT)])
+
+        def tensors():
+            raise RuntimeError("setStorage: sizes [7342, 1, 1, 13415424] ... are out of bounds for storage of size 9")
+        ok, _ = self.admit(ks, tensors, owner=layer())
+        self.assertFalse(ok)
+        self.assertIn("state_page_view", self.engaged[0]["reason"])
+
     def test_state_page_view_helper(self):
         try:
             import torch
