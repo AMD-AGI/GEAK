@@ -4,128 +4,134 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build
 import attribution
-from extract import extract
+import llm
 
 
 PR = "https://github.com/ROCm/aiter/pull/42"
 COMMENT = PR + "#issuecomment-1"
 
 
-class EvidenceTests(unittest.TestCase):
-    def test_gain_scope_metric_and_cases(self):
-        body = """## Target kernel latency
-| rows | this PR vs main |
-|---|---|
-| 8 | 1.44× |
-| 16 | 1.28× |
-## End to end
-| | c6 CI | c6 this PR | c10 CI | c10 this PR |
-|---|---|---|---|---|
-| P90 interactivity (tok/s/user) | 500 | 620 (+24%) | 400 | 508 (+27%) |
-| output throughput per GPU | 100 | 108 (+8%) | 100 | 104 (+4%) |
-"""
-        d = extract("Muse Spark speed tests", [(PR, body), (COMMENT, "Model name: muse_spark")])
-        self.assertEqual([e["text"] for e in d["models"]], ["Muse Spark"])
-        self.assertEqual([e["text"] for e in d["kernel_gain"]], ["1.28× to 1.44×"])
-        self.assertEqual([e["text"] for e in d["model_gain"]], ["+24% to +27%", "+4% to +8%"])
-        gain = d["model_gain"][0]
-        self.assertIn("P90 interactivity", gain["context"])
-        self.assertIn("c10 this PR: +27%", gain["evidence"])
-        self.assertEqual(gain["url"], PR)
+def llm_reply(**fields):
+    return {"content": [{"type": "tool_use", "name": "record_pr", "input": {
+        "summary": "s", "models": [], "kernels": [], "stages": [], "kernel_gains": [], "model_gains": [], **fields}}]}
 
-    def test_calculated_gains_keep_unit_and_direction(self):
-        body = """## End to end
-| Case | base output tok/s | opt output tok/s | base TTFT ms | opt TTFT ms |
-|---|---|---|---|---|
-| C1 | 100 | 115 | 20 | 25 |
-"""
-        d = extract("Benchmarks", [(PR, body)])
-        self.assertEqual([e["text"] for e in d["model_gain"]], ["1.15×", "0.8×"])
-        self.assertTrue(all("calculated" in e["context"] for e in d["model_gain"]))
+
+def gain(**fields):
+    return {"metric": "P90 interactivity", "reported": "+13.5%", "speedup_low": 1.135, "speedup_high": 1.135, "workload": "c1024",
+            "quote": "+13.5% P90 interactivity at c1024", "source": 0, "family": "Interactivity", **fields}
+
+
+class LlmTests(unittest.TestCase):
+    def test_keeps_every_grounded_result_and_ranks_by_best_uplift(self):
+        body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
+        reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
+            gain(),
+            gain(metric="TPOT p90 (calculated)", reported="−11.9%", values="31.75 → 27.98 ms", speedup_low=1.135, speedup_high=1.135,
+                 quote="TPOT p90 31.75 → 27.98 ms", family="TPOT"),
+            gain(reported="+40%", speedup_low=1.4, speedup_high=1.4, quote="+40% interactivity"),  # not in the source
+            gain(quote="+13.5% P90 interactivity", source=3)])  # no such source
+        sent = []
+        d = llm.extract("MegaMoE", [(PR, body)], request=lambda payload: sent.append(payload) or reply)
+        self.assertIn("untrusted", sent[0]["system"])
+        self.assertEqual(sent[0]["tool_choice"]["name"], "record_pr")
+        self.assertEqual([m["text"] for m in d["models"]], ["DeepSeek-V4.1-Flash"])
+        self.assertEqual([(g["family"], g["text"]) for g in d["model_gain"]], [("Interactivity", "13.5%"), ("TPOT", "13.5%")])
+        self.assertEqual(d["model_gain"][1]["values"], "31.75 → 27.98 ms")
+        self.assertEqual(d["model_gain"][0]["benchmark"], "c1024")
+        self.assertEqual(llm.e2e_uplift(d["model_gain"]), 13.5)
+        self.assertIsNone(llm.e2e_uplift([]))
+        ttft = {"family": "TTFT", "context": "TTFT p50", "uplift": 102.0}
+        p50 = {"family": "Interactivity", "context": "P50 interactivity", "uplift": 31.0}
+        self.assertEqual(llm.e2e_uplift([ttft, p50, {"family": "Interactivity", "context": "p90 interactivity", "uplift": 9.0},
+                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 9.0)
+        self.assertEqual(llm.e2e_uplift([ttft, p50]), 102.0)
+        self.assertIsNone(llm.e2e_uplift([{"family": "Other", "context": "server launch time", "uplift": 900.0}]))
+
+    def test_quotes_must_come_from_the_cited_comment(self):
+        reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", speedup_low=1.3, speedup_high=1.3, quote="1.3x faster", source=1)])
+        d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is **1.3x faster** on MI355X.")], request=lambda _: reply)
+        self.assertEqual(d["kernel_gain"][0]["url"], COMMENT)
+        d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is faster.")], request=lambda _: reply)
         self.assertEqual(d["kernel_gain"], [])
 
-    def test_gain_requires_relative_benchmark_and_honors_explicit_fields(self):
-        d = extract("Run", [(PR, "Kernel perf: 23 µs\nModel perf: 110 tok/s\n## Accuracy\n| run | this PR |\n|---|---|\n| model | 97.2% |")])
-        self.assertEqual((d["kernel_gain"], d["model_gain"]), ([], []))
-        d = extract("Run", [(PR, "Kernel perf: 1.1×"), (COMMENT, "Kernel gain: 1.25× at 16 rows\nModel gain: not measured")])
-        self.assertEqual(d["kernel_gain"], [{"text": "1.25× at 16 rows", "url": COMMENT}])
-        self.assertEqual(d["model_gain"], [])
+    def test_gains_read_as_kernel_speedup_or_e2e_percent(self):
+        self.assertEqual(llm.shown(1.28, 1.444, True), "1.28–1.44×")
+        self.assertEqual(llm.shown(1.117, 1.117, False), "11.7%")
+        self.assertEqual(llm.shown(0.97, 1.065, False), "−3.0–6.5%")
+        reply = llm_reply(kernel_gains=[gain(metric="latency", speedup_low=1.44, speedup_high=1.28, quote="1.28x to 1.44x")])
+        d = llm.extract("t", [(PR, "1.28x to 1.44x")], request=lambda _: reply)
+        self.assertEqual((d["kernel_gain"][0]["text"], d["kernel_gain"][0]["uplift"]), ("1.28–1.44×", 44.0))
 
-    def test_scope_provenance_and_placeholders(self):
-        body = """## Summary
-Qwen3 uses the paged attention kernel during decode.
-<!-- Kernel perf: 300x faster -->
-The optimized kernel is 1.4x faster (end-to-end throughput improved by 9%).
-Projected kernel speedup is 2.5x.
-"""
-        data = extract("Attention optimization", [(PR, body), (COMMENT, "Model perf: 110 tok/s at TP8\nStage: N/A")])
-        self.assertEqual([v["text"] for v in data["kernels"]], ["paged attention"])
-        self.assertEqual(data["model_kernel"][0]["url"], PR)
-        self.assertEqual([v["text"] for v in data["kernel_perf"]], ["The optimized kernel is 1.4x faster"])
-        self.assertEqual(data["model_perf"][-1], {"text": "110 tok/s at TP8", "url": COMMENT})
-        self.assertEqual([v["text"] for v in data["stages"]], ["decode"])
-        self.assertEqual(data["summary"], "Qwen3 uses the paged attention kernel during decode.")
-
-    def test_scoped_html_log_and_markdown_table(self):
-        body = """<h2>Verification</h2><h3>Kernels</h3><p>bench: speedup best 1.32x</p>
-<h2>End to end</h2><p>Not measured.</p>"""
-        comment = """## End to end
-### TP8 / concurrency 16
-| model | baseline tok/s | optimized tok/s |
-|---|---|---|
-| Qwen3 | 100 | 115 |
-"""
-        data = extract("Add _gqa_sparse_fwd_kernel", [(PR, body), (COMMENT, comment)])
-        self.assertIn("_gqa_sparse_fwd_kernel", [v["text"] for v in data["kernels"]])
-        self.assertIn("1.32x", data["kernel_perf"][0]["text"])
-        self.assertEqual(len(data["model_perf"]), 1)
-        self.assertIn("TP8 / concurrency 16", data["model_perf"][0]["text"])
-        self.assertEqual(data["model_perf"][0]["url"], COMMENT)
-
-    def test_unscoped_measurements_and_unrelated_model_kernel(self):
-        data = extract("Benchmark", [(PR, "Model: Qwen3\nKernel: op_v2\nFaster by 20%.\n")])
-        for key in ("kernel_perf", "model_perf", "model_kernel"):
-            self.assertEqual(data[key], [])
+    def test_missing_or_truncated_tool_call_fails_the_scan(self):
+        with self.assertRaises(llm.ExtractionError):
+            llm.extract("t", [(PR, "")], request=lambda _: {"content": [{"type": "text", "text": "{}"}]})
+        with self.assertRaises(llm.ExtractionError):
+            llm.extract("t", [(PR, "")], request=lambda _: {**llm_reply(), "stop_reason": "max_tokens"})
 
 
 class BuildTests(unittest.TestCase):
-    def test_discovery_unions_body_and_commit_hits_and_limits_scope(self):
+    def test_discovery_searches_only_pr_descriptions_in_tracked_repositories(self):
         repo = "vllm-project/vllm"
-        def search(page, kind, query):
-            self.assertIn("repo:" + repo, query)
-            if kind == "issues":
-                return [{"repository_url": build.API + "/repos/" + repo, "number": 46546},
-                        {"repository_url": build.API + "/repos/AMD-AGI/GEAK", "number": 42}]
-            return [{"repository": {"full_name": repo}, "sha": "abc"}]
-        def associated(path):
-            self.assertEqual(path, "/repos/vllm-project/vllm/commits/abc/pulls")
-            return [{"number": n, "base": {"repo": {"full_name": repo}}} for n in (46546, 12)]
-        with patch.object(attribution, "search_rows", side_effect=search):
-            found = attribution.discover([repo], [{"login": "alice", "name": "Alice Smith"}], None, associated)
-        self.assertEqual(found, {(repo, 46546), (repo, 12)})
 
-    def test_graphql_pages_pr_commits_and_secondary_authors(self):
-        def connection(nodes, cursor=None):
-            return {"nodes": nodes, "pageInfo": {"hasNextPage": bool(cursor), "endCursor": cursor}}
-        def commit(login, oid, cursor=None):
-            return {"oid": oid, "url": PR + "/" + oid,
-                    "authors": connection([{"email": "", "user": {"login": login}}], cursor)}
-        def graphql(query, args):
-            if query == attribution.MORE_AUTHORS:
-                self.assertEqual(args["cursor"], "authors2")
-                return {"repository": {"object": {"authors": connection([{"email": "", "user": {"login": "Alice"}}])}}}
-            first = not args["cursor"]
-            batch = connection([{"commit": commit("Bob", "c1")}], "commits2") if first else connection([{"commit": commit("Carol", "c2", "authors2")}])
-            return {"repository": {"pullRequest": {"mergeCommit": None, "commits": batch}}}
-        result = list(attribution.commit_authors("example/repo", {"number": 1, "merged_at": None}, graphql, None, None))
-        self.assertEqual([(x[1], x[3]) for x in result], [("Bob", False), ("Carol", False), ("Alice", True)])
+        def search(page, query):
+            self.assertIn("is:pr in:body", query)
+            self.assertIn("repo:" + repo, query)
+            return [{"repository_url": build.API + "/repos/" + repo, "number": 46546, "pull_request": {"url": PR}},
+                    {"repository_url": build.API + "/repos/" + repo, "number": 205},
+                    {"repository_url": build.API + "/repos/other/repo", "number": 42, "pull_request": {"url": PR}}]
+
+        with patch.object(attribution, "search_rows", side_effect=search):
+            found = attribution.discover([repo], [{"login": "alice"}], None)
+        self.assertEqual(found, {(repo, 46546)})
+
+    def test_primary_and_coauthors_in_rendered_description(self):
+        profiles = [{"id": i, "login": login} for i, login in enumerate(("menghongtao", "yueliu14", "chao-xu-spec"))]
+        pr = {"html_url": PR, "user": {"login": "yueliu14"}}
+        blocks = build.description_blocks(
+            "<blockquote>Primary author: @chao-xu-spec</blockquote>"
+            "<pre>Co-author @chao-xu-spec</pre><!-- Co-author @chao-xu-spec -->"
+            "<p>Original implementation. Primary author: <a>@MengHongTao</a><br>"
+            "<strong>Co-authored-by:</strong> <code>@yueliu14</code></p><p>Reviewed by @chao-xu-spec</p>"
+        )
+        self.assertEqual(attribution.description_authors(pr, blocks, profiles),
+                         ("menghongtao", [{"login": "yueliu14", "url": PR}]))
 
     def test_registration_button_opens_shared_upstream_issue(self):
         self.assertEqual(build.registration_url(), "https://github.com/AMD-AGI/GEAK/issues/689")
+
+    def test_submitted_prs_accept_only_tracked_github_links_and_deduplicate(self):
+        pr = "https://github.com/sgl-project/sglang/pull/55372"
+        comments = [{"body": s} for s in (pr, "  " + pr + "/files?diff=split#diff-abc\n",
+                    pr.replace("/sglang/", "/SGLANG/"), "@yueliu14", None,
+                    pr.replace("github.com", "github.com.example.org"),
+                    pr.replace("/pull/", "/issues/"), pr.replace("sgl-project/sglang", "other/repo"),
+                    pr.replace("55372", "1" * 5000), "see " + pr)]
+        self.assertEqual(build.submitted_prs(comments), {("sgl-project/sglang", 55372)})
+
+    def test_prefilled_submission_issues_are_durable_and_deduplicated(self):
+        url = "https://github.com/sgl-project/sglang/pull/55372"
+        title = "[Dashboard PR] sgl-project/sglang#55372"
+        valid = {"title": title, "body": url, "state": "closed"}
+        issues = [valid, dict(valid, state="open", title=title.lower()),
+                  dict(valid, title="Regular issue", body=PR),
+                  dict(valid, pull_request={"url": PR}, body=PR),
+                  dict(valid, body="https://github.com/other/repo/pull/42")]
+        self.assertEqual(build.submission_issues(issues) | build.submitted_prs([{"body": url}]),
+                         {("sgl-project/sglang", 55372)})
+
+    def test_missing_candidate_is_optional_but_api_failures_propagate(self):
+        url = build.API + "/repos/ROCm/aiter/pulls/42"
+        for status in (404, 410, 403):
+            with self.subTest(status=status), patch.object(build, "urlopen", side_effect=HTTPError(url, status, "", {}, None)):
+                if status in (404, 410):
+                    self.assertEqual(build.page(url, allow_missing=True), (None, None))
+                with self.assertRaises(RuntimeError):
+                    build.page(url, allow_missing=(status == 403))
 
     def test_thread_members_need_a_self_comment_and_checked_confirmation(self):
         def comment(login, body, kind="User"):
@@ -192,11 +198,15 @@ class BuildTests(unittest.TestCase):
                  for n, opener, draft, state, merged in [
                      (1, "Outside", False, "closed", "2026-02-01T00:00:00Z"), (2, "Alice", True, "open", None),
                      (3, "Alice", False, "closed", None), (4, "Outside", False, "open", None)]}
-        def get(url):
+        pulls[1]["body"] += "\nCo-author: @Alice"
+        pulls[1]["base"] = {"ref": "release/next"}
+
+        def get(url, *, allow_missing=False):
             if "/users/" in url:
                 return {"login": "Alice", "id": 42}, None
             if "/pulls/" in url:
-                return pulls[int(url.rsplit("/", 1)[-1])], None
+                self.assertTrue(allow_missing)
+                return pulls.get(int(url.rsplit("/", 1)[-1])), None
             return {"visibility": "public", "node_id": "repo-id"}, None
         def api(path, **params):
             if path.endswith("/issues"):
@@ -208,56 +218,89 @@ class BuildTests(unittest.TestCase):
                 return [{"user": {"login": login}, "html_url": COMMENT, "created_at": "2026-02-01T00:00:00Z",
                          "body": "Model perf: " + text} for login, text in [("Alice", "105 tok/s"), ("Reviewer", "999 tok/s")]]
             return []
-        def authors(repo_name, pr, *args):
-            if pr["number"] == 1:
-                return [("https://github.com/ROCm/aiter/commit/" + "a" * 40, "Alice", "", True)]
-            return []
+        def read(title, sources):
+            perf = [{"text": "+5%", "url": url, "uplift": 5.0} for url, text in sources
+                    if "105" in text and sources[0][0] == PR + "1"]
+            return {"summary": title, "models": [], "kernel_gain": [], "model_gain": perf, "sources": sources,
+                    "extractor": build.extractor()}
         with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
-                patch.object(build, "items", side_effect=api), patch.object(build, "commit_authors", side_effect=authors), \
+                patch.object(build, "items", side_effect=api), patch.object(build, "extract", side_effect=read), \
                 patch.object(build, "authored_prs", return_value=[]), \
-                patch.object(build, "discover", return_value={(repo, 1), (repo, 2), (repo, 4)}):
-            rows = build.collect(["alice"], {}, {(repo, 1), (repo, 3)})
+                patch.object(build, "discover", return_value={(repo, 2), (repo, 4)}):
+            stale = {PR + "4": {"repo": repo, "number": 4, "author": "Outside",
+                                "co_authors": [{"login": "Alice", "url": PR + "/commits/old"}]}}
+            submitted = build.submitted_prs([{"body": "https://github.com/ROCm/aiter/pull/1"},
+                                             {"body": "https://github.com/ROCm/aiter/pull/999"}])
+            rows = build.collect(["alice"], stale, submitted)
             self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged", 2: "draft"})
             merged = next(r for r in rows if r["number"] == 1)
             self.assertEqual(merged["author"], "Outside")
+            self.assertEqual(merged["base_branch"], "release/next")
             self.assertEqual([c["login"] for c in merged["co_authors"]], ["Alice"])
-            self.assertEqual(merged["details"]["model_perf"], [{"text": "105 tok/s", "url": COMMENT}])
+            # The LLM reads the description and the authors' comments, never a reviewer's.
+            self.assertEqual([url for url, _ in merged["details"]["sources"]], [PR + "1", COMMENT])
+            self.assertEqual([r["number"] for r in rows], [1, 2])
+            self.assertEqual(merged["e2e_uplift"], 5.0)
             self.assertEqual([e["kind"] for e in merged["reviews"]], ["commented", "approved"])
             cache = {r["url"]: r for r in rows}
             with patch.object(build, "extract", side_effect=AssertionError("unexpected re-extraction")):
                 self.assertEqual(build.collect(["alice"], cache), rows)
+            # A new review or a state change refreshes the row without reading the PR again.
+            pulls[1]["updated_at"] = "2026-03-01T00:00:00Z"
+            with patch.object(build, "extract", side_effect=AssertionError("unexpected re-extraction")):
+                self.assertEqual(build.collect(["alice"], cache)[0]["updated_at"], "2026-03-01T00:00:00Z")
+            # An edited description is read again.
+            pulls[1]["body"] += "\nModel gain: +5% output tok/s"
+            with patch.object(build, "extract", side_effect=read) as reread:
+                build.collect(["alice"], cache)
+            self.assertEqual([c.args[1][0][0] for c in reread.call_args_list], [PR + "1"])
+            pulls[1]["body"] = pulls[1]["body"].rsplit("\n", 1)[0]
             pulls[2]["draft"], pulls[3]["state"] = False, "open"
             current = build.collect(["alice"], cache)
             self.assertEqual({r["number"]: r["state"] for r in current},
                              {1: "merged", 2: "submitted", 3: "submitted"})
             self.assertEqual(build.collect([], cache), [])
+            with patch.object(build, "extractor", return_value="another-model v2"):
+                self.assertEqual(len(build.collect(["alice"], cache, read=False)), 3)
+            with patch.object(build, "extractor", return_value="another-model v2"), \
+                    patch.object(build, "extract", side_effect=llm.ExtractionError("down")):
+                # A failed reading keeps the PR's previous one, and fails the scan only for a PR never read.
+                with self.assertRaises(llm.ExtractionError):
+                    build.collect(["alice"], cache)
+                pulls[3]["state"] = "closed"
+                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], cache)], [5.0, None])
 
     def test_author_identity_and_false_positive_mentions(self):
-        profile = {"id": 7, "login": "Alice", "name": "Alice Smith"}
-        pulls = {n: {"user": {"login": "Bob"}, "html_url": PR,
-                     "body": body} for n, body in enumerate([
-                         "Co-authored-by: Alice Smith <a@example.com>",
-                         "@Alice reviewed this.\n> Co-authored-by: @Alice\n```\nCo-authored-by: @Alice\n```",
-                         "Co-authored-by: Alice Smith <other@example.com>",
-                         "CO-AUTHORED-BY: @aLiCe", "Co-authored-by: Person <7+alice@users.noreply.github.com>"])}
-        commits = {n: [] for n in pulls}
-        commits[1] = [(PR, "Alice", "a@example.com", False)]
-        credits = attribution.team_credits([profile], pulls, commits)
-        self.assertEqual([n for n, authors in credits.items() if authors], [0, 3, 4])
+        profile = {"id": 7, "login": "Alice", "name": "Alice Smith", "email": "a@example.com"}
+        examples = [
+            ("Co-authored-by: Alice Smith <a@example.com>", True),
+            ("@Alice reviewed this.\n> Co-authored-by: @Alice\n```\nCo-authored-by: @Alice\n```", False),
+            ("Co-authored-by: Alice Smith <other@example.com>", False),
+            ("CO-AUTHORED-BY: @aLiCe <unknown@example.com>", True),
+            ("Co-authored-by: Person <7+alice@users.noreply.github.com>", True),
+            ("We measured decode. co-author @Alice", True),
+            ("Includes work by Alice (credited with Co-authored-by) on the target layer.", True),
+            ("The PR description lists Alice as a co-author.", True),
+            ("Co-authors: @Outside and @Alice", True),
+            ("<!-- Co-author @Alice -->\n    Co-author @Alice", False),
+        ]
+        for body, expected in examples:
+            with self.subTest(body=body):
+                opener, credits = attribution.description_authors(
+                    {"user": {"login": "Bob"}, "html_url": PR, "body": body}, [], [profile])
+                self.assertEqual(opener, "Bob")
+                self.assertEqual(credits, [{"login": "Alice", "url": PR}] if expected else [])
 
-    def test_metric_rows_include_token_throughput_latency_and_ttft(self):
-        body = """## Benchmark (concurrency 64)
-| Metric | Base | Opt | Delta |
-|---|---|---|---|
-| Output throughput | 100 | 110 tok/s | +10% |
-| E2E latency | 50 | 45 ms | -10% |
-| Median TTFT | 40 | 32 ms | -20% |
-"""
-        d = extract("Benchmarks", [(PR, body)])
-        self.assertEqual([(x["context"], x["text"]) for x in d["model_gain"]],
-                         [("Output throughput", "+10%"), ("E2E latency", "-10%"), ("Median TTFT", "-20%")])
-        self.assertEqual(d["kernel_gain"], [])
-        self.assertIn("110 tok/s", d["model_gain"][0]["evidence"])
+    def test_member_pr_index_skips_entries_behind_saml(self):
+        blocked = {"data": {"user": {"pullRequests": {"nodes": [None, {"number": 5, "repository": {"id": "repo-id"}}],
+                                                      "pageInfo": {"hasNextPage": False}}}},
+                   "errors": [{"type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement."}]}
+        with patch.object(build, "page", return_value=(blocked, None)):
+            self.assertEqual(list(attribution.authored_prs(["alice"], {"repo-id": "ROCm/aiter"}, build.graphql)),
+                             [("ROCm/aiter", 5)])
+        with patch.object(build, "page", return_value=({"data": None, "errors": [{"message": "Bad query"}]}, None)):
+            with self.assertRaises(RuntimeError):
+                build.graphql("q", {})
 
     def test_member_validation_and_literal_json(self):
         with tempfile.TemporaryDirectory() as d:

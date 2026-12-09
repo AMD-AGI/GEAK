@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build a static snapshot of public upstream PRs authored by registered GitHub users."""
 import argparse
-from datetime import datetime, timedelta, timezone
+import hashlib
+from datetime import datetime, timezone
 from html import escape
 import json
 import os
@@ -13,18 +14,22 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from attribution import authored_prs, commit_authors, discover, team_credits
+from attribution import authored_prs, description_authors, discover
 from description import description_blocks
-from extract import extract
+from llm import ExtractionError, configured, e2e_uplift, extract, extractor
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "ROCm/aiter", "AMD-AGI/AKLR")
+REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
+         "ROCm/aiter", "ROCm/FlyDSL", "Inferact/amd-kernels", "AMD-AGI/AKLR")
 API = "https://api.github.com"
 REGISTRY_REPO = "AMD-AGI/GEAK"
 REGISTRATION_ISSUE = 689
 MEMBER_LABEL = "dashboard-member"
+SUBMISSION_PREFIX = "[Dashboard PR]"
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
+PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
+                    r"(?:/(?:files|changes|commits|checks))?/?(?:[?#][^\s]*)?", re.I)
 
 
 def read_members(path):
@@ -39,7 +44,7 @@ def read_members(path):
     return members
 
 
-def page(url, payload=None):
+def page(url, payload=None, *, allow_missing=False):
     if urlsplit(url).netloc != "api.github.com":
         raise ValueError("Unexpected GitHub API host")
     headers = {"Accept": "application/vnd.github.full+json", "User-Agent": "GEAK-upstream-dashboard",
@@ -55,6 +60,8 @@ def page(url, payload=None):
                 next_page = re.search(r'<([^>]+)>;\s*rel="next"', links)
                 return json.load(response), next_page[1] if next_page else None
         except HTTPError as error:
+            if allow_missing and error.code in {404, 410}:
+                return None, None
             limited = error.code in {403, 429} and (error.headers.get("Retry-After") or error.headers.get("X-RateLimit-Remaining") == "0")
             if attempt == 3 or (not limited and error.code not in {429, 500, 502, 503, 504}):
                 raise RuntimeError(f"GitHub returned HTTP {error.code} for {url}") from error
@@ -87,12 +94,18 @@ def confirmed_members(body):
     return members
 
 
-def thread_members():
+def thread_comments():
+    return items(f"/repos/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}/comments")
+
+
+def thread_members(comments=None):
     path = f"/repos/{REGISTRY_REPO}/issues/{REGISTRATION_ISSUE}"
     issue, _ = page(API + path)
     # Only the shared issue body supplies confirmations. Comments supply the member's opt-in.
     confirmed = confirmed_members(issue.get("body") or "")
-    for comment in items(path + "/comments"):
+    if comments is None:
+        comments = thread_comments()
+    for comment in comments:
         user = comment.get("user") or {}
         if user.get("type") == "User":
             login = user["login"]
@@ -101,11 +114,13 @@ def thread_members():
                 yield login
 
 
-def registered_members():
+def registered_members(comments=None, issues=None):
     members = {m.casefold(): m for m in read_members(ROOT / "members.json")}
-    for login in thread_members():
+    for login in thread_members(comments):
         members.setdefault(login.casefold(), login)
-    for issue in items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all"):
+    if issues is None:
+        issues = items(f"/repos/{REGISTRY_REPO}/issues", labels=MEMBER_LABEL, state="all")
+    for issue in issues:
         user = issue.get("user") or {}
         if issue["number"] == REGISTRATION_ISSUE or "pull_request" in issue or user.get("type") != "User":
             continue
@@ -117,7 +132,10 @@ def registered_members():
 
 def graphql(query, variables):
     result, _ = page(API + "/graphql", json.dumps({"query": query, "variables": variables}).encode())
-    if result.get("errors"):
+    # A member's PR list can include repositories behind another organization's SAML or access policy.
+    # GitHub then nulls those entries and still returns the rest, which covers every public tracked repository.
+    blocked = all(e.get("type") == "FORBIDDEN" or "SAML" in e.get("message", "") for e in result.get("errors", []))
+    if result.get("errors") and not (blocked and result.get("data")):
         raise RuntimeError("GitHub attribution query failed: " + str(result["errors"][0]["message"]))
     return result["data"]
 
@@ -147,21 +165,39 @@ def review_timeline(repo, number, discussion, reviewers):
     return sorted(events, key=lambda e: (e["at"], e["url"]))
 
 
+def tracked_pr(url):
+    match = PR_URL.fullmatch(url.strip()) if isinstance(url, str) else None
+    if match:
+        for repo in REPOS:
+            if repo.casefold() == match[1].casefold():
+                return repo, int(match[2])
+    return None
+
+
 def linked_prs(path):
     links = json.loads(path.read_text())
     if not isinstance(links, list):
         raise ValueError("pr-links.json must contain an array of GitHub PR URLs")
-    repos = {r.casefold(): r for r in REPOS}
     pairs = set()
     for url in links:
-        match = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)/?", url) if isinstance(url, str) else None
-        if not match or match[1].casefold() not in repos:
+        pair = tracked_pr(url)
+        if not pair:
             raise ValueError(f"Expected a pull request in a tracked repository: {url}")
-        pairs.add((repos[match[1].casefold()], int(match[2])))
+        pairs.add(pair)
     return pairs
 
 
-def collect(members, cache, links=()):
+def submitted_prs(comments):
+    return {pair for comment in comments if (pair := tracked_pr(comment.get("body")))}
+
+
+def submission_issues(issues):
+    """Read the prefilled form's issue bodies, including submissions maintainers have closed."""
+    return submitted_prs(issue for issue in issues if "pull_request" not in issue and
+                         issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()))
+
+
+def collect(members, cache, links=(), *, read=True):
     if not members:
         return []
     now = datetime.now(timezone.utc)
@@ -186,26 +222,23 @@ def collect(members, cache, links=()):
                     candidates.add((repo, issue["number"]))
     if os.environ.get("GITHUB_TOKEN"):
         candidates.update(authored_prs(members, repos_by_id, graphql))
-    candidates.update(discover(REPOS, profiles, page, items))
+    candidates.update(discover(REPOS, profiles, page))
     for old in cache.values():
         credited = [old["author"], *(c["login"] for c in old.get("co_authors", []))]
         if old["repo"] in REPOS and any(login.casefold() in registered for login in credited):
             candidates.add((old["repo"], old["number"]))
 
-    pulls, commits = {}, {}
+    records = []
     for repo, number in sorted(candidates):
-        pr, _ = page(f"{API}/repos/{repo}/pulls/{number}")
+        pr, _ = page(f"{API}/repos/{repo}/pulls/{number}", allow_missing=True)
+        if pr is None:
+            print(f"Skipping unavailable PR {repo}#{number}.")
+            continue
         if pr["state"] == "closed" and not pr["merged_at"]:
             continue
-        key = repo, number
-        pulls[key] = pr
-        commits[key] = list(commit_authors(repo, pr, graphql if os.environ.get("GITHUB_TOKEN") else None, page, items))
-
-    credits = team_credits(profiles, pulls, commits)
-    records = []
-    for (repo, number), pr in pulls.items():
-        author = (pr.get("user") or {}).get("login") or "Deleted user"
-        coauthors = credits[repo, number]
+        opener = (pr.get("user") or {}).get("login") or "Deleted user"
+        blocks = description_blocks(pr.get("body_html"))
+        author, coauthors = description_authors(pr, blocks, profiles)
         if author.casefold() not in registered and not coauthors:
             continue
         state = "merged" if pr["merged_at"] else ("draft" if pr["draft"] else "submitted")
@@ -215,25 +248,47 @@ def collect(members, cache, links=()):
         row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
                "author": author, "co_authors": coauthors, "state": state, "updated_at": updated,
                "created_at": pr["created_at"], "merged_at": pr["merged_at"], "closed_at": pr.get("closed_at"),
+               "base_branch": (pr.get("base") or {}).get("ref"),
                "description": pr.get("body_text") or pr.get("body") or "",
-               "description_blocks": description_blocks(pr.get("body_html")),
+               "description_blocks": blocks,
                "reviews": review_timeline(repo, number, discussion, reviewers)}
+        if author.casefold() != opener.casefold():
+            row["submitted_by"] = opener
         old = cache.get(url)
-        if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
-                old["updated_at"] == updated and old["state"] == state and old.get("co_authors") == coauthors and
-                datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
+        sources = [(url, pr.get("body") or "")]
+        authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
+        for comment in discussion:
+            if (comment.get("user") or {}).get("login", "").casefold() in authors:
+                sources.append((comment["html_url"], comment.get("body") or ""))
+        # Status, timestamps and reviews refresh on every scan. The LLM reads a PR again only when the
+        # text it reads (title, description, the authors' comments) or the extractor changes.
+        row["sources_digest"] = hashlib.sha256(json.dumps([row["title"], sources]).encode()).hexdigest()
+        unchanged = old and old.get("extracted_at") and old["details"].get("extractor") == extractor() and (
+            old.get("sources_digest") == row["sources_digest"] or
+            # Snapshots from before the digest existed: fall back to the PR's update time once.
+            ("sources_digest" not in old and old["updated_at"] == updated))
+        if unchanged:
             row["details"] = old["details"]
             row["extracted_at"] = old["extracted_at"]
+        elif not read:
+            row["details"] = (old or {}).get("details") or {"summary": row["title"], "summary_url": url, "models": [],
+                                                             "kernels": [], "stages": [], "kernel_gain": [], "model_gain": []}
+            row["extracted_at"] = (old or {}).get("extracted_at")
         else:
-            sources = [(url, pr.get("body") or "")]
-            authors = {author.casefold(), *(c["login"].casefold() for c in coauthors)}
-            for comment in discussion:
-                if (comment.get("user") or {}).get("login", "").casefold() in authors:
-                    sources.append((comment["html_url"], comment.get("body") or ""))
-            row["details"] = extract(row["title"], sources)
-            row["extracted_at"] = now.isoformat(timespec="seconds")
+            try:
+                row["details"] = extract(row["title"], sources)
+                row["extracted_at"] = now.isoformat(timespec="seconds")
+            except ExtractionError:
+                if not (old and old.get("extracted_at")):
+                    raise
+                # Keep the last reading of this PR rather than blocking the whole snapshot.
+                print(f"Reusing the previous reading of {repo}#{number}.")
+                row["details"], row["extracted_at"] = old["details"], old["extracted_at"]
+        row["e2e_uplift"] = e2e_uplift(row["details"]["model_gain"])
         records.append(row)
-    return sorted(records, key=lambda r: (r["updated_at"], r["repo"], r["number"]), reverse=True)
+    # The largest end-to-end improvement leads. PRs without one follow, most recently updated first.
+    return sorted(records, key=lambda r: (r["e2e_uplift"] is not None, r["e2e_uplift"] or 0,
+                                          r["updated_at"], r["repo"], r["number"]), reverse=True)
 
 
 def registration_url():
@@ -250,8 +305,10 @@ def write_site(snapshot, dest):
     substitutions = {"STYLE": (ROOT / "site/site.css").read_text(),
                      "APP": (ROOT / "site/site.js").read_text(),
                      "REGISTER": escape(registration_url(), quote=True),
+                     "NEW_ISSUE": f"https://github.com/{REGISTRY_REPO}/issues/new",
+                     "SUBMISSION_PREFIX": escape(SUBMISSION_PREFIX, quote=True),
                      "DATA": data.replace("<", "\\u003c")}
-    html = re.sub(r"@@(STYLE|APP|REGISTER|DATA)@@", lambda m: substitutions[m[1]], template)
+    html = re.sub(r"@@([A-Z_]+)@@", lambda m: substitutions[m[1]], template)
     (dest / "index.html").write_text(html, encoding="utf-8")
 
 
@@ -260,12 +317,20 @@ def main():
     parser.add_argument("--members", type=Path, help="Use only this roster for a local preview")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--cache", type=Path, help="Previous data/prs.json from the same extractor version")
+    parser.add_argument("--no-llm", action="store_true",
+                        help="Build without LLM credentials, reusing cached results and leaving other PRs unread")
     args = parser.parse_args()
-    members = read_members(args.members) if args.members else registered_members()
+    comments = list(thread_comments())
+    # Read directly from the repository so a newly opened issue is available before search indexing.
+    issues = [i for i in items(f"/repos/{REGISTRY_REPO}/issues", state="all") if "pull_request" not in i]
+    members = read_members(args.members) if args.members else registered_members(comments, issues)
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
-    rows = collect(members, cache, linked_prs(ROOT / "pr-links.json"))
+    links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments) | submission_issues(issues)
+    if not args.no_llm and not configured():
+        parser.error("Set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, or pass --no-llm")
+    rows = collect(members, cache, links, read=not args.no_llm)
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "repositories": REPOS, "members": members, "prs": rows}
     write_site(snapshot, args.out)
