@@ -88,7 +88,9 @@ def call(payload):
                 return json.load(response)
         except HTTPError as error:
             if attempt == 3 or error.code not in {408, 429, 500, 502, 503, 504, 529}:
-                raise ExtractionError(f"LLM gateway returned HTTP {error.code}") from error
+                # The gateway's message names the cause, e.g. a key not allowed to use the model.
+                detail = error.read(300).decode(errors="replace").strip()
+                raise ExtractionError(f"LLM gateway returned HTTP {error.code}: {detail}") from error
         except (URLError, TimeoutError) as error:
             if attempt == 3:
                 raise ExtractionError("LLM gateway unreachable") from error
