@@ -112,19 +112,6 @@ class CommandStartError(RuntimeError):
         self.exit_code = exit_code
 
 
-def _warm_tenant(gpu_id) -> bool:
-    """A live warm measurement server (scripts/mega_warm.py) registered on this card: it holds memory but
-    computes only inside a client's lease, so its memory is not a foreign tenant."""
-    d = Path(os.environ.get("KERNEL_EXTRACT_LOCK_DIR", "/tmp/team_gpu_locks")) / "warm"
-    for f in d.glob(f"gpu{int(gpu_id)}.*") if d.is_dir() else []:
-        try:
-            os.kill(int(f.name.rsplit(".", 1)[1]), 0)
-            return True
-        except (ValueError, OSError):
-            continue
-    return False
-
-
 class SysfsIdleChecker:
     def __init__(
         self,
@@ -153,7 +140,7 @@ class SysfsIdleChecker:
         vram = _read_int(device / "mem_info_vram_used")
         if self.max_vram_bytes is not None and vram is None:
             return self.fail_open
-        vram_ok = self.max_vram_bytes is None or vram <= self.max_vram_bytes or _warm_tenant(gpu_id)
+        vram_ok = self.max_vram_bytes is None or vram <= self.max_vram_bytes
         return busy <= self.max_busy_pct and vram_ok
 
     def _device_path(self, gpu_id: int) -> Optional[Path]:

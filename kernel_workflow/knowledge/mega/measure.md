@@ -23,5 +23,3 @@ correctness check and timing method are the judge, never a timer of your own.
    ~22 s performance run and most of a ~29 s correctness run), and every run waits for the GPU
    lease. To compare many arms of one build, write your own in-process harness that reuses the UT's own setup
    and timing functions, keeps the ranks alive and times the arms back to back; confirm the winner with the UT.
-   `scripts/mega_warm.py` is such a harness for kf-style UTs (measured 12-06: attn 0.5 s vs 22.7 s, MoE 1.0 s vs 34.7 s,
-   same numbers within noise).
