@@ -27,6 +27,7 @@ import {
   authoritativeFormalValidation, gateOptionsFromArgs, normalizeDirectorValidation,
   passesCommitGate,
 } from '../../lib/commit_gate.mjs';
+import { verifyFormalArtifacts } from '../../lib/formal_artifacts.mjs';
 
 const IMPL = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 const ASM_LAYER = path.join(IMPL, 'asm_layer');
@@ -130,11 +131,15 @@ if (existsSync(reportPath)) {
     baseline_sha256: report.artifact?.baseline_sha256,
   });
   try {
+    // Same order as avo_workflow.js ingest: re-hash the on-disk artifacts first.
+    report.artifact = verifyFormalArtifacts(
+      report.artifact, reportPath, report.correctness?.validation_policy_sha256 || '');
     const ver = normalizeDirectorValidation(
       authoritativeFormalValidation({}, report, reportPath, sessionId));
     const opts = { ...gateOptionsFromArgs({}, true), minCommitSpeedup: 1.0,
       significanceMargin: 0, requireFormalEvidence: true };
-    summary.validation_status = ver.validation_status;
+    summary.validation_status = ver.director_validation_status || ver.formal_status;
+    summary.verify_status = ver.status;
     summary.committed = passesCommitGate(ver, 1.0, opts);
   } catch (error) {
     summary.ingest_error = String(error?.message || error);
