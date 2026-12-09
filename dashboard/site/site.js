@@ -384,18 +384,9 @@ function thisWeek(pr) {
   return [pr.created_at, pr.merged_at].some(t => t && new Date(t) > weekStart);
 }
 
-function contributors(prs) {
-  return new Set(prs.flatMap(pr => [pr.author, ...coauthors(pr).map(c => c.login)].map(l => l.toLowerCase()))).size;
-}
-
 function bestUplift(prs) {
   const ranked = prs.filter(pr => pr.e2e_uplift != null);
   return ranked.length ? uplift(ranked.reduce((a, b) => b.e2e_uplift > a.e2e_uplift ? b : a)) : "—";
-}
-
-function bestKernel(prs) {
-  const best = Math.max(...prs.flatMap(pr => (pr.details.kernel_gain || []).map(g => g.uplift ?? -Infinity)));
-  return Number.isFinite(best) ? (1 + best / 100).toFixed(2) + "×" : "—";
 }
 
 // A state colors the stat like the matching Overall status card.
@@ -448,10 +439,7 @@ function renderGroups() {
       miniStat("All PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week", "all"),
       miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week", "merged"),
       miniStat("Submitted", count("submitted"), "open, not draft", "submitted"),
-      miniStat("Draft", count("draft"), "", "draft"),
-      miniStat("Contributors", contributors(prs), contributors(recent) + " active this week"),
-      miniStat("Best E2E", bestUplift(prs).replace(" E2E", ""), prs.filter(pr => pr.e2e_uplift != null).length + " PRs with E2E data"),
-      miniStat("Best kernel", bestKernel(prs), prs.filter(pr => pr.details.kernel_gain?.length).length + " PRs with kernel data"));
+      miniStat("Draft", count("draft"), "", "draft"));
     const repos = element("p", "group-repos");
     for (const repo of snapshot.repositories.filter(r => member({repo: r}))) {
       const n = prs.filter(pr => pr.repo === repo).length;
