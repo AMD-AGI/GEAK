@@ -12,10 +12,10 @@ import test from 'node:test';
 
 import {
   FORMAL_RETEST_FORBIDDEN_VAR, SOURCE_FORMAL_PRODUCER, bindWorkspaceCapture,
-  checkOriginalIntegrity, formalReportRequiresRun,
-  formalRetestCommand, orchestratorOwnsFormal, parseGeakTaskConfig,
-  prepareAgentTaskCopy, rebindCommandmentTaskDir, resolveSourceFormalContract,
-  runFormalRetest, sourceFormalReportRequiresRun,
+  checkOriginalIntegrity, formalInfraRetryPolicy, formalReportRequiresRun,
+  formalRetestCommand, isRetryableFormalInfraFailure, orchestratorOwnsFormal,
+  parseGeakTaskConfig, prepareAgentTaskCopy, rebindCommandmentTaskDir,
+  resolveSourceFormalContract, runFormalRetest, sourceFormalReportRequiresRun,
 } from '../lib/formal_control.mjs';
 
 const WORKFLOW_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -383,4 +383,109 @@ test('formal workspace binding refuses a different capture or missing metadata',
   assert.equal(JSON.parse(readFileSync(wsMeta, 'utf8')).capture_identity_sha256, undefined);
   writeFileSync(setupMeta, JSON.stringify({ capture: '/cap/b' }));
   assert.equal(bindWorkspaceCapture({ setupMeta, workspace }).reason, 'setup has no identity');
+});
+
+
+test('formal infra retry policy defaults and caps', () => {
+  assert.deepEqual(formalInfraRetryPolicy({}), { maxExtraAttempts: 2, delayMs: 60_000 });
+  assert.deepEqual(formalInfraRetryPolicy({ infraRetries: 0, infraRetryDelayS: 0 }), {
+    maxExtraAttempts: 0, delayMs: 0,
+  });
+  assert.deepEqual(formalInfraRetryPolicy({ infraRetries: 99, infraRetryDelayS: 999 }), {
+    maxExtraAttempts: 5, delayMs: 600_000,
+  });
+  assert.deepEqual(formalInfraRetryPolicy({
+    env: { GEAK_FORMAL_INFRA_RETRIES: '1', GEAK_FORMAL_INFRA_RETRY_DELAY_S: '30' },
+  }), { maxExtraAttempts: 1, delayMs: 30_000 });
+  assert.equal(isRetryableFormalInfraFailure('infrastructure_unhealthy'), true);
+  assert.equal(isRetryableFormalInfraFailure('unstable'), false);
+  assert.equal(isRetryableFormalInfraFailure('accepted'), false);
+  assert.equal(isRetryableFormalInfraFailure('', { returncode: 70 }), true);
+  assert.equal(isRetryableFormalInfraFailure('', { returncode: 0 }), false);
+});
+
+test('infra unhealthy retries with delay; unstable does not', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'formal-infra-retry-'));
+  const report = join(workspace, 'realcap_paired_result.json');
+  let calls = 0;
+  const sleeps = [];
+  const logs = [];
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.pid = 900000 + calls;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const n = ++calls;
+    queueMicrotask(() => {
+      if (n < 3) {
+        writeFileSync(report, JSON.stringify({
+          session_id: 's1',
+          status: 'infrastructure_unhealthy',
+          reason: `GPU 2 not clean attempt ${n}`,
+        }));
+      } else {
+        writeFileSync(report, JSON.stringify({
+          session_id: 's1', status: 'accepted', reason: 'ok',
+        }));
+      }
+      child.emit('close', n < 3 ? 70 : 0, null);
+    });
+    return child;
+  };
+  const result = await runFormalRetest({
+    languageMode: 'asm',
+    irWorkflowDir: '/repo/ir-workflow',
+    asmWorkflowDir: '/repo/asm-workflow',
+    gpuCandidates: '2',
+    workspace,
+    sessionId: 's1',
+    deadlineMs: Date.now() + 60_000,
+    infraRetries: 2,
+    infraRetryDelayS: 1,
+    sleep: async (ms) => { sleeps.push(ms); },
+    log: (msg) => logs.push(msg),
+    spawnProcess,
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, [1000, 1000]);
+  assert.equal(result.returncode, 0);
+  assert.equal(result.attempts, 3);
+  assert.equal(result.infra_retried, true);
+  assert.equal(result.formal_status, 'accepted');
+  assert.equal(logs.length, 2);
+  assert.match(logs[0], /delayed retry 1\/2/);
+
+  // unstable is terminal — no retry
+  calls = 0;
+  writeFileSync(report, JSON.stringify({ session_id: 's2', status: 'unstable' }));
+  const unstable = await runFormalRetest({
+    languageMode: 'asm',
+    irWorkflowDir: '/repo/ir-workflow',
+    asmWorkflowDir: '/repo/asm-workflow',
+    gpuCandidates: '2',
+    workspace,
+    sessionId: 's2',
+    deadlineMs: Date.now() + 60_000,
+    infraRetries: 2,
+    infraRetryDelayS: 1,
+    sleep: async () => { throw new Error('must not sleep on unstable'); },
+    spawnProcess: () => {
+      const child = new EventEmitter();
+      child.pid = 800000;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      calls += 1;
+      queueMicrotask(() => {
+        writeFileSync(report, JSON.stringify({
+          session_id: 's2', status: 'unstable', reason: 'clock',
+        }));
+        child.emit('close', 0, null);
+      });
+      return child;
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(unstable.attempts, 1);
+  assert.equal(unstable.infra_retried, false);
+  assert.equal(unstable.formal_status, 'unstable');
 });

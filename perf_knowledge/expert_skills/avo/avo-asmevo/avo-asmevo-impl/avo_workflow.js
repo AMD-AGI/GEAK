@@ -2179,7 +2179,15 @@ async function ensureJsControlledFormalReport(
     kernelEnvScript: FORMAL_KERNEL_ENV_SCRIPT,
     captureDir: GEAK_CAPTURE_DIR,
     deadlineMs: ABSOLUTE_DEADLINE_MS,
+    infraRetries: A.formal_infra_retries,
+    infraRetryDelayS: A.formal_infra_retry_delay_s,
+    log: (msg) => log(msg),
   });
+  if (result.infra_retried) {
+    log(`Formal JS control: infra retry finished attempts=${result.attempts}`
+      + `${result.formal_status ? ` status=${result.formal_status}` : ''}`
+      + `${result.infra_retry_stopped ? ` stopped=${result.infra_retry_stopped}` : ''}`);
+  }
   if (result.returncode !== 0) {
     log(`Formal JS control: retest exited ${result.returncode}`
       + `${result.signal ? ` signal=${result.signal}` : ''}: `

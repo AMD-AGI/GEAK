@@ -301,6 +301,7 @@ def make_config(handoff: dict, *, install_kerncap: bool = False) -> dict:
         "asm_window_begin", "asm_window_end", "precommit_paired_blocks",
         "director_paired_blocks", "screening_repeats", "commit_significance_margin",
         "commit_noise_k", "finalize_deadline_frac",
+        "formal_infra_retries", "formal_infra_retry_delay_s",
     ):
         if key in handoff:
             args[key] = handoff[key]

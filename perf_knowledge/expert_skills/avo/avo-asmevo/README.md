@@ -138,7 +138,7 @@ defaults to the common parent of `<GEAK>`, the task, the capture, and `exp_root`
 when that would be `/`. Optional knobs: `max_steps`, `min_commits`, `verify_repeats`,
 `screening_repeats`, `precommit_paired_blocks` (default 5), `director_paired_blocks`
 (default 10), `commit_significance_margin` (default 0.002), `commit_noise_k` (ASM
-default 0.85), `asm_arch`, `asm_window_*`, `final_phase_reserve_s`, `eval_dir` (resume).
+default 0.85), `asm_arch`, `asm_window_*`, `final_phase_reserve_s`, `eval_dir` (resume)., `formal_infra_retries` (default 2 extra attempts on `infrastructure_unhealthy`), `formal_infra_retry_delay_s` (default 60)
 
 ### 3. Portable example
 

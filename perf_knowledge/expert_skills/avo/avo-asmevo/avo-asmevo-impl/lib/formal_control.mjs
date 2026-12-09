@@ -238,6 +238,75 @@ export function formalReportRequiresRun(reportPath, sessionId) {
   }
 }
 
+/**
+ * Limited delayed retries for formal infrastructure_unhealthy (phantom live_busy,
+ * neighbor DPM noise). Matches the binary-lane policy: rerun only after infra
+ * failure; measurement verdicts (accepted / unstable / no_significant_gain /
+ * correctness_failed) stay terminal.
+ *
+ * Defaults: 2 extra attempts (3 total), 60s delay. Caps: retries 0..5, delay 0..600s.
+ * Handoff/env: formal_infra_retries / GEAK_FORMAL_INFRA_RETRIES,
+ * formal_infra_retry_delay_s / GEAK_FORMAL_INFRA_RETRY_DELAY_S.
+ */
+export function formalInfraRetryPolicy({
+  infraRetries,
+  infraRetryDelayS,
+  env = process.env,
+} = {}) {
+  const rawRetries = infraRetries != null
+    ? infraRetries
+    : (env.GEAK_FORMAL_INFRA_RETRIES ?? 2);
+  const rawDelay = infraRetryDelayS != null
+    ? infraRetryDelayS
+    : (env.GEAK_FORMAL_INFRA_RETRY_DELAY_S ?? 60);
+  const retries = Number.parseInt(String(rawRetries), 10);
+  const delayS = Number.parseInt(String(rawDelay), 10);
+  if (!Number.isFinite(retries) || retries < 0) {
+    throw new Error(`formal_infra_retries must be a non-negative integer (got ${rawRetries})`);
+  }
+  if (!Number.isFinite(delayS) || delayS < 0) {
+    throw new Error(
+      `formal_infra_retry_delay_s must be a non-negative integer (got ${rawDelay})`);
+  }
+  return {
+    maxExtraAttempts: Math.min(5, retries),
+    delayMs: Math.min(600, delayS) * 1000,
+  };
+}
+
+export function isRetryableFormalInfraFailure(status, { returncode = null } = {}) {
+  if (String(status || '').toLowerCase() === 'infrastructure_unhealthy') return true;
+  // Harness crashed before writing a status; treat as infra when non-zero.
+  if ((status == null || status === '') && returncode != null && Number(returncode) !== 0) {
+    return true;
+  }
+  return false;
+}
+
+export function readFormalRetestStatus(workspace, { languageMode = 'asm' } = {}) {
+  const mode = String(languageMode || '').toLowerCase();
+  const name = mode === 'source' ? 'paired_result.json' : 'realcap_paired_result.json';
+  const reportPath = join(resolve(workspace), name);
+  if (!existsSync(reportPath)) return { status: '', reportPath, reason: 'missing' };
+  try {
+    const report = JSON.parse(readFileSync(reportPath, 'utf8'));
+    const status = String(
+      report.status || report.formal_status || '',
+    ).toLowerCase();
+    return {
+      status,
+      reportPath,
+      reason: String(report.reason || (report.health && report.health.reason) || ''),
+    };
+  } catch (error) {
+    return {
+      status: '',
+      reportPath,
+      reason: `unreadable:${error?.message || error}`,
+    };
+  }
+}
+
 export function formalRetestCommand({
   languageMode,
   asmWorkflowDir,
@@ -270,7 +339,7 @@ export function formalRetestCommand({
   ];
 }
 
-export async function runFormalRetest({
+async function runFormalRetestOnce({
   languageMode,
   asmWorkflowDir,
   irWorkflowDir,
@@ -362,6 +431,85 @@ export async function runFormalRetest({
       }, 5000);
     }, remainingMs);
   });
+}
+
+
+
+export async function runFormalRetest({
+  languageMode,
+  asmWorkflowDir,
+  irWorkflowDir,
+  sourceWorkflowDir = '',
+  sourceContract = null,
+  gpuCandidates,
+  workspace,
+  sessionId,
+  performanceBaselineHsaco = '',
+  pairedBlocks = '',
+  kernelEnvScript = '',
+  captureDir = '',
+  deadlineMs = Number.POSITIVE_INFINITY,
+  baseEnv = process.env,
+  spawnProcess = spawn,
+  infraRetries,
+  infraRetryDelayS,
+  sleep = (ms) => new Promise((resolveSleep) => { setTimeout(resolveSleep, ms); }),
+  log = (msg) => { console.error(msg); },
+}) {
+  const policy = formalInfraRetryPolicy({ infraRetries, infraRetryDelayS, env: baseEnv });
+  const onceArgs = {
+    languageMode, asmWorkflowDir, irWorkflowDir, sourceWorkflowDir, sourceContract,
+    gpuCandidates, workspace, sessionId, performanceBaselineHsaco, pairedBlocks,
+    kernelEnvScript, captureDir, deadlineMs, baseEnv, spawnProcess,
+  };
+  let last = null;
+  const totalAttempts = policy.maxExtraAttempts + 1;
+  for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+    if (Number.isFinite(deadlineMs) && Date.now() >= deadlineMs) {
+      return {
+        ...(last || {
+          skipped: false, returncode: 124, stdout: '', stderr: '',
+          signal: '', timedOut: true,
+        }),
+        attempts: Math.max(0, attempt - 1),
+        infra_retries_exhausted: true,
+        infra_retry_stopped: 'deadline',
+      };
+    }
+    onceArgs.deadlineMs = deadlineMs;
+    last = await runFormalRetestOnce(onceArgs);
+    if (last.skipped) return { ...last, attempts: attempt };
+    const { status, reason } = readFormalRetestStatus(workspace, { languageMode });
+    const retryable = isRetryableFormalInfraFailure(status, {
+      returncode: last.returncode,
+    });
+    if (!retryable || attempt >= totalAttempts) {
+      return {
+        ...last,
+        attempts: attempt,
+        formal_status: status || undefined,
+        infra_retried: attempt > 1,
+      };
+    }
+    const waitMs = policy.delayMs;
+    if (Number.isFinite(deadlineMs) && Date.now() + waitMs >= deadlineMs) {
+      log(`formal retest: infrastructure_unhealthy`
+        + `${reason ? ` (${String(reason).slice(0, 120)})` : ''}; `
+        + `no time left for delayed retry ${attempt}/${policy.maxExtraAttempts}`);
+      return {
+        ...last,
+        attempts: attempt,
+        formal_status: status || undefined,
+        infra_retried: attempt > 1,
+        infra_retry_stopped: 'deadline_before_delay',
+      };
+    }
+    log(`formal retest: infrastructure_unhealthy`
+      + `${reason ? ` (${String(reason).slice(0, 120)})` : ''}; `
+      + `delayed retry ${attempt}/${policy.maxExtraAttempts} in ${Math.round(waitMs / 1000)}s`);
+    await sleep(waitMs);
+  }
+  return { ...last, attempts: totalAttempts, infra_retried: true };
 }
 
 const CAPTURE_BINDING_KEYS = ['capture_identity', 'capture_identity_sha256', 'capture_quality'];
