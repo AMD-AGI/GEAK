@@ -220,7 +220,8 @@ The workflow writes the following fields to the result file.
     "single_kernel_route": ["c5"],       // regions the analysis left to single-kernel work (never routed)
     "hotspots": [{"kernel": "gemm_kernel", "pct_gpu_time": 12, "single_kernel_gain_pct_expected": 1.2, "basis": "..."}],
     "schedule": [{"slot": "h_gemm", "candidates": [{"short_name": "kf_c4", "kind": "fusion", "est_gain_pct": 3, "basis": "..."}]}],
-    "handbacks": [{"short_name": "kf_c2", "handback": ".../kernel_fusion/handback/kf_c2", "ok": true, "warnings": []}],
+    "handbacks": [{"short_name": "kf_c2", "handback": ".../kernel_fusion/handback/kf_c2/<digest16>", "candidate_digest": "<sha256>",
+                   "ok": true, "warnings": []}],
     "routed": ["kf_c2"],                 // regions the architect sent to the kernel track
     "unprepared": [ /* recommended regions without a region UT, with the reason (e.g. "mega_needs_8_gpus") */ ],
     "accepted": [{"short_name": "kf_c2", "fusion_id": "c2", "isolated_speedup": 1.3, "e2e_delta_pct": 1.8}],

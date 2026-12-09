@@ -70,12 +70,12 @@ ok((src.match(/\.\.\.\(KF_ON && KF_INPUTS\),/g) || []).length === 4,
   'its regions reach Strategize, both re-strategizes and plan_milestone (KF_INPUTS, {} until there are regions)');
 ok(['...(KF_ON ? kfExpand(c) : c), idx: i',
   "(KF_ON && kfExtractIntro(c)) || 'Capture shapes + oracle; emit an immutable unittest task dir.'",
-  '...(KF_ON && kfExtractInputs(c)),', "task: ((KF_ON && kfLaneTask(c)) || 'Compare candidate backends '",
+  '...(KF_ON && kfExtractInputs(c, g)),', "task: ((KF_ON && kfLaneTask(c)) || 'Compare candidate backends '",
   '...(KF_ON && kfResultFields(c)) },', '...(KF_ON && kfAccuracyFor(c)),'].every((s) => src.split(s).length === 2),
   'the Milestone loop treats a region as a kernel candidate: one hook each in plan, extract, lane and integrate');
 const count = (s) => src.split(s).length - 1;
-ok(count('if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, true)));') === 1 &&
-  count('if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, false)));') === 1 &&
+ok(count('if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, true, onCard)));') === 1 &&
+  count('if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, false, onCard)));') === 1 &&
   count('const slots = (KF_ON && !FAST_MODE && kfRegions.size) ? kfSlots() : heads.map((h) => ({ h }));') === 1 &&
   count('const ext = (KF_ON && !headExt) ? kfSlotExt(headCands) : headExt;') === 1 && count('break headRoute;') === 5 &&
   count('kernel_candidates: KF_ON ? kfByGain(kernelQueue) : kernelQueue') === 2 &&
@@ -219,7 +219,8 @@ ok(has(utc, ['## L3 MegaKernel', '`required_gpu_count`', '`tp`', '`ep`', 'weight
   'fusion_ut_contract.md: the L3 MegaKernel part (per-rank weights and online reference I/O, multi-rank controls)');
 const hbp = promptOf(on, 'handback kf_c2');
 ok(before(on, 'handback kf_c2', 'integrate kf_c2') && hbp.includes('fusion_handback.py') && hbp.includes(`--task-dir '${EV}/tasks/kf_c2'`) &&
-  hbp.includes(`--out '${EV}/kernel_fusion/handback/kf_c2'`) && !labels(on).includes('handback mk_gemm') &&
+  hbp.includes(`--out-root '${EV}/kernel_fusion/handback/kf_c2'`) && /--gpu '\d+' --timeout \d+/.test(hbp) &&
+  !labels(on).includes('handback mk_gemm') &&
   kfOf(on).handbacks.length === 1 && kfOf(on).handbacks[0].ok === true,
   'a region\'s lane result is assembled into the unified hand-back and checked before its A/B; a single kernel has none');
 
@@ -299,8 +300,8 @@ ok(has(fa, ['~2 µs', '7 TB/s', 't_floor', 'D3', 'D4', 'Launch-only regions', 'C
 
 console.log('\n## E2. L3 MegaKernel on a whole GPU group; the recommended set held to KF_LEVELS');
 ok(/const KF_UNSUPPORTED = String\(A\.kf_unsupported_patterns \|\| 'L4 \(whole-layer MonoKernel\)'\);/.test(src) &&
-  /budget: KERNEL_BUDGET, gpu_ids: c\.gpu_id, exp_root: `\$\{EVAL_DIR\}\/kernels\/_exp`, \.\.\.kfLaneGpus\(c\),/.test(src) &&
-  count('kfLaneGpus(c)),') === 0 && /\.\.\.\(kfMegaN\(r\) > 1 \? \{ required_gpu_count: kfMegaN\(r\) \} : \{\}\)/.test(src),
+  src.includes("budget: KERNEL_BUDGET, gpu_ids: group ? group.join(',') : c.gpu_id, exp_root: `${EVAL_DIR}/kernels/_exp`,") &&
+  !/kfLaneGpus|kfGpuGroup|KF_GPUS|GPU_LIST\.slice\(0, n\)/.test(src) && /\.\.\.\(kfMegaN\(r\) > 1 \? \{ required_gpu_count: kfMegaN\(r\) \} : \{\}\)/.test(src),
   'only L4 is unsupported by default; a Mega lane gets its group in a HeadKernel slot and in the Milestone loop');
 const mg = run('on_agentx_mega');
 const pm = promptOf(mg, 'kernel_extractor:prepare kf_c5'), lm = laneOf(mg, 'kf_c5');
@@ -324,8 +325,15 @@ ok(laneOf(mn, 'kf_c5').mode === 'mega' && !names(mn).includes('kf_c5') && names(
 const ms = run('on_agentx_mega_megamode_nodeliver_scored');
 ok(names(ms).includes('kf_c5') && promptOf(ms, 'handback kf_c5').includes('cand_a.diff') &&
    JSON.stringify(ms.result).includes('"mega_provisional":"cand_a"') &&
+   /\\?"provisional\\?":\\?"cand_a/.test(promptOf(ms, 'handback kf_c5')) &&
    !promptOf(ms, 'handback kf_c5').includes('cand_b.diff'),
-  'kf_mega_mode: without a finalist, the best SCORED candidate (not a faster runnable one) goes to the hand-back check and the A/B');
+  'kf_mega_mode: without a finalist, only the candidate the LANE returns as mega_provisional goes to the hand-back ' +
+  '(marked provisional, so it is re-verified) and the A/B');
+const mu = run('on_agentx_mega_megamode_nodeliver_unvouched');
+ok(laneOf(mu, 'kf_c5').mode === 'mega' && !names(mu).includes('kf_c5') && !labels(mu).includes('handback kf_c5') &&
+   !/function megaLaneResult[\s\S]*?mega_candidate_registry[\s\S]*?\n\}/.test(src.slice(src.indexOf('function megaLaneResult'),
+     src.indexOf('\n}\n', src.indexOf('function megaLaneResult')) + 3)),
+  'kf_mega_mode: a scored registry entry the lane did not return as mega_provisional is never picked by the e2e workflow');
 ok(promptOf(mg, 'handback kf_c5').includes('"required_gpu_count":2') && names(mg).includes('kf_c5'),
   'Mega: the hand-back states the ranks, and the region is A/B\'d and banked like any other');
 ok(kfOf(mg).unprepared.some((u) => u.id === 'c6' && u.reason === 'mega_needs_4_gpus') &&
@@ -463,6 +471,10 @@ ok(!labels(axh).some((l) => /^extract/.test(l)) && labels(axh).includes('kernel_
   before(axh, 'integrate kf_c2:kf_c2', 'integrate k_norm') && !labels(axh).some((l) => /^integrate kf_c\d$/.test(l)) &&
   (heads(axh)[0] || {}).fusion_id === 'c4',
   'AgentX: every slot takes its region\'s prepared UT (nothing is extracted), best estimate first; the Milestone loop gets the single kernel');
+ok(axh.logs.some((l) => l.includes('[heads] 3 head(s) at once on GPUs {0,1}')) &&
+  ['kf_c4', 'kf_c1', 'kf_c2'].every((n) => ['0', '1'].includes(String((axh.lanes.find((l) => l.kernel_path.endsWith(`/${n}`)) || {}).gpu_ids))) &&
+  /const headPool = KERNEL_EXTRACT_ON && !ABLATION_ARM && GPU_LIST\.length > 1 && heads\.length \? makeSem\(GPU_LIST\) : null;/.test(src),
+  'AgentX with regions keeps the parallel HeadKernel: slots run at once, each region lane on a card leased from the head pool');
 
 console.log('\n## H. HeadKernel selection rule and regions built on the head winner');
 const rl = run('on_head_rule');

@@ -24,6 +24,13 @@ switch, the `kf_*` knobs and the `kernel_fusion` result record are in
   head's failed extract or no-win bake-off ends only the head's route) and meet in the head's A/B against one shared
   reference; the best measured lands. Order and estimates: `kernel_fusion.schedule`. No fusion profile → GEAK's own
   HeadKernel and Milestone order.
+  - **Parallelism and GPUs**: slots are HeadKernel's units of work, so the parallel head track stays on with KF: with
+    more than one card the slots run at once and only their A/Bs are serial, in schedule order. Candidates in one
+    slot run in order inside it (they compete for the same kernel, and a stacked region needs the head's winner).
+    Every candidate leases its cards from HeadKernel's one pool (`makeSem(GPU_LIST)`): one card, or a group of
+    `required_gpu_count` for an L3 MegaKernel region; the leased ids are what its extraction, lane and hand-back
+    re-verification get. KernelExtract's region and deferred-head UT preparations lease from one pool the same way,
+    and the Milestone loop uses its own `withGpus` lease.
   - **Selection** (`head_multi_min_pct`, default 5): every option estimated ≥ threshold runs; if none reaches it only
     the best runs, the rest are `not_run` in the schedule (left-out regions stay queued).
   - **Stacking** (`kf_stack_on_head`, default on): a region on the head's kernel is built ON TOP of the head's banked
@@ -46,11 +53,13 @@ switch, the `kf_*` knobs and the `kernel_fusion` result record are in
 **L3 MegaKernel** (`mega: true`, `required_gpu_count` N, `comm`): recommended like any L3 region (only L4 is
 unsupported by default; a recommended level outside `kf_implementable_levels` is dropped by the code). Its UT is
 prepared on a leased group of N cards (`GPU_GROUP`, via `makeSem`) under the L3 MegaKernel part of
-`fusion_ut_contract.md`; its lane gets `gpu_ids` = the group, `gpus_per_job` = N, and reads `kf_mega_skill` first.
-With `kf_mega_mode=true` the lane is `kernel_lane.js` mode=mega on the region UT (`region_ut` = the task dir, plus the
-`mega_*` keys of `kf_mega_args`): only its validated finalist (`mega_deliverable`) is a result; without one, its best
-scored candidate above 1.03x is offered as `mega_provisional` (marked in the slot, ledger and report) and lands only
-through the hand-back check and the e2e A/B.
+`fusion_ut_contract.md`; its lane gets `gpu_ids` = the leased group, `gpus_per_job` = N, and reads `kf_mega_skill`
+first. With `kf_mega_mode=true` the lane is `kernel_lane.js` mode=mega on the region UT (`region_ut` = the task dir,
+plus the `mega_*` keys of `kf_mega_args`). The lane decides what it delivers: its validated finalist
+(`mega_deliverable`), or, only when its finalist re-test was skipped for time (not failed, no unsafe agent timeout),
+the hard-pass scored candidate it returns as `mega_provisional` (verified head, patch, calibrated score > 1.0x). The
+e2e workflow never picks from `mega_candidate_registry`; a provisional result is marked in the slot, ledger and
+report, and lands only after the hand-back check re-verifies it on the region UT and the e2e A/B.
 Needing more GPUs than the run has → `unprepared` with `mega_needs_<N>_gpus`. L4 MonoKernel is ranked but never
 prepared or routed (`kf_unsupported_patterns`).
 
@@ -76,8 +85,12 @@ One UT standard and one hand-back for every region (`roles/_fragments/fusion_ut_
 `meta.json` `level` / `analysis` / `cases` / `regime.speculative` / `acceptance`, `analysis.json`, `controls/` +
 `controls.json`, `selfcheck.json`; hand-back `kernel_src/`, `support.json`, `init.py` (optional), `ut_result.json`,
 `notes.md`. After a lane, `scripts/fusion_handback.py assemble --check` builds it under
-`EVAL_DIR/kernel_fusion/handback/<short_name>/` and checks it against the UT before the A/B (a rejected hand-back
-never reaches the A/B); `fusion_handback.py check --run` re-runs the UT on an outside hand-back.
+`EVAL_DIR/kernel_fusion/handback/<short_name>/<candidate_digest[:16]>/` (one fresh directory per candidate:
+`candidate_digest` is the sha256 of its `kernel_src/`) and checks it against the UT before the A/B (a rejected
+hand-back never reaches the A/B). `ut_result.json` is evidence only when it names that digest: the lane's own result
+is bound when the lane validated exactly that patch; an implementer's, a provisional or a mismatched one is
+re-verified by re-running the UT on the candidate's leased GPUs, and fails the check when it cannot be.
+`fusion_handback.py check --run` re-runs the UT on an outside hand-back.
 
 ## Files
 

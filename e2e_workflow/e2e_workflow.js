@@ -3767,17 +3767,15 @@ const KF_MEGA_ARGS = Object.fromEntries(Object.entries(A.kf_mega_args && typeof 
   ? A.kf_mega_args : {}).filter(([k]) => /^mega_/.test(k)));
 const kfMegaLaneArgs = (c, taskDir) => (KF_MEGA_MODE && taskDir && kfMegaN(kfRegionOf(c))
   ? { ...KF_MEGA_ARGS, mode: 'mega', region_ut: taskDir } : {});
+// The lane decides what mode=mega delivers (kernel_lane.js megaFinish): its finalist or its mega_provisional.
 function megaLaneResult(r) {
   if (!r || r.mode !== 'mega' || r.mega_deliverable === true) return r;
-  const best = (Array.isArray(r.mega_candidate_registry) ? r.mega_candidate_registry : [])
-    .filter((c) => ['scored', 'finalist'].includes(c.status) && Number(c.absolute_score) > 1.03 && c.patch)
-    .sort((a, b) => b.absolute_score - a.absolute_score)[0];
-  if (!best) return { ...r, final_patch: '' };
-  log(`  mode=mega selected no finalist; offering its best scored candidate ${best.id} ` +
-    `(${Number(best.absolute_score).toFixed(3)}x, not finalist-re-tested) to the hand-back check and the e2e A/B.`);
-  const x = Number(best.absolute_score);
-  return { ...r, final_patch: best.patch, final_speedup: x, final_weighted: x, final_geomean: x,
-    mega_provisional: best.id };
+  const p = r.mega_provisional;
+  if (!(p && p.id && p.patch && Number(p.absolute_score) > 1.0)) return { ...r, final_patch: '' };
+  const x = Number(p.absolute_score);
+  log(`  mode=mega: no finalist; the lane offers ${p.id} (${x.toFixed(3)}x, ${p.reason || 'provisional'}) ` +
+    'to the hand-back check (which re-runs the UT) and the e2e A/B.');
+  return { ...r, final_patch: p.patch, final_speedup: x, final_weighted: x, final_geomean: x, mega_provisional: p.id };
 }
 
 const KF_CANDIDATE_SCHEMA = obj({
@@ -3967,13 +3965,12 @@ async function kfPrepareRegions(prepared, throughput) {
   kfClock();
   const late = () => kfLeftMs() <= AGENT_TIMEOUT_FLOOR_MS;
   const picks = (kfRecord.recommended || []).map((id) => kfRegions.get(String(id))).filter((c, i, a) => c && a.indexOf(c) === i);
-  const got = await parallel(picks.map((c, i) => async () => {
+  const got = await parallel(picks.map((c) => async () => {
     if (!kfSeamOf(c)) return { c, why: 'no seam.target_callable' };
     if (kfMegaShort(c)) return { c, why: kfMegaShort(c) };
     if (late()) return { c, why: 'time: the fusion share of the search window is spent' };
     try {
-      return await kfGpuGroup(c, async (group) => {
-        const gpu = group ? group[0] : GPU_LIST[i % GPU_LIST.length];
+      return await extractLease(kfMegaN(c) || 1, async (gpu, group) => {
         const first = await kfPrepare(c, gpu, null, throughput, group);
         return { c, ...(first.k || late() ? first : await kfPrepare(c, gpu, String(first.why).slice(0, 1500), throughput, group)) };
       });
@@ -4020,11 +4017,11 @@ async function kfPrepareDeferredHeads(prepared, throughput) {
   if (!picks.length) return prepared;
   log(`[kf] deferred targets estimated at or above ${HEAD_MULTI_MIN_PCT}%: ` +
     picks.map((p) => `${p.d.short_name} ${p.est.toFixed(2)}%`).join(', ') + ' — preparing their UTs.');
-  const got = await parallel(picks.map((p, i) => async () => {
+  const got = await parallel(picks.map((p, i) => async () => extractLease(1, async (gpu) => {
     if (late()) return { p, why: 'time: the fusion share of the search window is spent' };
     const t = String(p.d.short_name || `deferred_${i}`);
     const inputs = {
-      EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[i % GPU_LIST.length], WORKLOAD, TASK, ROUND: `deferred_${t}`,
+      EVAL_DIR, MODEL_PATH, GPU_ID: gpu, WORKLOAD, TASK, ROUND: `deferred_${t}`,
       BASELINE_LOG: `${EVAL_DIR}/baseline/server.log`, BASELINE_BENCH_DIR: `${EVAL_DIR}/baseline`,
       BASELINE_SUMMARY: `${EVAL_DIR}/baseline_summary.md`, BASELINE_ITERATION_DIR: `${EVAL_DIR}/baseline/iterations`,
       EVIDENCE_DIR: `${EVAL_DIR}/kernel_extraction/round_deferred_${t}`,
@@ -4059,7 +4056,7 @@ async function kfPrepareDeferredHeads(prepared, throughput) {
     } catch (e) {
       return { p, why: String((e && e.message) || e).slice(0, 300) };
     }
-  }));
+  })));
   const added = [];
   for (const r of got.filter(Boolean)) {
     if (r.k) {
@@ -4074,9 +4071,13 @@ async function kfPrepareDeferredHeads(prepared, throughput) {
   log(`[kf] deferred-target UTs: ${added.length} of ${picks.length} joined the head queue${added.length ? ` (${added.join(', ')})` : ''}.`);
   return prepared;
 }
-let KF_GPUS = null;
-const kfGpuGroup = (c, fn) => (kfMegaN(c) ? (KF_GPUS = KF_GPUS || makeSem(GPU_LIST)).with(kfMegaN(c), fn) : fn(null));
-const kfLaneGpus = (c) => { const n = kfMegaN(kfRegionOf(c)); return !n ? {} : { gpu_ids: GPU_LIST.slice(0, n).join(','), gpus_per_job: n }; };
+// KernelExtract's lease (makeSem, as in HeadKernel / Milestone): each UT preparation holds n cards of one pool.
+// fn(gpu, group): group = the n cards when n > 1, else null.
+let EXTRACT_GPUS = null;
+const extractLease = (n, fn) => (EXTRACT_GPUS = EXTRACT_GPUS || makeSem(GPU_LIST))
+  .with(n, (g) => fn(g[0], n > 1 ? g : null));
+// gpu_lock.sh spec of a lease: the card, or group:<ids> for a multi-GPU group.
+const gpuSpec = (gpu, group) => (group && group.length > 1 ? `group:${group.join(',')}` : String(gpu ?? ''));
 function kfMerge(queue, fused) {
   const out = (queue || []).slice();
   for (const f of fused) {
@@ -4105,10 +4106,11 @@ function kfExpand(c) {
 const kfExtractIntro = (c) => (!kfRegionOf(c) ? '' : kfIntro(
   `Build the immutable unittest task dir for a FUSION REGION, not a single kernel. Read ${KF_UT_CONTRACT} first: ` +
   'its FUSION UT CONTRACT and its kernel_extractor section are your scope for this invocation.'));
-const kfExtractInputs = (c) => (!kfRegionOf(c) ? {} : { FUSION_ANALYSIS: kfAnalysisOf(kfRegionOf(c)),
+// group: the leased cards of a multi-GPU region (the same ones its lane and hand-back check get), else null.
+const kfExtractInputs = (c, group) => (!kfRegionOf(c) ? {} : { FUSION_ANALYSIS: kfAnalysisOf(kfRegionOf(c)),
   MEM_BUDGET_SCRIPT: KF_MEM_BUDGET_SCRIPT, BASELINE_LOG: `${EVAL_DIR}/baseline/server.log`,
   ...(A.kf_workload_summary ? { WORKLOAD_SUMMARY: String(A.kf_workload_summary) } : {}),
-  ...(kfLaneGpus(c).gpu_ids ? { GPU_GROUP: kfLaneGpus(c).gpu_ids, REQUIRED_GPU_COUNT: kfLaneGpus(c).gpus_per_job } : {}) });
+  ...(group && group.length > 1 ? { GPU_GROUP: group.join(','), REQUIRED_GPU_COUNT: group.length } : {}) });
 function kfLaneTask(c) {
   const r = kfRegionOf(c);
   if (!r) return '';
@@ -4215,15 +4217,25 @@ function kfSlots() {
       (sl.not_run ? ` not run: ${sl.not_run.map((c) => `${c.short_name} ${c.est_gain_pct}%`).join(', ')}` : '')).join('; '));
   return pick;
 }
-async function kfSlotCands(sl, first) {
+async function kfSlotCands(sl, first, onCard) {
   const out = [];
-  for (const k of sl.kf) if ((estGainPct(k) > sl.headGain) === first) out.push(...(await kfSlotCand(sl.h, k)));
+  for (const k of sl.kf) if ((estGainPct(k) > sl.headGain) === first) out.push(...(await kfSlotCand(sl.h, k, null, onCard)));
   return out;
 }
-async function kfSlotCand(h, k, onWinner) {
+// onCard: HeadKernel's lease; the region's extraction, lane and hand-back all run on the cards it hands out.
+async function kfSlotCand(h, k, onWinner, onCard) {
   const at = kernelQueue.indexOf(k);
   if (at < 0 || laneWindowShort(`fused lane ${h.short_name}`)) return [];
-  const c = { ...kfExpand(kernelQueue.splice(at, 1)[0]), gpu_id: h.gpu_id };
+  const c0 = { ...kfExpand(kernelQueue.splice(at, 1)[0]), gpu_id: h.gpu_id };
+  try {
+    return await onCard(c0, (gpu, group) => kfSlotCandOn(h, { ...c0, gpu_id: gpu }, group, onWinner));
+  } catch (e) {
+    log(`  ${h.short_name}:${c0.short_name}: no GPU lease (${String((e && e.message) || e).slice(0, 300)}); the slot goes on.`);
+    history.ledger.push({ direction: `${h.short_name}:${c0.short_name}`, verdict: 'dead_end', lesson: 'no GPU lease' });
+    return [];
+  }
+}
+async function kfSlotCandOn(h, c, group, onWinner) {
   const tag = `${h.short_name}:${c.short_name}`;
   const fail = (lesson) => {
     log(`  ${tag}: ${lesson}; the slot goes on with its other candidates.`);
@@ -4234,7 +4246,7 @@ async function kfSlotCand(h, k, onWinner) {
     EVAL_DIR, MODEL_PATH, GPU_ID: c.gpu_id, WORKLOAD, KERNEL: c,
     CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv, SKILL_DIR: WORKFLOW_DIR,
     ...engineWorkload(),
-    ...kfExtractInputs(c),
+    ...kfExtractInputs(c, group),
   }, { phase: 'HeadKernel', label: `extract ${c.short_name}`, schema: EXTRACT_SCHEMA });
   if (!x || x.editable === false || x.unittest_smoke !== 'pass' || !x.task_dir) return fail(`region UT failed (${extractFailWhy(x)})`);
   let r;
@@ -4242,7 +4254,8 @@ async function kfSlotCand(h, k, onWinner) {
     r = await fastBoundedWorkflow({ scriptPath: KERNEL_WF_SCRIPT }, {
       kernel_path: x.task_dir, workflow_dir: KERNEL_WF_DIR,
       use_expert_skills: USE_EXPERT_SKILLS ? 'true' : 'false', expert_skills_dir: EXPERT_SKILLS_DIR, ...KB_ARGS,
-      budget: KERNEL_BUDGET, gpu_ids: c.gpu_id, exp_root: `${EVAL_DIR}/kernels/_exp`, ...kfLaneGpus(c),
+      budget: KERNEL_BUDGET, gpu_ids: group ? group.join(',') : c.gpu_id, exp_root: `${EVAL_DIR}/kernels/_exp`,
+      ...(group ? { gpus_per_job: group.length } : {}),
       ...kfMegaLaneArgs(c, x.task_dir),
       task: kfLaneTask(c) + kfOnWinnerTask(h, onWinner), apply_to_original: 'false',
     }, tag);
@@ -4253,7 +4266,7 @@ async function kfSlotCand(h, k, onWinner) {
   const iso = !r ? 0 : KERNEL_EXTRACT_ON ? (r.final_weighted ?? r.final_speedup ?? 0)
     : (r.final_weighted != null ? r.final_weighted : r.final_geomean);
   if (!(iso > 1.0) || !r.final_patch) return fail(`no isolated speedup (${r ? r.reason || r.validation_status : 'lane not run'})`);
-  const hbWhy = await kfHandbackGate(c, x.task_dir, { ...r, final_weighted: iso }, 'HeadKernel');
+  const hbWhy = await kfHandbackGate(c, x.task_dir, { ...r, final_weighted: iso }, 'HeadKernel', gpuSpec(c.gpu_id, group));
   if (hbWhy) return fail(`hand-back rejected (${hbWhy.slice(0, 300)})`);
   log(`  ${tag}: fused kernel ${iso.toFixed(2)}x weighted; it joins ${h.short_name}'s candidates.`);
   return [{ kind: 'authored', source: c.short_name, winner_kind: 'patch', language: c.candidate_backends[0],
@@ -4296,24 +4309,31 @@ async function kfOverlayGate(integ, inputs, phaseName) {
 }
 
 const KF_HANDBACK_SCHEMA = obj({ ok: { type: 'boolean' }, problems: arrStr, warnings: arrStr,
-  handback: { type: 'string' }, speedup: { type: 'number' } }, ['ok']);
-async function kfHandbackGate(c, taskDir, lane, phaseName) {
+  handback: { type: 'string' }, speedup: { type: 'number' }, candidate_digest: { type: 'string' } }, ['ok']);
+const KF_HANDBACK_RERUN_S = 3600;   // a hand-back re-verification: one run of the region UT
+// One directory per candidate (<root>/<digest>); evidence not bound to that digest is re-verified on `gpu` (the
+// caller's lease, a gpu_lock.sh spec) by re-running the region UT, never passed unverified.
+async function kfHandbackGate(c, taskDir, lane, phaseName, gpu) {
   if (!kfRegionOf(c)) return '';
-  const out = `${EVAL_DIR}/kernel_fusion/handback/${c.short_name}`;
+  const root = `${EVAL_DIR}/kernel_fusion/handback/${c.short_name}`;
   const ev = lane.kernel_eval_dir || lane.eval_dir || '';
   const laneJson = JSON.stringify({ validation_status: lane.validation_status || '', timing_basis: lane.timing_basis || '',
     final_weighted: lane.final_weighted ?? lane.isolated_speedup ?? null, final_geomean: lane.final_geomean ?? null,
-    report_path: lane.report_path || (ev ? `${ev}/tech_lead_report.md` : '') });
+    report_path: lane.report_path || (ev ? `${ev}/tech_lead_report.md` : ''),
+    ...(lane.mega_provisional ? { provisional: lane.mega_provisional } : {}) });
   const res = await safeAgent('Run EXACTLY this command and nothing else:\n```bash\n' +
     `python3 ${shq(`${WORKFLOW_DIR}/scripts/fusion_handback.py`)} assemble --check --task-dir ${shq(taskDir)} ` +
-    `--final-patch ${shq(lane.final_patch || '')} --out ${shq(out)} --lane-result ${shq(laneJson)} ` +
-    `--region ${shq(JSON.stringify({ phases: c.phases || [], m_range: c.m_range || '', ...kfPick(kfRegionOf(c), ['required_gpu_count']) }))}\n` + '```\nIt prints ' +
+    `--final-patch ${shq(lane.final_patch || '')} --out-root ${shq(root)} --lane-result ${shq(laneJson)} ` +
+    `--region ${shq(JSON.stringify({ phases: c.phases || [], m_range: c.m_range || '', ...kfPick(kfRegionOf(c), ['required_gpu_count']) }))} ` +
+    `--gpu ${shq(String(gpu ?? ''))} --timeout ${KF_HANDBACK_RERUN_S}\n` + '```\nIt prints ' +
     'one JSON object (and exits 1 when the check fails). Return that object EXACTLY as printed. Do NOT modify any ' +
     'file and do NOT run anything else.',
-    { phase: phaseName, label: `handback ${c.short_name}`, effort: 'low', schema: KF_HANDBACK_SCHEMA }, 1, () => 10 * 60000);
+    { phase: phaseName, label: `handback ${c.short_name}`, effort: 'low', schema: KF_HANDBACK_SCHEMA }, 1,
+    () => (KF_HANDBACK_RERUN_S + 600) * 1000);
   const why = !res ? 'the hand-back check did not run' : res.ok === true ? '' : (res.problems || []).join('; ') || 'not ok';
-  kfRecord.handbacks.push({ short_name: c.short_name, handback: out, ok: !why, ...(why ? { reason: why.slice(0, 600) } : {}),
-    warnings: ((res && res.warnings) || []).slice(0, 5) });
+  kfRecord.handbacks.push({ short_name: c.short_name, handback: (res && res.handback) || root, ok: !why,
+    ...(res && res.candidate_digest ? { candidate_digest: res.candidate_digest } : {}),
+    ...(why ? { reason: why.slice(0, 600) } : {}), warnings: ((res && res.warnings) || []).slice(0, 5) });
   if (why) log(`[kf] ${c.short_name}: hand-back rejected: ${why}`);
   return why;
 }
@@ -6347,18 +6367,31 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
     }
   } else {
   // AgentX heads reuse UTs prepared against the baseline, so with more than one card every head's
-  const headPool = KERNEL_EXTRACT_ON && !ABLATION_ARM && !(KF_ON && !FAST_MODE && kfRegions.size) && GPU_LIST.length > 1 && heads.length ? makeSem(GPU_LIST) : null;
+  // bake-off and author lanes run at once, each on its own lease, on the serial loop's per-lane budgets; the A/Bs
+  // below stay serial, in head order. With KernelFusion the slots (a head and the fusion regions on its kernels, or
+  // a region alone) are the units: each slot's candidates run in order inside it, different slots run at once, and
+  // every candidate (single kernel, fusion region, MegaKernel group) leases its cards from the same pool.
+  const headPool = KERNEL_EXTRACT_ON && !ABLATION_ARM && GPU_LIST.length > 1 && heads.length ? makeSem(GPU_LIST) : null;
   const slots = (KF_ON && !FAST_MODE && kfRegions.size) ? kfSlots() : heads.map((h) => ({ h }));
   // Serial, a multi-GPU head holds ONE group of required_gpu_count GPU_LIST cards for its bake-off and
   // author lanes (AgentX extraction reuses the prepared UT: no GPU work); heads run one at a time, so
-  // the group is released when the next head starts.
-  const headGpus = !headPool && slots.some((sl) => gpuNeed(sl.h) !== 1) ? makeSem(GPU_LIST) : null;
+  // the group is released when the next head starts. A multi-GPU region in a slot leases from the same pool.
+  const slotNeeds = (sl) => [gpuNeed(sl.h), ...(KF_ON ? [...(sl.kf || []), ...(sl.stack || [])].map((k) => kfMegaN(kfRegionOf(k)) || 1) : [])];
+  const headGpus = !headPool && slots.some((sl) => slotNeeds(sl).some((n) => n !== 1)) ? makeSem(GPU_LIST) : null;
   let headGroup = null;
-  // fn(gpu, group): group is a multi-GPU head's whole set of cards, null for a one-card job. In
-  // parallel each job leases its own: one card, or a group of required_gpu_count cards.
-  const onCard = (h, fn) => {
-    if (!headPool) return fn(headGroup ? headGroup[0] : h.gpu_id, headGroup);
-    const n = gpuNeed(h);
+  // fn(gpu, group): group = a multi-GPU job's cards, else null. Parallel: each job leases its own. Serial: the
+  // head's card or group when it fits, else a group from the pool.
+  const onCard = (job, fn) => {
+    const n = gpuNeed(job);
+    if (!headPool) {
+      if (n === 1) return fn(headGroup ? headGroup[0] : job.gpu_id, null);
+      if (headGroup && headGroup.length >= n) return fn(headGroup[0], headGroup.slice(0, n));
+      // The head's own group stays held: waiting for cards it holds would never end.
+      if (headGroup && n > headGpus.size - headGroup.length) {
+        throw new Error(`${n} card(s) needed while the head holds ${headGroup.length} of the ${headGpus.size}-card pool`);
+      }
+      return headGpus.with(n, (g) => fn(g[0], g));
+    }
     return headPool.with(n, (g) => fn(g[0], n === 1 ? null : g));
   };
   // A/Bs owed after the parallel heads' lanes when nothing is queued behind them (window lanes).
@@ -6381,7 +6414,7 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
     if (headGpus && gpuNeed(h) !== 1) headGroup = await headGpus.acquire(gpuNeed(h));
     const isDominant = !h.kf_only && (h.pct_gpu_time || 0) >= HEAD_PROTECT_PCT;
     const headCands = [];
-    if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, true)));
+    if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, true, onCard)));
     let headExt = null, routeEnded = false;
     headRoute: {
     if (h.kf_only) { routeEnded = true; break headRoute; }
@@ -6576,11 +6609,11 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
       }
     }
     }
-    if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, false)));
+    if (KF_ON && slot.kf) headCands.push(...(await kfSlotCands(slot, false, onCard)));
     if (KF_ON) {
       if (slot.stack && slot.stack.length && !headCands.length) {
         log(`  ${h.short_name}: no single-kernel winner to stack on; ${slot.stack.length} region(s) on its kernel run on their own.`);
-        for (const k of slot.stack) headCands.push(...(await kfSlotCand(h, k)));
+        for (const k of slot.stack) headCands.push(...(await kfSlotCand(h, k, null, onCard)));
         slot.stack = [];
       }
     }
@@ -6742,7 +6775,7 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
           apply_flags: bestPick.cand.apply_flags || '', accepted_overlay: bestPick.integ.accepted_overlay || '' } : null;
         for (const k of slot.stack) {
           if (TIME_DEADLINE_HIT || searchClosed(`${h.short_name}: region on the head winner`)) break;
-          for (const cand of await kfSlotCand(h, k, w)) {
+          for (const cand of await kfSlotCand(h, k, w, onCard)) {
             const inputs = mkIntegrateInputs(cand, headCands.length, null);
             const integ = await runIntegrateBothLegs(
               'Apply a fused region built on top of this head\'s banked single-kernel winner; gate on e2e throughput ' +
@@ -6865,7 +6898,7 @@ while (want('kernel') && !TIME_DEADLINE_HIT && dispatched < BUDGET &&
         EVAL_DIR, MODEL_PATH, GPU_ID: c.gpu_id, WORKLOAD, KERNEL: c,
         CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv, SKILL_DIR: WORKFLOW_DIR,
         ...engineWorkload(),
-        ...(KF_ON && kfExtractInputs(c)),
+        ...(KF_ON && kfExtractInputs(c, g)),
       },
       { phase: 'Milestone', label: `extract ${c.short_name}`, schema: EXTRACT_SCHEMA });
     if (!ext || ext.editable === false || ext.unittest_smoke !== 'pass' || !ext.task_dir) {
@@ -6930,7 +6963,8 @@ while (want('kernel') && !TIME_DEADLINE_HIT && dispatched < BUDGET &&
       continue;
     }
     if (KF_ON) {
-      const hbWhy = await kfHandbackGate(c, ext.task_dir, kl, 'Milestone');
+      const hbWhy = await withGpus(milestoneGpus, c, (g) =>
+        kfHandbackGate(c, ext.task_dir, kl, 'Milestone', gpuSpec(g ? g[0] : c.gpu_id, g)));
       if (hbWhy) {
         history.ledger.push({ direction: c.short_name, isolated_speedup: kl.isolated_speedup, verdict: 'dead_end',
           lesson: `hand-back rejected: ${hbWhy}`.slice(0, 600) });
