@@ -300,3 +300,71 @@ def test_every_agent_is_forbidden_to_start_formal_sessions():
     assert "GEAK_FORMAL_RETEST_FORBIDDEN: '1'" in env_block
     control = (IMPL / "lib" / "formal_control.mjs").read_text()
     assert "[FORMAL_RETEST_FORBIDDEN_VAR]: '0'" in control
+
+
+def _formal_retest_with_reports(tmp_path, reports):
+    """Run asm_formal_retest.sh with a fake asm_verify.sh emitting ``reports`` in turn."""
+    layer = tmp_path / "asm_layer" / "scripts"
+    layer.mkdir(parents=True)
+    for name in ("asm_formal_retest.sh", "_geak_env.sh", "formal_session_guard.sh"):
+        shutil.copy2(SCRIPTS / name, layer / name)
+    seq = tmp_path / "reports.json"
+    seq.write_text(json.dumps(reports))
+    (layer / "asm_verify.sh").write_text(
+        "#!/bin/bash\n"
+        "python3 - \"$1\" <<'PY'\n"
+        "import json, pathlib, sys\n"
+        f"seq = json.loads(pathlib.Path({str(seq)!r}).read_text())\n"
+        f"count = pathlib.Path({str(tmp_path / 'calls')!r})\n"
+        "n = int(count.read_text()) if count.exists() else 0\n"
+        "count.write_text(str(n + 1))\n"
+        "report = dict(seq[min(n, len(seq) - 1)], session_id='s1')\n"
+        "pathlib.Path(sys.argv[1], 'realcap_paired_result.json').write_text(json.dumps(report))\n"
+        "PY\n")
+    lock = tmp_path / "lock.sh"
+    lock.write_text('#!/bin/bash\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+    geak = tmp_path / "geak"
+    (geak / "tools" / "kerncap").mkdir(parents=True)
+    (geak / "tools" / "kerncap" / "ensure_kerncap.sh").write_text("")
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {**os.environ, "GEAK_ROOT": str(geak), "GEAK_GPU_LOCK": str(lock),
+           "GEAK_FORMAL_SESSION_ID": "s1", "GEAK_FORMAL_CONTAMINATION_RETRY_DELAY_S": "0"}
+    env.pop("GEAK_FORMAL_RETEST_FORBIDDEN", None)
+    r = subprocess.run(["bash", str(layer / "asm_formal_retest.sh"), "3", str(work), "s1"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    calls = int((tmp_path / "calls").read_text())
+    final = json.loads((work / "realcap_paired_result.json").read_text())
+    return r, calls, final
+
+
+def _unstable(cause, contaminated=0, positive=1.0):
+    return {"status": "unstable", "statistics": {
+        "unstable_cause": cause, "contaminated_observations": contaminated,
+        "positive_block_fraction": positive}}
+
+
+def test_formal_retest_retries_isolated_contamination(tmp_path):
+    r, calls, final = _formal_retest_with_reports(
+        tmp_path, [_unstable("contaminated_samples", 1), {"status": "accepted", "statistics": {}}])
+    assert r.returncode == 0, r.stderr
+    assert calls == 2 and final["status"] == "accepted"
+    assert "delayed retry 1/2" in r.stderr
+
+
+@pytest.mark.parametrize("report", [
+    _unstable("contaminated_samples", 5),
+    _unstable("contaminated_samples", 1, positive=0.8),
+    _unstable("bimodal"),
+])
+def test_formal_retest_keeps_other_unstable_terminal(tmp_path, report):
+    r, calls, final = _formal_retest_with_reports(tmp_path, [report])
+    assert r.returncode == 0, r.stderr
+    assert calls == 1 and final["status"] == "unstable"
+
+
+def test_formal_retest_contamination_retries_are_bounded(tmp_path):
+    r, calls, final = _formal_retest_with_reports(
+        tmp_path, [_unstable("contaminated_samples", 2)])
+    assert r.returncode == 0, r.stderr
+    assert calls == 3 and final["status"] == "unstable"

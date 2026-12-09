@@ -46,6 +46,12 @@ export GEAK_GPU_FORMAL_STALE_KFD_WAIT_SECONDS="${GEAK_GPU_FORMAL_STALE_KFD_WAIT_
 # the harness default (0.3 of the blocks, 10s apart) allows a single re-measure on 5 blocks.
 export GEAK_REALCAP_MAX_REMEASURE_FRACTION="${GEAK_REALCAP_MAX_REMEASURE_FRACTION:-0.6}"
 export GEAK_REALCAP_REMEASURE_COOLDOWN_S="${GEAK_REALCAP_REMEASURE_COOLDOWN_S:-30}"
+# A session that is clean except for a few contaminated observations (a transient
+# spike the in-session re-measure did not replace) says nothing about the candidate
+# when every block favoured it; rerun it on the same GPU after a delay.
+CONTAM_RETRIES="${GEAK_FORMAL_CONTAMINATION_RETRIES:-2}"
+CONTAM_RETRY_DELAY_S="${GEAK_FORMAL_CONTAMINATION_RETRY_DELAY_S:-60}"
+CONTAM_MAX_OBS="${GEAK_FORMAL_CONTAMINATION_MAX_OBS:-2}"
 
 if [ -z "${GEAK_REALCAP_SESSION_TIMEOUT:-}" ]; then
     PRECONDITION_CALLS=1
@@ -81,20 +87,22 @@ for GPU_ID in "${GPU_LIST[@]}"; do
     GPU_ID="${GPU_ID//[[:space:]]/}"
     [ -n "$GPU_ID" ] || continue
     echo "formal retest: trying physical GPU $GPU_ID" >&2
-    REPORT="$WORK/realcap_paired_result.json"
-    REPORT_BEFORE="$(report_stamp "$REPORT")"
-    set +e
-    bash "$GEAK_GPU_LOCK" "$GPU_ID" \
-        python3 "$BACKEND/gpu_lock.py" \
-        --device "$GPU_ID" --timeout "${GEAK_GPU_LOCK_WAIT}" \
-        --cmd-timeout "${GEAK_GPU_LOCK_CMD_TIMEOUT}" -- \
-        bash "$SCRIPT_DIR/asm_verify.sh" "$WORK" --formal
-    RC=$?
-    set -e
-    LAST_RC=$RC
-    REPORT_ARG="$REPORT"
-    [ "$(report_stamp "$REPORT")" = "$REPORT_BEFORE" ] && REPORT_ARG=""
-    REPORT_FIELDS="$(python3 - "$REPORT_ARG" <<'PY'
+    CONTAM_ATTEMPT=0
+    while :; do
+        REPORT="$WORK/realcap_paired_result.json"
+        REPORT_BEFORE="$(report_stamp "$REPORT")"
+        set +e
+        bash "$GEAK_GPU_LOCK" "$GPU_ID" \
+            python3 "$BACKEND/gpu_lock.py" \
+            --device "$GPU_ID" --timeout "${GEAK_GPU_LOCK_WAIT}" \
+            --cmd-timeout "${GEAK_GPU_LOCK_CMD_TIMEOUT}" -- \
+            bash "$SCRIPT_DIR/asm_verify.sh" "$WORK" --formal
+        RC=$?
+        set -e
+        LAST_RC=$RC
+        REPORT_ARG="$REPORT"
+        [ "$(report_stamp "$REPORT")" = "$REPORT_BEFORE" ] && REPORT_ARG=""
+        REPORT_FIELDS="$(python3 - "$REPORT_ARG" <<'PY'
 import json
 import sys
 try:
@@ -104,18 +112,40 @@ except (OSError, ValueError):
 if not isinstance(report, dict):
     report = {}
 health = report.get("health") if isinstance(report.get("health"), dict) else {}
+stats = report.get("statistics") if isinstance(report.get("statistics"), dict) else {}
 status = str(report.get("status", "")).lower() or "-"
 failure_class = str(health.get("failure_class", "")).lower() or "-"
+cause = str(stats.get("unstable_cause") or "").lower() or "-"
+try:
+    contaminated = int(stats.get("contaminated_observations") or 0)
+except (TypeError, ValueError):
+    contaminated = -1
+try:
+    all_positive = int(float(stats.get("positive_block_fraction")) >= 1.0)
+except (TypeError, ValueError):
+    all_positive = 0
 reason = " ".join(str(report.get("reason") or health.get("reason") or "").split())
-print(status, failure_class, reason[:200] or "-")
+print(status, failure_class, cause, contaminated, all_positive, reason[:200] or "-")
 PY
-)"
-    read -r STATUS FAILURE_CLASS REASON <<< "$REPORT_FIELDS"
-    [ "$STATUS" = "-" ] && STATUS=""
-    [ "$FAILURE_CLASS" = "-" ] && FAILURE_CLASS=""
-    [ "$REASON" = "-" ] && REASON=""
-    # Keep this decision in bash (not via importing gpu_lock): contract tests stub
-    # gpu_lock.py as a thin process wrapper without the Python helper.
+    )"
+        read -r STATUS FAILURE_CLASS UNSTABLE_CAUSE CONTAMINATED_OBS ALL_POSITIVE REASON <<< "$REPORT_FIELDS"
+        [ "$STATUS" = "-" ] && STATUS=""
+        [ "$FAILURE_CLASS" = "-" ] && FAILURE_CLASS=""
+        [ "$REASON" = "-" ] && REASON=""
+        # Keep this decision in bash (not via importing gpu_lock): contract tests stub
+        # gpu_lock.py as a thin process wrapper without the Python helper.
+        if [ "$RC" -eq 0 ] && [ "$STATUS" = "unstable" ] \
+            && [ "$UNSTABLE_CAUSE" = "contaminated_samples" ] \
+            && [ "$ALL_POSITIVE" = "1" ] \
+            && [ "$CONTAMINATED_OBS" -ge 1 ] && [ "$CONTAMINATED_OBS" -le "$CONTAM_MAX_OBS" ] \
+            && [ "$CONTAM_ATTEMPT" -lt "$CONTAM_RETRIES" ]; then
+            CONTAM_ATTEMPT=$((CONTAM_ATTEMPT + 1))
+            echo "formal retest: gpu=$GPU_ID unstable (contaminated_samples, $CONTAMINATED_OBS observation(s), all blocks positive); delayed retry $CONTAM_ATTEMPT/$CONTAM_RETRIES in ${CONTAM_RETRY_DELAY_S}s" >&2
+            sleep "$CONTAM_RETRY_DELAY_S"
+            continue
+        fi
+        break
+    done
     FAILOVER=1
     if [ "$RC" -eq 0 ]; then
         case "$STATUS" in
