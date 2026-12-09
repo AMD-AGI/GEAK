@@ -16,7 +16,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
   GPU_ID <cmd>`; other lanes and the verifier share the GPUs.
 - Work like one long session until `TURN_S` is nearly spent. Commit every correct checkpoint (`git commit -qam`),
   slower ones included; `note` and `next` are what your next turn starts from.
-- `BOARD` is shared by every agent of this run: read it, and append (never rewrite) what another lane could use:
+- `BOARD` is shared by every agent of this run and grows: list its entries (`grep -n '^## ' BOARD`), read the ones that
+  bear on your goal, and append (never rewrite) what another lane could use:
   a measured number with its setup, a dead end and why, a bound, a bug. Entries start with `## <lane id> <title>`.
 - `ARCHIVE` (may be empty): a file listing verified designs and measured facts from earlier runs, this operator first
   when it has any. Optional: start from or take what fits, measure everything yourself, and design your own way otherwise.

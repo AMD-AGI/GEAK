@@ -6,6 +6,7 @@ Store layout (one directory, shared by runs; every write under an flock):
   <workload>/workload.json        {"family": "moe", "about": "one line"}
   <workload>/FACTS.md             measured facts and dead ends, curated at the end of each run (bounded)
   <workload>/designs/<name>/      the editable paths of one verified version + meta.json (+ README.md)
+  <workload>/components/          optional, curated by hand: verified smaller pieces (dispatch, GEMM, sync helpers)
   <workload>/history.jsonl        every commit and every eviction, never read by runs
 
 Rules (code, not prompts):
@@ -58,6 +59,14 @@ def line(m):
     return f"`{m['name']}/` — {m['launches']} launch(es), {m['score']:.3f}x at the target size" + (f"; {m['note']}" if m.get('note') else '')
 
 
+def extras(root, w):
+    """Facts and verified components (smaller reusable pieces, each with its own README/INDEX) of one workload."""
+    out = [f'- facts: `{w}/FACTS.md`'] if os.path.exists(os.path.join(root, w, 'FACTS.md')) else []
+    if os.path.isdir(os.path.join(root, w, 'components')):
+        out.append(f'- components (verified pieces, not whole versions): `{w}/components/` (its INDEX.md)')
+    return out + ['']
+
+
 def recall(a):
     with lock(a.store):
         if os.path.exists(a.out):
@@ -73,12 +82,12 @@ def recall(a):
     if own:
         idx += [f'## THIS operator ({a.workload}) — start from these if they help', '']
         idx += [f'- `{a.workload}/designs/' + line(m)[1:] for m in own]
-        idx += [f'- facts: `{a.workload}/FACTS.md`' if os.path.exists(os.path.join(a.out, a.workload, 'FACTS.md')) else '', '']
+        idx += extras(a.out, a.workload)
     for w in others:
         i = winfo(a.out, w)
         idx += [f"## {w} ({i.get('family', '?')}): {i.get('about', '')}", '']
         idx += [f'- `{w}/designs/' + line(m)[1:] for m in designs(a.out, w)]
-        idx += [f'- facts: `{w}/FACTS.md`' if os.path.exists(os.path.join(a.out, w, 'FACTS.md')) else '', '']
+        idx += extras(a.out, w)
     if os.path.isdir(os.path.join(a.out, 'method')):
         idx += ['## Method', '', '- `method/` — fusion and in-fusion optimization distilled across operators (start at its SKILL.md or README).', '']
     open(os.path.join(a.out, 'INDEX.md'), 'w').write('\n'.join(x for x in idx if x is not None) + '\n')
