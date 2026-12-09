@@ -2,7 +2,7 @@
 title: L3 mega fusion on MI300X — GEAK against a bare Claude Code session
 kind: case_study
 gens: [gfx942]
-dtypes: [bf16, fp8_e4m3, mxfp4]
+dtypes: [bf16, fp8_e4m3]
 regimes: [decode]
 status: experimental
 updated: 2026-12-09
@@ -28,8 +28,9 @@ sources:
   by itself after 2.7 h); the workflow's measured search found a 1.32x multi-launch design.
 - **On the EP8 MoE the bare session won**: one launch at 1.45x against 1.16x from the earlier mode=mega, which spent
   hours verifying slower intermediate candidates and never tried a one-launch design. This result drove the lean
-  redesign of mode=mega (whole-operator lanes, verification only of new bests, a fusion ladder); on MI300X the
-  redesigned mode reached 1.52x at one launch on the same kind of case.
+  redesign of mode=mega (whole-operator lanes, verification only of new bests, a fusion ladder). On the same case
+  and box the redesigned mode reached 1.52x at one launch in one run of three (1.42x and 1.39x in the others), and
+  1.60x at three launches; on the attention block 1.09-1.14x at one launch and 1.34-1.42x at 5-7 launches (4 runs).
 - Both bare sessions stopped on their own judgement well inside their budget (2.7 h of 8 h, 9 h of 16 h).
 
 ## Sources
