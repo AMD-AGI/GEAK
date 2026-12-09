@@ -67,12 +67,14 @@ OUTPUT_KEYS = ("output_throughput", "output_token_throughput", "output_throughpu
 INTVTY_P50_KEYS = ("e2e_norm_intvty_p50",)
 INTVTY_KEYS = ("e2e_norm_intvty_p90",)
 P90_INTVTY_KEYS = ("p90_tpot_ms", "tpot_p90_ms")
+TTFT_KEYS = ("median_ttft_ms", "ttft_ms")
 
 OUTPUT_BASIS = "aggregate_output_tok_s"
 TOTAL_BASIS = "aggregate_total_token_tok_s"
 INTVTY_P50_BASIS = "e2e_norm_intvty_p50"
 INTVTY_BASIS = "e2e_norm_intvty_p90"
 P90_INTVTY_BASIS = "p90_intvty_inferencex"
+TTFT_BASIS = "prefill_rate_p50"
 
 
 def _recip_ms_to_rate(ms):
@@ -94,6 +96,9 @@ _BASES = {
     "interactivity": (INTVTY_KEYS, INTVTY_BASIS, None),
     "e2e_norm_intvty_p90": (INTVTY_KEYS, INTVTY_BASIS, None),
     "p90_intvty_inferencex": (P90_INTVTY_KEYS, P90_INTVTY_BASIS, _recip_ms_to_rate),
+    # Prefill rate, for a backend whose win is in prompt processing: 1000 / P50(TTFT),
+    # a rate so "higher is better" holds for the accept arithmetic unchanged.
+    "ttft": (TTFT_KEYS, TTFT_BASIS, _recip_ms_to_rate),
 }
 
 #: Interactivity basis -> the guards Hyperloom's KEEP verdict holds beside it, as guard basis ->
@@ -107,6 +112,9 @@ _GUARDS = {
     INTVTY_P50_BASIS: {INTVTY_BASIS: INTVTY_KEYS, OUTPUT_BASIS: OUTPUT_KEYS},
     INTVTY_BASIS: {OUTPUT_BASIS: OUTPUT_KEYS},
     P90_INTVTY_BASIS: {OUTPUT_BASIS: OUTPUT_KEYS},
+    # A prefill win must not be bought with decode: the guard beside the TTFT axis is
+    # the output throughput that measures it.
+    TTFT_BASIS: {OUTPUT_BASIS: OUTPUT_KEYS},
 }
 
 

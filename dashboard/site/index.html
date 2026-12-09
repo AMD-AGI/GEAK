@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GEAK upstream contributions</title><style>@@STYLE@@</style>
+</head>
+<body>
+  <header><nav class="container" aria-label="Main"><div class="brand"><a href="https://github.com/AMD-AGI/GEAK">GEAK</a><span class="slash">/</span><span>Analytics</span></div><a class="register" href="@@REGISTER@@">Register GitHub ID&nbsp; ↗</a></nav></header>
+  <main class="container">
+    <div class="intro"><div><h1>GEAK upstream contributions</h1><p>Kernel and model work contributed upstream by registered team members.</p></div><div class="sync"><span class="sync-dot"></span><span id="synced"></span></div></div>
+    <section class="summary" aria-labelledby="overall-title">
+      <h2 id="overall-title">Overall status</h2>
+      <div id="overview" role="group" aria-label="PR status filters"></div>
+    </section>
+    <div class="modules">
+      <section class="panel" aria-labelledby="groups-title">
+        <div class="panel-head"><h2 id="groups-title">Community vs AKLR</h2><span>Follows the filters below · this week</span></div>
+        <div class="groups" id="groups"></div>
+      </section>
+      <section class="panel" aria-labelledby="week-title">
+        <div class="panel-head"><h2 id="week-title">This week</h2><span id="week-range"></span></div>
+        <div class="mini-stats" id="week-stats"></div>
+        <ol class="week-list" id="week-list"></ol>
+      </section>
+    </div>
+    <section class="ledger" aria-labelledby="ledger-title">
+      <div class="section-head"><h2 id="ledger-title">Pull requests</h2><span id="counter" aria-live="polite"></span><span class="timezone">Times in UTC</span><button type="button" id="show-submit" class="register" aria-expanded="false" aria-controls="submit-panel">Submit PR link</button></div>
+      <div id="submit-panel" hidden>
+        <form id="submit-pr" method="get" action="@@NEW_ISSUE@@">
+          <label for="pr-url">Upstream PR URL</label>
+          <input type="url" id="pr-url" name="body" required placeholder="https://github.com/owner/repo/pull/123">
+          <input type="hidden" id="submit-title" name="title" data-prefix="@@SUBMISSION_PREFIX@@">
+          <button type="submit">Submit PR</button>
+        </form>
+        <p>On GitHub, click <strong>Create</strong> to submit the prefilled issue.</p>
+      </div>
+      <form class="filters" role="search" onsubmit="return false">
+        <details class="multi" id="repo" data-all="All repositories" data-unit="repositories"><summary></summary><fieldset><legend class="sr">Repositories</legend></fieldset></details>
+        <details class="multi" id="author" data-all="All authors" data-unit="authors"><summary></summary><fieldset><legend class="sr">Authors</legend></fieldset></details>
+        <fieldset class="dates"><legend class="sr">Date range</legend>
+          <label><span class="sr">Date field</span><select id="date"><option value="">Submitted</option><option value="merged">Merged</option><option value="updated">Updated</option></select></label>
+          <label><span class="sr">From (UTC)</span><input type="date" id="from"></label><span aria-hidden="true">–</span>
+          <label><span class="sr">To (UTC)</span><input type="date" id="to"></label>
+        </fieldset>
+        <label><span class="sr">Sort</span><select id="sort"><option value="">Sort by E2E uplift</option><option value="updated">Sort by updated time</option><option value="submitted">Sort by submitted time</option></select></label>
+        <button type="button" id="reset" hidden>Clear filters</button>
+        <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search…" title="Search PRs, kernels, models" autocomplete="off"></label>
+      </form>
+      <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span>Repository</span><span>Status</span><span>Model name</span><span>Kernel gain</span><span>Model gain</span><span>Submitted time</span><span>Merged time</span><span>Updated time</span><span></span></div>
+      <div id="list"></div>
+      <div class="pagination" id="pagination" hidden><button id="prev" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
+    </section>
+    <footer><a href="https://github.com/AMD-AGI/GEAK">AMD-AGI / GEAK ↗</a><span>Pull requests, benchmarks and reviews from GitHub</span></footer>
+  </main>
+  <script type="application/json" id="snapshot">@@DATA@@</script>
+  <script>@@APP@@</script>
+</body></html>
