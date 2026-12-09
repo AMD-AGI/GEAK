@@ -1,13 +1,13 @@
-# Capture-specific HSACO pair harness：开发设计
+# Capture-specific HSACO pair harness: design
 
-日期：2026-07-30
+Date: 2026-07-30
 
-状态：Phase A MVP 已实现并通过 PA 功能验收；隔离 GPU A/A 稳定性验收未通过
+Status: the Phase A MVP is implemented and passed functional acceptance on PA; A/A stability acceptance on an isolated GPU did not pass.
 
-## 1. 目标
+## 1. Goal
 
-为一组 ABI-compatible 的 reference/optimized `.co`，根据 realcap capture
-生成一个可独立编译、执行和审查的 HIP/HSA 工程：
+Given an ABI-compatible pair of reference/optimized `.co` files and a realcap capture,
+generate a HIP/HSA project that can be compiled, run and reviewed on its own:
 
 ```text
 hsaco_pair_harness/
@@ -24,43 +24,47 @@ hsaco_pair_harness/
 └── opt.co
 ```
 
-生成工程不依赖已安装的 `kerncap-replay`。编译后的 `verify_hsaco` 负责：
+The generated project does not depend on an installed `kerncap-replay`. The compiled
+`verify_hsaco`:
 
-- 固定 VA 恢复 realcap memory snapshot；
-- 恢复 raw kernarg；
-- 通过 HIP Module API 加载 `.co`；
-- 使用 HIP events 测量 kernel-only 时间；
-- 在同一进程加载 A/B，并执行 persistent ABBA/BAAB。
+- restores the realcap memory snapshot at fixed VAs;
+- restores the raw kernarg;
+- loads the `.co` through the HIP Module API;
+- measures kernel-only time with HIP events;
+- loads A and B in the same process and runs persistent ABBA/BAAB.
 
-`run_harness.py` 负责：
+`run_harness.py`:
 
-- 分别运行 reference/optimized correctness replay；
-- byte-compare 所有 captured regions；
-- correctness 通过后执行 paired performance；
-- 输出统一 JSON 并用进程退出码 fail closed。
+- runs the reference and the optimized correctness replay separately;
+- byte-compares every captured region;
+- runs paired performance once correctness passes;
+- writes one JSON report and fails closed through the process exit code.
 
-## 2. 为什么生成 harness
+## 2. Why generate a harness
 
-AVO 的 IR/ASM 优化收益通常只有千分之几到几个百分点。旧 perf 路径在每个
-A/B observation 间重新启动进程、初始化 ROCr、建立 VA mapping 和加载 code object，
-跨进程 regime drift 可能大于真实优化收益。
+AVO IR/ASM optimizations usually gain a few tenths of a percent to a few percent. The old
+perf path restarted the process for every A/B observation, re-initializing ROCr,
+re-creating the VA mapping and reloading the code object; the cross-process regime drift
+can be larger than the real gain.
 
-生成 harness 的稳定性收益来自 measurement lifecycle，而不是文件名为 `.hip`：
+The stability gain of a generated harness comes from the measurement lifecycle, not from
+the file being `.hip`:
 
-1. A/B module 同进程常驻；
-2. mapping、kernarg 和 event 只建立一次；
-3. balanced warmup；
-4. ABBA/BAAB 抵消单调 drift；
-5. restore 在 timed event 外；
-6. correctness/perf 使用同一 capture identity。
+1. the A and B modules stay resident in one process;
+2. the mapping, kernarg and events are set up once;
+3. balanced warmup;
+4. ABBA/BAAB cancels monotonic drift;
+5. restore happens outside the timed events;
+6. correctness and perf use the same capture identity.
 
-与当前 generic persistent replay 相比，生成工程主要增加可复现性、可审查性和
-可分发性。后续可在生成时固化 dirty-region、output-region 和 kernel-family policy，
-进一步减少恢复开销与测量扰动。
+Compared with the current generic persistent replay, a generated project mainly adds
+reproducibility, reviewability and portability. Later, the dirty-region, output-region and
+kernel-family policies can be fixed at generation time to further reduce restore cost and
+measurement disturbance.
 
-## 3. MVP 范围
+## 3. MVP scope
 
-### 3.1 输入
+### 3.1 Input
 
 ```bash
 kerncap generate-pair-harness CAPTURE \
@@ -69,20 +73,22 @@ kerncap generate-pair-harness CAPTURE \
   --output hsaco_pair_harness
 ```
 
-约束：
+Constraints:
 
-- capture 必须包含 `dispatch.json`、`kernarg.bin`、`kernel.hsaco`、
-  `memory_regions.json` 和 `memory/`；
-- MVP 要求 `ref.co` 与 `capture/kernel.hsaco` byte-identical；
-- optimized HSACO 的 kernel symbol 与 kernarg segment size 在运行时严格校验；
-- capture 中若存在需要恢复的有效 module variables，paired perf fail closed。
+- the capture must contain `dispatch.json`, `kernarg.bin`, `kernel.hsaco`,
+  `memory_regions.json` and `memory/`;
+- the MVP requires `ref.co` to be byte-identical to `capture/kernel.hsaco`;
+- the kernel symbol and kernarg segment size of the optimized HSACO are strictly checked
+  at run time;
+- if the capture has live module variables that need restoring, paired perf fails closed.
 
-reference 必须等于 captured baseline，是为了保证 correctness oracle、固定 VA snapshot
-与 perf 中的 A 完全一致。后续版本可增加独立 `--paired-reference-hsaco`。
+The reference must equal the captured baseline so that the correctness oracle, the
+fixed-VA snapshot and A in the perf run are exactly the same. A later version may add a
+separate `--paired-reference-hsaco`.
 
 ### 3.2 Correctness
 
-流程：
+Flow:
 
 ```text
 restore capture → launch reference → copy all regions to host
@@ -90,13 +96,13 @@ restore capture → launch optimized → copy all regions to host
 compare file set, size and bytes
 ```
 
-MVP 使用 byte-identical 判定。浮点 tolerance、typed output 和只比较 output region
-属于后续增强；在缺少参数语义时，全 region byte compare 是最保守的 fail-closed
-策略。
+The MVP requires byte-identical results. Floating-point tolerance, typed outputs and
+comparing only output regions are later enhancements; without argument semantics, a
+byte compare of every region is the most conservative fail-closed policy.
 
 ### 3.3 Performance
 
-流程：
+Flow:
 
 ```text
 load A + B once
@@ -106,176 +112,182 @@ BAAB
 ...
 ```
 
-每个 observation：
+Each observation:
 
-- 恢复全部 captured regions；
-- event start；
-- launch；
-- event stop + synchronize；
-- 保存 raw ns。
+- restores every captured region;
+- records the start event;
+- launches;
+- records the stop event and synchronizes;
+- stores the raw ns.
 
-报告包含 per-observation raw samples、block speedup、总体 speedup、min/max/average。
-AVO orchestration 继续负责 A/A calibration、bootstrap CI、CV 与 commit gate。
+The report contains the per-observation raw samples, block speedups, overall speedup, and
+min/max/average. AVO orchestration remains responsible for A/A calibration, bootstrap CI,
+CV and the commit gate.
 
-## 4. CLI 与生成工程接口
+## 4. CLI and generated-project interface
 
-生成：
+Generate:
 
 ```bash
 kerncap generate-pair-harness capture \
   --reference ref.co --optimized opt.co -o pair_harness
 ```
 
-编译：
+Build:
 
 ```bash
 cd pair_harness
 make
 ```
 
-运行 correctness + perf：
+Run correctness + perf:
 
 ```bash
 ./run_harness.py --iterations 300 --blocks 5 --warmup 3 \
   --output result.json
 ```
 
-仅运行单项：
+Run one part only:
 
 ```bash
 ./run_harness.py --correctness-only
 ./run_harness.py --perf-only
 ```
 
-## 5. Identity 与报告契约
+## 5. Identity and report contract
 
-生成时写入 `harness_manifest.json`：
+`harness_manifest.json` is written at generation time with:
 
-- capture path 与 content identity；
-- captured/reference/optimized SHA256；
-- dispatch/kernel symbol；
-- generator version；
-- 默认 benchmark 参数。
+- the capture path and content identity;
+- the captured/reference/optimized SHA256;
+- the dispatch / kernel symbol;
+- the generator version;
+- the default benchmark parameters.
 
-运行报告必须回显：
+The run report must echo:
 
-- manifest identity；
-- physical GPU identity；
-- ROCm/HSA version；
-- correctness region count；
-- backend=`generated-capture-harness`；
-- paired raw/block/statistics。
+- the manifest identity;
+- the physical GPU identity;
+- the ROCm/HSA version;
+- the correctness region count;
+- backend=`generated-capture-harness`;
+- the paired raw/block/statistics.
 
-任何 identity mismatch、ABI mismatch、缺文件、region mismatch 或 launch error都返回非零。
+Any identity mismatch, ABI mismatch, missing file, region mismatch or launch error returns
+non-zero.
 
-## 6. 构建依赖
+## 6. Build dependencies
 
-生成工程只依赖 ROCm 开发环境：
+The generated project depends only on a ROCm development environment:
 
-- HIP runtime；
-- HSA runtime；
-- amd_comgr；
-- CMake 3.22+；
-- Python 3.10+（orchestration 与 JSON）。
+- HIP runtime;
+- HSA runtime;
+- amd_comgr;
+- CMake 3.22+;
+- Python 3.10+ (orchestration and JSON).
 
-核心二进制不依赖 kerncap Python package 或已安装的 `kerncap-replay`。
+The core binary does not depend on the kerncap Python package or an installed
+`kerncap-replay`.
 
-## 7. 分阶段实施
+## 7. Phased implementation
 
-### Phase A：可独立构建的 MVP
+### Phase A: standalone-buildable MVP
 
-- 打包 replay engine source；
-- generator、CLI、Python API；
-- CMake/Makefile；
-- correctness orchestration；
-- persistent paired perf；
-- 离线生成测试与 PA GPU smoke test。
+- package the replay engine source;
+- generator, CLI, Python API;
+- CMake/Makefile;
+- correctness orchestration;
+- persistent paired perf;
+- offline generation tests and a PA GPU smoke test.
 
-### Phase B：稳定性增强
+### Phase B: stability
 
-- A/A 与 A/B 合并到单一进程；
-- block 边界 GPU health；
-- dirty-region restore；
-- output-region manifest；
-- long event window；
-- module-variable baseline/candidate 双映射。
+- A/A and A/B in a single process;
+- GPU health at block boundaries;
+- dirty-region restore;
+- output-region manifest;
+- long event window;
+- dual baseline/candidate mapping of module variables.
 
-### Phase C：AVO 正式接入
+### Phase C: AVO integration
 
-- 新增 `generated-harness` perf backend；
-- cache key 使用 capture/ref/opt/source hash；
-- precommit/final retest 强制 backend identity 一致；
-- 隔离 GPU 上与 generic replay、persistent replay 做 A/A 对照；
-- 只有 A/A false-positive、CV 和 CI width 达标后才允许 commit-eligible。
+- add a `generated-harness` perf backend;
+- the cache key uses the capture/ref/opt/source hashes;
+- pre-commit and final retest require the same backend identity;
+- A/A comparison against generic replay and persistent replay on an isolated GPU;
+- commit eligibility only after the A/A false-positive rate, CV and CI width meet their
+  targets.
 
-## 8. 验收标准
+## 8. Acceptance criteria
 
-MVP：
+MVP:
 
-- 生成目录在没有 kerncap 安装的环境中可编译；
-- PA baseline/optimized 均可 load；
-- PA correctness 为 79/79；
-- paired JSON 包含 ABBA/BAAB 与 raw samples；
-- ABI 或 reference identity 不一致时 fail closed；
-- 所有离线测试通过。
+- the generated directory builds in an environment without kerncap installed;
+- the PA baseline and optimized code objects both load;
+- PA correctness is 79/79;
+- the paired JSON contains ABBA/BAAB and raw samples;
+- an ABI or reference identity mismatch fails closed;
+- all offline tests pass.
 
-正式稳定性验收：
+Formal stability acceptance:
 
-- 同一隔离 GPU、相同 capture、相同 block/iteration；
-- 比较旧 replay 与 generated harness 的 A/A log-ratio 标准差；
-- 比较 block speedup CV、95% CI width、跨 session 中位数偏移；
-- generated harness 不得增加 A/A false-positive；
-- 未达到量化阈值前，backend 只能用于 screening，不得直接驱动 AVO commit。
+- same isolated GPU, same capture, same blocks/iterations;
+- compare the A/A log-ratio standard deviation of the old replay and the generated
+  harness;
+- compare block-speedup CV, 95% CI width, and the median shift across sessions;
+- the generated harness must not increase A/A false positives;
+- until the quantitative thresholds are met, the backend may be used for screening only
+  and must not drive AVO commits.
 
-## 9. 2026-07-30 实现与验证记录
+## 9. 2026-07-30 implementation and validation record
 
-已实现：
+Implemented:
 
-- `kerncap generate-pair-harness` CLI；
-- `Kerncap.generate_pair_harness()` Python API；
-- source asset 随 wheel 安装；
-- 独立 `CMakeLists.txt`、`Makefile`、`verify_hsaco.hip` 和
-  `run_harness.py`；
-- generation-time baseline identity 检查；
-- runtime ref/opt/capture identity 检查；
-- byte-identical correctness；
-- persistent HIP ABI ABBA/BAAB perf；
-- per-observation raw HIP event samples 和 JSON。
+- the `kerncap generate-pair-harness` CLI;
+- the `Kerncap.generate_pair_harness()` Python API;
+- source assets installed with the wheel;
+- standalone `CMakeLists.txt`, `Makefile`, `verify_hsaco.hip` and `run_harness.py`;
+- baseline identity check at generation time;
+- ref/opt/capture identity check at run time;
+- byte-identical correctness;
+- persistent HIP ABI ABBA/BAAB perf;
+- per-observation raw HIP event samples and JSON.
 
-PA capture 功能结果：
+Functional results on the PA capture:
 
-- 生成工程可独立 CMake 编译；
-- reference 与 optimized 均成功通过 HIP Module API load；
-- correctness：79/79 regions identical；
-- 2 blocks × 50 iterations 功能烟测完成；
-- ABBA block speedup：1.0203；
-- BAAB block speedup：1.0157；
-- 合并 speedup：1.0180。
+- the generated project builds standalone with CMake;
+- reference and optimized both load through the HIP Module API;
+- correctness: 79/79 regions identical;
+- a 2 blocks × 50 iterations functional smoke test completed;
+- ABBA block speedup: 1.0203;
+- BAAB block speedup: 1.0157;
+- combined speedup: 1.0180.
 
-以上 perf 数据来自非隔离 GPU，只证明 pipeline 工作，不构成优化收益结论。
+These perf numbers come from a non-isolated GPU. They only show that the pipeline works
+and are not evidence of an optimization gain.
 
-## 10. 隔离 GPU 波动性对照实验
+## 10. Variance comparison on an isolated GPU
 
-实验时间：2026-07-30
+Date: 2026-07-30
 
-实验文件：
+Files:
 
-- runner：`asm-workflow/backend/compare_hsaco_backend_variance.py`
-- raw report：`pa_hsaco_pair_harness_mvp/variance_comparison.json`
+- runner: `asm-workflow/backend/compare_hsaco_backend_variance.py`
+- raw report: `pa_hsaco_pair_harness_mvp/variance_comparison.json`
 
-契约：
+Contract:
 
-- physical GPU：GPU 4，preflight/final health 均为 healthy；
-- 3 sessions；
-- 每个 backend 每个 test 共 15 个 ABBA/BAAB blocks；
-- 每个 observation 100 launches；
-- point estimator：average；
-- backend 执行顺序按 session 交替；
-- A/A 与 A/B 均测量。
+- physical GPU: GPU 4, healthy at preflight and at the end;
+- 3 sessions;
+- 15 ABBA/BAAB blocks per backend per test;
+- 100 launches per observation;
+- point estimator: average;
+- backend order alternates by session;
+- both A/A and A/B are measured.
 
-### 10.1 A/A 结果
+### 10.1 A/A results
 
-| 指标 | kerncap replay | generated persistent |
+| Metric | kerncap replay | generated persistent |
 |---|---:|---:|
 | speedup estimate | 0.9961 | 0.9902 |
 | 95% CI | [0.9868, 1.0080] | [0.9866, 0.9930] |
@@ -284,29 +296,32 @@ PA capture 功能结果：
 | absolute bias from 1 | 0.393% | 0.978% |
 | CI contains 1 | yes | no |
 
-随机波动方面，persistent harness 将 block CV 降低约 55%，session CV 降低约
-83%，CI width 降低约 70%。但是两个完全相同的 HSACO 得到稳定的 0.9902x，
-说明双 module 路径存在约 1% 的 module-slot/load-order 系统偏置。
+On random variation, the persistent harness lowers block CV by about 55%, session CV by
+about 83% and CI width by about 70%. But two identical HSACOs measure a stable 0.9902x,
+which shows a systematic module-slot / load-order bias of about 1% in the dual-module
+path.
 
-### 10.2 A/B 结果
+### 10.2 A/B results
 
-| 指标 | kerncap replay | generated persistent |
+| Metric | kerncap replay | generated persistent |
 |---|---:|---:|
 | speedup estimate | 1.0166 | 0.9928 |
 | 95% CI | [1.0038, 1.0196] | [0.9884, 0.9952] |
 | block speedup CV | 1.460% | 0.661% |
 
-两个 backend 对候选方向给出相反结论。结合 A/A，raw persistent result 不能作为
-候选收益证据；更低的方差并不等于更高的准确度。
+The two backends reach opposite conclusions on the candidate. Together with the A/A
+result, the raw persistent result cannot be used as evidence of a gain; lower variance is
+not higher accuracy.
 
-### 10.3 Gate 决策
+### 10.3 Gate decision
 
-当前 generated harness：
+The current generated harness:
 
-- 可以用于 correctness、诊断和收集 calibration 数据；
-- 不可用于 AVO commit/precommit/final acceptance；
-- 不能仅通过增大 noise margin 解决，因为偏置具有稳定方向。
+- may be used for correctness, diagnosis and collecting calibration data;
+- may not be used for AVO commit / pre-commit / final acceptance;
+- cannot be fixed just by widening the noise margin, because the bias has a stable
+  direction.
 
-下一实现必须增加 reference-first/candidate-first 两种 module load order，并对
-forward/reverse log-speedup 对称合成以抵消 slot bias。修复后的 A/A CI 必须包含
-1.0，才可重新评估 commit eligibility。
+The next implementation must add both reference-first and candidate-first module load
+orders and combine the forward/reverse log-speedups symmetrically to cancel the slot
+bias. The fixed A/A CI must contain 1.0 before commit eligibility is re-evaluated.
