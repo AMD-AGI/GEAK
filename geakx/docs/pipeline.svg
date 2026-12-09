@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="162" viewBox="0 0 1140 162" font-family="DejaVu Sans, sans-serif" role="img" aria-labelledby="title desc">
+<title id="title">GEAK V5 configured starting route</title>
+<desc id="desc">The sequential driver follows the configured order. Its default route uses six stages. Apply back uses Evaluate for the serving comparison.</desc>
+<defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M1 1L6 3.5L1 6" fill="none" stroke="#718095"/></marker></defs>
+<rect width="1140" height="162" rx="14" fill="#f6f8fc"/>
+<text x="24" y="37" fill="#18253b" font-size="22" font-weight="bold">GEAK V5 · Default sequential route</text>
+<rect x="24" y="62" width="161" height="76" rx="9" fill="white" stroke="#d9e1ed"/>
+<text x="104.5" y="94" text-anchor="middle" fill="#18253b" font-weight="bold" font-size="17">Baseline</text>
+<text x="104.5" y="119" text-anchor="middle" fill="#586a80" font-size="14">Reference</text>
+<path d="M187 100h19" stroke="#718095" fill="none" marker-end="url(#arrow)"/>
+<rect x="210" y="62" width="161" height="76" rx="9" fill="white" stroke="#d9e1ed"/>
+<text x="290.5" y="94" text-anchor="middle" fill="#18253b" font-weight="bold" font-size="17">Profile</text>
+<text x="290.5" y="119" text-anchor="middle" fill="#586a80" font-size="14">Hotspots</text>
+<path d="M373 100h19" stroke="#718095" fill="none" marker-end="url(#arrow)"/>
+<rect x="396" y="62" width="161" height="76" rx="9" fill="white" stroke="#d9e1ed"/>
+<text x="476.5" y="94" text-anchor="middle" fill="#18253b" font-weight="bold" font-size="17">UT</text>
+<text x="476.5" y="119" text-anchor="middle" fill="#586a80" font-size="14">Qualified tasks</text>
+<path d="M559 100h19" stroke="#718095" fill="none" marker-end="url(#arrow)"/>
+<rect x="582" y="62" width="161" height="76" rx="9" fill="white" stroke="#d9e1ed"/>
+<text x="662.5" y="94" text-anchor="middle" fill="#18253b" font-weight="bold" font-size="17">Roofline</text>
+<text x="662.5" y="119" text-anchor="middle" fill="#586a80" font-size="14">Headroom</text>
+<path d="M745 100h19" stroke="#718095" fill="none" marker-end="url(#arrow)"/>
+<rect x="768" y="62" width="161" height="76" rx="9" fill="white" stroke="#d9e1ed"/>
+<text x="848.5" y="94" text-anchor="middle" fill="#18253b" font-weight="bold" font-size="17">Optimize</text>
+<text x="848.5" y="119" text-anchor="middle" fill="#586a80" font-size="14">Candidates</text>
+<path d="M931 100h19" stroke="#718095" fill="none" marker-end="url(#arrow)"/>
+<rect x="954" y="62" width="161" height="76" rx="9" fill="white" stroke="#d9e1ed"/>
+<text x="1034.5" y="94" text-anchor="middle" fill="#18253b" font-weight="bold" font-size="17">Apply back</text>
+<text x="1034.5" y="119" text-anchor="middle" fill="#586a80" font-size="14">Serving comparison</text>
+</svg>

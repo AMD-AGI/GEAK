@@ -1,0 +1,101 @@
+{
+  "_comment": "Scenario config: AgentX / GLM-5.2-MXFP4 / TP8 / global conc=10, aligned with CI run 34783501425. Layered on top of default.json. Every site-local absolute path appears here and nowhere in the code. The file was called agentx_dsv4.json until 2026-10-15: `dsv4` was a planning-phase label, and `dsa` in the kernel names is DeepSeek Sparse Attention -- the attention mechanism GLM-5.2 uses -- not DeepSeek-V4. The target block below is what now keeps the name and the stack in agreement.",
+  "run_root": "geakx/runs/agentx_glm52",
+  "runner": "claude",
+  "target": {
+    "model": "amd/GLM-5.2-MXFP4",
+    "image": "lmsysorg/sglang-rocm:v0.5.19-rocm720-mi35x-20260913",
+    "commits": {
+      "sglang": "7f1f8c706a",
+      "aiter": "4ad998328"
+    },
+    "name_tokens": [],
+    "enforce": true,
+    "_note_source": "Read off CI run 34783501425 and re-verified on the node by the profile stage, which records what it actually saw in stack_identity.json:active_stack."
+  },
+  "runner_env": {
+    "_comment": "env_file points at a credential file **outside the repo** (mode 600); only the path appears here, never the key. This cluster authenticates through the AMD gateway rather than ~/.claude credentials. If the file is missing the runner returns 78 and the worker stops immediately instead of burning budget on retries that cannot succeed. See runners/claude.env.example for the template.",
+    "env_file": "/shared_nfs/zihao/kernel_agent/ax/.secrets/claude.env"
+  },
+  "stages": {
+    "baseline": {
+      "skill": "adopt",
+      "params": {
+        "receipt": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916/baseline/tp8_conc10/measured_baseline.json",
+        "metric": "output_token_throughput",
+        "unit": "tok/s",
+        "noise_band": 1.045,
+        "max_drift_pct": 5.0,
+        "throughput_key": "output_tokens_per_second",
+        "reference_key": "ci_output_tokens_per_second",
+        "_note_receipt": "A full reproduction of CI run 34783501425: 446.87889 tok/s against a CI reference of 446.56324 (0.07% apart), 1455 successes / 0 errors, TP8/EP1, 8 GPUs, global conc=10, MTP 5-6-1.",
+        "_note_node": "The receipt does not record a node name. Fill in `node` if you know which machine it was, otherwise applyback will warn about cross-node risk.",
+        "node": null
+      }
+    },
+    "profile": {
+      "skill": "kernel-profile",
+      "params": {
+        "selection": "per-phase Top 5 AND overall GPU-time share > 3%",
+        "max_targets": null,
+        "trace_dir": null,
+        "serving_env": null,
+        "_note_window": "The capture window must land in steady state, not in the ramp. This scenario once captured a window with prefill:decode = 32:7 while the true ratio was 1:1119 \u2014 ranking on raw window percentages would have routed the entire kernel budget at prefill."
+      }
+    },
+    "roofline": {
+      "skill": "kernel-roofline",
+      "params": {
+        "roofline_mode": "rocprof",
+        "roof_key": "roofline_us",
+        "arch_json": null,
+        "rank_key": "expected_e2e_gain_pct",
+        "_note_arch": "The arch JSON is not a constant. This cluster carries four MI355X variants whose bf16 peaks spread by 18.6%. Which arch JSON, its md5, and the peak key it parsed must appear in every row's provenance.",
+        "_note_mode": "rocprof, not tl-only: TraceLens carries no native perf model for any of the three selected operators (has_perf_model=false on every captured case), so tl-only can emit no roofline_us for them. rocprof measures instead of predicting and does not need one.",
+        "_note_ceilings": "The installed rocprof-compute is 3.4.0, below the 3.6.0 gate: its gfx950 MFMA microbench emits CDNA3 instructions and reads 2-4x low. Its COUNTERS are fine, so the ceilings are supplied instead from a frozen roofline.csv measured by the 3.6.0 microbench run standalone (scripts/new_mibench.py), via ROOFLINE_MIBENCH_CACHE. HBM read bytes are corrected by scripts/rocprof_hbm_patch.py (gfx950 FETCH_SIZE bills 128B reads at 64B through a TCC_BUBBLE that is identically 0)."
+      }
+    },
+    "optimize": {
+      "skill": "geak-kernel-workflow",
+      "params": {
+        "time_budget_sec": 14400,
+        "attempt_cap_sec": 1500,
+        "budget": 4,
+        "min_improve": 0.05,
+        "keep_threshold": 1.045,
+        "apply_to_original": true,
+        "gpus_per_task": 1,
+        "nodes": [],
+        "image": "lmsysorg/sglang-rocm:v0.5.19-rocm720-mi35x-20260913",
+        "_note_cap": "Short attempts chained through apply_to_original. Measured: a 2 h cap gave 69 attempts / 11 keeps (16%); a 1500 s cap gave 85 attempts / 22 keeps (26%), in under half the wall-clock.",
+        "_note_keep": "1.045 comes from measurement, not from the 1.02 in the documentation: in the previous campaign four kernels whose source was md5-identical to the original re-measured at 1.0246-1.0453 from cold.",
+        "gpus": "0,1,2,3,4,5,6,7",
+        "_note_budget": "4 h per unit test for this campaign (the skill default is 48 h). With a 1500 s attempt cap that is ~9-10 chained attempts per kernel.",
+        "_note_image": "Same image as the pristine CI stack the profile stage extracted against, so the kernel being optimized is the kernel that ships."
+      }
+    },
+    "applyback": {
+      "skill": "overlay-ab",
+      "params": {
+        "exclusive_node": true,
+        "harness_dir": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916",
+        "harness_cmd": "tools/run_tp8_c10.sh",
+        "case_file": "tools/cases_tp8_c10.json",
+        "case_name": "geakx_applyback",
+        "base_case": "baseline",
+        "overlay_subdir": "overlays/geakx_applyback",
+        "reference_run": "/shared_nfs/zihao/kernel_agent/ax/GEAK/workload/runs/agentx_glm52/profile/out/pristine_baseline.json",
+        "reference_key": "output_tok_per_s",
+        "run_tag_prefix": "wl_geakx_ab",
+        "repeats": 2,
+        "duration_s": 3600,
+        "port": 8899,
+        "_note_reference": "The A/B reference is the node-local pristine leg (446.33214 tok/s), not the adopted CI receipt (446.87889). The receipt was measured on the CI runner; the pristine leg was measured on this node by the same harness, the same client flags and the same corpus as the candidate legs. The receipt stays in the record as a cross-check.",
+        "_note_exclusive": "End-to-end re-measurement needs the full 8-GPU serving stack (TP8/conc10). Once it starts it owns the whole machine and cannot run alongside optimize.",
+        "_note_gap": "An operator win with no end-to-end movement has already happened twice in this scenario: FlyDSL MoE sorting measured 1.80x on the microbenchmark and +0.2356% whole-machine; MoE split4 measured 1.342x on local replay and -0.0872% whole-machine. Operator speedup and end-to-end delta must be reported as two separate numbers.",
+        "stop_cmd": "tools/stop_owned_server.py"
+      },
+      "mode": "agent"
+    }
+  }
+}
