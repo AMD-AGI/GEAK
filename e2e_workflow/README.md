@@ -3,8 +3,9 @@
 A deterministic **Workflow** (JS-orchestrated multi-agent pipeline) that raises the **sglang/vllm/ATOM
 serving throughput** of an LLM on AMD Instinct MI GPUs and the validated Radeon AI PRO R9700
 (gfx1201, vLLM or SGLang only). Generic gfx1201 is an ISA identity, not a supported serving product.
-The Radeon Pro W7900 (gfx1100, target `w7900`) is vLLM-only, with product-scoped roofline peaks
-that have no BF16, FP8 or INT4 entry; any other gfx1100 board is refused.
+The Radeon Pro W7900 (gfx1100, target `w7900`) accepts vLLM or SGLang, with product-scoped
+roofline peaks that have no BF16, FP8 or INT4 entry; any other gfx1100 board is refused.
+SGLang requires an explicit W7900-compatible image; the default backend is still vLLM.
 It is a *system layer* built on top of — and recursively
 calling — the UNCHANGED single-kernel `kernel_workflow` (`../kernel_workflow/`). The single-kernel workflow's
 quality is preserved verbatim; this layer adds everything above the kernel: profiling a running
@@ -60,12 +61,19 @@ Every accepted change compounds into the carried-forward overlay + config; throu
 measured on a warm server, in the same lifecycle as the TRUE baseline it is compared against.
 
 ## Pluggable serving backend
-The serving stack is NOT baked in. `args.backend` (sglang|vllm|atom, default sglang; vllm, and only vllm, on R9700 and gfx115x) selects
+The serving stack is NOT baked in. `args.backend` (sglang|vllm|atom|hip_ep, default sglang; vllm only on R9700, vllm or hip_ep on gfx115x) selects
 `scripts/adapters/<backend>.sh`, which `scripts/bench_e2e.sh` (a backend-agnostic dispatcher: owns
 server lifecycle, warmup, timed round(s), summary, free-port allocation) sources. Adding a new
 stack = adding one adapter that defines `adapter_launch / adapter_health / adapter_bench`
 (+ optional `adapter_default_port`). No role or orchestration change. `MODEL` is **required** — there
 is no rig-specific default that could silently bench the wrong target.
+
+A backend need not be a server. hip-ep is AMD's ONNX Runtime execution provider: its benchmark is a
+batch process that loads, measures and exits, so `adapters/hip_ep.sh` holds a placeholder for
+teardown to prove and answers health immediately, and a candidate arrives as
+`EXTRA_ENV="HIPEP_PKG=<rebuilt package>"` rather than through `OVERLAY_PYTHONPATH` — there is no
+Python module to patch. Grade such a run on `E2E_METRIC=ttft`; see
+[`tools/hip_ep_e2e/README.md`](../tools/hip_ep_e2e/README.md).
 
 ATOM profiling is configured through `--torch-profiler-dir` at server launch and
 `ATOM_PROFILER_MORE=1` for shape-bearing traces. It writes a trace below a separate `rank_<N>` (or
@@ -130,7 +138,7 @@ Workflow({
     workflow_dir: "<E2E_DIR>",                       // REQUIRED: this folder
     expected_gfx: "gfx950",                          // REQUIRED direct E2E identity
     expected_target: "unknown",                      // REQUIRED: r9700|r9600d|w7900|unknown; gfx1201 never implies a product; gfx1100 requires w7900
-    backend: "sglang",                               // optional: sglang|vllm|atom (selects scripts/adapters/<backend>.sh) on Instinct (default sglang); R9700 and R9600D are vllm or sglang only (default vllm); gfx115x and W7900 are vllm-only (default vllm)
+    backend: "sglang",                               // optional: sglang|vllm|atom|hip_ep (selects scripts/adapters/<backend>.sh) on Instinct (default sglang); R9700, R9600D and W7900 accept vllm or sglang (default vllm); gfx115x is vllm or hip_ep (default vllm)
     launch_script: "<...>/launch.sh",                // optional; else the stack's default config
     kernel_workflow_dir: "<...>/workflows",          // optional; default = sibling kernel_workflow/
     budget: 4,            // max kernel-optimization tasks (kernel-layer tasks; config sweep is free)
@@ -492,7 +500,7 @@ args: { ...same..., accuracy_gate:"gsm8k", accuracy_limit:200, accuracy_tol:0.01
 
 An accuracy-gated speedup above the Amdahl estimate triggers **one independent A/B review**, not a
 correctness rewrite. The existing `implausible_speedup_margin` option remains supported (default
-`1.0`, review above twice the estimate; the runner forwards `GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN`). A
+`2.0`, review above three times the estimate; the runner forwards `GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN`). A
 confirmation uses fresh reference/candidate servers, at least two timed replicas per leg, and the
 same correctness and engagement gates. If the gain reproduces, it is accepted even above the estimate.
 Already confirmed evidence is reused only for the same candidate, reference, workload and measurement
@@ -531,7 +539,7 @@ roles/                 director, system_architect, profiler, config_tuner, tunin
 knowledge/             e2e_optimization, profile_parse, preflight (env self-check), backend_playbook + gemm_attention_backends (persistent), sglang_internals, shape_capture
 knowledge/analysis_skills/  pluggable profile-analysis skills (INDEX.md + one dir per skill; `roofline` ships by default)
 knowledge/tuning_skillset_integration.md  how the VENDORED ../tuning_skillset/ is wired in (+ its manifest)
-scripts/               bench_e2e.sh (backend-agnostic dispatcher), adapters/{sglang,vllm,atom}.sh, parse_profile.py (Top-N), op_bench.py, capture_shapes.py, overlay_setup.py
+scripts/               bench_e2e.sh (backend-agnostic dispatcher), adapters/{sglang,vllm,atom,hip_ep}.sh, parse_profile.py (Top-N), op_bench.py, capture_shapes.py, overlay_setup.py
 scripts/adapters/clients/  pluggable BENCH CLIENTS (the timed load): agentx.sh (AgentX trace replay via aiperf) + map_aiperf.py vendored beside it so a standalone run needs no InferenceX checkout
 scripts/agentx_smoke.sh  AgentX readiness check: run it BEFORE a trace-replay run (never launches a server). See "Standalone AgentX" above.
 scripts/tuning_skillset_sync.py  integrity gate on the vendored skillset (--verify / --update / --sync)

@@ -44,7 +44,7 @@ jobs:
       # dependency, so the job keeps its no-install-beyond-ruff shape.
       - name: bash syntax check (e2e shell contract)
         run: |
-          find e2e_workflow/scripts kernel_workflow/scripts -name '*.sh' -print0 \
+          find e2e_workflow/scripts kernel_workflow/scripts tools/hip_ep_e2e -name '*.sh' -print0 \
             | xargs -0 -n1 bash -n
 
   pytest:
@@ -62,7 +62,8 @@ jobs:
       # The experience-store tests read/write the on-disk meta.yaml format (that
       # module degrades to JSON without pyyaml, but then the test would be
       # asserting a format the real store never uses).
-      - run: pip install pytest pytest-cov coverage pyyaml
+      # numpy: tools/hip_ep_e2e/parity.py compares the logits dumps of two hip-ep packages.
+      - run: pip install pytest pytest-cov coverage pyyaml numpy
       # Node is required, not incidental: the Eikos decision-registry lint evaluates the workflow
       # schema expressions in a node vm context. Pinned here rather than relying on whatever the
       # runner image happens to ship.
@@ -181,6 +182,7 @@ jobs:
             e2e_workflow/scripts/tests/test_vllm_adapter_profiler_config.py \
             e2e_workflow/scripts/tests/test_sglang_adapter_profile.py \
             e2e_workflow/scripts/tests/test_profile_env_shim.py \
+            e2e_workflow/scripts/tests/test_native_adapter_launch.py \
             scripts/tests/test_gpu_identity.py \
             e2e_workflow/scripts/tests/test_eikos_registry_lint.py \
             e2e_workflow/scripts/tests/test_eikos_decide.py \
@@ -188,6 +190,15 @@ jobs:
             e2e_workflow/routing/test_route_review.py \
             tools/tests/test_ep_task_runner.py \
             tools/tests/test_gen_ep_task.py \
+            tools/tests/test_ep_abi.py \
+            tools/tests/test_ep_perf_driver.py \
+            tools/hip_ep_e2e/tests/test_hipep_env.py \
+            tools/hip_ep_e2e/tests/test_bench.py \
+            tools/hip_ep_e2e/tests/test_parity.py \
+            tools/hip_ep_e2e/tests/test_kprof.py \
+            tools/hip_ep_e2e/tests/test_build_kernels.py \
+            tools/hip_ep_e2e/tests/test_make_pkg.py \
+            e2e_workflow/scripts/tests/test_adapter_hip_ep.py \
             geak/test_bootstrap.py
 
       - name: kernel_workflow lane golden replay (no GPU)
@@ -392,15 +403,31 @@ jobs:
         run: node e2e_workflow/scripts/test_kernel_canonicalization_parity.js
       - name: head entity_kind adopted from the profiled row
         run: node e2e_workflow/scripts/test_head_entity_kind_adoption.js
+      # A fused non-GEMM head (attention scorer + select) keeps its declared op_kind, so its prepared
+      # UT is not rejected at dispatch as an op_kind mismatch. No GPU, no model.
+      - name: op-identity guard keeps settled op kinds
+        run: node e2e_workflow/scripts/test_op_identity_guard.js
       # Structural guard on the TuningSkillset phase: the accept bars, the overlay
       # carry-forward, and the deploy-bundle handoff to finalize. Node + git only.
       - name: tuning skillset phase regression
         run: node e2e_workflow/scripts/test_tuning_skillset_phase.js
+      # A source-delivered prepared UT gates on its own editable leaves, so the head plan keeps only a
+      # rewrite of them and drops author lanes that cannot pass. No GPU, no model.
+      - name: head author plan under the UT's leaf gates
+        run: node e2e_workflow/scripts/test_head_plan_leaf_gates.js
       # The elapsed clock and the final reserve are the only thing standing between a
       # long run and a hard kill with no report (Hyperloom #1202). Only this job can
       # exercise the JS half, and the clock is pure time arithmetic — no GPU, no model.
       - name: wall-clock budget / final reserve regression
         run: node e2e_workflow/scripts/test_time_budget_reserve.js
+      # On a trace replay the default head track prepares every head at once, one card per job,
+      # then A/Bs serially in head order; fixed ISL/OSL stays serial. No GPU, no model.
+      - name: AgentX parallel head lanes regression
+        run: node e2e_workflow/scripts/test_agentx_parallel_head_lanes.js
+      # The last lane batch of an AgentX search spends the window less its A/Bs instead of handing it
+      # back to Finalize; every other lane keeps the ordinary deadline. No GPU, no model.
+      - name: AgentX window lanes regression
+        run: node e2e_workflow/scripts/test_agentx_window_lanes.js
       # The final phase measures on GPUs the search may still hold: the tuning window and the
       # run_reaper.py fence ahead of Finalize and Validate. No GPU, no model.
       - name: final-phase GPU handover regression
@@ -440,6 +467,8 @@ jobs:
           node kernel_workflow/scripts/test_eikos_shadow.js
       - name: kernel_workflow mode dispatch / R9700 bakeoff isolation
         run: node kernel_workflow/scripts/test_mode_dispatch.js
+      - name: kernel_workflow config_aware operator family
+        run: node kernel_workflow/scripts/test_config_aware.js
       - name: kernel_workflow multi-GPU job resolution
         run: node kernel_workflow/scripts/test_gpu_request.js
       - name: expert workflow regression tests (perf_knowledge/expert_skills/expert_workflows)

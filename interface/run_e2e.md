@@ -210,7 +210,7 @@ behavior.
 requires `expected_gfx=gfx1100`. `gfx1100` with any other target is refused, whether
 it comes from the explicit pair, `GEAK_GPU_IDENTITY_JSON` or the probe. An explicit
 `w7900` pin must also agree with the probe whenever `rocminfo` is available. The
-W7900 defaults to vLLM, uses its own product-scoped roofline peaks (no BF16, FP8
+W7900 accepts vLLM or SGLang (default `vllm`), uses its own product-scoped roofline peaks (no BF16, FP8
 or INT4 entry), and does not inherit any R9700 calibration.
 
 `gpu_perf_level` declares the amdgpu performance level the operator set on the
@@ -314,7 +314,7 @@ the baseline prior is stale) the workflow profiles/strategizes exactly as before
   "tpot_ms": 39.5,                       // median, aligned with caller's tpot
   "final_launch_script": ".../final/final_launch.sh",  // self-contained: overlay/flags/env baked in
   "bench_script": ".../bench_e2e.sh",    // supports REUSE_SERVER=1 + CONC/ISL/OSL
-  "final_patch": ".../final/final_patch.diff",   // "" when the run produced no applicable hunk
+  "final_patch": ".../final/final_patch.diff",   // "" when there is nothing to apply: no hunk, or final_overlay carries the change
   "final_overlay": ".../final/overlay",          // "" when the run produced no loadable overlay
   "metric_basis": "aggregate_output_tok_s",   // NOT per-GPU; matches Magpie output_throughput
   "bench_client": "inferencex",               // inferencex => identical client to caller; else native
@@ -441,6 +441,16 @@ all) falls back to the best accepted intermediate A/B on disk.
 `final_patch` and `final_overlay` are empty strings unless the run produced
 something loadable — a diff with at least one hunk, an overlay with importable
 code. Finalize writes both unconditionally, so their existence proves nothing.
+
+`final_patch` is also empty when a loadable `final_overlay` carries the whole
+product. Every code change travels in the overlay, and the overlay alone is what
+the run was measured with. The diff Finalize writes beside it concatenates the
+kernel lanes' patches with the working-copy paths they were made against, so it
+matches no installed tree, and applying it would deploy the overlay's change a
+second time. The patch is published only for what an overlay cannot carry: a
+product with no loadable overlay, and the data half of an accepted tuning win
+(see `tuning_skillset` below). The file stays at `final/final_patch.diff` either
+way, as the record of what changed.
 
 ### A KEEP rule decides "ok": the caller's, or GEAK's own on AgentX
 
@@ -589,6 +599,7 @@ cannot travel in `final_overlay`, which is a `PYTHONPATH` overlay for *code*. It
 two handles you already use: its diff is concatenated into `final_patch`, and `final_launch_script` runs
 the bundle's idempotent `deploy.sh` before starting the server. **Reusing `final_launch_script` requires
 no extra steps.** Applying `final_patch` by hand also requires the `cache_invalidation` commands.
+An accepted tuning win is the one case where `final_patch` is published beside a loadable `final_overlay`.
 `in_final_bundle: false` means Finalize could not get the tuning into the bundle — the headline number
 will not reproduce from it.
 

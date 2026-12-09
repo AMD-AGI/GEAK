@@ -313,7 +313,7 @@ function mustInclude(hay, needle, msg) {
   mustInclude(dispatcher, 'gpuFamily(DETECTED_GFX).isolate');
 
   const e2e = fs.readFileSync(path.join(geakRoot, 'e2e_workflow/e2e_workflow.js'), 'utf8');
-  mustInclude(e2e, 'E2E is vLLM-only');
+  mustInclude(e2e, "E2E is ${allowed.join('/')}-only");
   mustInclude(e2e, 'RDNA4_PRODUCT_E2E');
   mustInclude(e2e, 'R9700 E2E is vLLM or SGLang only');
   mustInclude(e2e, 'R9700_E2E');
