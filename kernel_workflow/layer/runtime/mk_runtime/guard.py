@@ -38,10 +38,15 @@ and ``<ks>/mk_kv_layout.json`` (the Contract's ``kv_write.layout``, R5) and, on 
    (``BACKEND_QM_PROBES``: fp8 MoE ``fp8_backend`` / ``experts_cls`` / ``moe_kernel.fused_experts``, fp8 linear
    ``fp8_linear`` / ``use_bpreshuffle``, ``use_marlin``), ``aiter_bpreshuffled``, the parameters' ``is_shuffled``
    (aiter shuffles the fp8 MoE experts IN PLACE: shape / dtype / strides unchanged, so check 4 cannot see it).
-   Capability probes (attribute reads, class / enum names), no version strings. Any difference refuses, category
-   ``backend``; the engagement line then carries a trailing ``backend`` key (``ok`` or the problem; absent without
-   ``backends``: not checked). ``unchecked`` (a regime env whose effect cannot be probed on the layer, e.g.
-   ``MK_SORTED_MOE_TOPK``) is copied into every decision, never silently dropped;
+   ``rocm_aiter_moe_enabled`` / ``use_rocm_aiter_moe``, the routed-experts module's ``rocm_aiter_fmoe_enabled``.
+   Capability probes (attribute reads, class / enum names), no version strings; the live module is probed with the
+   probe set the facts were recorded with (``backends_probes``; absent = ``BACKEND_PROBES_V1``), so a probe added
+   later never turns an older record into a refusal. Any difference refuses, category ``backend``. The engagement
+   line's ``backend`` key is ``ok``, the problem, or ``undeclared`` (a spec without ``backends``: an AITER / other
+   MoE backend with the same weight shapes is NOT refused -- fuse_gate check / handback warn). ``moe_topk_order``
+   (a kernel checked with ``MK_SORTED_MOE_TOPK=1``, the native top-k sorted): admitted when the live native router
+   sorts (``moe_topk_order``: the harness patch / ``VLLM_BATCH_INVARIANT``) or the adapter declares
+   ``MK_TOPK_ORDER_INDEPENDENT = True``; else refused, category ``backend``;
 5. **init** (U5): with ``admit(..., init=fn)`` and every check above passed, ``fn()`` (the adapter's lazy state: peer
    group, weight tables, launcher) runs inside the guard. ANY exception (also a BaseException: the refusal is cached
    and the state undone before an interpreter exit is re-raised) refuses: the attributes ``fn`` added to the layer
@@ -233,7 +238,7 @@ KV_RECORD_KEYS = ("kv_strides", "v_strides", "block_size", "kv_fmt")   # mk_guar
 INPAGE_CAP = 1 << 22     # in-page offset sets beyond this many elements: page stride + block_size checks only
 ENGAGE_TAG = "[mk_guard] "   # + one JSON object: the engagement line (U3.2)
 ENGAGE_KEYS = ("event", "rank", "pid", "framework", "installed", "stamp", "framework_check", "spec", "layout",
-               "weights", "init", "category", "reason", "fallback", "owner", "ks", "global_rank", "world", "peer")
+               "weights", "backend", "init", "category", "reason", "fallback", "owner", "ks", "global_rank", "world", "peer")
 CHECK_ORDER = ("framework", "spec", "layout", "weights", "backend", "init", "peer")
 FIELD_CAP = 1200         # characters per reason field of the engagement line
 
@@ -566,9 +571,16 @@ def load_spec(ks):
             isinstance(k, str) and isinstance(v, dict) for k, v in backends.items())):
         problems.append(f"{GUARD_FILE} backends is not {{module path: {{probe: value}}}}")
         backends = {}
+    probes = guard.get("backends_probes")
+    if probes is not None:
+        problems += probes_problems(probes)
+    topk = guard.get("moe_topk_order")
+    if topk is not None and not isinstance(topk, dict):
+        problems.append(f"{GUARD_FILE} moe_topk_order is not an object")
     spec = {"ks": ks, "framework": guard.get("framework"), "tensors": tensors, "kv_split": guard.get("kv_split"),
             "derived": derived, "kv_layout": kvl, "support": bool(isinstance(support, dict)), "weights": weights,
-            "backends": backends, "unchecked": guard.get("unchecked"), "problems": problems}
+            "backends": backends, "backends_probes": probes if not probes_problems(probes or BACKEND_PROBES) else None,
+            "moe_topk_order": topk, "problems": problems}
     if "spec_decode" in guard:  # D1: a kernel frozen on target_verify (MTP) batches; absent = unchanged
         sd = guard.get("spec_decode")
         if not isinstance(sd, dict) or not _is_int(sd.get("num_speculative_tokens")):
@@ -952,9 +964,21 @@ def check_weights(owner, specs, rank=None):
 # module's own parameters / buffers: ``is_shuffled`` (aiter's shuffle_weights: the fp8 MoE experts are shuffled IN
 # PLACE, same shape / dtype / strides, so the weights check cannot see it).
 BACKEND_QM_PROBES = ("fp8_backend", "experts_cls", "moe_kernel.fused_experts", "fp8_linear",
-                     "fp8_linear.use_bpreshuffle", "use_marlin")
-BACKEND_MODULE_FLAGS = ("aiter_bpreshuffled",)
+                     "fp8_linear.use_bpreshuffle", "use_marlin", "rocm_aiter_moe_enabled", "use_rocm_aiter_moe")
+# ``rocm_aiter_fmoe_enabled``: vLLM's routed-experts module (FusedMoEConfig.rocm_aiter_fmoe_enabled) -- names the
+# AITER fused MoE even where the quant method exposes no backend field
+BACKEND_MODULE_FLAGS = ("aiter_bpreshuffled", "rocm_aiter_fmoe_enabled")
 BACKEND_TENSOR_FLAGS = ("is_shuffled",)
+# the probe set a spec's facts were recorded with (mk_guard.json ``backends_probes``): the guard probes the live
+# module with THAT set, so a probe added later never turns an older record into a refusal. A spec without
+# ``backends_probes`` was recorded with the first set (BACKEND_PROBES_V1).
+BACKEND_PROBES = {"quant_method": list(BACKEND_QM_PROBES), "module": list(BACKEND_MODULE_FLAGS),
+                  "tensor": list(BACKEND_TENSOR_FLAGS)}
+BACKEND_PROBES_V1 = {"quant_method": ["fp8_backend", "experts_cls", "moe_kernel.fused_experts", "fp8_linear",
+                                      "fp8_linear.use_bpreshuffle", "use_marlin"],
+                     "module": ["aiter_bpreshuffled"], "tensor": ["is_shuffled"]}
+# facts that name a backend (a module whose facts hold none of these beyond ``quant_method`` cannot tell AITER from
+# Triton: fuse_gate reports it, backends_unidentified)
 
 
 def _backend_value(v):
@@ -980,42 +1004,86 @@ def _chain(obj, chain):
     return obj
 
 
-def backend_facts(module):
+def probes_problems(probes):
+    """Problems of a ``backends_probes`` record (``{quant_method, module, tensor}``: lists of str)."""
+    if not (isinstance(probes, dict) and set(probes) == set(BACKEND_PROBES)
+            and all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in probes.values())):
+        return [f"{GUARD_FILE} backends_probes is not {{quant_method, module, tensor: [str]}}"]
+    return []
+
+
+def backend_facts(module, probes=None):
     """The backend facts of one module: ``{"quant_method": <class>, "quant_method.<probe>": .., <flag>: ..,
-    "<param>.is_shuffled": ..}`` (keys only for what the module has; {} for a plain module). Pure attribute reads."""
+    "<param>.is_shuffled": ..}`` (keys only for what the module has; {} for a plain module). Pure attribute reads.
+    ``probes``: the probe set (default BACKEND_PROBES, the current one)."""
+    pr = probes or BACKEND_PROBES
     out = {}
     qm = getattr(module, "quant_method", None)
     if qm is not None:
         out["quant_method"] = type(qm).__name__
-        for c in BACKEND_QM_PROBES:
+        for c in pr["quant_method"]:
             v = _chain(qm, c)
             if v is not _MISSING:
                 out[f"quant_method.{c}"] = _backend_value(v)
-    for f in BACKEND_MODULE_FLAGS:
-        v = getattr(module, f, None)
-        if v is not None:
+    for f in pr["module"]:
+        v = _chain(module, f)
+        if v is not _MISSING and v is not None:
             out[f] = _backend_value(v)
     for kind in ("_parameters", "_buffers"):
         d = getattr(module, kind, None)
         for n, t in (d.items() if isinstance(d, dict) else ()):
-            for f in BACKEND_TENSOR_FLAGS:
+            for f in pr["tensor"]:
                 v = getattr(t, f, None) if t is not None else None
                 if v:
                     out[f"{n}.{f}"] = _backend_value(v)
     return out
 
 
-def layer_backends(layer):
+def layer_backends(layer, probes=None):
     """``{module path: backend_facts}`` of every sub-module of ``layer`` (``""`` = the layer) with non-empty facts:
     what a capture records (layer_weights/rank<r>.json ``backends``, ``backends_complete``: a module not listed had
     none)."""
     out = {}
     mods = layer.named_modules() if callable(getattr(layer, "named_modules", None)) else [("", layer)]
     for n, m in mods:
-        f = backend_facts(m)
+        f = backend_facts(m, probes)
         if f:
             out[n] = f
     return out
+
+
+def backend_record(layer):
+    """``{"probes": BACKEND_PROBES, "backends": layer_backends(layer)}``: the file ``guard_retrofit --backends`` /
+    ``fuse_gate guard-variants --backends`` read (the probe set travels with the facts)."""
+    return {"probes": {k: list(v) for k, v in BACKEND_PROBES.items()}, "backends": layer_backends(layer)}
+
+
+MOE_TOPK_ROUTER = "vllm.model_executor.layers.fused_moe.router.grouped_topk_router"
+TOPK_DECLARATION = "MK_TOPK_ORDER_INDEPENDENT"
+
+
+def moe_topk_order(owner):
+    """mk_guard.json ``moe_topk_order`` (a kernel frozen and checked with the native MoE top-k sorted,
+    ``MK_SORTED_MOE_TOPK=1``): ``("sorted", None)`` when the live native router sorts its top-k (the harness's
+    ``cases_vllm.sorted_moe_topk`` patch, ``_mk_sorted_topk``, or vLLM's ``VLLM_BATCH_INVARIANT`` read by the router
+    module), ``("declared", None)`` when the adapter states its output does not depend on the native top-k order
+    (``MK_TOPK_ORDER_INDEPENDENT = True`` on the adapter class or its module: e.g. the kernel runs its own router and
+    expert sum), else ``("refused", problem)``. Capability probes, no version strings."""
+    for o in (type(owner), sys.modules.get(getattr(type(owner), "__module__", ""), None)):
+        if o is not None and getattr(o, TOPK_DECLARATION, None) is True:
+            return "declared", None
+    r = sys.modules.get(MOE_TOPK_ROUTER)
+    if r is not None:
+        if getattr(r, "_mk_sorted_topk", False) is True:
+            return "sorted", None
+        try:
+            if bool(getattr(getattr(r, "envs", None), "VLLM_BATCH_INVARIANT", False)):
+                return "sorted", None
+        except Exception:  # noqa: BLE001 -- unreadable: not sorted
+            pass
+    return "refused", ("moe_topk_order: the kernel was checked against a native MoE top-k sorted by expert "
+                       "(MK_SORTED_MOE_TOPK=1); this server's router does not sort it and the adapter does not "
+                       f"declare {TOPK_DECLARATION} = True (its output independent of the native top-k order)")
 
 
 def module_of(path):
@@ -1026,10 +1094,12 @@ def module_of(path):
     return path.rsplit(".", 1)[0] if "." in path else ""
 
 
-def check_backends(owner, specs):
+def check_backends(owner, specs, probes=None):
     """Problems of the live backends against ``mk_guard.json`` ``backends`` (``{module path: facts}``, the facts the
-    kernel was built and gated on): every module's ``backend_facts`` must equal its record (a key missing on either
-    side is a difference)."""
+    kernel was built and gated on), probed with the spec's ``backends_probes`` (``probes``; None = the first set,
+    BACKEND_PROBES_V1): every module's ``backend_facts`` must equal its record (a key missing on either side is a
+    difference)."""
+    probes = probes or BACKEND_PROBES_V1
     p = []
     for path, want in sorted((specs or {}).items()):
         if path:
@@ -1039,7 +1109,7 @@ def check_backends(owner, specs):
                 continue
         else:
             m = owner
-        got = backend_facts(m)
+        got = backend_facts(m, probes)
         want = want if isinstance(want, dict) else {}
         for k in sorted(set(got) | set(want)):
             if got.get(k) != want.get(k):
@@ -1083,9 +1153,10 @@ def engagement(decision):
            "fallback": "none" if ok else "native", "owner": decision.get("owner"), "ks": decision.get("ks"),
            "global_rank": decision.get("global_rank"), "world": decision.get("world"),
            "peer": _cap(checks["peer"]) if checks["peer"] else decision.get("peer") or "none"}
+    # backend: "undeclared" (a spec without backends / moe_topk_order: an AITER or other MoE / linear backend with
+    # the same weight shapes is NOT refused -- visible on every line, like weights), "ok" or the problem
+    out["backend"] = _cap(checks["backend"]) if checks["backend"] else decision.get("backend") or "undeclared"
     eng = {k: out[k] for k in ENGAGE_KEYS}
-    if decision.get("backend") not in (None, "undeclared"):    # a spec with backends only, trailing
-        eng["backend"] = _cap(checks["backend"]) if checks["backend"] else "ok"
     if "desc" in decision:      # W1: desc kernels only, trailing ("ok <key_tag>" or the problem)
         eng["desc"] = _cap(decision["desc"])
     return eng
@@ -2004,10 +2075,21 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
         backend, bstat = [], "undeclared"
     else:
         try:
-            backend = check_backends(owner, spec["backends"])
+            backend = check_backends(owner, spec["backends"], spec.get("backends_probes"))
         except Exception as e:  # noqa: BLE001 -- refuse, loudly
             backend = [f"the backends could not be probed ({type(e).__name__}: {e})"]
         bstat = "ok" if not backend else "refused"
+    topk_stat = None
+    if spec.get("moe_topk_order") is not None:     # checked on sorted top-k: the server's must be, or declared
+        try:
+            topk_stat, tp = moe_topk_order(owner)
+        except Exception as e:  # noqa: BLE001 -- refuse, loudly
+            topk_stat, tp = "refused", f"moe_topk_order could not be probed ({type(e).__name__}: {e})"
+        if tp:
+            backend = backend + [tp]
+            bstat = "refused"
+        elif bstat == "undeclared":
+            bstat = "ok"
     ok = not (fw["problems"] or spec["problems"] or layout or weights or backend or group_problem)
     ok, peer_error = _agree(g, world, ok, "the checks")
     peer_error = group_problem or peer_error
@@ -2064,8 +2146,8 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
            "peer_error": peer_error, "time": time.time()}
     if spec.get("variants"):
         dec["variant"] = variant
-    if spec.get("unchecked"):
-        dec["unchecked"] = spec["unchecked"]
+    if topk_stat is not None:
+        dec["moe_topk_order"] = topk_stat
     dec.update(extra)
     if spec.get("desc") is not None:
         dec["desc"] = dstat

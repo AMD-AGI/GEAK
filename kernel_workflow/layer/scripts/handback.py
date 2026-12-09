@@ -1455,6 +1455,10 @@ def guard_problems(handback, bind, support):
     if isinstance(guard, dict) and not isinstance(guard.get("weights"), list):
         warnings.append(f"guard: kernel_src/{FG.GUARD_FILE} declares no weights (a pre-U5 spec): a renamed / reshaped "
                         "framework weight is not refused at adapter init (fuse_gate prepare / guard_retrofit add them)")
+    if isinstance(guard, dict):
+        warnings += FG.backend_warnings(len(guard["backends"]) if isinstance(guard.get("backends"), dict) else None,
+                                        guard.get("backends_unidentified"),
+                                        len(guard["weights"]) if isinstance(guard.get("weights"), list) else 0)
     sf = (support or {}).get("framework") if isinstance(support, dict) else None
     gf = guard.get("framework") if isinstance(guard, dict) else None
     if isinstance(sf, list):       # W1: a desc kernel's shim ranges

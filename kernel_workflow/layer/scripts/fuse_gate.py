@@ -552,24 +552,43 @@ def state_span(path, layout, page_bytes=None, source=""):
 def guard_backends(task_like, weights, override=None):
     """mk_guard.json ``backends``: for the module of every weight path the kernel reads (``guard.module_of``), the
     backend facts of the frozen layer (mk_runtime.guard.backend_facts: the fp8 MoE / linear quant method and the
-    backend it picked, aiter's shuffle flags) -- the capture's ``layer_weights/rank0.json`` ``backends`` (written with
-    ``backends_complete``: a module it does not list had none), else ``override`` (guard_retrofit ``--backends``: a
-    ``{module path: facts}`` JSON, mk_runtime.guard.layer_backends of the frozen regime's layer). Returns (backends,
-    source); (None, None) when neither has them (pre-backend task: not checked, ``undeclared``)."""
-    src = None
-    facts = None
+    backend it picked, aiter's shuffle flags) -- ``override`` (guard_retrofit / guard-variants ``--backends``:
+    ``mk_runtime.guard.backend_record`` of the frozen regime's layer, ``{probes, backends}``; a bare ``{module path:
+    facts}`` = ``layer_backends`` with the current probe set), else the capture's ``layer_weights/rank*.json``
+    ``backends`` (written with ``backends_complete``: a module it does not list had none; ``backends_probes``, absent
+    = the first set). Returns (backends, source, probes); (None, None, None) when neither has them (pre-backend task:
+    not checked, ``undeclared``)."""
+    G = _guard_module()
+    src = facts = probes = None
     if isinstance(override, dict):
-        facts, src = override, "--backends (mk_runtime.guard.layer_backends of the frozen regime's layer)"
+        if isinstance(override.get("backends"), dict) and isinstance(override.get("probes"), dict):
+            facts, probes = override["backends"], override["probes"]
+        else:
+            facts, probes = override, G.BACKEND_PROBES
+        src = "--backends (mk_runtime.guard.backend_record of the frozen regime's layer)"
     else:
         for p in sorted(glob.glob(os.path.join(task_like, "layer_weights", "rank*.json"))):
             d = _json(p, {}) or {}
             if isinstance(d.get("backends"), dict) and d.get("backends_complete"):
                 facts, src = d["backends"], f"layer_weights/{os.path.basename(p)} backends"
+                probes = d.get("backends_probes") if isinstance(d.get("backends_probes"), dict) else \
+                    G.BACKEND_PROBES_V1
                 break
     if facts is None:
-        return None, None
+        return None, None, None
     mods = sorted({_module_of(w["path"]) for w in weights or [] if isinstance(w, dict) and w.get("path")})
-    return {m: dict(facts.get(m) or {}) for m in mods}, src
+    return {m: dict(facts.get(m) or {}) for m in mods}, src, {k: list(v) for k, v in probes.items()}
+
+
+_BACKEND_NAMED = re.compile(r"moe|fp8", re.I)
+
+
+def backends_unidentified(backends):
+    """The modules of ``backends`` whose quant method is an fp8 / MoE one (class name) but whose facts hold nothing
+    besides ``quant_method``: on such a framework build no probe names the backend, so AITER and Triton record the
+    same facts and the guard cannot tell them apart (reported, never silent)."""
+    return sorted(m for m, f in (backends or {}).items()
+                  if isinstance(f, dict) and set(f) == {"quant_method"} and _BACKEND_NAMED.search(str(f["quant_method"])))
 
 
 def _module_of(path):
@@ -581,16 +600,15 @@ def _module_of(path):
     return path.rsplit(".", 1)[0] if "." in path else ""
 
 
-# the deployment env a freeze sets whose effect the guard cannot probe on the layer (record, never silent)
-UNCHECKED_ENV = {
-    "MK_SORTED_MOE_TOPK": ("moe_topk_order",
-                           "the harness's native reference picks the MoE top-k with torch.topk(sorted=True) "
-                           "(cases_vllm.sorted_moe_topk); a server does not read this env, its router returns the "
-                           "same experts in another order. The kernel runs its own router and expert sum, so its "
-                           "output does not depend on the native order; native and kernel then sum the same "
-                           "experts in a different order (a rounding-level difference inside the layer tol). "
-                           "Accepted, not refused: documented in docs/direct_layer.md (guard)"),
-}
+# MK_SORTED_MOE_TOPK=1 in the freeze regime: the kernel was checked only against a native MoE top-k sorted by
+# expert (cases_vllm.sorted_moe_topk); a server does not read this env and its router returns the same experts in
+# another order. mk_guard.json ``moe_topk_order``: the runtime guard admits only when the live router sorts or the
+# adapter declares MK_TOPK_ORDER_INDEPENDENT = True (mk_runtime.guard.moe_topk_order), else refuses (``backend``).
+SORTED_TOPK_ENV = "MK_SORTED_MOE_TOPK"
+SORTED_TOPK_WHY = ("validated only with the native MoE top-k sorted by expert (the harness's cases_vllm."
+                   "sorted_moe_topk); a server's router returns the same experts in another order. Admitted when "
+                   "the live router sorts or the adapter declares MK_TOPK_ORDER_INDEPENDENT = True (the author's "
+                   "statement that the kernel's output does not depend on the native top-k order); else refused")
 
 
 def guard_doc(task_like, contract=None, ks=None, extra_weights=None, backends=None, state_layouts=None):
@@ -708,21 +726,24 @@ def guard_doc(task_like, contract=None, ks=None, extra_weights=None, backends=No
         doc["weights_source"] = wsrc
         if unresolved:
             doc["weights_unresolved"] = unresolved
-        bk, bsrc = guard_backends(task_like, weights, backends)
+        bk, bsrc, bprobes = guard_backends(task_like, weights, backends)
         if bk is not None:
             doc["backends"] = bk
+            doc["backends_probes"] = bprobes
             doc["backends_source"] = bsrc
+            un = backends_unidentified(bk)
+            if un:
+                doc["backends_unidentified"] = un
     env = ((meta.get("regime") or {}).get("env") or {}) if isinstance(meta.get("regime"), dict) else {}
-    unchecked = [{"what": UNCHECKED_ENV[k][0], "env": f"{k}={env[k]}", "why": UNCHECKED_ENV[k][1]}
-                 for k in sorted(UNCHECKED_ENV) if str(env.get(k) or "") not in ("", "0")]
-    if unchecked:
-        doc["unchecked"] = unchecked
+    if str(env.get(SORTED_TOPK_ENV) or "") not in ("", "0"):
+        doc["moe_topk_order"] = {"validated_on": "sorted", "env": f"{SORTED_TOPK_ENV}={env[SORTED_TOPK_ENV]}",
+                                 "why": SORTED_TOPK_WHY}
     return doc
 
 
 # D2: keys of guard_doc that describe one deployment layout; everything else must agree across the tasks
 VARIANT_KEYS = ("tensors", "spec_decode")
-VARIANT_FREE = ("task", "weights_source", "kv_layout_source", "generated_by")
+VARIANT_FREE = ("task", "weights_source", "kv_layout_source", "generated_by", "backends_source")
 
 
 def _deployment_spec_decode(doc):
@@ -732,16 +753,22 @@ def _deployment_spec_decode(doc):
         "num_speculative_tokens": 0, "phases": ["decode"], "source": "meta (no verify: a plain decode task)"}
 
 
-def guard_variants(ks, tasks, contract=None):
-    """D2: one kernel_src for several frozen tasks of the same layer (a plain decode task and an MTP verify task):
-    ``ks``/mk_guard.json = guard_doc of the first task (top-level tensors + its spec_decode, the plain-decode one
-    when it has none) and ``variants`` = the other tasks' layouts ({name, tensors, spec_decode}).
-    mk_runtime.guard.admit runs the kernel when the deployment satisfies the top-level spec or a variant. Refuses
-    tasks whose docs differ outside the layout keys (framework stamp, weights, kv layout record, ...)."""
-    if len(tasks) < 2:
-        raise SystemExit("guard-variants: give at least two --task")
-    ks = os.path.abspath(ks)
-    docs = [guard_doc(t, contract, ks) for t in tasks]
+def _per_task(arg, tasks, flag):
+    """``--backends`` / ``--state-layout`` of guard-variants: None, one object for every task, or a list with one per
+    task (in ``--task`` order)."""
+    if arg is None or isinstance(arg, dict):
+        return [arg] * len(tasks)
+    if isinstance(arg, list) and len(arg) == 1:
+        return arg * len(tasks)
+    if isinstance(arg, list) and len(arg) == len(tasks):
+        return arg
+    raise ValueError(f"guard-variants: give {flag} once (every task) or once per --task ({len(tasks)})")
+
+
+def variants_doc(tasks, docs):
+    """D2: (doc, problems) -- the mk_guard.json of one kernel_src for ``tasks`` from their guard_docs ``docs``:
+    the first's doc + ``spec_decode`` / ``name`` and a ``variants`` entry per other task; problems when the docs
+    differ outside the layout keys or two tasks are the same deployment."""
     problems = []
     base = {k: v for k, v in docs[0].items() if k not in VARIANT_KEYS + VARIANT_FREE}
     for t, dc in zip(tasks[1:], docs[1:]):
@@ -750,21 +777,48 @@ def guard_variants(ks, tasks, contract=None):
             if base.get(k) != other.get(k):
                 problems.append(f"guard-variants: {k} differs between {tasks[0]} and {t}")
     if problems:
-        return {"ok": False, "problems": problems}
+        return None, problems
     names = []
     for dc in docs:
         sd = _deployment_spec_decode(dc)
         names.append(f"target_verify_k{sd['num_speculative_tokens']}" if sd["num_speculative_tokens"]
                      else "decode")
     if len(set(names)) != len(names):
-        return {"ok": False, "problems": [f"guard-variants: two tasks with the same deployment ({names})"]}
+        return None, [f"guard-variants: two tasks with the same deployment ({names})"]
     doc = dict(docs[0])
     doc["spec_decode"] = _deployment_spec_decode(docs[0])
     doc["name"] = names[0]
     doc["tasks"] = [os.path.abspath(t) for t in tasks]
-    doc["generated_by"] = "fuse_gate guard-variants"
     doc["variants"] = [{"name": n, "tensors": dc["tensors"], "spec_decode": _deployment_spec_decode(dc),
                         "task": os.path.abspath(t)} for n, dc, t in zip(names[1:], docs[1:], tasks[1:])]
+    return doc, []
+
+
+def guard_variants(ks, tasks, contract=None, backends=None, state_layouts=None):
+    """D2: one kernel_src for several frozen tasks of the same layer (a plain decode task and an MTP verify task):
+    ``ks``/mk_guard.json = guard_doc of the first task (top-level tensors + its spec_decode, the plain-decode one
+    when it has none) and ``variants`` = the other tasks' layouts ({name, tensors, spec_decode}).
+    mk_runtime.guard.admit runs the kernel when the deployment satisfies the top-level spec or a variant. Refuses
+    tasks whose docs differ outside the layout keys (framework stamp, weights, backends, kv layout record, ...).
+    ``backends`` / ``state_layouts`` (2026-12-09; guard_doc's): one for every task or a list with one per task --
+    each variant's state cache ``span`` comes from its own task's state layout."""
+    if len(tasks) < 2:
+        raise SystemExit("guard-variants: give at least two --task")
+    ks = os.path.abspath(ks)
+    try:
+        bks = _per_task(backends, tasks, "--backends")
+        sls = _per_task(state_layouts, tasks, "--state-layout")
+    except ValueError as e:
+        return {"ok": False, "problems": [str(e)]}
+    docs = [guard_doc(t, contract, ks, backends=b, state_layouts=sl) for t, b, sl in zip(tasks, bks, sls)]
+    sp = [f"{t}: {x}" for t, dc in zip(tasks, docs) for x in dc.get("span_problems") or []]
+    if sp:
+        return {"ok": False, "problems": sp}
+    doc, problems = variants_doc(tasks, docs)
+    if problems:
+        return {"ok": False, "problems": problems}
+    names = [doc["name"]] + [v["name"] for v in doc["variants"]]
+    doc["generated_by"] = "fuse_gate guard-variants"
     path = os.path.join(ks, GUARD_FILE)
     SS._write_json(path, doc)
     return {"ok": True, "problems": [], "guard_file": path, "variants": names}
@@ -1381,6 +1435,22 @@ def _guard_first_calls(tree):
     return sorted(out)
 
 
+def backend_warnings(declared, unidentified, n_weights=1):
+    """fuse_gate check / handback warnings of a kernel_src's mk_guard.json backends (``declared``: its module count,
+    None / 0 = none; ``n_weights``: its declared weights -- a spec without weights has no weight module to record a
+    backend of, the "declares no weights" warning covers it)."""
+    w = []
+    if not declared and n_weights:
+        w.append(f"guard: kernel_src/{GUARD_FILE} declares no backends: an AITER (VLLM_ROCM_USE_AITER_MOE=1) or other "
+                 f"MoE / linear backend with the same weight shapes is NOT refused (aiter shuffles the fp8 experts in "
+                 f"place); record them: a capture with layer_weights backends, guard_retrofit / guard-variants "
+                 f"--backends")
+    if unidentified:
+        w.append(f"guard: backends of {unidentified[:4]} hold only the quant method class: no probe names the "
+                 f"backend on this framework build, so AITER and Triton are not told apart")
+    return w
+
+
 def guard_record(ws, bind):
     """check (record only, never a problem): does the adapter call mk_runtime.guard.admit, is there a spec, is the
     runtime module there, does the spec hold together (guard.load_spec)."""
@@ -1403,6 +1473,8 @@ def guard_record(ws, bind):
         rec["framework"] = {k: (doc.get("framework") or {}).get(k) for k in ("name", "version")}
         # U5: the weight paths the guard resolves at adapter init (None = undeclared, a pre-U5 spec)
         rec["spec_weights"] = len(doc["weights"]) if isinstance(doc.get("weights"), list) else None
+        rec["spec_backends"] = len(doc["backends"]) if isinstance(doc.get("backends"), dict) else None
+        rec["backends_unidentified"] = list(doc.get("backends_unidentified") or [])
         rec["weights_unresolved"] = [u.get("path") for u in doc.get("weights_unresolved") or [] if isinstance(u, dict)]
         if isinstance(doc.get("desc"), dict):     # W1: a desc kernel only (the V3 record keeps its keys otherwise)
             rec["desc"] = desc_record(ks, doc)
@@ -1424,6 +1496,8 @@ def guard_record(ws, bind):
     if rec["spec"] and rec["spec_weights"] is None:
         warnings.append(f"guard: kernel_src/{GUARD_FILE} declares no weights: a renamed / reshaped weight path is not "
                         f"checked at adapter init (fuse_gate prepare / guard_retrofit write them)")
+    if rec["spec"]:
+        warnings += backend_warnings(rec.get("spec_backends"), rec.get("backends_unidentified"), rec["spec_weights"])
     if (rec.get("desc") or {}).get("vendored_is_shared") is False:
         warnings.append(f"guard: kernel_src/{rec['desc']['shim'].get('file')} is not the shared desc shim "
                         f"(layer/shims): re-vendor it (guard_retrofit --desc / fuse_gate prepare)")
@@ -1518,6 +1592,27 @@ def guard_engagement(work):
     out["logs"]["lines"] = len(lg["lines"])
     vs = [v["verdict"] for v in out["legs"].values()] + ([lg["verdict"]] if lg["lines"] else [])
     out["verdict"] = "refused" if "refused" in vs else "engaged" if vs else "no_line"
+    return out
+
+
+def backend_gate_problems(eng):
+    """Problems of a check whose candidate leg the guard refused with category ``backend`` (``guard_engagement``'s
+    record): mk_guard.json ``backends`` come from the serving engine's layer (capture / ``--backends``), the gate runs
+    the layer the harness rebuilds; when the two differ, the candidate silently ran native and the verdict would be
+    about the native layer. Fail loudly instead, with the guard's reason."""
+    if not isinstance(eng, dict):
+        return []
+    recs = list((eng.get("legs") or {}).items()) + ([("logs", eng["logs"])] if isinstance(eng.get("logs"), dict)
+                                                     else [])
+    out = []
+    for leg, r in recs:
+        if "backend" in (r.get("categories") or []):
+            why = next((x for x in r.get("reasons") or [] if str(x).startswith("backend")), "")
+            out.append(f"guard: the harness-built layer was refused with category backend ({leg}: {why[:400]}): "
+                       f"mk_guard.json backends / moe_topk_order do not match the layer the gate runs; re-record "
+                       f"them from it (mk_runtime.guard.backend_record of the LayerEnv layer, guard_retrofit "
+                       f"--backends) or fix the regime")
+            break
     return out
 
 
@@ -3281,6 +3376,7 @@ def check(task, ws=None, stages=(), phase="fuse", quick=False, static_only=False
             except Exception as e:  # noqa: BLE001
                 res["guard"][f"{key}_error"] = f"{type(e).__name__}: {e}"
                 res["warnings"].append(f"guard: recording {key} failed ({type(e).__name__}: {e}); verdict unchanged")
+        problems += backend_gate_problems(res["guard"].get("engagement"))
         rt = _runtime_reads(res["guard"].get("runtime"))
         if rt is not None and "weights_scan" in res["guard"]:
             try:   # W5: the runtime record joins the comparison (warnings only for what the static scan missed)
@@ -3668,6 +3764,12 @@ def main(argv=None):
     gv.add_argument("--kernel-src", required=True)
     gv.add_argument("--task", action="append", required=True, help="the first is the top-level layout")
     gv.add_argument("--contract", default="")
+    gv.add_argument("--backends", action="append", default=[], metavar="JSON",
+                    help="mk_runtime.guard.backend_record of the layer under the freeze regime: once (every task) "
+                         "or once per --task, in order")
+    gv.add_argument("--state-layout", action="append", default=[], metavar="JSON",
+                    help="{cache path: mk_runtime.guard.state_layout(views)}: once (every task) or once per --task, "
+                         "in order (each variant's span: an MTP verify page differs from the decode one)")
     i = sub.add_parser("install")
     i.add_argument("--task", required=True)
     i.add_argument("--workspace", required=True)
@@ -3717,7 +3819,8 @@ def main(argv=None):
         elif a.cmd == "install":
             r = install(a.task, a.workspace, a.gate)
         elif a.cmd == "guard-variants":
-            r = guard_variants(a.kernel_src, a.task, a.contract or None)
+            r = guard_variants(a.kernel_src, a.task, a.contract or None,
+                               [_json(p) for p in a.backends] or None, [_json(p) for p in a.state_layout] or None)
         elif a.cmd == "optimize-task":
             r = optimize_task(a.task, a.out)
         elif a.cmd == "keep":

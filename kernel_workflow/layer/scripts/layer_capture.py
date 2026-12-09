@@ -1866,11 +1866,14 @@ def model_level_postprocess(layer, model_config, model_cls=None):
 
 
 # == mk_runtime.guard BACKEND_* / backend_facts / layer_backends (the runtime guard compares its own probe of the
-# served layer with what this records; tests/test_guard_backends.py keeps the two copies equal)
+# served layer with what this records, probed with the recorded set: layer_weights ``backends_probes``;
+# tests/test_guard_span_backend.py::test_capture_probe_equals_guard_probe keeps the two copies equal)
 BACKEND_QM_PROBES = ("fp8_backend", "experts_cls", "moe_kernel.fused_experts", "fp8_linear",
-                     "fp8_linear.use_bpreshuffle", "use_marlin")
-BACKEND_MODULE_FLAGS = ("aiter_bpreshuffled",)
+                     "fp8_linear.use_bpreshuffle", "use_marlin", "rocm_aiter_moe_enabled", "use_rocm_aiter_moe")
+BACKEND_MODULE_FLAGS = ("aiter_bpreshuffled", "rocm_aiter_fmoe_enabled")
 BACKEND_TENSOR_FLAGS = ("is_shuffled",)
+BACKEND_PROBES = {"quant_method": list(BACKEND_QM_PROBES), "module": list(BACKEND_MODULE_FLAGS),
+                  "tensor": list(BACKEND_TENSOR_FLAGS)}
 _NOATTR = object()
 
 
@@ -1903,7 +1906,10 @@ def backend_facts(module):
             if v is not _NOATTR:
                 out[f"quant_method.{c}"] = _backend_value(v)
     for f in BACKEND_MODULE_FLAGS:
-        v = getattr(module, f, None)
+        try:
+            v = getattr(module, f, None)
+        except Exception:  # noqa: BLE001
+            v = None
         if v is not None:
             out[f] = _backend_value(v)
     for kind in ("_parameters", "_buffers"):
@@ -1979,6 +1985,7 @@ def dump_layer_weights(layer, out_dir, rank=None, ctor=None):
     if bk:
         index["backends"] = bk
         index["backends_complete"] = True
+        index["backends_probes"] = {k: list(v) for k, v in BACKEND_PROBES.items()}
     index["nbytes"] = sum(v.numel() * v.element_size() for k in KINDS for v in cpu[k].values())
     with open(os.path.join(d, f"rank{r}.json"), "w") as fh:
         json.dump(index, fh, indent=1)

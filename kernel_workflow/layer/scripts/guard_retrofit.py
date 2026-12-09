@@ -27,6 +27,10 @@
    or ``--backends FILE`` (``mk_runtime.guard.layer_backends`` of the layer built under OLD_TASK's freeze regime), and
    a state cache's ``span`` from OLD_TASK ``facts/kv.json`` ``state_layout`` or ``--state-layout FILE`` (``{cache
    path: mk_runtime.guard.state_layout(views)}``); a task without either gets neither (not checked, as before);
+   a handback copy (DST named kernel_src, ``support.json`` next to it) gets ``kv_layout.runtime_check`` rewritten to
+   the new tensors (``support_updated``; the guard compares the two). ``--task`` repeated (a D2 kernel: decode + MTP
+   verify): the first task's doc + a ``variants`` entry per other task (fuse_gate.variants_doc), each with its own
+   tensors / span (``--state-layout`` / ``--backends`` once for every task or once per ``--task``);
 4. applies P (a unified diff against the kernel_src dir, ``a/mk_adapter.py`` / ``b/mk_adapter.py``: the adapter's
    ``from mk_runtime import guard`` + the one ``guard.admit(self, _KS, ..., init=..., group=...)`` line + its
    ``_mk_kv*`` method + the kernel-path call wrapped in ``guard.call``; ``init=`` hands the adapter's lazy state
@@ -198,9 +202,42 @@ def _json_arg(path, flag):
     return d
 
 
+def sync_support(out, doc):
+    """A handback copy (``out`` named kernel_src with a ``support.json`` next to it, which mk_runtime.guard.load_spec
+    reads): its ``kv_layout.runtime_check`` rewritten to the new mk_guard.json tensors (handback.kv_layout_of's rule)
+    so the guard does not refuse the retrofit on a stale copy. Returns the path written, or None."""
+    if os.path.basename(out) != "kernel_src":
+        return None
+    path = os.path.join(os.path.dirname(out), "support.json")
+    sup = FG._json(path) if os.path.isfile(path) else None
+    kvl = sup.get("kv_layout") if isinstance(sup, dict) else None
+    if not isinstance(kvl, dict) or "runtime_check" not in kvl:
+        return None
+    want = doc.get("tensors") or None
+    if kvl["runtime_check"] == want:
+        return None
+    kvl["runtime_check"] = want
+    SS._write_json(path, sup)
+    return path
+
+
+def _variant_args(arg, n, flag):
+    """``--backends`` / ``--state-layout`` paths: none, one (every task) or one per ``--task``."""
+    arg = [arg] if isinstance(arg, str) else list(arg or [])
+    if not arg:
+        return [None] * n
+    if len(arg) == 1:
+        return arg * n
+    if len(arg) == n:
+        return arg
+    raise ValueError(f"give {flag} once (every task) or once per --task ({n})")
+
+
 def retrofit(kernel_src, task, out, contract=None, patch=None, force=False, weight_paths=None, refresh_only=None,
              desc=None, backends=None, state_layouts=None):
-    src, task, out = (os.path.abspath(p) for p in (kernel_src, task, out))
+    tasks = [os.path.abspath(t) for t in ([task] if isinstance(task, str) else list(task))]
+    task = tasks[0]
+    src, out = (os.path.abspath(p) for p in (kernel_src, out))
     res = {"ok": False, "out": out, "source": src, "task": task, "contract": os.path.abspath(contract) if contract else None,
            "patch": os.path.abspath(patch) if patch else None, "problems": []}
     if desc:
@@ -243,8 +280,11 @@ def retrofit(kernel_src, task, out, contract=None, patch=None, force=False, weig
     meta = FG._json(os.path.join(task, "meta.json"), {}) or {}
     bind = dict(meta.get("candidate_bind") or {"file": "kernel_src/mk_adapter.py"})
     try:
-        bk = _json_arg(backends, "--backends")
-        sl = _json_arg(state_layouts, "--state-layout")
+        bks = [_json_arg(b, "--backends") for b in _variant_args(backends, len(tasks), "--backends")]
+        sls = [_json_arg(x, "--state-layout") for x in _variant_args(state_layouts, len(tasks), "--state-layout")]
+        bk, sl = bks[0], sls[0]
+        if len(tasks) > 1 and desc:
+            raise ValueError("--desc with several --task (variants) is not supported")
     except ValueError as e:
         res["problems"].append(str(e))
         shutil.rmtree(out, ignore_errors=True)
@@ -267,6 +307,25 @@ def retrofit(kernel_src, task, out, contract=None, patch=None, force=False, weig
             res["weights_scan"]["errors"] = scan["scan_errors"]
     if doc.get("span_problems"):
         res["problems"] += doc["span_problems"]
+    if len(tasks) > 1:
+        # D2: one kernel_src for several deployments (decode + MTP verify): each task's own tensors / span as a
+        # variant (fuse_gate.variants_doc, the guard-variants rule); the weights the first task's scan added apply
+        # to every task
+        wp = list(weight_paths or []) + added
+        docs = [doc] + [FG.guard_doc(t, contract, src, wp, backends=b, state_layouts=x)
+                        for t, b, x in zip(tasks[1:], bks[1:], sls[1:])]
+        res["problems"] += [f"{t}: {x}" for t, d in zip(tasks[1:], docs[1:]) for x in d.get("span_problems") or []]
+        vdoc, vp = FG.variants_doc(tasks, docs)
+        if vp:
+            res["problems"] += vp
+            shutil.rmtree(out, ignore_errors=True)
+            return res
+        doc = vdoc
+        res["variants"] = [doc["name"]] + [v["name"] for v in doc["variants"]]
+    if doc.get("backends_unidentified"):
+        res["backend_warnings"] = FG.backend_warnings(len(doc.get("backends") or {}), doc["backends_unidentified"])
+    elif "backends" not in doc:
+        res["backend_warnings"] = FG.backend_warnings(None, None)
     doc["generated_by"] = "guard_retrofit"
     doc["retrofit_of"] = src
     if desc:     # W1: mk_desc.json + the vendored shim + mk_guard.json's desc / numerics / build-parameter dims
@@ -282,6 +341,9 @@ def retrofit(kernel_src, task, out, contract=None, patch=None, force=False, weig
     path = os.path.join(out, FG.GUARD_FILE)
     SS._write_json(path, doc)
     res["guard_file"] = path
+    sup = sync_support(out, doc)
+    if sup:
+        res["support_updated"] = sup     # kv_layout.runtime_check = the new tensors (load_spec compares them)
     res["weights"] = len(doc.get("weights") or []) if "weights" in doc else None
     res["weights_unresolved"] = doc.get("weights_unresolved") or []
     # guard_record wants a workspace (ws/kernel_src): DST's parent stands in when DST is named kernel_src
@@ -299,7 +361,9 @@ def retrofit(kernel_src, task, out, contract=None, patch=None, force=False, weig
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kernel-src", required=True)
-    ap.add_argument("--task", required=True, help="the layer task the kernel was built for (meta.json, facts/kv.json)")
+    ap.add_argument("--task", required=True, action="append",
+                    help="the layer task the kernel was built for (meta.json, facts/kv.json); repeat for a D2 kernel "
+                         "(decode + MTP verify): the first is the top-level layout, the others become variants")
     ap.add_argument("--contract", help="that task's Contract dir (stages.json)")
     ap.add_argument("--out", required=True, help="the copy to write (name it kernel_src to get the guard record)")
     ap.add_argument("--patch", help="the adapter patch (unified diff, -p1 against the kernel_src dir)")
@@ -313,15 +377,17 @@ def main(argv=None):
     ap.add_argument("--desc", metavar="FRAMEWORK/FAMILY",
                     help="make the copy a desc kernel (mk.desc/1): refresh mk_runtime/, write mk_desc.json, vendor "
                          "the shim layer/shims/<framework>/<family>.py, add desc / numerics to mk_guard.json")
-    ap.add_argument("--backends", metavar="JSON",
-                    help="{module path: facts} = mk_runtime.guard.layer_backends of the layer built under the task's "
-                         "freeze regime (meta.regime.env), for a task whose layer_weights index predates backends")
-    ap.add_argument("--state-layout", metavar="JSON",
+    ap.add_argument("--backends", metavar="JSON", action="append", default=[],
+                    help="mk_runtime.guard.backend_record of the layer built under the task's freeze regime "
+                         "(meta.regime.env), for a task whose layer_weights index predates backends; once (every "
+                         "--task) or once per --task")
+    ap.add_argument("--state-layout", metavar="JSON", action="append", default=[],
                     help="{cache path: [{dtype, shape, offset, bytes}]} = mk_runtime.guard.state_layout of the frozen "
-                         "layer's per-state views, for a task whose facts/kv.json predates state_layout")
+                         "layer's per-state views, for a task whose facts/kv.json predates state_layout; once (every "
+                         "--task) or once per --task (an MTP verify page differs from the decode one)")
     a = ap.parse_args(argv)
     r = retrofit(a.kernel_src, a.task, a.out, a.contract, a.patch, a.force, a.weight_path, a.refresh_only or None,
-                 a.desc, a.backends, a.state_layout)
+                 a.desc, a.backends or None, a.state_layout or None)
     print(json.dumps(r, default=str))
     return 0 if r["ok"] else 1
 

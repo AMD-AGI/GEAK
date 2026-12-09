@@ -2,8 +2,9 @@
 the KDA / Mamba state page up to the attention page) is admitted when the framework's per-state views have the
 contracted in-page layout, refused when they do not; an mk_guard.json written before ``span`` keeps its behaviour;
 (2) ``backends``: the native sub-modules' backend (fp8 MoE oracle backend, aiter's in-place shuffle) is compared at
-admit time, a mismatch refuses with category ``backend``; (3) the sorted-top-k regime env is recorded as
-``unchecked``. GLM-5.3-Flash kda_moe numbers (TP4): conv bf16 [3, 6144] + recurrent fp32 [16, 128, 128]."""
+admit time, a mismatch refuses with category ``backend``; (3) a kernel checked on sorted MoE top-k
+(``MK_SORTED_MOE_TOPK=1``) runs only when the live router sorts or the adapter declares order independence;
+(4) guard_retrofit keeps a handback's support.json in step and builds D2 variants with their own spans. GLM-5.3-Flash kda_moe numbers (TP4): conv bf16 [3, 6144] + recurrent fp32 [16, 128, 128]."""
 import enum
 import json
 import os
@@ -47,6 +48,9 @@ class NS:
     def __init__(self, **kw):
         self.__dict__.update(kw)
 
+    def modules(self):
+        return [m for _, m in self.named_modules()]
+
     def named_modules(self):
         out = [("", self)]
         for k, v in vars(self).items():
@@ -86,21 +90,27 @@ class Param(FakeT):
             self.is_shuffled = True
 
 
-def layer(backend=Backend.TRITON, shuffled=False, kv=None):
+def layer(backend=Backend.TRITON, shuffled=False, kv=None, aiter_flag=None, num_spec=None):
     experts = NS(quant_method=Fp8MoEMethod(backend))
+    if aiter_flag is not None:
+        experts.rocm_aiter_fmoe_enabled = aiter_flag
     experts._parameters = {"w13_weight": Param([288, 1024, 4096], shuffled=shuffled),
                            "w2_weight": Param([288, 4096, 512], shuffled=shuffled)}
     experts.w13_weight = experts._parameters["w13_weight"]
     gate = NS(weight=Param([288, 4096], "torch.bfloat16"))
-    return NS(self_attn=NS(kv_cache=kv if kv is not None else states()),
+    attn = NS(kv_cache=kv if kv is not None else states())
+    if num_spec is not None:
+        attn.num_spec = num_spec
+    return NS(self_attn=attn,
               mlp=NS(experts=NS(routed_experts=experts), gate=gate), layer_id=4)
 
 
 class SpanBackendBase(GuardBase):
-    def ks(self, caches=(STATE,), env=None, backends=True, state_layouts=None, weights=True):
-        ws = os.path.join(self.d, "ws")
+    def ks(self, caches=(STATE,), env=None, backends=True, state_layouts=None, weights=True, ws="ws", meta_extra=None,
+           backends_facts=None, probes=None):
+        ws = os.path.join(self.d, ws)
         shutil.rmtree(ws, ignore_errors=True)
-        meta = {"framework": VLLM_FW}
+        meta = dict({"framework": VLLM_FW}, **(meta_extra or {}))
         if env:
             meta["regime"] = {"env": env}
         _w(os.path.join(ws, "meta.json"), meta)
@@ -108,7 +118,9 @@ class SpanBackendBase(GuardBase):
         if weights:
             idx = dict(WEIGHTS)
             if backends:
-                idx.update(backends=G.layer_backends(layer()), backends_complete=True)
+                idx.update(backends=backends_facts or G.layer_backends(layer()), backends_complete=True)
+                if probes:
+                    idx["backends_probes"] = probes
             _w(os.path.join(ws, "layer_weights", "rank0.json"), idx)
         c = os.path.join(self.d, "contract")
         _w(os.path.join(c, "stages.json"), {"layer_kind": "kda_moe", "stages": [
@@ -192,7 +204,8 @@ class SpanAdmit(SpanBackendBase):
         G.reset()
         ok, err = self.run_admit(ks, raw(), states())
         self.assertTrue(ok, err)
-        self.assertNotIn("backend", self.engaged[0])     # the engagement line of an old spec is unchanged
+        # an old spec still admits; its engagement line says the backend was NOT checked
+        self.assertEqual(self.engaged[0]["backend"], "undeclared")
         self.assertEqual(list(self.engaged[0]), list(G.ENGAGE_KEYS))
 
     def test_whole_page_view_past_the_storage_gets_a_hint(self):
@@ -268,15 +281,95 @@ class BackendAdmit(SpanBackendBase):
         self.assertEqual(LC.state_layout(states()), G.state_layout(states()))
 
 
-class Unchecked(SpanBackendBase):
-    def test_sorted_topk_env_recorded_not_silent(self):
-        ks, doc = self.ks(env={"VLLM_ROCM_USE_AITER_MOE": "0", "MK_SORTED_MOE_TOPK": "1"})
-        self.assertEqual([u["what"] for u in doc["unchecked"]], ["moe_topk_order"])
-        ok, _ = self.admit(ks, {"self_attn": raw()}, owner=layer())
-        self.assertTrue(ok)
-        self.assertEqual(G.status()["decisions"][-1]["unchecked"][0]["env"], "MK_SORTED_MOE_TOPK=1")
+class ProbeSets(SpanBackendBase):
+    def test_older_record_probed_with_its_own_set(self):
+        # recorded without backends_probes (the first set): a module flag added later is not a difference
+        ks, doc = self.ks()
+        self.assertEqual(doc["backends_probes"], G.BACKEND_PROBES_V1)
+        ok, err = self.admit(ks, {"self_attn": raw()}, owner=layer(aiter_flag=False))
+        self.assertTrue(ok, err)
+
+    def test_rocm_aiter_fmoe_flag_refuses(self):
+        facts = G.layer_backends(layer(aiter_flag=False))
+        self.assertIs(facts["mlp.experts.routed_experts"]["rocm_aiter_fmoe_enabled"], False)
+        ks, doc = self.ks(backends_facts=facts, probes=G.BACKEND_PROBES)
+        self.assertEqual(doc["backends_probes"], G.BACKEND_PROBES)
+        ok, err = self.admit(ks, {"self_attn": raw()}, owner=layer(aiter_flag=False))
+        self.assertTrue(ok, err)
+        G.reset()
+        ok, _ = self.admit(ks, {"self_attn": raw()}, owner=layer(aiter_flag=True))
+        self.assertFalse(ok)
+        self.assertEqual(self.engaged[0]["category"], "backend")
+        self.assertIn("rocm_aiter_fmoe_enabled True, built for False", self.engaged[0]["reason"])
+
+    def test_backend_record_file_carries_its_probes(self):
+        ks, _ = self.ks(backends=False)
+        rec = G.backend_record(layer(aiter_flag=False))
+        doc = FG.guard_doc(os.path.dirname(ks), os.path.join(self.d, "contract"), ks, backends=rec)
+        self.assertEqual(doc["backends_probes"], G.BACKEND_PROBES)
+        self.assertIn("rocm_aiter_fmoe_enabled", doc["backends"]["mlp.experts.routed_experts"])
+
+    def test_only_quant_method_is_reported_unidentified(self):
+        facts = {"mlp.experts.routed_experts": {"quant_method": "Fp8MoEMethod"}, "mlp.gate": {}}
+        _, doc = self.ks(backends_facts=facts)
+        self.assertEqual(doc["backends_unidentified"], ["mlp.experts.routed_experts"])
+        w = FG.backend_warnings(len(doc["backends"]), doc["backends_unidentified"])
+        self.assertTrue(any("not told apart" in x for x in w), w)
+        self.assertTrue(any("declares no backends" in x for x in FG.backend_warnings(None, None)))
+        _, doc = self.ks()
+        self.assertNotIn("backends_unidentified", doc)
+
+
+class GateRecord(unittest.TestCase):
+    def test_backend_refusal_in_the_gate_is_a_problem(self):
+        eng = {"legs": {"cand": {"verdict": "refused", "categories": ["backend"],
+                                 "reasons": ["backend: mlp.experts.routed_experts: quant_method.fp8_backend ..."]}},
+               "logs": {"verdict": "no_line", "categories": [], "reasons": []}, "verdict": "refused"}
+        p = FG.backend_gate_problems(eng)
+        self.assertEqual(len(p), 1)
+        self.assertIn("fp8_backend", p[0])
+        eng["legs"]["cand"]["categories"] = ["layout"]
+        self.assertEqual(FG.backend_gate_problems(eng), [])
+        self.assertEqual(FG.backend_gate_problems(None), [])
+
+
+class TopkDeclared:
+    MK_TOPK_ORDER_INDEPENDENT = True
+
+
+class MoeTopkOrder(SpanBackendBase):
+    ENV = {"VLLM_ROCM_USE_AITER_MOE": "0", "MK_SORTED_MOE_TOPK": "1"}
+
+    def test_recorded_only_with_the_env(self):
+        _, doc = self.ks(env=self.ENV)
+        self.assertEqual(doc["moe_topk_order"]["validated_on"], "sorted")
+        self.assertNotIn("Accepted", doc["moe_topk_order"]["why"])
         _, doc = self.ks(env={"VLLM_ROCM_USE_AITER_MOE": "0"})
-        self.assertNotIn("unchecked", doc)
+        self.assertNotIn("moe_topk_order", doc)
+
+    def test_unsorted_server_refused_unless_declared_or_sorted(self):
+        import types
+        from unittest import mock
+        ks, _ = self.ks(env=self.ENV)
+        with mock.patch.dict(sys.modules, {G.MOE_TOPK_ROUTER: types.SimpleNamespace(envs=types.SimpleNamespace(
+                VLLM_BATCH_INVARIANT=False))}):
+            ok, _ = self.admit(ks, {"self_attn": raw()}, owner=layer())
+            self.assertFalse(ok)
+            self.assertEqual(self.engaged[0]["category"], "backend")
+            self.assertIn("moe_topk_order", self.engaged[0]["reason"])
+            G.reset()
+            owner = layer()
+            owner.__class__ = type("Adapter", (NS, TopkDeclared), {})
+            ok, err = self.admit(ks, {"self_attn": raw()}, owner=owner)
+            self.assertTrue(ok, err)
+            self.assertEqual(G.status()["decisions"][-1]["moe_topk_order"], "declared")
+        for router in (types.SimpleNamespace(_mk_sorted_topk=True),
+                       types.SimpleNamespace(envs=types.SimpleNamespace(VLLM_BATCH_INVARIANT=True))):
+            G.reset()
+            with mock.patch.dict(sys.modules, {G.MOE_TOPK_ROUTER: router}):
+                ok, err = self.admit(ks, {"self_attn": raw()}, owner=layer())
+            self.assertTrue(ok, err)
+            self.assertEqual(G.status()["decisions"][-1]["moe_topk_order"], "sorted")
 
 
 class Retrofit(SpanBackendBase):
@@ -300,6 +393,70 @@ class Retrofit(SpanBackendBase):
         r = GR.retrofit(src, ws, out, os.path.join(self.d, "contract"), force=True, backends=os.path.join(
             tempfile.gettempdir(), "mk_no_such_backends.json"))
         self.assertFalse(r["ok"])
+
+    def _src(self):
+        src = os.path.join(self.d, "src")
+        os.makedirs(src, exist_ok=True)
+        with open(os.path.join(src, "mk_adapter.py"), "w") as fh:
+            fh.write("X = 1\n")
+        return src
+
+    def test_retrofit_of_a_handback_updates_support_and_admits(self):
+        ks, old = self.ks(backends=False)       # the delivered handback: pre-span spec, support.json in step
+        hb = os.path.join(self.d, "hb")
+        out = os.path.join(hb, "kernel_src")
+        sup = {"framework": old["framework"], "kv_layout": dict(FG._json(os.path.join(ks, FG.KV_LAYOUT_FILE)) or {},
+                                                                 runtime_check=old["tensors"])}
+        sup["kv_layout"].pop("why", None)
+        os.makedirs(hb)
+        _w(os.path.join(hb, "support.json"), sup)
+        shutil.copy(os.path.join(ks, FG.KV_LAYOUT_FILE), self._src())
+        sf = os.path.join(self.d, "s.json")
+        _w(sf, {"self_attn": LAYOUT})
+        r = GR.retrofit(self._src(), os.path.dirname(ks), out, os.path.join(self.d, "contract"), state_layouts=sf,
+                        backends=None)
+        self.assertTrue(r["ok"], r["problems"])
+        self.assertEqual(r["support_updated"], os.path.join(hb, "support.json"))
+        self.assertTrue(any("declares no backends" in w for w in r["backend_warnings"]), r)
+        G.reset()
+        self.assertEqual(G.load_spec(out)["problems"], [])
+        ok, err = self.admit(out, {"self_attn": raw(page=PADDED, last=SPAN)}, owner=layer(kv=states(page=PADDED)))
+        self.assertTrue(ok, err)
+
+    def test_retrofit_two_tasks_variants_with_their_own_span(self):
+        conv3 = 6 * 6144 * 2
+        span3 = conv3 + REC
+        lay3 = [dict(LAYOUT[0], shape=[6, 6144], bytes=conv3), dict(LAYOUT[1], offset=conv3)]
+        dks, _ = self.ks(ws="dec")
+        vks, _ = self.ks(ws="ver", caches=[dict(STATE, page_shape=[1, 1, span3], block_size=span3,
+                                                entries_per_block=span3)],
+                         meta_extra={"verify": {"k": 3, "reqs": [1]}})
+        s0, s3 = os.path.join(self.d, "s0.json"), os.path.join(self.d, "s3.json")
+        _w(s0, {"self_attn": LAYOUT})
+        _w(s3, {"self_attn": lay3})
+        out = os.path.join(self.d, "out2", "kernel_src")
+        r = GR.retrofit(self._src(), [os.path.dirname(dks), os.path.dirname(vks)], out,
+                        os.path.join(self.d, "contract"), state_layouts=[s0, s3])
+        self.assertTrue(r["ok"], r["problems"])
+        self.assertEqual(r["variants"], ["decode", "target_verify_k3"])
+        doc = FG._json(os.path.join(out, FG.GUARD_FILE))
+        self.assertEqual(doc["variants"][0]["tensors"]["self_attn"]["span"]["bytes"], span3)
+        self.assertIn("backends", doc)
+        for kv, spans, ns in ((states(page=PADDED), SPAN, 0),
+                              (states(page=PADDED, conv_shape=(6, 6144), rec_off=conv3), span3, 3)):
+            G.reset()
+            ok, err = self.admit(out, {"self_attn": raw(page=PADDED, last=spans)}, owner=layer(kv=kv, num_spec=ns))
+            self.assertTrue(ok, err)
+        G.reset()       # a k3 page under the decode deployment: refused
+        ok, _ = self.admit(out, {"self_attn": raw(page=PADDED, last=span3)},
+                           owner=layer(kv=states(page=PADDED, conv_shape=(6, 6144), rec_off=conv3), num_spec=0))
+        self.assertFalse(ok)
+        # guard-variants (fuse_gate) takes the same per-task options
+        r = FG.guard_variants(out, [os.path.dirname(dks), os.path.dirname(vks)], os.path.join(self.d, "contract"),
+                              state_layouts=[{"self_attn": LAYOUT}, {"self_attn": lay3}])
+        self.assertTrue(r["ok"], r["problems"])
+        self.assertEqual(FG._json(os.path.join(out, FG.GUARD_FILE))["variants"][0]["tensors"]["self_attn"]["span"]
+                         ["bytes"], span3)
 
 
 if __name__ == "__main__":
