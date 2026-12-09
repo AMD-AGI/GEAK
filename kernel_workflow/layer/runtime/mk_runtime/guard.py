@@ -33,6 +33,15 @@ and ``<ks>/mk_kv_layout.json`` (the Contract's ``kv_write.layout``, R5) and, on 
    instance and its dtype / shape / strides compared with what the kernel was built for. A missing path (a renamed
    framework attribute) or any difference refuses. No ``weights`` key = ``undeclared`` (a pre-U5 spec: not checked,
    recorded). Never skippable;
+4b. **backend** (2026-12-09): ``mk_guard.json`` ``backends`` (``{module path: facts}``, the module of every declared
+   weight path) against ``backend_facts`` of the live module: the quant method class and the backend it picked
+   (``BACKEND_QM_PROBES``: fp8 MoE ``fp8_backend`` / ``experts_cls`` / ``moe_kernel.fused_experts``, fp8 linear
+   ``fp8_linear`` / ``use_bpreshuffle``, ``use_marlin``), ``aiter_bpreshuffled``, the parameters' ``is_shuffled``
+   (aiter shuffles the fp8 MoE experts IN PLACE: shape / dtype / strides unchanged, so check 4 cannot see it).
+   Capability probes (attribute reads, class / enum names), no version strings. Any difference refuses, category
+   ``backend``; the engagement line then carries a trailing ``backend`` key (``ok`` or the problem; absent without
+   ``backends``: not checked). ``unchecked`` (a regime env whose effect cannot be probed on the layer, e.g.
+   ``MK_SORTED_MOE_TOPK``) is copied into every decision, never silently dropped;
 5. **init** (U5): with ``admit(..., init=fn)`` and every check above passed, ``fn()`` (the adapter's lazy state: peer
    group, weight tables, launcher) runs inside the guard. ANY exception (also a BaseException: the refusal is cached
    and the state undone before an interpreter exit is re-raised) refuses: the attributes ``fn`` added to the layer
@@ -96,7 +105,13 @@ physical buffer, the decode_attention template's and ``contract_stage.kv_elem_of
 ``mk_guard.json`` tensor spec keys (all optional): ``dtype`` (list), ``elem_bytes``, ``dim``, ``tail_shape`` (shape past
 dim 0), ``stride`` (every dim; null = free), ``page_stride`` (dim 0 only: a K / V pool without a canonical shape --
 K and V sharing a page, x-packed K, MLA latent cache -- whose in-page offsets the layout check above covers),
-``min_stride0``, ``align``, ``block_size`` with ``tokens_per_entry``, ``role`` (k / kv / v / block_table / cache).
+``min_stride0``, ``align``, ``block_size`` with ``tokens_per_entry``, ``role`` (k / kv / v / block_table / cache),
+``span`` (a Mamba-style state page, 2026-12-09: ``{bytes, states: [{dtype, shape, offset, bytes}], from}`` -- the
+bytes of a page the kernel reads and the in-page layout of the states, apart from the page stride, which a server
+pads up to the attention page; ``state_span_problems``: span <= page stride, the view's last dim anywhere from the
+span to the page stride, and the framework's per-state views at ``from`` (e.g. ``self_attn.kv_cache``) exactly the
+recorded dtype / shape / contiguous strides / page stride / page count / byte offset. The adapter's view:
+``state_page_view(states, span)``. Without ``span``: the exact tail, as before).
 
 D2 (one kernel_src for several deployments of the layer, e.g. plain decode and MTP verify with k): top-level
 ``spec_decode`` (``num_speculative_tokens``; 0 = a deployment without speculative decoding) and ``variants``:
@@ -179,6 +194,7 @@ Pure Python at import (no torch / flydsl): tensors are read through ``dtype``, `
 """
 
 import contextlib
+import enum
 import importlib
 import importlib.util
 import inspect
@@ -218,7 +234,7 @@ INPAGE_CAP = 1 << 22     # in-page offset sets beyond this many elements: page s
 ENGAGE_TAG = "[mk_guard] "   # + one JSON object: the engagement line (U3.2)
 ENGAGE_KEYS = ("event", "rank", "pid", "framework", "installed", "stamp", "framework_check", "spec", "layout",
                "weights", "init", "category", "reason", "fallback", "owner", "ks", "global_rank", "world", "peer")
-CHECK_ORDER = ("framework", "spec", "layout", "weights", "init", "peer")
+CHECK_ORDER = ("framework", "spec", "layout", "weights", "backend", "init", "peer")
 FIELD_CAP = 1200         # characters per reason field of the engagement line
 
 
@@ -540,9 +556,19 @@ def load_spec(ks):
     if weights is not None:
         weights, wp = _weight_specs(weights)
         problems += wp
+    for n, t in list(tensors.items()) + [(f"variant {v.get('name')}: {n}", t) for v in (
+            guard.get("variants") if isinstance(guard.get("variants"), list) else []) if isinstance(v, dict)
+            for n, t in (v.get("tensors") if isinstance(v.get("tensors"), dict) else {}).items()]:
+        if isinstance(t, dict) and t.get("span") is not None:
+            problems += span_problems(n, t["span"])
+    backends = guard.get("backends") if "backends" in guard else None
+    if backends is not None and not (isinstance(backends, dict) and all(
+            isinstance(k, str) and isinstance(v, dict) for k, v in backends.items())):
+        problems.append(f"{GUARD_FILE} backends is not {{module path: {{probe: value}}}}")
+        backends = {}
     spec = {"ks": ks, "framework": guard.get("framework"), "tensors": tensors, "kv_split": guard.get("kv_split"),
             "derived": derived, "kv_layout": kvl, "support": bool(isinstance(support, dict)), "weights": weights,
-            "problems": problems}
+            "backends": backends, "unchecked": guard.get("unchecked"), "problems": problems}
     if "spec_decode" in guard:  # D1: a kernel frozen on target_verify (MTP) batches; absent = unchanged
         sd = guard.get("spec_decode")
         if not isinstance(sd, dict) or not _is_int(sd.get("num_speculative_tokens")):
@@ -599,14 +625,15 @@ def variant_problems(owner, tensors, spec):
     """D2: (problems, variant) of the adapter's ``tensors`` against the top-level spec (``check_kv_layout`` +
     ``spec_decode_problems``), else the first ``variants`` entry they satisfy: ``([], name)``; ``variant`` is None
     for the top-level spec. Refused: the top-level problems plus every variant's, prefixed with its name."""
-    p = check_kv_layout(tensors, spec) + spec_decode_problems(owner, spec.get("spec_decode"))
+    p = (check_kv_layout(tensors, spec) + state_problems(owner, tensors, spec.get("tensors"))
+         + spec_decode_problems(owner, spec.get("spec_decode")))
     vs = spec.get("variants") or []
     if not p or not vs:
         return p, None
     out = list(p)
     for v in vs:
-        pv = check_kv_layout(tensors, dict(spec, tensors=v["tensors"])) + spec_decode_problems(owner,
-                                                                                            v.get("spec_decode"))
+        pv = (check_kv_layout(tensors, dict(spec, tensors=v["tensors"])) + state_problems(owner, tensors, v["tensors"])
+              + spec_decode_problems(owner, v.get("spec_decode")))
         if not pv:
             return [], v["name"]
         out += [f"variant {v['name']}: {x}" for x in pv]
@@ -631,12 +658,24 @@ def check_tensor(name, t, spec):
         p.append(f"{name}: element size {es}, spec {spec['elem_bytes']}")
     tail = spec.get("tail_shape")
     dim = spec.get("dim") if spec.get("dim") is not None else (len(tail) + 1 if isinstance(tail, list) else None)
+    span = _span_bytes(spec)
+    # a state page with a declared span (``span``): the view's last dim may cover the whole (padded) page -- any
+    # size from the span up to the page stride -- with the dims before it as the spec has them
+    free_last = (span is not None and isinstance(tail, list) and tail and len(shape) == len(tail) + 1
+                 and shape[1:-1] == list(tail[:-1]) and es * shape[-1] >= span
+                 and (not stride or shape[-1] <= stride[0]))
     if dim is not None and len(shape) != dim:
         p.append(f"{name}: rank {len(shape)} (shape {shape}), spec {dim}")
-    elif isinstance(tail, list) and shape[1:] != list(tail):
-        p.append(f"{name}: shape {shape}, spec [*, {', '.join(map(str, tail))}]")
+    elif isinstance(tail, list) and shape[1:] != list(tail) and not free_last:
+        p.append(f"{name}: shape {shape}, spec [*, {', '.join(map(str, tail))}]"
+                 + (f" (last dim: the span {span} B up to the page stride)" if span is not None else ""))
     want = spec.get("stride")
     if isinstance(want, list):
+        if free_last and len(want) == len(stride):
+            # the dims past 0 of a whole-page view are as contiguous as the span's: the size-1 dims take the last
+            # dim's extent as their stride (torch's contiguous strides of [n, 1, 1, X])
+            want = [want[0]] + [w if (w is None or i == len(want) - 1 or shape[i] != 1) else stride[i]
+                                for i, w in enumerate(want) if i > 0]
         if len(want) != len(stride):
             p.append(f"{name}: stride {stride}, spec {want}")
         else:
@@ -653,6 +692,137 @@ def check_tensor(name, t, spec):
     if spec.get("block_size") is not None and tpe and len(shape) >= 2 and shape[1] * tpe != spec["block_size"]:
         p.append(f"{name}: {shape[1]} entries x {tpe} token(s) per page, spec block_size {spec['block_size']}")
     return p
+
+
+def _span_bytes(spec):
+    """The ``span`` bytes of a state page spec (None without a valid ``span``)."""
+    sp = spec.get("span") if isinstance(spec, dict) else None
+    b = sp.get("bytes") if isinstance(sp, dict) else None
+    return b if _is_int(b) and b > 0 else None
+
+
+def _contig_strides(shape):
+    st, acc = [], 1
+    for x in reversed(list(shape)):
+        st.append(acc)
+        acc *= int(x)
+    return st[::-1]
+
+
+def span_problems(name, span, raw=None):
+    """Spec problems of a ``span`` record (``{bytes, states: [{dtype, shape, offset, bytes?}], from}``); with ``raw``
+    (the adapter's tensor) also its page stride against the span."""
+    if not isinstance(span, dict):
+        return [f"{GUARD_FILE} {name} span is not an object"]
+    p = []
+    sts = span.get("states")
+    if not _is_int(span.get("bytes")) or span["bytes"] < 1:
+        p.append(f"{GUARD_FILE} {name} span.bytes {span.get('bytes')!r} is not an int >= 1")
+    if not isinstance(span.get("from"), str) or not span["from"]:
+        p.append(f"{GUARD_FILE} {name} span.from (the module attribute holding the framework's per-state views, "
+                 f"e.g. self_attn.kv_cache) is missing")
+    if not isinstance(sts, list) or not sts:
+        p.append(f"{GUARD_FILE} {name} span.states is not a non-empty list")
+        return p
+    for i, st in enumerate(sts):
+        if not (isinstance(st, dict) and isinstance(st.get("dtype"), str) and isinstance(st.get("shape"), list)
+                and all(_is_int(x) for x in st["shape"]) and _is_int(st.get("offset")) and st["offset"] >= 0
+                and _is_int(st.get("bytes")) and st["bytes"] >= 0):
+            p.append(f"{GUARD_FILE} {name} span.states[{i}] is not {{dtype, shape, offset, bytes}}")
+        elif _is_int(span.get("bytes")) and st["offset"] + st["bytes"] > span["bytes"]:
+            p.append(f"{GUARD_FILE} {name} span.states[{i}] ends at {st['offset'] + st['bytes']} past span.bytes "
+                     f"{span['bytes']}")
+    return p
+
+
+def state_span_problems(owner, name, raw, spec):
+    """Layout problems of the state page ``raw`` (the adapter's ``[pages, ..., X]`` byte view, its stride(0) the
+    framework's page stride) of a spec with ``span``: the span fits in one page, and the framework's own per-state
+    views (``span.from`` on the layer, e.g. ``self_attn.kv_cache`` = MambaBase.bind_kv_cache's tuple) are exactly the
+    contracted in-page layout: per state dtype, shape past dim 0, contiguous inner strides, the same page stride and
+    page count as ``raw``, and its byte offset from ``raw``'s first page. A page LARGER than the span (vLLM's hybrid
+    allocator pads the state page to the attention page) is fine; another in-page layout is refused."""
+    span = spec.get("span")
+    p = span_problems(name, span)
+    if p:
+        return p
+    try:
+        _, shape, stride, es, base = _meta(raw)
+    except Exception:  # noqa: BLE001 -- reported by check_tensor
+        return []
+    if not stride or not shape:
+        return []
+    page = int(stride[0]) * es
+    if page < span["bytes"]:
+        p.append(f"{name}: page stride {page} B < the kernel's span {span['bytes']} B")
+    views, miss = resolve_path(owner, span["from"])
+    if miss:
+        return p + [f"{name}: in-page layout: {miss}"]
+    if not isinstance(views, (list, tuple)) or len(views) != len(span["states"]):
+        return p + [f"{name}: in-page layout: {span['from']} is {type(views).__name__}"
+                    f"{' of ' + str(len(views)) if isinstance(views, (list, tuple)) else ''}, the kernel was built "
+                    f"for {len(span['states'])} state view(s)"]
+    for i, (v, want) in enumerate(zip(views, span["states"])):
+        try:
+            vd, vs, vst, ves, vp = _meta(v)
+        except Exception as e:  # noqa: BLE001
+            p.append(f"{name}: in-page layout: {span['from']}[{i}] is not a tensor ({type(v).__name__}: {e})")
+            continue
+        what = f"{name}: in-page layout: {span['from']}[{i}]"
+        if vd != want["dtype"]:
+            p.append(f"{what} dtype {vd}, built for {want['dtype']}")
+        if vs[1:] != list(want["shape"]):
+            p.append(f"{what} shape {vs}, built for [*, {', '.join(map(str, want['shape']))}]")
+        elif vst[1:] != _contig_strides(want["shape"]):
+            p.append(f"{what} inner strides {vst[1:]} not contiguous")
+        if vs and vs[0] != shape[0]:
+            p.append(f"{what} {vs[0]} pages, the state page view has {shape[0]}")
+        if vst and int(vst[0]) * ves != page:
+            p.append(f"{what} page stride {int(vst[0]) * ves} B != the state page's {page} B")
+        if vp - base != want["offset"]:
+            p.append(f"{what} at byte {vp - base} of the page, built for {want['offset']}")
+    return p
+
+
+def state_problems(owner, tensors, want):
+    """``state_span_problems`` of every tensor spec in ``want`` that declares a ``span`` (none: [])."""
+    p = []
+    if not isinstance(tensors, dict):
+        return p
+    for n, s in (want or {}).items():
+        if isinstance(s, dict) and s.get("span") is not None and n in tensors:
+            p += state_span_problems(owner, n, tensors[n], s)
+    return p
+
+
+def state_layout(views):
+    """The in-page layout of a state cache from the framework's per-state views (``MambaBase.bind_kv_cache``'s
+    tuple): ``[{dtype, shape (past dim 0), offset (bytes from the first view's page start), bytes}]`` -- what a
+    capture records (facts/kv.json ``state_layout``) and ``fuse_gate`` turns into ``span``."""
+    base = int(views[0].data_ptr())
+    out = []
+    for v in views:
+        n = 1
+        for x in list(v.shape)[1:]:
+            n *= int(x)
+        out.append({"dtype": str(v.dtype), "shape": [int(x) for x in list(v.shape)[1:]],
+                    "offset": int(v.data_ptr()) - base, "bytes": n * int(v.element_size())})
+    return out
+
+
+def state_page_view(states, span_bytes):
+    """Adapter helper: the guard / kernel view of a state cache -- ``[pages, 1, 1, span_bytes]`` int8 over the
+    framework's per-state views ``states`` (``self_attn.kv_cache``: their first view starts the page), with the
+    framework's page stride as stride(0). Never ``[pages, 1, 1, page stride]``: a padded page (vLLM's hybrid
+    allocator) would then not equal the span, and the last page would run past the storage."""
+    import torch
+    first = states[0]
+    b = first.view(torch.int8)
+    page = int(first.stride(0)) * first.element_size()
+    if page < int(span_bytes):
+        raise GuardRefusal(f"state page stride {page} B < the kernel's span {span_bytes} B")
+    return b.as_strided((int(first.shape[0]), 1, 1, int(span_bytes)), (page, int(span_bytes), int(span_bytes), 1),
+                        b.storage_offset())
 
 
 def check_kv_layout(tensors, spec):
@@ -772,6 +942,112 @@ def check_weights(owner, specs, rank=None):
 
 
 # ---------------------------------------------------------------------------
+# backends: the native sub-modules' kernel backends whose numerics / weight layout the kernel bakes in
+# ---------------------------------------------------------------------------
+
+# capability probes (attribute chains the framework sets when it picks a backend; no version strings). On the
+# module's ``quant_method``: vLLM's fp8 fused-MoE oracle (``fp8_backend``: Fp8MoeBackend TRITON / AITER / ...,
+# ``experts_cls``, the built ``moe_kernel.fused_experts``) and fp8 linear (``fp8_linear``: the scaled-mm kernel,
+# its ``use_bpreshuffle``). On the module: ``aiter_bpreshuffled`` (aiter's B-preshuffled block-scaled linear). On the
+# module's own parameters / buffers: ``is_shuffled`` (aiter's shuffle_weights: the fp8 MoE experts are shuffled IN
+# PLACE, same shape / dtype / strides, so the weights check cannot see it).
+BACKEND_QM_PROBES = ("fp8_backend", "experts_cls", "moe_kernel.fused_experts", "fp8_linear",
+                     "fp8_linear.use_bpreshuffle", "use_marlin")
+BACKEND_MODULE_FLAGS = ("aiter_bpreshuffled",)
+BACKEND_TENSOR_FLAGS = ("is_shuffled",)
+
+
+def _backend_value(v):
+    """A probe value as JSON: an enum member -> its name, a class -> its name, a scalar as is, any other object ->
+    its class name."""
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, type):
+        return v.__name__
+    if isinstance(v, enum.Enum):
+        return v.name
+    return type(v).__name__
+
+
+def _chain(obj, chain):
+    for part in chain.split("."):
+        try:
+            obj = getattr(obj, part, _MISSING)
+        except Exception:  # noqa: BLE001 -- a property that raises: not probed
+            return _MISSING
+        if obj is _MISSING:
+            return _MISSING
+    return obj
+
+
+def backend_facts(module):
+    """The backend facts of one module: ``{"quant_method": <class>, "quant_method.<probe>": .., <flag>: ..,
+    "<param>.is_shuffled": ..}`` (keys only for what the module has; {} for a plain module). Pure attribute reads."""
+    out = {}
+    qm = getattr(module, "quant_method", None)
+    if qm is not None:
+        out["quant_method"] = type(qm).__name__
+        for c in BACKEND_QM_PROBES:
+            v = _chain(qm, c)
+            if v is not _MISSING:
+                out[f"quant_method.{c}"] = _backend_value(v)
+    for f in BACKEND_MODULE_FLAGS:
+        v = getattr(module, f, None)
+        if v is not None:
+            out[f] = _backend_value(v)
+    for kind in ("_parameters", "_buffers"):
+        d = getattr(module, kind, None)
+        for n, t in (d.items() if isinstance(d, dict) else ()):
+            for f in BACKEND_TENSOR_FLAGS:
+                v = getattr(t, f, None) if t is not None else None
+                if v:
+                    out[f"{n}.{f}"] = _backend_value(v)
+    return out
+
+
+def layer_backends(layer):
+    """``{module path: backend_facts}`` of every sub-module of ``layer`` (``""`` = the layer) with non-empty facts:
+    what a capture records (layer_weights/rank<r>.json ``backends``, ``backends_complete``: a module not listed had
+    none)."""
+    out = {}
+    mods = layer.named_modules() if callable(getattr(layer, "named_modules", None)) else [("", layer)]
+    for n, m in mods:
+        f = backend_facts(m)
+        if f:
+            out[n] = f
+    return out
+
+
+def module_of(path):
+    """The module path of a weight path (``a.b.w`` -> ``a.b``; ``mod|attr.chain`` -> ``mod``; ``w`` -> ``""``)."""
+    path = str(path)
+    if "|" in path:
+        return path.split("|", 1)[0]
+    return path.rsplit(".", 1)[0] if "." in path else ""
+
+
+def check_backends(owner, specs):
+    """Problems of the live backends against ``mk_guard.json`` ``backends`` (``{module path: facts}``, the facts the
+    kernel was built and gated on): every module's ``backend_facts`` must equal its record (a key missing on either
+    side is a difference)."""
+    p = []
+    for path, want in sorted((specs or {}).items()):
+        if path:
+            m, miss = resolve_path(owner, path)
+            if miss:
+                p.append(miss)
+                continue
+        else:
+            m = owner
+        got = backend_facts(m)
+        want = want if isinstance(want, dict) else {}
+        for k in sorted(set(got) | set(want)):
+            if got.get(k) != want.get(k):
+                p.append(f"{path or '<layer>'}: {k} {got.get(k)!r}, built for {want.get(k)!r}")
+    return p
+
+
+# ---------------------------------------------------------------------------
 # engagement line (U3.2)
 # ---------------------------------------------------------------------------
 
@@ -788,6 +1064,7 @@ def engagement(decision):
               "spec": "; ".join(decision.get("spec_problems") or []) or None,
               "layout": "; ".join(decision.get("layout_problems") or []) or None,
               "weights": "; ".join(decision.get("weights_problems") or []) or None,
+              "backend": "; ".join(decision.get("backend_problems") or []) or None,
               "init": decision.get("init_error"),
               "peer": decision.get("peer_error")}
     cat = next((k for k in CHECK_ORDER if checks[k]), None)
@@ -807,6 +1084,8 @@ def engagement(decision):
            "global_rank": decision.get("global_rank"), "world": decision.get("world"),
            "peer": _cap(checks["peer"]) if checks["peer"] else decision.get("peer") or "none"}
     eng = {k: out[k] for k in ENGAGE_KEYS}
+    if decision.get("backend") not in (None, "undeclared"):    # a spec with backends only, trailing
+        eng["backend"] = _cap(checks["backend"]) if checks["backend"] else "ok"
     if "desc" in decision:      # W1: desc kernels only, trailing ("ok <key_tag>" or the problem)
         eng["desc"] = _cap(decision["desc"])
     return eng
@@ -1715,7 +1994,15 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
         except Exception as e:  # noqa: BLE001 -- refuse, loudly
             weights = [f"the weight paths could not be resolved ({type(e).__name__}: {e})"]
         wstat = "ok" if not weights else "refused"
-    ok = not (fw["problems"] or spec["problems"] or layout or weights or group_problem)
+    if spec.get("backends") is None:
+        backend, bstat = [], "undeclared"
+    else:
+        try:
+            backend = check_backends(owner, spec["backends"])
+        except Exception as e:  # noqa: BLE001 -- refuse, loudly
+            backend = [f"the backends could not be probed ({type(e).__name__}: {e})"]
+        bstat = "ok" if not backend else "refused"
+    ok = not (fw["problems"] or spec["problems"] or layout or weights or backend or group_problem)
     ok, peer_error = _agree(g, world, ok, "the checks")
     peer_error = group_problem or peer_error
     init_status, init_error, init_exc, dropped, reraise = ("none" if init is None else "not_run"), None, None, [], None
@@ -1764,12 +2051,15 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
     dec = {"phase": "admit", "ks": ks, "owner": who, "rank": rank, "global_rank": grank, "world": world,
            "admitted": ok, "framework": fw["status"], "framework_problems": fw["problems"],
            "spec_problems": list(spec["problems"]), "layout": "ok" if not layout else "refused",
-           "layout_problems": layout, "weights": wstat, "weights_problems": weights, "init": init_status,
+           "layout_problems": layout, "weights": wstat, "weights_problems": weights, "backend": bstat,
+           "backend_problems": backend, "init": init_status,
            "init_error": init_error, "init_discarded": dropped,
            "peer": "none" if g is None or not world or world <= 1 else ("ok" if peer_error is None else "refused"),
            "peer_error": peer_error, "time": time.time()}
     if spec.get("variants"):
         dec["variant"] = variant
+    if spec.get("unchecked"):
+        dec["unchecked"] = spec["unchecked"]
     dec.update(extra)
     if spec.get("desc") is not None:
         dec["desc"] = dstat
@@ -1796,6 +2086,8 @@ def admit(owner, ks, tensors, init=None, group=None, connect=None, desc=None):
         _refuse("layout", ks, layout, ("layout", ks, id(owner)))
     if weights:
         _refuse("weights", ks, weights, ("weights", ks, id(owner)))
+    if backend:
+        _refuse("backend", ks, backend, ("backend", ks, id(owner)))
     if init_error:
         line = (f"[mk_guard] REFUSED init rank {rank}: {init_error} (state discarded: {dropped}) -> native "
                 f"(super().forward) for good [{ks}]")

@@ -776,6 +776,25 @@ def _allocated(kvc):
         return False
 
 
+def state_layout(states):
+    """== mk_runtime.guard.state_layout: ``[{dtype, shape (past dim 0), offset (bytes from the first state's page
+    start), bytes}]`` of a state module's per-state views (``MambaBase.bind_kv_cache``'s tuple); None when they are
+    not a tuple of tensors."""
+    try:
+        views = list(states)
+        base = int(views[0].data_ptr())
+        out = []
+        for v in views:
+            n = 1
+            for x in list(v.shape)[1:]:
+                n *= int(x)
+            out.append({"dtype": str(v.dtype), "shape": [int(x) for x in list(v.shape)[1:]],
+                        "offset": int(v.data_ptr()) - base, "bytes": n * int(v.element_size())})
+        return out
+    except Exception:  # noqa: BLE001 -- not a tuple of tensors: no record
+        return None
+
+
 def is_state_cache_module(m):
     """GLM-5.3: a Mamba-style module (``MambaBase``: ``get_state_shape`` + ``bind_kv_cache``) whose
     cache is a tuple of state tensors unpacked from one raw page per block. It is a KV cache of the layer (its pages
@@ -1165,6 +1184,11 @@ def _legacy_kv_record(rec, cache_name, path, attn, am, window, torch):
         w = bs + 1
     rec.update(kv_cache_shape=list(kvc.shape), kv_cache_dtype=str(kvc.dtype), kv_block_dim=bd,
                block_size=bs, window=w)
+    if state:
+        lay = state_layout(attn.kv_cache)
+        if lay:
+            # the in-page layout of the states (fuse_gate: mk_guard.json span, separate from the page stride)
+            rec["state_layout"] = lay
     bt, sl = getattr(am, "block_table", None), getattr(am, "seq_lens", None)
     cm = getattr(am, "_mk_common", None)
     if (bt is None or sl is None) and cm is not None:
@@ -1841,6 +1865,67 @@ def model_level_postprocess(layer, model_config, model_cls=None):
     return getattr(hook, "__qualname__", str(hook))
 
 
+# == mk_runtime.guard BACKEND_* / backend_facts / layer_backends (the runtime guard compares its own probe of the
+# served layer with what this records; tests/test_guard_backends.py keeps the two copies equal)
+BACKEND_QM_PROBES = ("fp8_backend", "experts_cls", "moe_kernel.fused_experts", "fp8_linear",
+                     "fp8_linear.use_bpreshuffle", "use_marlin")
+BACKEND_MODULE_FLAGS = ("aiter_bpreshuffled",)
+BACKEND_TENSOR_FLAGS = ("is_shuffled",)
+_NOATTR = object()
+
+
+def _backend_value(v):
+    import enum
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, type):
+        return v.__name__
+    if isinstance(v, enum.Enum):
+        return v.name
+    return type(v).__name__
+
+
+def backend_facts(module):
+    """mk_runtime.guard.backend_facts."""
+    out = {}
+    qm = getattr(module, "quant_method", None)
+    if qm is not None:
+        out["quant_method"] = type(qm).__name__
+        for c in BACKEND_QM_PROBES:
+            v = qm
+            for part in c.split("."):
+                try:
+                    v = getattr(v, part, _NOATTR)
+                except Exception:  # noqa: BLE001
+                    v = _NOATTR
+                if v is _NOATTR:
+                    break
+            if v is not _NOATTR:
+                out[f"quant_method.{c}"] = _backend_value(v)
+    for f in BACKEND_MODULE_FLAGS:
+        v = getattr(module, f, None)
+        if v is not None:
+            out[f] = _backend_value(v)
+    for kind in ("_parameters", "_buffers"):
+        d = getattr(module, kind, None)
+        for n, t in (d.items() if isinstance(d, dict) else ()):
+            for f in BACKEND_TENSOR_FLAGS:
+                v = getattr(t, f, None) if t is not None else None
+                if v:
+                    out[f"{n}.{f}"] = _backend_value(v)
+    return out
+
+
+def layer_backends(layer):
+    """mk_runtime.guard.layer_backends: ``{module path: backend_facts}`` of the sub-modules with any."""
+    out = {}
+    for n, m in layer.named_modules():
+        f = backend_facts(m)
+        if f:
+            out[n] = f
+    return out
+
+
 def dump_layer_weights(layer, out_dir, rank=None, ctor=None):
     """Save this rank's loaded layer tensors to ``<out_dir>/layer_weights/rank{r}.pt`` (+ a json index).
 
@@ -1886,6 +1971,14 @@ def dump_layer_weights(layer, out_dir, rank=None, ctor=None):
     tensor_attrs = {a: v for a, v in tensor_attrs.items() if v}
     if tensor_attrs:
         index["tensor_attrs"] = tensor_attrs
+    # the backends the framework picked for the layer's sub-modules (== mk_runtime.guard.layer_backends: the fp8
+    # MoE / linear quant method and backend, aiter's shuffle flags); fuse_gate writes them into mk_guard.json
+    # backends and the runtime guard refuses another backend. backends_complete: a module not listed had none.
+    # Written only when some module has facts (like the other additive keys: a plain layer's index is unchanged).
+    bk = layer_backends(layer)
+    if bk:
+        index["backends"] = bk
+        index["backends_complete"] = True
     index["nbytes"] = sum(v.numel() * v.element_size() for k in KINDS for v in cpu[k].values())
     with open(os.path.join(d, f"rank{r}.json"), "w") as fh:
         json.dump(index, fh, indent=1)

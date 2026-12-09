@@ -515,7 +515,85 @@ def _contig(shape):
 KV_RECORD_KEYS = ("kv_strides", "v_strides", "block_size", "kv_fmt")   # == guard.KV_RECORD_KEYS
 
 
-def guard_doc(task_like, contract=None, ks=None, extra_weights=None):
+def state_span(path, layout, page_bytes=None, source=""):
+    """mk_guard.json ``span`` of a state cache (a Mamba-style page holding several states, e.g. KDA's conv + recurrent
+    state) from its in-page ``layout`` ([{dtype, shape, offset, bytes}], facts/kv.json ``state_layout`` =
+    mk_runtime.guard.state_layout of the frozen layer's per-state views): the bytes of one page the kernel reads
+    (the last state's end) and the states' dtype / shape / offset. The runtime guard admits a page stride >= the span
+    whose per-state views (``from`` = ``<path>.kv_cache``) have exactly this layout, so a server page padded past
+    the span (vLLM's hybrid allocator pads the state page to the attention page) is admitted. Returns (span,
+    problems)."""
+    probs, states = [], []
+    if not isinstance(layout, list) or not layout:
+        return None, [f"{path}: state_layout is not a non-empty list"]
+    for i, st in enumerate(layout):
+        try:
+            shape = [int(x) for x in st["shape"]]
+            dt = str(st["dtype"])
+            dt = dt if dt.startswith("torch.") else f"torch.{dt}"
+            n = 1
+            for x in shape:
+                n *= x
+            nb = int(st["bytes"]) if st.get("bytes") is not None else n * _DTYPE_BYTES[dt[6:]]
+            states.append({"dtype": dt, "shape": shape, "offset": int(st["offset"]), "bytes": nb})
+        except (KeyError, TypeError, ValueError) as e:
+            probs.append(f"{path}: state_layout[{i}] unreadable ({type(e).__name__}: {e})")
+    if probs:
+        return None, probs
+    if states[0]["offset"] != 0:
+        probs.append(f"{path}: state_layout[0] does not start the page (offset {states[0]['offset']})")
+    nbytes = max(st["offset"] + st["bytes"] for st in states)
+    if page_bytes is not None and nbytes > int(page_bytes):
+        probs.append(f"{path}: state_layout spans {nbytes} B, past the frozen page of {page_bytes} B")
+    return {"bytes": nbytes, "states": states, "from": f"{path}.kv_cache",
+            "source": source or "facts/kv.json state_layout"}, probs
+
+
+def guard_backends(task_like, weights, override=None):
+    """mk_guard.json ``backends``: for the module of every weight path the kernel reads (``guard.module_of``), the
+    backend facts of the frozen layer (mk_runtime.guard.backend_facts: the fp8 MoE / linear quant method and the
+    backend it picked, aiter's shuffle flags) -- the capture's ``layer_weights/rank0.json`` ``backends`` (written with
+    ``backends_complete``: a module it does not list had none), else ``override`` (guard_retrofit ``--backends``: a
+    ``{module path: facts}`` JSON, mk_runtime.guard.layer_backends of the frozen regime's layer). Returns (backends,
+    source); (None, None) when neither has them (pre-backend task: not checked, ``undeclared``)."""
+    src = None
+    facts = None
+    if isinstance(override, dict):
+        facts, src = override, "--backends (mk_runtime.guard.layer_backends of the frozen regime's layer)"
+    else:
+        for p in sorted(glob.glob(os.path.join(task_like, "layer_weights", "rank*.json"))):
+            d = _json(p, {}) or {}
+            if isinstance(d.get("backends"), dict) and d.get("backends_complete"):
+                facts, src = d["backends"], f"layer_weights/{os.path.basename(p)} backends"
+                break
+    if facts is None:
+        return None, None
+    mods = sorted({_module_of(w["path"]) for w in weights or [] if isinstance(w, dict) and w.get("path")})
+    return {m: dict(facts.get(m) or {}) for m in mods}, src
+
+
+def _module_of(path):
+    """== mk_runtime.guard.module_of: the module path of a weight path (``a.b.w`` -> ``a.b``, ``mod|x.y`` -> ``mod``,
+    ``w`` -> ``""``)."""
+    path = str(path)
+    if "|" in path:
+        return path.split("|", 1)[0]
+    return path.rsplit(".", 1)[0] if "." in path else ""
+
+
+# the deployment env a freeze sets whose effect the guard cannot probe on the layer (record, never silent)
+UNCHECKED_ENV = {
+    "MK_SORTED_MOE_TOPK": ("moe_topk_order",
+                           "the harness's native reference picks the MoE top-k with torch.topk(sorted=True) "
+                           "(cases_vllm.sorted_moe_topk); a server does not read this env, its router returns the "
+                           "same experts in another order. The kernel runs its own router and expert sum, so its "
+                           "output does not depend on the native order; native and kernel then sum the same "
+                           "experts in a different order (a rounding-level difference inside the layer tol). "
+                           "Accepted, not refused: documented in docs/direct_layer.md (guard)"),
+}
+
+
+def guard_doc(task_like, contract=None, ks=None, extra_weights=None, backends=None, state_layouts=None):
     """The mk_guard.json of a kernel built for ``task_like`` (a layer task or its workspace copy: meta.json,
     facts/kv.json) against ``contract``. Tensor specs, in order of authority: the Contract's decode_attention
     ``template.deploy`` (kv_cache_stride / v_cache_stride / block_table_stride: exact, the template bakes them in) and
@@ -602,6 +680,17 @@ def guard_doc(task_like, contract=None, ks=None, extra_weights=None):
                             "min_stride0": n, "block_size": bs,
                             "tokens_per_entry": tpe, "align": GUARD_ALIGN,
                             "source": src}
+            lay, lsrc = (state_layouts or {}).get(c["path"]), "--state-layout"
+            if lay is None:
+                lay, lsrc = c.get("state_layout"), "facts/kv.json state_layout"
+            if lay is not None and len(shape) > 1 and all(int(s) == 1 for s in shape[:-1]):
+                # the kernel's span inside the (possibly padded) page: its own conv / recurrent layout, separate
+                # from the page stride (the runtime guard checks span <= page stride + the per-state views)
+                span, sp = state_span(c["path"], lay, n * _DTYPE_BYTES[pd], lsrc)
+                if sp:
+                    doc.setdefault("span_problems", []).extend(sp)
+                elif span["bytes"] % _DTYPE_BYTES[pd] == 0:
+                    T[c["path"]].update(span=span, min_stride0=span["bytes"] // _DTYPE_BYTES[pd])
         doc["kv_layout_source"] = "facts/kv.json"
     ver = meta.get("verify") if isinstance(meta.get("verify"), dict) else None
     if ver and ver.get("k"):
@@ -619,6 +708,15 @@ def guard_doc(task_like, contract=None, ks=None, extra_weights=None):
         doc["weights_source"] = wsrc
         if unresolved:
             doc["weights_unresolved"] = unresolved
+        bk, bsrc = guard_backends(task_like, weights, backends)
+        if bk is not None:
+            doc["backends"] = bk
+            doc["backends_source"] = bsrc
+    env = ((meta.get("regime") or {}).get("env") or {}) if isinstance(meta.get("regime"), dict) else {}
+    unchecked = [{"what": UNCHECKED_ENV[k][0], "env": f"{k}={env[k]}", "why": UNCHECKED_ENV[k][1]}
+                 for k in sorted(UNCHECKED_ENV) if str(env.get(k) or "") not in ("", "0")]
+    if unchecked:
+        doc["unchecked"] = unchecked
     return doc
 
 

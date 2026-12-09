@@ -370,6 +370,9 @@ def kv_facts(refs, meta):
                "spec": _desc(e.get("spec")), "cls": e.get("cls"), "metadata_cls": e.get("metadata_cls"),
                "scales": {k: _r(float(e[k])) for k in ("k_scale", "v_scale", "q_scale", "prob_scale")
                           if torch.is_tensor(e.get(k)) and e[k].numel() == 1}}
+        if isinstance(e.get("state_layout"), list):
+            # a Mamba-style state page: the in-page layout of its states (fuse_gate: mk_guard.json span)
+            rec["state_layout"] = e["state_layout"]
         # the decoded value profile over every rank's and step's full blocks
         prof_ss, prof_s1, prof_n, amax = None, None, 0, 0.0
         if not fmt.startswith("bytes"):
