@@ -14,6 +14,8 @@ let page = 0;
 const pageSize = 25;
 const week = 7 * 24 * 3600 * 1000;
 const weekStart = new Date(new Date(snapshot.generated_at) - week);
+const dateFields = {"": "created_at", merged: "merged_at", updated: "updated_at"};
+const dateInputs = ["date", "from", "to"];
 const sorts = {
   updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
   submitted: (a, b) => b.created_at.localeCompare(a.created_at)
@@ -322,7 +324,7 @@ function updateUrl() {
   for (const id of ["repo", "author"]) {
     if (chosen[id].size) query.set(id, [...chosen[id]].join(","));
   }
-  for (const id of ["search", "sort"]) {
+  for (const id of ["search", "sort", ...dateInputs]) {
     if ($(id).value) query.set(id, $(id).value);
   }
   if (location.protocol.startsWith("http")) {
@@ -332,13 +334,21 @@ function updateUrl() {
   }
 }
 
+function inRange(pr) {
+  // Whole UTC days, inclusive at both ends. A PR without the chosen date (an unmerged PR) is out of range.
+  if (!$("from").value && !$("to").value) return true;
+  const day = (pr[dateFields[$("date").value]] || "").slice(0, 10);
+  return Boolean(day) && (!$("from").value || day >= $("from").value) && (!$("to").value || day <= $("to").value);
+}
+
 function render() {
   const term = $("search").value.trim().toLowerCase();
   const authors = new Set([...chosen.author].map(a => a.toLowerCase()));
   const filtered = snapshot.prs.filter(pr =>
     (!chosen.repo.size || chosen.repo.has(pr.repo)) &&
     (!chosen.author.size || [pr.author, ...coauthors(pr).map(c => c.login)].some(name => authors.has(name.toLowerCase()))) &&
-    (!term || searchText.get(pr.url).includes(term))
+    (!term || searchText.get(pr.url).includes(term)) &&
+    inRange(pr)
   );
   for (const button of $("overview").children) {
     const s = button.dataset.state;
@@ -352,7 +362,8 @@ function render() {
   const pages = Math.ceil(matches.length / pageSize);
   page = Math.max(0, Math.min(page, pages - 1));
   $("counter").textContent = matches.length + (matches.length === 1 ? " contribution" : " contributions");
-  $("reset").hidden = !(term || chosen.repo.size || chosen.author.size || $("sort").value || states.size);
+  $("reset").hidden = !(term || chosen.repo.size || chosen.author.size || $("sort").value || states.size ||
+    dateInputs.some(id => $(id).value));
   $("list").replaceChildren(...matches.slice(page * pageSize, (page + 1) * pageSize).map(prCard));
   if (!matches.length) {
     const empty = element("div", "empty");
@@ -456,6 +467,10 @@ document.addEventListener("click", event => {
   }
 });
 if (Object.hasOwn(sorts, params.get("sort"))) $("sort").value = params.get("sort");
+if (Object.hasOwn(dateFields, params.get("date") || "")) $("date").value = params.get("date") || "";
+for (const id of ["from", "to"]) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(params.get(id) || "")) $(id).value = params.get(id);
+}
 $("search").value = params.get("search") || "";
 $("synced").textContent = "Updated " + formatDate(snapshot.generated_at) + " UTC";
 for (const [key, label] of Object.entries(statuses)) {
@@ -472,11 +487,11 @@ for (const [key, label] of Object.entries(statuses)) {
   });
   $("overview").append(button);
 }
-for (const id of ["search", "sort"]) {
+for (const id of ["search", "sort", ...dateInputs]) {
   $(id).addEventListener(id === "search" ? "input" : "change", () => { page = 0; render(); });
 }
 $("reset").addEventListener("click", () => {
-  for (const id of ["search", "sort"]) $(id).value = "";
+  for (const id of ["search", "sort", ...dateInputs]) $(id).value = "";
   for (const id of ["repo", "author"]) {
     chosen[id].clear();
     for (const check of $(id).querySelectorAll("input")) check.checked = false;

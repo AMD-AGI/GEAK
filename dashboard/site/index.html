@@ -38,6 +38,11 @@
         <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search PRs, kernels, models…" autocomplete="off"></label>
         <details class="multi" id="repo" data-all="All repositories" data-unit="repositories"><summary></summary><fieldset><legend class="sr">Repositories</legend></fieldset></details>
         <details class="multi" id="author" data-all="All authors" data-unit="authors"><summary></summary><fieldset><legend class="sr">Authors</legend></fieldset></details>
+        <fieldset class="dates"><legend class="sr">Date range</legend>
+          <label><span class="sr">Date field</span><select id="date"><option value="">Submitted</option><option value="merged">Merged</option><option value="updated">Updated</option></select></label>
+          <label><span class="sr">From (UTC)</span><input type="date" id="from"></label><span aria-hidden="true">–</span>
+          <label><span class="sr">To (UTC)</span><input type="date" id="to"></label>
+        </fieldset>
         <label><span class="sr">Sort</span><select id="sort"><option value="">Sort by E2E uplift</option><option value="updated">Sort by updated time</option><option value="submitted">Sort by submitted time</option></select></label>
         <button type="button" id="reset" hidden>Clear filters</button>
       </form>

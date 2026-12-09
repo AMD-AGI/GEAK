@@ -7,7 +7,8 @@ The top of the page shows the overall status, a summary of the last 7 days (new 
 contributors and the best end-to-end gain), and separate totals for community projects and AKLR.
 The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
-The author filter matches either role.
+The author filter matches either role. Repository, author and status filters each accept several values.
+The date filter keeps PRs submitted, merged or updated within a range of UTC days, inclusive.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
 Registration makes the member's association with this dashboard public. The linked

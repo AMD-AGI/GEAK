@@ -190,3 +190,4 @@ footer a{text-decoration:none;font-weight:600}
 .multi label{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:4px;font-size:13px;white-space:nowrap;cursor:pointer}
 .multi label:hover{background:#f1f5f9}
 .filters .multi input{min-height:0;padding:0;margin:0;border:0}
+.dates{display:flex;align-items:center;gap:6px;margin:0;padding:0;border:0;color:var(--muted);font-size:13px}
