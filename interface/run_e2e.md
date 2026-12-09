@@ -210,7 +210,7 @@ behavior.
 requires `expected_gfx=gfx1100`. `gfx1100` with any other target is refused, whether
 it comes from the explicit pair, `GEAK_GPU_IDENTITY_JSON` or the probe. An explicit
 `w7900` pin must also agree with the probe whenever `rocminfo` is available. The
-W7900 defaults to vLLM, uses its own product-scoped roofline peaks (no BF16, FP8
+W7900 accepts vLLM or SGLang (default `vllm`), uses its own product-scoped roofline peaks (no BF16, FP8
 or INT4 entry), and does not inherit any R9700 calibration.
 
 `gpu_perf_level` declares the amdgpu performance level the operator set on the

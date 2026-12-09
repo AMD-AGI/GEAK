@@ -445,7 +445,7 @@ class TestMapArgs(_RunE2ECase):
         self.patch_rx("subprocess", types.SimpleNamespace(
             run=lambda *_a, **_k: self.fail("no probe is available here")))
 
-    def test_w7900_identity_selects_vllm_on_gfx1100_only(self):
+    def test_w7900_identity_defaults_to_vllm_and_preserves_explicit_sglang(self):
         os.environ["GEAK_GPU_IDENTITY_JSON"] = json.dumps(_W7900_IDENTITY)
         ps = rx.map_args(self._handoff(
             eval_dir=str(self.tmp / "e2e_w7900"),
@@ -457,6 +457,15 @@ class TestMapArgs(_RunE2ECase):
         self.assertEqual(ps["expected_physical_cu_count"], 96)
         self.assertEqual(ps["backend"], "vllm")
         self.assertEqual(rx._expected_gpu_identity({}), _W7900_IDENTITY)
+
+        sglang = rx.map_args(self._handoff(
+            eval_dir=str(self.tmp / "e2e_w7900_sglang"),
+            expected_gfx="gfx1100", expected_target="w7900", framework="sglang",
+        ))
+        self.assertEqual(
+            (sglang["backend"], sglang["expected_target"], sglang["expected_gfx"]),
+            ("sglang", "w7900", "gfx1100"),
+        )
 
         self._no_probe()
         for gfx in ("gfx1201", "gfx1101", "gfx1102", "gfx950"):
