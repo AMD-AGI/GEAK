@@ -425,8 +425,67 @@ def gpu_snapshot(device=None) -> dict:
         use_pct = float(use)
     except (TypeError, ValueError):
         raise GpuPreflightError(f"missing GPU use for card{dev}: {card}")
+    common = _common_mode_use_pct(health, f"card{dev}")
     return {"device": dev, "identity": identity, "gpu_use_pct": use_pct,
+            "common_mode_use_pct": common,
+            "excess_use_pct": max(0.0, use_pct - common),
             "processes": pids, "telemetry": card}
+
+
+def _common_mode_use_pct(health: dict, own_key: str) -> float:
+    """Node-wide GPU-use floor: the lowest reading among the other GPUs.
+
+    On MI300X nodes ``GPU use (%)`` of idle GPUs moves in lockstep (1% -> 15% ->
+    1% on every card at once, median ~8%) with no KFD queue on any of them, so an
+    absolute 5% gate on the target GPU alone rejects most formal sessions. The
+    minimum over the other GPUs in the same rocm-smi sample estimates that shared
+    floor; it is capped (``GEAK_GPU_COMMON_MODE_MAX_PCT``) so a node where every
+    other GPU is genuinely busy cannot hide real load on the target GPU.
+    ``GEAK_GPU_COMMON_MODE_BUSY=0`` restores the absolute gate.
+    """
+    if os.environ.get("GEAK_GPU_COMMON_MODE_BUSY", "1").strip().lower() in (
+            "0", "false", "no", "off"):
+        return 0.0
+    try:
+        cap = float(os.environ.get("GEAK_GPU_COMMON_MODE_MAX_PCT", "20"))
+    except ValueError as exc:
+        raise GpuPreflightError(f"invalid GEAK_GPU_COMMON_MODE_MAX_PCT: {exc}") from exc
+    others = []
+    for key, value in health.items():
+        if key == own_key or not str(key).startswith("card") or not isinstance(value, dict):
+            continue
+        try:
+            others.append(float(value.get("GPU use (%)")))
+        except (TypeError, ValueError):
+            continue
+    if not others:
+        return 0.0
+    return max(0.0, min(min(others), cap))
+
+
+def _over_use(snap: dict, max_use_pct: float) -> bool:
+    return bool(snap["processes"]) or snap.get(
+        "excess_use_pct", snap["gpu_use_pct"]) > max_use_pct
+
+
+def _use_text(snap: dict) -> str:
+    common = snap.get("common_mode_use_pct", 0.0)
+    return (f"use={snap['gpu_use_pct']}%" if not common
+            else f"use={snap['gpu_use_pct']}% (node floor {common}%)")
+
+
+def _live_busy_wait_seconds() -> float:
+    """Bounded wait for GPU use to fall back when no KFD process is on the GPU.
+
+    A GPU with a live KFD occupant still fails immediately; this only rides out
+    transient readings (node-wide spikes, the previous lock holder's decaying
+    utilization average)."""
+    try:
+        return max(0.0, float(os.environ.get(
+            "GEAK_GPU_LIVE_BUSY_WAIT_SECONDS", "60")))
+    except ValueError as exc:
+        raise GpuPreflightError(
+            f"invalid GEAK_GPU_LIVE_BUSY_WAIT_SECONDS: {exc}") from exc
 
 
 def _telemetry_number(telemetry: dict, label: str) -> float:
@@ -507,7 +566,7 @@ def wait_for_kfd_idle(
                 "waited_s": time.monotonic() - started,
                 "snapshot": None,
             }
-        clean = (not snap["processes"]) and snap["gpu_use_pct"] <= max_use_pct
+        clean = not _over_use(snap, max_use_pct)
         if clean:
             return {
                 "idle": True,
@@ -618,13 +677,24 @@ def formal_health_snapshot(
         time.sleep(min(stale_interval, max(
             0.0, stale_deadline - time.monotonic())))
         snap = gpu_snapshot(device)
-    if snap["processes"] or snap["gpu_use_pct"] > max_use:
+    live_deadline = time.monotonic() + _live_busy_wait_seconds()
+    if deadline is not None:
+        live_deadline = min(live_deadline, deadline)
+    while (
+        not snap["processes"]
+        and _over_use(snap, max_use)
+        and time.monotonic() < live_deadline
+    ):
+        time.sleep(min(stale_interval, max(
+            0.0, live_deadline - time.monotonic())))
+        snap = gpu_snapshot(device)
+    if _over_use(snap, max_use):
         kind = (
             "stale_kfd_timeout" if _stale_kfd_only(snap["processes"])
             else "live_busy")
         raise GpuPreflightError(
             f"GPU {snap['device']} contaminated between blocks ({kind}): "
-            f"use={snap['gpu_use_pct']}%, processes={snap['processes']}")
+            f"{_use_text(snap)}, processes={snap['processes']}")
     telemetry = snap["telemetry"]
     junction = _telemetry_number(telemetry, "Temperature (Sensor junction)")
     clocks = {
@@ -699,9 +769,15 @@ def preflight_gpu(device=None, *, samples=None, interval=None, max_use_pct=None)
     snapshots = []
     required = max(1, samples)
     stale_deadline = time.monotonic() + max(0.0, stale_wait)
+    live_deadline = time.monotonic() + _live_busy_wait_seconds()
     while len(snapshots) < required:
         snap = gpu_snapshot(device)
-        if snap["processes"] or snap["gpu_use_pct"] > max_use_pct:
+        if _over_use(snap, max_use_pct):
+            if not snap["processes"] and time.monotonic() < live_deadline:
+                snapshots.clear()
+                time.sleep(min(interval, max(
+                    0.0, live_deadline - time.monotonic())))
+                continue
             if (_stale_kfd_only(snap["processes"])
                     and time.monotonic() < stale_deadline):
                 print(
@@ -718,7 +794,7 @@ def preflight_gpu(device=None, *, samples=None, interval=None, max_use_pct=None)
                 else "live_busy")
             raise GpuPreflightError(
                 f"GPU {snap['device']} not clean ({kind}): "
-                f"use={snap['gpu_use_pct']}%, "
+                f"{_use_text(snap)}, "
                 f"processes={snap['processes']}")
         snapshots.append(snap)
         if len(snapshots) < required:
