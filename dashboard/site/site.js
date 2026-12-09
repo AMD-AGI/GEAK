@@ -411,7 +411,9 @@ function renderWeek() {
   const merged = recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart);
   $("week-range").textContent = weekStart.toISOString().slice(0, 10) + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
   $("week-stats").replaceChildren(miniStat("New PRs", submitted.length), miniStat("Merged", merged.length),
-    miniStat("Contributors", contributors(recent)), miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
+    // In review is a current state: every open PR that is not a draft, whenever it was submitted.
+    miniStat("In review", snapshot.prs.filter(pr => pr.state === "submitted").length, "open, not draft"),
+    miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
   const items = recent.map(pr => {
     const item = element("li");
     const merging = pr.merged_at && new Date(pr.merged_at) > weekStart;
