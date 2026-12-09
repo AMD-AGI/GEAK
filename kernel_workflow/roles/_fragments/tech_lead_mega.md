@@ -18,7 +18,9 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   (`from_rung: <launches>`). The other lane is free. "The lowest rung so far" is not the target.
 - Round 1 may have more `SLOTS` and a shorter `TURN_S` than later rounds: use them for different designs of the whole
   operator, with at least half of them aimed at the task's fusion target by different designs (one-launch quality varies
-  most between attempts). A lane's `archive` says which earlier-run knowledge its author was given. From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is strongest toward the target
+  most between attempts). A lane's `archive` says which earlier-run knowledge its author was given. Lanes `mem_*` are
+  earlier versions of THIS operator from memory, verified in this run like any head: continue one, or start a lane from
+  it (`parent`), when that is the shortest way past it; at least one lane designs on its own. From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is strongest toward the target
   and speed; a lane not planned simply waits.
 - `goal` is the outcome you want, not a procedure.
 

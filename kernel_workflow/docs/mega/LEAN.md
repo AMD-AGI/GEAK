@@ -47,9 +47,16 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
   exported by code (empty when nothing holds). Two results ship: the fastest (`final_patch.diff`) and the most fused
   rung that beats the baseline (`final_fused_patch.diff`). The deliverable is the diff under the editable paths;
   dev scripts elsewhere are noted, not shipped.
-- **Cross-run archive** (optional, `mega_archive`): verified designs and measured facts from earlier runs, copied
-  into the run and given per lane in turn (one design / the index / nothing), so lanes differ and one always works
-  without it. Use it only on workloads the archive did not come from when comparing against a bare session.
+- **Cross-run memory** (optional, `mega_memory=<store>`, `scripts/mega_memory.py`): what one Claude Code session cannot
+  keep, kept by code. Per workload (`mega_workload`, default the case name) the store holds a cross-run fusion ladder
+  (only the fastest version per launch count, and only while it beats every more fused one; the rest is evicted to
+  `history.jsonl`) and a bounded FACTS.md. At round 1 the store is recalled into the run (INDEX.md: this operator
+  first, then the other workloads, same family first; TOP.md: where to start), given per lane in turn (one place to
+  start / the index / nothing, against anchoring), and this operator's kept versions become seed lanes `mem_*`
+  verified in the run like any head, so the ladder and the final candidates start at the best known version (a
+  ratchet: a repeated workload does not go back). At the end the shipped heads, with the fixed script's numbers, are
+  offered back, and one turn curates the run's board into FACTS.md. The older `mega_archive` (a directory copied
+  as is) still works.
 - **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
   procedure. Knowledge under `knowledge/mega/` is optional reference; `measure.md` states the facts a number must
   survive.

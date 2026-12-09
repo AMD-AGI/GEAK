@@ -24,7 +24,7 @@ function sandbox(opts = {}) {
     return typeof r === 'function' ? r(prompt, o) : r;
   };
   const env = new Function('A', 'agentT', 'opts', `
-    const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace';
+    const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace', KERNEL_NAME_HINT = 'case';
     const COMMANDMENT = '/e/COMMANDMENT.md', TASK = 'task', BASELINE_PER_CASE = [], STATE_DIR = '', DEADLINE_EPOCH = opts.deadline || 0;
     const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_LIST = ['0', '1'], GPU_RESOURCE = { gpusPerJob: 2 };
     let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
@@ -295,6 +295,28 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(ar.lanes().map((l) => l.archive).join() === 'one,all,none' && ar.calls.some((c) => c.label === 'mega:archive' && /cp -r '\/arch' \/e\/archive/.test(c.prompt)),
     'new lanes get one design / the index / nothing in turn, and the archive is copied into the run');
 
+  console.log('# cross-run memory (D43, D44)');
+  const seedOut = JSON.stringify({ workload: 'case', own: 2, seeds: [{ id: 'mem_1l', tree: '/e/lanes/mem_1l', head: 's1', launches: 1, score: 1.52, name: '1l_r7' },
+    { id: 'mem_3l', tree: '/e/lanes/mem_3l', head: 's3', launches: 3, score: 1.6, name: '3l_r2' }] });
+  const mem = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, mega_memory: '/store' },
+    analysis: { modifiable_files: ['kernel_src/region.py', 'kernel_src/*'] },
+    replies: { 'mega:calibrate': CAL, 'mega:recall': { ok: true, out: `cloning\n${seedOut}` },
+      'mega:verify r1 mem_1l': { ...good(), launches: [{ case: 't64', base: 8, cand: 1 }] }, 'mega:verify r1 mem_3l': { ...good(), pairs: [...pairs('t64', 208, 170), ...pairs('t32', 170, 140)] },
+      'mega:final': () => ({ ...good(), pairs: [...pairs('t64', 208, 180, 8)] }), 'mega:install': { ok: true, out: 'x' }, 'mega:fused': { ok: true, out: '' },
+      'mega:facts': { ok: true, out: '40' }, 'mega:remember': { ok: true, out: '{"kept": null}' } } });
+  await mem.MEGA_STRATEGY.beforeRound(1);
+  const rc = mem.calls.find((c) => c.label === 'mega:recall');
+  ok(rc && /mega_memory\.py recall --store '\/store' --workload 'case' --out \/e\/archive --seed-into \/e\/lanes --canonical \/e\/workspace --paths 'kernel_src\/region\.py,kernel_src'/.test(rc.prompt) &&
+    !mem.calls.some((c) => c.label === 'mega:archive'), 'memory is recalled for this workload (not copied whole), with seed trees');
+  ok(mem.lanes().map((l) => `${l.id}:${l.parent}`).join() === 'mem_1l:memory,mem_3l:memory', 'each kept version of this operator becomes a seed lane');
+  await mem.MEGA_STRATEGY.afterLoop();
+  ok(mem.calls.some((c) => c.label === 'mega:verify r1 mem_1l') && JSON.stringify(mem.ladder()).includes('"head":"s1"'),
+    'seeds are verified in this run like any head and enter the ladder (the ratchet: a run starts at its best known version)');
+  const rem = mem.calls.filter((c) => c.label.startsWith('mega:remember')).map((c) => c.label);
+  ok(mem.calls.some((c) => c.label === 'mega:facts') && rem.sort().join() === 'mega:remember 1L,mega:remember 3L' &&
+    mem.calls.some((c) => /mega_memory\.py commit --store '\/store' --workload 'case' --tree \/e\/lanes\/mem_3l --rev s3 --paths 'kernel_src' --launches 3 /.test(c.prompt.replace("'kernel_src/region.py,kernel_src'", "'kernel_src'")) && /--facts \/e\/memory_facts\.md/.test(c.prompt)),
+    'both shipped heads are offered back to memory with their final numbers, and the board is curated into facts');
+
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
   ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');
@@ -304,7 +326,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 300, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 345, `the mega block stays small (${block.split('\n').length} lines)`);
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
   process.exit(failed ? 1 : 0);

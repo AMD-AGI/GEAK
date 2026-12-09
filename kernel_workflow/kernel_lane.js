@@ -2609,8 +2609,11 @@ const megaEditable = () => [...new Set(((analysis && analysis.modifiable_files) 
 const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed, note, next, archive }) =>
   ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next, archive: archive || 'none' }));
-// Cross-run archive (D36), per lane in turn: one design / the index / nothing (lanes differ; one always without, against anchoring).
-const MEGA_ARCHIVE = String(A.mega_archive || ''), MEGA_ARCHIVE_MODES = ['one', 'all', 'none']; let megaArchiveN = 0;
+// Cross-run memory (scripts/mega_memory.py): recalled into the run, given per lane in turn (one place to start / the index /
+// nothing, against anchoring); this workload's kept versions become verified seed lanes; the run's deliverables go back.
+const MEGA_ARCHIVE = String(A.mega_memory || A.mega_archive || ''), MEGA_ARCHIVE_MODES = ['one', 'all', 'none']; let megaArchiveN = 0;
+const MEGA_WORKLOAD = String(A.mega_workload || KERNEL_NAME_HINT), MEGA_MEM = !!A.mega_memory; let megaSeedChecks = [], megaShipped = [];
+const megaMem = (cmd) => `python3 ${WORKFLOW_DIR}/scripts/mega_memory.py ${cmd} --store ${shq(MEGA_ARCHIVE)} --workload ${shq(MEGA_WORKLOAD)}`;
 const megaArchiveFor = (m) => ({ one: `${EVAL_DIR}/archive/TOP.md`, all: `${EVAL_DIR}/archive/INDEX.md` }[m] || '');
 const megaFrontier = () => Math.min(Infinity, ...Object.keys(megaLadder).map(Number));   // fewest launches with a verified stone
 
@@ -2698,9 +2701,26 @@ const megaRun = (cmd, label) => agentT(`Run EXACTLY this and nothing else:\n\`\`
   'Return {"ok": true, "out": "<stdout>"} if it exits 0, else {"ok": false, "out": "<output>"}.',
 { phase: 'Optimize', label, effort: 'low', schema: obj({ ok: BOOL, out: STR }, ['ok']) });
 
+// Write-back: each head deliver() shipped (measured by the fixed script) is offered to memory, which keeps it only if it is the
+// fastest on its launch count and faster than every more fused version; one turn curates this run's board into the facts.
+async function megaRemember() {
+  const run = String(EVAL_DIR).split('/').slice(-2, -1)[0] || 'run';
+  const fr = await agentT(`Curate the measured knowledge of one optimization run into a facts file for later runs on the same operator.\n` +
+    `Read ${EVAL_DIR}/board.md (this run) and, if it exists, ${EVAL_DIR}/archive/${MEGA_WORKLOAD}/FACTS.md (earlier runs). Write ` +
+    `${EVAL_DIR}/memory_facts.md: at most 150 lines; keep only facts measured on this operator or hardware (with the number and the ` +
+    `run, ${run} for this one), what worked and the dead ends with why; drop what a newer measurement superseded; no plans, no guesses. ` +
+    'Return {"ok": true, "out": "<line count>"}.', { phase: 'Report', label: 'mega:facts', effort: 'low', schema: obj({ ok: BOOL, out: STR }, ['ok']) });
+  for (const x of megaShipped) {
+    const r = await megaRun(`${megaMem('commit')} --tree ${x.tree} --rev ${x.head} --paths ${shq(megaEditable().join(','))} --launches ${x.n} ` +
+      `--score ${x.score} --per-case ${shq(JSON.stringify(x.per_case || []))} --run ${shq(run)} --note ${shq(x.note || '')}` +
+      (fr && fr.ok ? ` --facts ${EVAL_DIR}/memory_facts.md` : ''), `mega:remember ${x.n}L`);
+    log(`Mega memory: ${x.n} launches ${x.score.toFixed(4)}x -> ${r && r.out}`);
+  }
+}
+
 const MEGA_STRATEGY = {
   beforeRound: async (round) => {
-    if (round === 1 && MEGA_ARCHIVE) await megaRun(`rm -rf ${EVAL_DIR}/archive && cp -r ${shq(MEGA_ARCHIVE)} ${EVAL_DIR}/archive && ls ${EVAL_DIR}/archive`, 'mega:archive');
+    if (round === 1 && MEGA_ARCHIVE && !MEGA_MEM) await megaRun(`rm -rf ${EVAL_DIR}/archive && cp -r ${shq(MEGA_ARCHIVE)} ${EVAL_DIR}/archive && ls ${EVAL_DIR}/archive`, 'mega:archive');
     if (round === 1 && STATE_DIR && String(A.mega_resume_state) === 'true') {
       const r = await megaRun(`cat ${STATE_DIR}/mega_state.json`, 'mega:resume');
       try { const s = JSON.parse(r.out);
@@ -2721,6 +2741,16 @@ const MEGA_STRATEGY = {
       }
       return { positive_control: pool };
     })();
+    if (round === 1 && MEGA_MEM && !megaLanes.length) {   // seeds: earlier versions of this operator, verified here like any head
+      const r = await megaRun(`${megaMem('recall')} --out ${EVAL_DIR}/archive --seed-into ${EVAL_DIR}/lanes --canonical ${CANONICAL} --paths ${shq(megaEditable().join(','))}`, 'mega:recall');
+      let seeds = []; try { seeds = JSON.parse(String(r && r.out || '').trim().split('\n').pop()).seeds || []; } catch (e) { log('Mega: memory recall gave nothing.'); }
+      for (const x of seeds) {
+        const l = { id: x.id, parent: 'memory', parent_tree: CANONICAL, parent_head: '', tree: x.tree, head: x.head, attempts: MEGA_MIN_ATTEMPTS,
+          score: null, launches: x.launches, note: `memory ${x.name}: ${x.launches} launches, ${x.score}x in an earlier run`, archive: 'all' };
+        megaLanes.push(l); l.sent_key = x.head; megaSeedChecks.push(megaCheck(l, x.head, 1));
+      }
+      if (seeds.length) log(`Mega: ${seeds.length} seed lane(s) from memory: ${seeds.map((x) => x.id).join(', ')}.`);
+    }
     if (round > 1 && !(await megaCalOk())) { stopReason = 'the positive control did not separate from the null arm'; return { stop: true }; }
     const left = DEADLINE_EPOCH ? await secondsLeft(`mega-r${round}`) : Infinity;
     if (left < MEGA_RESERVE_S + 600) { stopReason = `${Math.round(left / 60)} min left, kept for the final verify`; return { stop: true }; }
@@ -2825,6 +2855,12 @@ const MEGA_STRATEGY = {
   // Finalist: the best verified heads are measured again with twice the pairs; the first that passes the
   // same gate is fast-forwarded into CANONICAL, and the lane's own Report and Validate run on it.
   afterLoop: async () => {
+    await Promise.all(megaSeedChecks);
+    const out = await MEGA_STRATEGY.deliver();
+    if (MEGA_MEM) await megaRemember();
+    return out;
+  },
+  deliver: async () => {
     if (!(await megaCalOk())) { cumulative = 1.0; finalWinner = null; log('Mega final: calibration failed; nothing installed.'); return null; }
     // Delivery: the fastest verified head is installed; the most fused rung that beats the baseline, if another head,
     // ships beside it as final_fused_patch.diff (measured by the same fixed script first, against the same base).
@@ -2835,6 +2871,7 @@ const MEGA_STRATEGY = {
     if (fu && !(fast[0] && fast[0].head === fu.head)) {
       const g = megaGate(await megaFinal(fu.l, fu.head), 2 * MEGA_PAIRS);
       const w = g.pass && await megaRun(`git -C ${fu.l.tree} diff --binary $(git -C ${CANONICAL} rev-parse HEAD) ${fu.head}${ed ? ` -- ${ed}` : ''} > ${EVAL_DIR}/final_fused_patch.diff`, 'mega:fused');
+      if (w && w.ok) megaShipped.push({ tree: fu.l.tree, head: fu.head, n: fu.n, score: g.score, per_case: g.per_case, note: fu.l.note });
       log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ${w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${EVAL_DIR}/final_fused_patch.diff` : `not shipped (${g.why || 'patch'})`}.`);
     }
     const cands = [...fast, ...rungs].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
@@ -2848,6 +2885,8 @@ const MEGA_STRATEGY = {
         ` && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
       if (!r || !r.ok) { log(`Mega final: installing ${l.id} failed: ${r && r.out}`); continue; }
       cumulative = g.score; bestPerCase = g.per_case; finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
+      const n = +((Object.entries(megaLadder).find(([, x]) => x.head === head) || [])[0] || l.launches || 0);
+      if (n) megaShipped.push({ tree: l.tree, head, n, score: g.score, per_case: g.per_case, note: l.note });
       log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed. Ladder: ${JSON.stringify(megaLadder)}. Fastest: ${fast[0] ? fast[0].score : '-'}x.`);
       return null;
     }
