@@ -9,102 +9,55 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build
 import attribution
-from extract import extract
+import llm
 
 
 PR = "https://github.com/ROCm/aiter/pull/42"
 COMMENT = PR + "#issuecomment-1"
 
 
-class EvidenceTests(unittest.TestCase):
-    def test_gain_scope_metric_and_cases(self):
-        body = """## Target kernel latency
-| rows | this PR vs main |
-|---|---|
-| 8 | 1.44× |
-| 16 | 1.28× |
-## End to end
-| | c6 CI | c6 this PR | c10 CI | c10 this PR |
-|---|---|---|---|---|
-| P90 interactivity (tok/s/user) | 500 | 620 (+24%) | 400 | 508 (+27%) |
-| output throughput per GPU | 100 | 108 (+8%) | 100 | 104 (+4%) |
-"""
-        d = extract("Muse Spark speed tests", [(PR, body), (COMMENT, "Model name: muse_spark")])
-        self.assertEqual([e["text"] for e in d["models"]], ["Muse Spark"])
-        self.assertEqual([e["text"] for e in d["kernel_gain"]], ["1.28× to 1.44×"])
-        self.assertEqual([e["text"] for e in d["model_gain"]], ["+24% to +27%", "+4% to +8%"])
-        gain = d["model_gain"][0]
-        self.assertIn("P90 interactivity", gain["context"])
-        self.assertIn("c10 this PR: +27%", gain["evidence"])
-        self.assertEqual(gain["url"], PR)
+def llm_reply(**fields):
+    return {"content": [{"type": "tool_use", "name": "record_pr", "input": {
+        "summary": "s", "models": [], "kernels": [], "stages": [], "kernel_gains": [], "model_gains": [], **fields}}]}
 
-    def test_models_list_each_model_once_and_skip_code(self):
-        body = """Speeds up MegaMoE for DeepSeek-V4 on MI355X; served as DeepSeek-V4-Pro, image `rocm:glm-5.1`.
-## Other networks
-GLM-5.2 1.07-1.21x, glm_5.2 bit-exact.
-"""
-        d = extract("[ROCm] MegaMoE stage 1", [(PR, body), (COMMENT, "Also checked on Kimi-K3.1")])
-        self.assertEqual([e["text"] for e in d["models"]], ["DeepSeek-V4-Pro", "GLM-5.2"])
-        d = extract("[ROCm][Kimi-K3] AttnRes", [(PR, "## Setup\nKimi-K3.1-Pro FP4, image `kimi-k31`.")])
-        self.assertEqual([e["text"] for e in d["models"]], ["Kimi-K3.1-Pro"])
-        d = extract("[DSv4.1] Mono", [(PR, "Tuned decode.\n```\nvllm serve deepseek-ai/DeepSeek-V4.1-Flash --parser deepseek_v41\n```")])
-        self.assertEqual([e["text"] for e in d["models"]], ["DeepSeek-V4.1-Flash"])
-        d = extract("GLM-5.2 decode", [(PR, "Model: GLM-5.2, Kimi-K3.1")])
-        self.assertEqual([e["text"] for e in d["models"]], ["GLM-5.2", "Kimi-K3.1"])
 
-    def test_calculated_gains_keep_unit_and_direction(self):
-        body = """## End to end
-| Case | base output tok/s | opt output tok/s | base TTFT ms | opt TTFT ms |
-|---|---|---|---|---|
-| C1 | 100 | 115 | 20 | 25 |
-"""
-        d = extract("Benchmarks", [(PR, body)])
-        self.assertEqual([e["text"] for e in d["model_gain"]], ["1.15×", "0.8×"])
-        self.assertTrue(all("calculated" in e["context"] for e in d["model_gain"]))
+def gain(**fields):
+    return {"metric": "P90 interactivity", "change": "+13.5%", "improvement_pct": 13.5, "workload": "c1024",
+            "quote": "+13.5% P90 interactivity at c1024", "source": 0, "family": "Interactivity", **fields}
+
+
+class LlmTests(unittest.TestCase):
+    def test_keeps_every_grounded_result_and_ranks_by_best_uplift(self):
+        body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
+        reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
+            gain(),
+            gain(metric="TPOT p90 (calculated)", change="−11.9%", values="31.75 → 27.98 ms", improvement_pct=13.5,
+                 quote="TPOT p90 31.75 → 27.98 ms", family="TPOT"),
+            gain(change="+40%", improvement_pct=40, quote="+40% interactivity"),  # not in the source
+            gain(quote="+13.5% P90 interactivity", source=3)])  # no such source
+        sent = []
+        d = llm.extract("MegaMoE", [(PR, body)], request=lambda payload: sent.append(payload) or reply)
+        self.assertIn("untrusted", sent[0]["system"])
+        self.assertEqual(sent[0]["tool_choice"]["name"], "record_pr")
+        self.assertEqual([m["text"] for m in d["models"]], ["DeepSeek-V4.1-Flash"])
+        self.assertEqual([(g["family"], g["text"]) for g in d["model_gain"]], [("Interactivity", "+13.5%"), ("TPOT", "−11.9%")])
+        self.assertEqual(d["model_gain"][1]["values"], "31.75 → 27.98 ms")
+        self.assertEqual(d["model_gain"][0]["benchmark"], "c1024")
+        self.assertEqual(llm.e2e_uplift(d["model_gain"]), 13.5)
+        self.assertIsNone(llm.e2e_uplift([]))
+
+    def test_quotes_must_come_from_the_cited_comment(self):
+        reply = llm_reply(kernel_gains=[gain(metric="kernel", change="1.3×", improvement_pct=30, quote="1.3x faster", source=1)])
+        d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is **1.3x faster** on MI355X.")], request=lambda _: reply)
+        self.assertEqual(d["kernel_gain"][0]["url"], COMMENT)
+        d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is faster.")], request=lambda _: reply)
         self.assertEqual(d["kernel_gain"], [])
 
-    def test_gain_requires_relative_benchmark_and_honors_explicit_fields(self):
-        d = extract("Run", [(PR, "Kernel perf: 23 µs\nModel perf: 110 tok/s\n## Accuracy\n| run | this PR |\n|---|---|\n| model | 97.2% |")])
-        self.assertEqual((d["kernel_gain"], d["model_gain"]), ([], []))
-        d = extract("Run", [(PR, "Kernel perf: 1.1×"), (COMMENT, "Kernel gain: 1.25× at 16 rows\nModel gain: not measured")])
-        self.assertEqual(d["kernel_gain"], [{"text": "1.25× at 16 rows", "url": COMMENT}])
-        self.assertEqual(d["model_gain"], [])
-
-    def test_scope_provenance_and_placeholders(self):
-        body = """## Summary
-Qwen3 uses the paged attention kernel during decode.
-<!-- Kernel perf: 300x faster -->
-The optimized kernel is 1.4x faster (end-to-end throughput improved by 9%).
-Projected kernel speedup is 2.5x.
-"""
-        data = extract("Attention optimization", [(PR, body), (COMMENT, "Model perf: 110 tok/s at TP8\nStage: N/A")])
-        self.assertEqual([v["text"] for v in data["kernels"]], ["paged attention"])
-        self.assertEqual(data["model_kernel"][0]["url"], PR)
-        self.assertEqual([v["text"] for v in data["kernel_perf"]], ["The optimized kernel is 1.4x faster"])
-        self.assertEqual(data["model_perf"][-1], {"text": "110 tok/s at TP8", "url": COMMENT})
-        self.assertEqual([v["text"] for v in data["stages"]], ["decode"])
-        self.assertEqual(data["summary"], "Qwen3 uses the paged attention kernel during decode.")
-
-    def test_scoped_html_log_and_markdown_table(self):
-        body = """<h2>Verification</h2><h3>Kernels</h3><p>bench: speedup best 1.32x</p>
-<h2>End to end</h2><p>Not measured.</p>"""
-        comment = """## End to end
-### TP8 / concurrency 16
-| model | baseline tok/s | optimized tok/s |
-|---|---|---|
-| Qwen3 | 100 | 115 |
-"""
-        data = extract("Add _gqa_sparse_fwd_kernel", [(PR, body), (COMMENT, comment)])
-        self.assertIn("_gqa_sparse_fwd_kernel", [v["text"] for v in data["kernels"]])
-        self.assertIn("1.32x", data["kernel_perf"][0]["text"])
-        self.assertEqual(len(data["model_perf"]), 1)
-        self.assertIn("TP8 / concurrency 16", data["model_perf"][0]["text"])
-        self.assertEqual(data["model_perf"][0]["url"], COMMENT)
-
-    def test_unscoped_measurements_and_unrelated_model_kernel(self):
-        data = extract("Benchmark", [(PR, "Model: Qwen3\nKernel: op_v2\nFaster by 20%.\n")])
-        for key in ("kernel_perf", "model_perf", "model_kernel"):
-            self.assertEqual(data[key], [])
+    def test_missing_or_truncated_tool_call_fails_the_scan(self):
+        with self.assertRaises(llm.ExtractionError):
+            llm.extract("t", [(PR, "")], request=lambda _: {"content": [{"type": "text", "text": "{}"}]})
+        with self.assertRaises(llm.ExtractionError):
+            llm.extract("t", [(PR, "")], request=lambda _: {**llm_reply(), "stop_reason": "max_tokens"})
 
 
 class BuildTests(unittest.TestCase):
@@ -251,8 +204,13 @@ class BuildTests(unittest.TestCase):
                 return [{"user": {"login": login}, "html_url": COMMENT, "created_at": "2026-02-01T00:00:00Z",
                          "body": "Model perf: " + text} for login, text in [("Alice", "105 tok/s"), ("Reviewer", "999 tok/s")]]
             return []
+        def read(title, sources):
+            perf = [{"text": "+5%", "url": url, "uplift": 5.0} for url, text in sources
+                    if "105" in text and sources[0][0] == PR + "1"]
+            return {"summary": title, "models": [], "kernel_gain": [], "model_gain": perf, "sources": sources,
+                    "extractor": build.model_name()}
         with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
-                patch.object(build, "items", side_effect=api), \
+                patch.object(build, "items", side_effect=api), patch.object(build, "extract", side_effect=read), \
                 patch.object(build, "authored_prs", return_value=[]), \
                 patch.object(build, "discover", return_value={(repo, 2), (repo, 4)}):
             stale = {PR + "4": {"repo": repo, "number": 4, "author": "Outside",
@@ -265,7 +223,10 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(merged["author"], "Outside")
             self.assertEqual(merged["base_branch"], "release/next")
             self.assertEqual([c["login"] for c in merged["co_authors"]], ["Alice"])
-            self.assertEqual(merged["details"]["model_perf"], [{"text": "105 tok/s", "url": COMMENT}])
+            # The LLM reads the description and the authors' comments, never a reviewer's.
+            self.assertEqual([url for url, _ in merged["details"]["sources"]], [PR + "1", COMMENT])
+            self.assertEqual([r["number"] for r in rows], [1, 2])
+            self.assertEqual(merged["e2e_uplift"], 5.0)
             self.assertEqual([e["kind"] for e in merged["reviews"]], ["commented", "approved"])
             cache = {r["url"]: r for r in rows}
             with patch.object(build, "extract", side_effect=AssertionError("unexpected re-extraction")):
@@ -275,6 +236,15 @@ class BuildTests(unittest.TestCase):
             self.assertEqual({r["number"]: r["state"] for r in current},
                              {1: "merged", 2: "submitted", 3: "submitted"})
             self.assertEqual(build.collect([], cache), [])
+            with patch.object(build, "model_name", return_value="another-model"):
+                self.assertEqual(len(build.collect(["alice"], cache, read=False)), 3)
+            with patch.object(build, "model_name", return_value="another-model"), \
+                    patch.object(build, "extract", side_effect=llm.ExtractionError("down")):
+                # A failed reading keeps the PR's previous one, and fails the scan only for a PR never read.
+                with self.assertRaises(llm.ExtractionError):
+                    build.collect(["alice"], cache)
+                pulls[3]["state"] = "closed"
+                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], cache)], [5.0, None])
 
     def test_author_identity_and_false_positive_mentions(self):
         profile = {"id": 7, "login": "Alice", "name": "Alice Smith", "email": "a@example.com"}
@@ -296,20 +266,6 @@ class BuildTests(unittest.TestCase):
                     {"user": {"login": "Bob"}, "html_url": PR, "body": body}, [], [profile])
                 self.assertEqual(opener, "Bob")
                 self.assertEqual(credits, [{"login": "Alice", "url": PR}] if expected else [])
-
-    def test_metric_rows_include_token_throughput_latency_and_ttft(self):
-        body = """## Benchmark (concurrency 64)
-| Metric | Base | Opt | Delta |
-|---|---|---|---|
-| Output throughput | 100 | 110 tok/s | +10% |
-| E2E latency | 50 | 45 ms | -10% |
-| Median TTFT | 40 | 32 ms | -20% |
-"""
-        d = extract("Benchmarks", [(PR, body)])
-        self.assertEqual([(x["context"], x["text"]) for x in d["model_gain"]],
-                         [("Output throughput", "+10%"), ("E2E latency", "-10%"), ("Median TTFT", "-20%")])
-        self.assertEqual(d["kernel_gain"], [])
-        self.assertIn("110 tok/s", d["model_gain"][0]["evidence"])
 
     def test_member_validation_and_literal_json(self):
         with tempfile.TemporaryDirectory() as d:

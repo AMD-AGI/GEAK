@@ -2,15 +2,22 @@
 const snapshot = JSON.parse(document.getElementById("snapshot").textContent);
 const $ = id => document.getElementById(id);
 const statuses = {all: "All PRs", merged: "Merged", submitted: "Submitted", draft: "Draft"};
-const fields = {
-  kernels: "Kernel", models: "Model", stages: "Stage", model_kernel: "Model ↔ kernel",
-  kernel_gain: "Kernel gain", model_gain: "Model gain", kernel_perf: "Kernel performance", model_perf: "Model performance (E2E)"
-};
+const fields = {kernels: "Kernel", models: "Model", stages: "Stage", kernel_gain: "Kernel gain", model_gain: "Model gain (E2E)"};
 const params = new URLSearchParams(location.search);
-const firstState = params.get("state") === "open" ? "submitted" : params.get("state");
-let state = Object.hasOwn(statuses, firstState) ? firstState : "all";
+function listParam(name) {
+  return (params.get(name) || "").split(",").filter(Boolean);
+}
+// Every filter takes several values; an empty set means no restriction.
+const states = new Set(listParam("state").map(s => s === "open" ? "submitted" : s).filter(s => s !== "all" && Object.hasOwn(statuses, s)));
+const chosen = {repo: new Set(), author: new Set()};
 let page = 0;
 const pageSize = 25;
+const week = 7 * 24 * 3600 * 1000;
+const weekStart = new Date(new Date(snapshot.generated_at) - week);
+const sorts = {
+  updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
+  submitted: (a, b) => b.created_at.localeCompare(a.created_at)
+};
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -36,9 +43,32 @@ function formatDate(iso) {
   }).format(new Date(iso));
 }
 
-function fillSelect(id, values) {
-  for (const value of values) $(id).add(new Option(value, value));
-  if (values.includes(params.get(id))) $(id).value = params.get(id);
+function multiLabel(id) {
+  const values = [...chosen[id]];
+  $(id).querySelector("summary").textContent = !values.length ? $(id).dataset.all :
+    values.length === 1 ? values[0] : values.length + " " + $(id).dataset.unit;
+}
+
+function fillMulti(id, values) {
+  const wanted = new Set(listParam(id).map(v => v.toLowerCase()));
+  const box = $(id).querySelector("fieldset");
+  for (const value of values) {
+    const option = element("label");
+    const check = element("input");
+    check.type = "checkbox";
+    check.value = value;
+    check.checked = wanted.has(value.toLowerCase());
+    if (check.checked) chosen[id].add(value);
+    check.addEventListener("change", () => {
+      chosen[id][check.checked ? "add" : "delete"](value);
+      multiLabel(id);
+      page = 0;
+      render();
+    });
+    option.append(check, " " + value);
+    box.append(option);
+  }
+  multiLabel(id);
 }
 
 function labeledCell(label, className) {
@@ -63,14 +93,23 @@ function timeCell(label, timestamp) {
   return cell;
 }
 
+function uplift(pr) {
+  return pr.e2e_uplift == null ? "" : (pr.e2e_uplift >= 0 ? "+" : "") + pr.e2e_uplift.toFixed(1) + "% E2E";
+}
+
+function ranked(entries = []) {
+  // Best measurement first: it is the one that ranks the PR.
+  return [...entries].sort((a, b) => (b.uplift ?? -Infinity) - (a.uplift ?? -Infinity));
+}
+
 function gainCell(label, entries = []) {
   const cell = labeledCell(label, "gain");
-  const first = entries[0];
+  const first = ranked(entries)[0];
   if (first) {
     cell.append(element("strong", "", first.text));
-    if (first.context) cell.append(element("span", "gain-context", first.context));
+    if (first.context) cell.append(element("span", "gain-context", [first.context, first.benchmark].filter(Boolean).join(" · ")));
     cell.title = first.evidence || first.text;
-    if (entries.length > 1) cell.append(element("span", "gain-count", "+" + (entries.length - 1) + " more"));
+    if (entries.length > 1) cell.append(element("span", "gain-count", "Best of " + entries.length + " measurements"));
   } else {
     cell.append(element("span", "missing", "Not reported"));
   }
@@ -87,6 +126,7 @@ function coauthors(pr) {
 }
 
 function metricFamily(entry) {
+  if (entry.family && entry.family !== "Other") return entry.family;
   const label = (entry.context || entry.text).toLowerCase();
   if (/ttft|time[- ]to[- ]first[- ]token/.test(label)) return "TTFT";
   if (/tpot|time per output token/.test(label)) return "TPOT";
@@ -102,36 +142,37 @@ function performancePanel(details) {
   const section = element("section", "performance");
   section.append(element("h3", "", "Performance gains"));
   const tiles = element("div", "metric-grid");
-  const groups = new Map([["Kernel gain", details.kernel_gain || []], ["Token throughput", []], ["End-to-end latency", []], ["TTFT", []]]);
+  // One tile per metric family the PR actually reports, end-to-end families first.
+  const groups = new Map();
   for (const gain of details.model_gain || []) {
     const family = metricFamily(gain);
     if (!groups.has(family)) groups.set(family, []);
     groups.get(family).push(gain);
   }
-  for (const [family, gains] of groups) {
-    const tile = element("div", gains.length ? "metric-tile" : "metric-tile unavailable");
+  if (details.kernel_gain?.length) groups.set("Kernel gain", details.kernel_gain);
+  for (const [family, entries] of groups) {
+    const gains = ranked(entries);
+    const tile = element("div", family === "Kernel gain" ? "metric-tile kernel" : "metric-tile");
     const first = gains[0];
-    tile.append(element("span", "metric-label", family === "Kernel gain" && first?.text.includes("×") ? "Kernel speedup" : family));
-    if (first) {
-      tile.append(link(first.text, first.url));
-      if (first.context) tile.append(element("small", "", first.context));
-      if (first.benchmark) tile.append(element("small", "case-caption", first.benchmark));
-      if (gains.length > 1) {
-        const rest = element("details", "more-gains");
-        rest.append(element("summary", "", "All " + gains.length + " measurements"));
-        for (const g of gains) {
-          const line = element("div");
-          line.append(link(g.text, g.url), element("small", "", [g.context, g.benchmark].filter(Boolean).join(" · ")));
-          rest.append(line);
-        }
-        tile.append(rest);
+    tile.append(element("span", "metric-label", family));
+    tile.append(link(first.text, first.url));
+    for (const note of [first.context, first.values, first.benchmark]) {
+      if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
+    }
+    if (gains.length > 1) {
+      const rest = element("details", "more-gains");
+      rest.append(element("summary", "", "All " + gains.length + " measurements"));
+      for (const g of gains) {
+        const line = element("div");
+        line.append(link(g.text, g.url), element("small", "", [g.context, g.values, g.benchmark].filter(Boolean).join(" · ")));
+        rest.append(line);
       }
-    } else {
-      tile.append(element("span", "missing", "Not reported"));
+      tile.append(rest);
     }
     tiles.append(tile);
   }
-  section.append(tiles);
+  if (groups.size) section.append(tiles);
+  else section.append(element("p", "missing", "No measured kernel or end-to-end results in the PR description or the authors' comments."));
   return section;
 }
 
@@ -146,7 +187,7 @@ function evidencePanel(details) {
     group.append(element("dt", "", label));
     for (const entry of entries) {
       const item = element("dd");
-      item.append(link(entry.context ? entry.text + " · " + entry.context : entry.text, entry.url));
+      item.append(link([entry.text, entry.context, entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
       if (entry.evidence && entry.evidence !== entry.context) {
         item.append(element("small", "benchmark-cases", entry.evidence));
       }
@@ -277,8 +318,11 @@ const searchText = new Map(snapshot.prs.map(pr => {
 
 function updateUrl() {
   const query = new URLSearchParams();
-  if (state !== "all") query.set("state", state);
-  for (const id of ["repo", "author", "search"]) {
+  if (states.size) query.set("state", [...states].join(","));
+  for (const id of ["repo", "author"]) {
+    if (chosen[id].size) query.set(id, [...chosen[id]].join(","));
+  }
+  for (const id of ["search", "sort"]) {
     if ($(id).value) query.set(id, $(id).value);
   }
   if (location.protocol.startsWith("http")) {
@@ -290,22 +334,25 @@ function updateUrl() {
 
 function render() {
   const term = $("search").value.trim().toLowerCase();
+  const authors = new Set([...chosen.author].map(a => a.toLowerCase()));
   const filtered = snapshot.prs.filter(pr =>
-    (!$("repo").value || pr.repo === $("repo").value) &&
-    (!$("author").value || [pr.author, ...coauthors(pr).map(c => c.login)].some(name => name.toLowerCase() === $("author").value.toLowerCase())) &&
+    (!chosen.repo.size || chosen.repo.has(pr.repo)) &&
+    (!chosen.author.size || [pr.author, ...coauthors(pr).map(c => c.login)].some(name => authors.has(name.toLowerCase()))) &&
     (!term || searchText.get(pr.url).includes(term))
   );
   for (const button of $("overview").children) {
     const s = button.dataset.state;
     const count = s === "all" ? filtered.length : filtered.filter(p => p.state === s).length;
     button.querySelector("strong").textContent = count.toLocaleString();
-    button.setAttribute("aria-pressed", String(state === s));
+    button.setAttribute("aria-pressed", String(s === "all" ? !states.size : states.has(s)));
   }
-  const matches = filtered.filter(p => state === "all" || p.state === state);
+  const matches = filtered.filter(p => !states.size || states.has(p.state));
+  // The snapshot arrives ranked by E2E uplift.
+  if (sorts[$("sort").value]) matches.sort(sorts[$("sort").value]);
   const pages = Math.ceil(matches.length / pageSize);
   page = Math.max(0, Math.min(page, pages - 1));
   $("counter").textContent = matches.length + (matches.length === 1 ? " contribution" : " contributions");
-  $("reset").hidden = !(term || $("repo").value || $("author").value || state !== "all");
+  $("reset").hidden = !(term || chosen.repo.size || chosen.author.size || $("sort").value || states.size);
   $("list").replaceChildren(...matches.slice(page * pageSize, (page + 1) * pageSize).map(prCard));
   if (!matches.length) {
     const empty = element("div", "empty");
@@ -322,8 +369,93 @@ function render() {
   updateUrl();
 }
 
-fillSelect("repo", snapshot.repositories);
-fillSelect("author", snapshot.members);
+function thisWeek(pr) {
+  return [pr.created_at, pr.merged_at].some(t => t && new Date(t) > weekStart);
+}
+
+function contributors(prs) {
+  return new Set(prs.flatMap(pr => [pr.author, ...coauthors(pr).map(c => c.login)].map(l => l.toLowerCase()))).size;
+}
+
+function bestUplift(prs) {
+  const ranked = prs.filter(pr => pr.e2e_uplift != null);
+  return ranked.length ? uplift(ranked.reduce((a, b) => b.e2e_uplift > a.e2e_uplift ? b : a)) : "—";
+}
+
+function bestKernel(prs) {
+  const best = Math.max(...prs.flatMap(pr => (pr.details.kernel_gain || []).map(g => g.uplift ?? -Infinity)));
+  return Number.isFinite(best) ? (1 + best / 100).toFixed(2) + "×" : "—";
+}
+
+function miniStat(label, value, note) {
+  const stat = element("div", "mini-stat");
+  stat.append(element("span", "", label), element("strong", "", String(value)));
+  if (note) stat.append(element("small", "", note));
+  return stat;
+}
+
+function renderWeek() {
+  const recent = snapshot.prs.filter(thisWeek);
+  const submitted = recent.filter(pr => new Date(pr.created_at) > weekStart);
+  const merged = recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart);
+  $("week-range").textContent = weekStart.toISOString().slice(0, 10) + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
+  $("week-stats").replaceChildren(miniStat("New PRs", submitted.length), miniStat("Merged", merged.length),
+    miniStat("Contributors", contributors(recent)), miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
+  const items = recent.map(pr => {
+    const item = element("li");
+    const merging = pr.merged_at && new Date(pr.merged_at) > weekStart;
+    const event = element("span", "status", merging ? "Merged" : statuses[pr.state]);
+    event.dataset.state = merging ? "merged" : pr.state;
+    const title = element("span", "week-title");
+    title.append(link(pr.repo.split("/")[1] + " #" + pr.number, pr.url), " " + pr.title);
+    item.append(event, title, element("span", "week-author", "@" + pr.author));
+    if (pr.e2e_uplift != null) item.append(element("b", "week-gain", uplift(pr)));
+    return item;
+  });
+  if (!items.length) items.push(element("li", "missing", "No PRs submitted or merged in the last 7 days."));
+  $("week-list").replaceChildren(...items);
+}
+
+function renderGroups() {
+  const groups = [
+    ["Community", "Upstream open-source projects", pr => pr.repo !== "AMD-AGI/AKLR"],
+    ["AKLR", "AMD-AGI/AKLR kernel library", pr => pr.repo === "AMD-AGI/AKLR"]
+  ];
+  $("groups").replaceChildren(...groups.map(([name, about, member]) => {
+    const prs = snapshot.prs.filter(member);
+    const recent = prs.filter(thisWeek);
+    const card = element("div", "group");
+    const head = element("div", "group-head");
+    head.append(element("h3", "", name), element("small", "", about));
+    const stats = element("div", "mini-stats");
+    const count = s => prs.filter(pr => pr.state === s).length;
+    stats.append(
+      miniStat("PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week"),
+      miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week"),
+      miniStat("Open", count("submitted") + count("draft"), count("draft") + " draft"),
+      miniStat("Contributors", contributors(prs), contributors(recent) + " active this week"),
+      miniStat("Best E2E", bestUplift(prs).replace(" E2E", ""), prs.filter(pr => pr.e2e_uplift != null).length + " PRs with E2E data"),
+      miniStat("Best kernel", bestKernel(prs), prs.filter(pr => pr.details.kernel_gain?.length).length + " PRs with kernel data"));
+    const repos = element("p", "group-repos");
+    for (const repo of snapshot.repositories.filter(r => member({repo: r}))) {
+      const n = prs.filter(pr => pr.repo === repo).length;
+      repos.append(element("span", n ? "" : "missing", repo.split("/")[1] + " " + n));
+    }
+    card.append(head, stats, repos);
+    return card;
+  }));
+}
+
+renderWeek();
+renderGroups();
+fillMulti("repo", snapshot.repositories);
+fillMulti("author", snapshot.members);
+document.addEventListener("click", event => {
+  for (const menu of document.querySelectorAll(".multi[open]")) {
+    if (!menu.contains(event.target)) menu.open = false;
+  }
+});
+if (Object.hasOwn(sorts, params.get("sort"))) $("sort").value = params.get("sort");
 $("search").value = params.get("search") || "";
 $("synced").textContent = "Updated " + formatDate(snapshot.generated_at) + " UTC";
 for (const [key, label] of Object.entries(statuses)) {
@@ -331,15 +463,26 @@ for (const [key, label] of Object.entries(statuses)) {
   button.type = "button";
   button.dataset.state = key;
   button.append(element("span", "", label), element("strong"));
-  button.addEventListener("click", () => { state = key; page = 0; render(); });
+  // "All PRs" clears the status filter; each status toggles on its own.
+  button.addEventListener("click", () => {
+    if (key === "all") states.clear();
+    else states[states.has(key) ? "delete" : "add"](key);
+    page = 0;
+    render();
+  });
   $("overview").append(button);
 }
-for (const id of ["search", "repo", "author"]) {
+for (const id of ["search", "sort"]) {
   $(id).addEventListener(id === "search" ? "input" : "change", () => { page = 0; render(); });
 }
 $("reset").addEventListener("click", () => {
-  for (const id of ["search", "repo", "author"]) $(id).value = "";
-  state = "all"; page = 0; render();
+  for (const id of ["search", "sort"]) $(id).value = "";
+  for (const id of ["repo", "author"]) {
+    chosen[id].clear();
+    for (const check of $(id).querySelectorAll("input")) check.checked = false;
+    multiLabel(id);
+  }
+  states.clear(); page = 0; render();
 });
 $("prev").addEventListener("click", () => { page--; render(); });
 $("next").addEventListener("click", () => { page++; render(); });

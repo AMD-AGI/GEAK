@@ -8,7 +8,21 @@
   <header><nav class="container" aria-label="Main"><div class="brand"><a href="https://github.com/AMD-AGI/GEAK">GEAK</a><span class="slash">/</span><span>Analytics</span></div><a class="register" href="@@REGISTER@@">Register GitHub ID&nbsp; ↗</a></nav></header>
   <main class="container">
     <div class="intro"><div><h1>GEAK upstream contributions</h1><p>Kernel and model work contributed upstream by registered team members.</p></div><div class="sync"><span class="sync-dot"></span><span id="synced"></span></div></div>
-    <section id="overview" aria-label="PR status filters"></section>
+    <section class="summary" aria-labelledby="overall-title">
+      <h2 id="overall-title">Overall status</h2>
+      <div id="overview" role="group" aria-label="PR status filters"></div>
+    </section>
+    <div class="modules">
+      <section class="panel" aria-labelledby="week-title">
+        <div class="panel-head"><h2 id="week-title">This week</h2><span id="week-range"></span></div>
+        <div class="mini-stats" id="week-stats"></div>
+        <ol class="week-list" id="week-list"></ol>
+      </section>
+      <section class="panel" aria-labelledby="groups-title">
+        <div class="panel-head"><h2 id="groups-title">Community vs AKLR</h2><span>All time · this week</span></div>
+        <div class="groups" id="groups"></div>
+      </section>
+    </div>
     <section class="ledger" aria-labelledby="ledger-title">
       <div class="section-head"><h2 id="ledger-title">Pull requests</h2><span id="counter" aria-live="polite"></span><span class="timezone">Times in UTC</span><button type="button" id="show-submit" class="register" aria-expanded="false" aria-controls="submit-panel">Submit PR link</button></div>
       <div id="submit-panel" hidden>
@@ -22,8 +36,9 @@
       </div>
       <form class="filters" role="search" onsubmit="return false">
         <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search PRs, kernels, models…" autocomplete="off"></label>
-        <label><span class="sr">Repository</span><select id="repo"><option value="">All repositories</option></select></label>
-        <label><span class="sr">Author</span><select id="author"><option value="">All authors</option></select></label>
+        <details class="multi" id="repo" data-all="All repositories" data-unit="repositories"><summary></summary><fieldset><legend class="sr">Repositories</legend></fieldset></details>
+        <details class="multi" id="author" data-all="All authors" data-unit="authors"><summary></summary><fieldset><legend class="sr">Authors</legend></fieldset></details>
+        <label><span class="sr">Sort</span><select id="sort"><option value="">Sort by E2E uplift</option><option value="updated">Sort by updated time</option><option value="submitted">Sort by submitted time</option></select></label>
         <button type="button" id="reset" hidden>Clear filters</button>
       </form>
       <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span>Repository</span><span>Status</span><span>Model name</span><span>Kernel gain</span><span>Model gain</span><span>Submitted time</span><span>Merged time</span><span>Updated time</span><span></span></div>

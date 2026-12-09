@@ -1,9 +1,12 @@
 # GEAK upstream contributions
 
 This public dashboard tracks PR contributions by registered GitHub users in
-vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, ROCm/aiter, ROCm/FlyDSL, Inferact/amd-kernels
-(the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
-The main page lists each PR once and shows its primary author and registered co-authors.
+vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, lightseekorg/tokenspeed, ROCm/ATOM, ROCm/aiter,
+ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
+The top of the page shows the overall status, a summary of the last 7 days (new and merged PRs,
+contributors and the best end-to-end gain), and separate totals for community projects and AKLR.
+The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
+author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
@@ -56,6 +59,9 @@ Open `dashboard/dist/index.html` directly, or serve `dashboard/dist/` over HTTP.
 The same snapshot is available in `dashboard/dist/data/prs.json`.
 Use `--members /path/to/local-roster.json` to preview exactly the accounts in a local JSON array.
 Set `GITHUB_TOKEN` when a roster exceeds GitHub's unauthenticated API quota.
+An LLM reads each PR, so set `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`,
+plus `ANTHROPIC_CUSTOM_HEADERS` if the gateway needs them). `DASHBOARD_LLM_MODEL` picks the model.
+Pass `--no-llm` to preview without credentials; PRs missing from `--cache` then show no results.
 
 ## Collection and evidence
 
@@ -80,37 +86,30 @@ or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes i
 from the next snapshot. Reopening it restores the corresponding open state.
 After a complete scan succeeds, the entire snapshot is replaced.
 
-Expand a row for UTC dates, the original PR link, benchmark highlights, the PR description
+Expand a row for UTC dates, the original PR link, benchmark results, the PR description
 and a chronological review timeline. The timeline includes published review decisions,
-inline comments and replies, and conversation comments by reviewers. Each record includes
-evidence from the title, description and top-level comments by the opener or recorded co-authors.
-The extractor recognizes common kernel and model names, inference/training stages,
-benchmark sentences and scoped Markdown table rows. Unrecognized fields are shown as
-**Not reported**. Missing model-level data is never estimated from a kernel speedup.
-The model column shows one chip for each model the PR names. An explicit `Model:` line
-takes precedence. Otherwise the extractor reads the title and description, then falls back
-to comments, then to code such as a serve command. Paths, image tags and other inline code
-are ignored. Spellings of one model are merged, and a more specific name replaces its
-prefix, so `GLM-5` and `GLM-5.2` show as `GLM-5.2`.
-Gain ranges span cases of the same metric in one benchmark table. Expand a PR to see
-the cases, metrics and source links. When paired baseline and optimized columns give
-the same latency or throughput metric in the same units, the dashboard can calculate
-speedup as baseline/optimized for latency or optimized/baseline for throughput.
-These values are labeled **calculated speedup**.
+inline comments and replies, and conversation comments by reviewers.
+
+An LLM reads the title, the description and top-level comments by the opener or recorded
+co-authors. It records the models, kernels and stages, and every measured kernel-level and
+end-to-end result with its metric, relative change, absolute values, benchmark conditions
+and a verbatim quote. A result is kept only when the quote's numbers appear in the cited
+source. The expanded row shows one tile per metric family the PR reports (token throughput,
+interactivity, TPOT, TTFT, latency…), best measurement first, with every measurement listed.
+Each result's improvement is normalized as a speedup, so a 50% latency cut and a 2× throughput
+both count as +100%. The largest one is the PR's **E2E uplift** and ranks the list.
+A PR is read again only when it changes or the model changes.
 The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
 
 Authors can make fields unambiguous by including any of these lines in the PR description
-or a top-level comment (example format):
+or a top-level comment. The LLM gives them precedence:
 
 ```text
 Kernel: <operation or symbol>
 Model: <model and variant>
 Stage: <prefill, decode, training, etc.>
-Kernel perf: <baseline → optimized, unit, GPU and workload>
-Kernel gain: <relative change and benchmark conditions>
-Model kernel: <model → kernel, and the execution path where it is used>
-Model perf: <end-to-end throughput or latency, benchmark conditions>
-Model gain: <end-to-end relative change and benchmark conditions>
+Kernel gain: <relative change, baseline → optimized, GPU and workload>
+Model gain: <end-to-end metric, relative change, baseline → optimized and benchmark conditions>
 ```
 
 ## GitHub Pages
@@ -120,8 +119,9 @@ Pull requests that change the dashboard build a downloadable Pages artifact for 
 The upstream-dashboard workflow runs when a submission issue is opened or edited,
 when the shared dashboard issue or a legacy registration label changes, on dashboard
 changes on main, on manual dispatch from main, and at minute 17 of every sixth UTC hour. It reads public GitHub
-metadata with the built-in token and publishes the generated site to the repository's
-Pages root. Each scan rechecks PR states and reuses unchanged field extractions.
+metadata with the built-in token, reads new or changed PRs with the LLM through the
+`LITELLM_BASE_URL` and `LITELLM_API_KEY` secrets, and publishes the generated site to the
+repository's Pages root. Each scan rechecks PR states and reuses unchanged readings.
+Set the `DASHBOARD_LLM_MODEL` variable to change the model.
 A successful deployment is served at [the GEAK Pages site](https://amd-agi.github.io/GEAK/).
-Extractions refresh at least weekly even if the PR timestamp is unchanged.
 A failed collection prevents deployment, preserving the last published snapshot.

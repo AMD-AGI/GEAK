@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a static snapshot of public upstream PRs authored by registered GitHub users."""
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from html import escape
 import json
 import os
@@ -15,11 +15,11 @@ from urllib.request import Request, urlopen
 
 from attribution import authored_prs, description_authors, discover
 from description import description_blocks
-from extract import extract
+from llm import ExtractionError, configured, e2e_uplift, extract, model_name
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "ROCm/aiter", "ROCm/FlyDSL",
-         "Inferact/amd-kernels", "AMD-AGI/AKLR")
+REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
+         "ROCm/aiter", "ROCm/FlyDSL", "Inferact/amd-kernels", "AMD-AGI/AKLR")
 API = "https://api.github.com"
 REGISTRY_REPO = "AMD-AGI/GEAK"
 REGISTRATION_ISSUE = 689
@@ -193,7 +193,7 @@ def submission_issues(issues):
                          issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()))
 
 
-def collect(members, cache, links=()):
+def collect(members, cache, links=(), *, read=True):
     if not members:
         return []
     now = datetime.now(timezone.utc)
@@ -251,22 +251,36 @@ def collect(members, cache, links=()):
         if author.casefold() != opener.casefold():
             row["submitted_by"] = opener
         old = cache.get(url)
-        if (old and old.get("extracted_at") and {"kernel_gain", "model_gain"} <= old["details"].keys() and
+        # The LLM reads a PR again only when the PR or the model changes.
+        if (old and old.get("extracted_at") and old["details"].get("extractor") == model_name() and
                 old["updated_at"] == updated and old["state"] == state and old.get("author") == author and
-                old.get("submitted_by") == row.get("submitted_by") and old.get("co_authors") == coauthors and
-                datetime.fromisoformat(old["extracted_at"]) > now - timedelta(days=7)):
+                old.get("submitted_by") == row.get("submitted_by") and old.get("co_authors") == coauthors):
             row["details"] = old["details"]
             row["extracted_at"] = old["extracted_at"]
+        elif not read:
+            row["details"] = (old or {}).get("details") or {"summary": row["title"], "summary_url": url, "models": [],
+                                                             "kernels": [], "stages": [], "kernel_gain": [], "model_gain": []}
+            row["extracted_at"] = (old or {}).get("extracted_at")
         else:
             sources = [(url, pr.get("body") or "")]
             authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
             for comment in discussion:
                 if (comment.get("user") or {}).get("login", "").casefold() in authors:
                     sources.append((comment["html_url"], comment.get("body") or ""))
-            row["details"] = extract(row["title"], sources)
-            row["extracted_at"] = now.isoformat(timespec="seconds")
+            try:
+                row["details"] = extract(row["title"], sources)
+                row["extracted_at"] = now.isoformat(timespec="seconds")
+            except ExtractionError:
+                if not (old and old.get("extracted_at")):
+                    raise
+                # Keep the last reading of this PR rather than blocking the whole snapshot.
+                print(f"Reusing the previous reading of {repo}#{number}.")
+                row["details"], row["extracted_at"] = old["details"], old["extracted_at"]
+        row["e2e_uplift"] = e2e_uplift(row["details"]["model_gain"])
         records.append(row)
-    return sorted(records, key=lambda r: (r["updated_at"], r["repo"], r["number"]), reverse=True)
+    # The largest end-to-end improvement leads. PRs without one follow, most recently updated first.
+    return sorted(records, key=lambda r: (r["e2e_uplift"] is not None, r["e2e_uplift"] or 0,
+                                          r["updated_at"], r["repo"], r["number"]), reverse=True)
 
 
 def registration_url():
@@ -295,6 +309,8 @@ def main():
     parser.add_argument("--members", type=Path, help="Use only this roster for a local preview")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--cache", type=Path, help="Previous data/prs.json from the same extractor version")
+    parser.add_argument("--no-llm", action="store_true",
+                        help="Build without LLM credentials, reusing cached results and leaving other PRs unread")
     args = parser.parse_args()
     comments = list(thread_comments())
     # Read directly from the repository so a newly opened issue is available before search indexing.
@@ -304,7 +320,9 @@ def main():
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
     links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments) | submission_issues(issues)
-    rows = collect(members, cache, links)
+    if not args.no_llm and not configured():
+        parser.error("Set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, or pass --no-llm")
+    rows = collect(members, cache, links, read=not args.no_llm)
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "repositories": REPOS, "members": members, "prs": rows}
     write_site(snapshot, args.out)

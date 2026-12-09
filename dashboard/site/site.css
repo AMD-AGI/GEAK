@@ -124,8 +124,7 @@ footer a{text-decoration:none;font-weight:600}
 .performance,.description,.review-panel{min-width:0;border:1px solid #d7e1eb;border-radius:8px;background:white;padding:16px}
 .metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:9px}
 .metric-tile{min-width:0;display:grid;align-content:start;gap:6px;padding:12px 13px;background:#f1f5fb;border:1px solid #d7e3f2;border-radius:6px;overflow-wrap:anywhere}
-.metric-tile:first-child{background:#eff6f4;border-color:#c9dfd8}
-.metric-tile.unavailable{background:#f7f8fa;border-color:#e3e6eb}
+.metric-tile.kernel{background:#eff6f4;border-color:#c9dfd8}
 .metric-label{color:#465b71;font-size:12px;font-weight:650}
 .metric-tile a{font-size:20px;line-height:1.15;font-weight:700;letter-spacing:-.035em;color:#224666;text-decoration:none}
 .metric-tile a:hover{text-decoration:underline}
@@ -158,3 +157,36 @@ footer a{text-decoration:none;font-weight:600}
 .description-body.formatted :is(th,td){padding:4px 7px;text-align:left;border:1px solid #dce4ed}
 .description-body.formatted th{background:#f3f6fa}
 .description-body.formatted pre{overflow:auto;padding:8px;background:#f5f7fa;font-size:12px}
+.summary h2,.panel h2{font-size:17px;letter-spacing:-.02em;margin-bottom:12px}
+#overview{margin-bottom:18px}
+.modules{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:12px;margin-bottom:30px}
+.panel{min-width:0;background:white;border:1px solid var(--line);border-radius:8px;padding:18px 20px}
+.panel-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.panel-head span{color:var(--muted);font-size:12px}
+.mini-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px}
+.mini-stat{display:grid;gap:2px;padding:9px 11px;border:1px solid #e1e7ed;border-radius:6px;background:#f8fafc}
+.mini-stat span,.mini-stat small{color:var(--muted);font-size:11px;font-weight:600}
+.mini-stat small{font-weight:500}
+.mini-stat strong{font-size:21px;letter-spacing:-.04em;font-weight:650;font-variant-numeric:tabular-nums}
+.week-list{list-style:none;margin:12px 0 0;padding:0;max-height:16rem;overflow:auto}
+.week-list li{display:grid;grid-template-columns:86px minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:7px 0;border-top:1px solid #edf1f4;font-size:12px}
+.week-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.week-title a{font-weight:650;margin-right:2px}
+.week-author{color:var(--blue)}
+.week-gain{color:#146347;font-variant-numeric:tabular-nums}
+.groups{display:grid;gap:12px}
+.group{border:1px solid #e1e7ed;border-radius:7px;padding:12px}
+.group-head{display:flex;align-items:baseline;gap:9px;margin-bottom:9px}
+.group-head h3{margin:0;font-size:15px}
+.group-head small{color:var(--muted);font-size:12px}
+.group-repos{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:9px;color:#33475d;font-size:12px}
+@media(max-width:1100px){.modules{grid-template-columns:1fr}}
+@media(max-width:540px){.week-list li{grid-template-columns:auto minmax(0,1fr)}.week-author,.week-gain{grid-column:2}}
+.multi{position:relative}
+.multi>summary{list-style:none;cursor:pointer;min-height:38px;min-width:170px;display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid #cbd4dc;border-radius:5px;background:white;padding:6px 10px;font-size:13px}
+.multi>summary::-webkit-details-marker{display:none}
+.multi>summary:after{content:"";width:6px;height:6px;border-right:1.5px solid #587086;border-bottom:1.5px solid #587086;transform:rotate(45deg) translateY(-2px)}
+.multi fieldset{position:absolute;z-index:5;top:calc(100% + 4px);left:0;min-width:100%;max-height:18rem;overflow:auto;margin:0;padding:6px;border:1px solid #cbd4dc;border-radius:6px;background:white;box-shadow:0 8px 24px #1e2d4222}
+.multi label{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:4px;font-size:13px;white-space:nowrap;cursor:pointer}
+.multi label:hover{background:#f1f5f9}
+.filters .multi input{min-height:0;padding:0;margin:0;border:0}

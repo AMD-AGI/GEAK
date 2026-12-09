@@ -57,7 +57,13 @@ jobs:
       - name: Collect PRs and render the dashboard
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json
+          # An LLM reads each new or changed PR. Unchanged PRs reuse the cached reading.
+          ANTHROPIC_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.LITELLM_API_KEY }}
+          DASHBOARD_LLM_MODEL: ${{ vars.DASHBOARD_LLM_MODEL || vars.PERFSKILLS_CLAUDE_MODEL || 'claude-opus-4-8' }}
+          # Pull requests from forks get no secrets; their preview reuses cached readings only.
+          NO_LLM: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json $([ "$NO_LLM" = true ] && echo --no-llm)
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dashboard/dist
