@@ -18,58 +18,67 @@ already keeps them busy for more than half the time. Width is therefore sized to
 ## Mechanisms
 
 ```
-Setup, Benchmark (baseline only)  ->  round loop: plan -> lanes (each: turns until its window ends; a new best is
-verified beside the next turn) -> registry + state  ->  finalist re-measure -> install -> Report / Validate
+Setup, Benchmark (baseline only)  ->  round loop: plan -> lanes (each: turns until its window ends; a new best or a
+new lowest launch count is verified beside the next turn) -> registry + state  ->  final re-measure (fixed script)
+-> install (code) -> patches exported by code -> Report / Validate
                                       positive control runs beside round 1; nothing is accepted until it passes
 ```
 
-- **Lanes** (`mega_directions`, default 2): each an independent attempt at the whole operator on its own git tree,
-  persisting across rounds; continue, open from a lane or the baseline, rewind to a commit. A lane cannot be closed
-  before `mega_lane_min_attempts`. Authors see their peers and may take their code.
-- **Persistence**: a lane owns a 3 h window (`mega_turn_s`); an author that stops early takes another turn from
-  its notes while 30 min remain; a quick turn with no new commit ends the window. Time (`deadline_epoch`) ends a run.
-- **Gate** (`megaGate`, code): correctness, the task's stated rules (a precision rule holds when end-to-end error is
-  no worse than the baseline's), graph replay, paired A/B against the frozen baseline beyond 3x the median null
-  deviation with at most one losing pair in five, regression floors, launches. `megaCalibrated`: a positive control
-  inside its band and above the same noise. Verify is an agent (it reads the task's rules and the diff); the finalist
-  is re-measured with twice the pairs by a fixed script (`scripts/mega_ab.py`: the task's own UT commands, one lease,
-  ABBA pairs and null pairs parsed from the UT's output, a checksum on the result), so no agent's report decides delivery.
-- **Fusion ladder**: the best verified head per launch count, including correct stones still slower than the
-  baseline (a head with fewer launches than any rung is verified at any speed). Two results ship: the fastest
-  verified head is installed (`final_patch.diff`), and the most fused rung that beats the baseline, when it is
-  another head, is re-measured by the same script and written to `final_fused_patch.diff`. Lanes can start from any
-  stone (`from_rung`). Why: on MoE (v4, 2026-12-03) a one-kernel head reached 0.97x at 2.65 h and was never
-  recorded; on attn (v5b, 2026-12-04) delivering only the most fused rung shipped 1 launch at 1.12x while a
-  6-launch head held 1.20x.
-- **The deliverable** is the head's diff under the editable paths (Analyze's `modifiable_files`). Rules, the
-  finalist measurement and the install all use it; dev scripts elsewhere in a lane tree are noted, not shipped.
-- **Lead** (tech_lead): keeps lanes different, worth their GPU time, and on the lowest rungs; no procedure.
-- Knowledge under `knowledge/mega/` is optional reference (method cards, no operator's answer); `measure.md` states
-  the facts a number must survive.
+- **Lanes**: each an independent attempt at the whole operator on its own git tree, persisting across rounds;
+  continue, open from a lane, a rung or the baseline, rewind to a commit. Authors see their peers and may take
+  their code; a shared append-only board carries measurements, dead ends and bugs.
+- **Width**: `mega_directions` lanes per round (default 2). Round 1 may be wider and shorter
+  (`mega_directions_r1`, `mega_turn_s_r1`): several whole designs, then the lead keeps the lanes with the strongest
+  verified evidence. When the task names a fusion target, at least one lane aims at that target from round 1.
+- **Persistence**: a lane owns a window (`mega_turn_s`, default 3 h); an author that stops early takes another turn
+  from its notes while 30 min remain; a quick turn with no new commit ends the window. Only `deadline_epoch` ends a
+  run; 45 min are kept for the final re-measure.
+- **Gate** (`megaGate`, code): correctness, the task's stated rules judged on the deliverable (a precision rule
+  holds when end-to-end error is no worse than the baseline's), graph replay, paired A/B against the frozen
+  baseline beyond 3x the median null deviation with at most one losing pair in five, regression floors, launches.
+  Speed targets and floors are the gate's, never a rule for verify to fail. `megaCalibrated`: a positive control
+  inside its band and above the same noise; a failed calibration pools up to three leases.
+- **Fusion ladder**: the best verified head per launch count, including correct heads still slower than the
+  baseline (a head with fewer launches than any rung is verified at any speed). Lanes can start from any rung
+  (`from_rung`).
+- **Delivery, decided in code end to end**: the fixed script `scripts/mega_ab.py` re-measures up to three
+  finalists (the task's own UT, one lease, ABBA and null pairs, a checksum; a relay that fails the checksum is read
+  again from the file, never re-measured); the first that holds is installed by code, and the final patch is
+  exported by code (empty when nothing holds). Two results ship: the fastest (`final_patch.diff`) and the most fused
+  rung that beats the baseline (`final_fused_patch.diff`). The deliverable is the diff under the editable paths;
+  dev scripts elsewhere are noted, not shipped.
+- **Cross-run archive** (optional, `mega_archive`): verified designs and measured facts from earlier runs, copied
+  into the run and given per lane in turn (one design / the index / nothing), so lanes differ and one always works
+  without it. Use it only on workloads the archive did not come from when comparing against a bare session.
+- **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
+  procedure. Knowledge under `knowledge/mega/` is optional reference; `measure.md` states the facts a number must
+  survive.
 
-## Evidence (MoE EP8, t64, same-time rescore against a bare session)
+## Evidence (MoE EP8, Qwen3-235B-A22B layer, 8x MI300X, t64, 13 h, same-time rescore)
 
-| | score | time | note |
+| | t64 | launches/rank | note |
 |---|---|---|---|
-| #649 (old mode=mega) | 1.17x | 13.9 h | first author at 52 min; 4.1 h verifying slower-than-baseline WIP |
-| lean, 1 whole + 2 part lanes (v2.4) | 1.60-1.66x | 12.7 h | int8 combine; end-to-end error 0.0377 < stock 0.0435 |
-| same (v2.6) | 1.38-1.42x | 12.5 h | first author at 10 min, but two flat stretches: single-run variance |
-| same (v4: whole lanes, no part lanes) | 1.47x | 12.6 h | 4 launches; a 1-launch 0.97x head lost (-> ladder) |
-| bare Claude Code | 1.47-1.52x | 9 h | stopped by itself; 1 launch |
+| #649 (old mode=mega) | 1.17x | 3 | 13.9 h; first author at 52 min; 4.1 h verifying slower-than-baseline WIP |
+| v2.4 (lean, whole + part lanes) | 1.60x | 3 | fastest; int8 combine, end-to-end error 0.0377 < stock 0.0435 |
+| v4 (whole lanes only) | 1.47x | 4 | a 1-launch 0.97x head was lost (-> ladder) |
+| v7 | **1.52x** | **1** | first one-launch head at 2.4 h (0.59x), 1.24x at 3.1 h |
+| v7 repeat / v8 | 1.42x / 1.39x | 1 | same structure, different first designs |
+| bare Claude Code | 1.45-1.50x | 1 | stopped by itself at 9 h |
 
-v3 (1.58x) is void: its authors read earlier runs' results. Same-structure variance on MoE is ~0.2x.
+One-launch MoE beat the bare session once in three runs; the spread comes from the first one-launch design,
+which is why round 1 can now try several whole designs and keep the strongest verified evidence.
 
-## Evidence (attn TP2 decode block, m64, 8 h, 2026-12-04, same-time rescore, 8 samples each)
+## Evidence (attn TP2 decode block, 13 stock launches, m64, 8 h, same-time rescore, 8 samples each)
 
-| | m64 | m8 / m256 | launches |
-|---|---|---|---|
-| #649 (old mode=mega) | 1.31x | 1.51 / 1.21 | 4-5 |
-| v4 run a / run b | 1.34x / **1.41x** | 1.38 / 1.35 ; 1.49 / 1.37 | 5-7 / 5-6 (run b also had 1 launch at 1.03x) |
-| v5 run a / run b | 1.35x / 1.12x | 1.43 / 1.28 ; 1.27 / 1.09 | 4 / **1** |
-| bare Claude Code | 1.01x | 1.20 / 1.04 | 1 (stopped by itself at 2.7 h) |
+| | m64 | launches/rank |
+|---|---|---|
+| #649 (old mode=mega) | 1.31x | 4-5 (no one-launch candidate in 10 rounds) |
+| v4 fastest | **1.41x** | 5-6 |
+| one-launch deliveries (v5b, v6a, v6b, v6d) | 1.12x, 1.19x, 1.10x, 1.17x | **1** |
+| bare Claude Code | 1.01x | 1 (stopped by itself at 2.7 h) |
 
-At one launch, mode=mega beat the bare session (1.12x vs 1.01x at m64); the fastest heads keep library GEMMs and
-5-7 launches. All four runs passed the isolation audit.
+At one launch mode=mega beat the bare session in every delivered run. All runs passed an isolation audit (no read
+of earlier runs, notes or sibling runs).
 
 Splitting the task into part lanes was the framework deciding the decomposition; a component that only pays once
 overlapped with its neighbours cannot win alone. Lanes are now whole and independent.
