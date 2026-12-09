@@ -3228,10 +3228,11 @@ async function tryCorrectiveReauthor(spec) {
 // stops the head loop STARTING new ops, and fastBoundedWorkflow() caps each nested kernel workflow.
 let FAST_DEADLINE_HIT = false;
 if (FAST_MODE && typeof setTimeout === 'function' && FAST_HEAD_DEADLINE_MS > 0) {
-  setTimeout(() => {
+  const t = setTimeout(() => {
     FAST_DEADLINE_HIT = true;
     log(`[fast-mode] head-dispatch deadline (${Math.round(FAST_HEAD_DEADLINE_MS / 60000)}min) reached — no NEW head ops will start; finishing the in-flight head then proceeding to Finalize/Validate within the ${Math.round(FAST_BUDGET_MS / 60000)}min budget.`);
   }, FAST_HEAD_DEADLINE_MS);
+  if (t && t.unref) t.unref();
 }
 // A nested kernel workflow raced against the tightest of the fast-mode cap, B4's remaining
 // implementation cap (ABL_NESTED_CAP_MS, set by the head loop; null = none) and the trace-replay
@@ -3280,30 +3281,33 @@ function logLaneAtReserve(label) {
 // deepBoundedWorkflow() caps each nested kernel_workflow burst so one backend can't stall a wave.
 let DEEP_DEADLINE_HIT = false;
 if (DEEP_MODE && typeof setTimeout === 'function' && DEEP_HEAD_BUDGET_MS > 0) {
-  setTimeout(() => {
+  const t = setTimeout(() => {
     DEEP_DEADLINE_HIT = true;
     log(`[deep-mode] HeadKernel budget (${Math.round(DEEP_HEAD_BUDGET_MS / 3600000)}h) reached — no NEW co-opt waves will start; finishing the in-flight wave then proceeding to Finalize/Validate.`);
   }, DEEP_HEAD_BUDGET_MS);
+  if (t && t.unref) t.unref();
 }
 // --- DEFAULT-MODE wall-clock control (no-op unless time_budget_s passed) ----
 // One flag for every mode: stop STARTING new head/milestone work at TIME_HEAD_DEADLINE_MS, leaving
 // the tail for in-flight work and Finalize/Report/Validate.
 let TIME_DEADLINE_HIT = false;
 if (TIME_HEAD_DEADLINE_MS != null && typeof setTimeout === 'function' && TIME_HEAD_DEADLINE_MS > 0) {
-  setTimeout(() => {
+  const t = setTimeout(() => {
     TIME_DEADLINE_HIT = true;
     log(`[time-budget] dispatch deadline (${Math.round(TIME_HEAD_DEADLINE_MS / 60000)}min of ${Math.round(TIME_BUDGET_MS / 60000)}min budget) reached — no NEW head/milestone work will start; finishing in-flight then proceeding to Finalize/Report/Validate before the hard kill.`);
   }, TIME_HEAD_DEADLINE_MS);
+  if (t && t.unref) t.unref();
 }
 // --- RESERVE BOUNDARY ----
 // The one flag saying "the reserve has begun" (it also bounds the Finalize-gate drain): a single
 // absolute setTimeout, so unlike remainingMs() it cannot drift. Inert without time_budget_s.
 let TIME_FINAL_DEADLINE_HIT = false;
 if (TIME_BUDGET_EFFECTIVE_MS != null && typeof setTimeout === 'function' && TIME_BUDGET_EFFECTIVE_MS > 0) {
-  setTimeout(() => {
+  const t = setTimeout(() => {
     TIME_FINAL_DEADLINE_HIT = true;
     log(`[time-budget] RESERVE BOUNDARY reached (${Math.round(TIME_BUDGET_EFFECTIVE_MS / 60000)}min of the ${Math.round(TIME_BUDGET_MS / 60000)}min budget spent) — the remaining ~${Math.round(FINAL_RESERVE_MS / 60000)}min belongs to Finalize/Report/Validate. No NEW A/B or measured work starts from here.`);
   }, TIME_BUDGET_EFFECTIVE_MS);
+  if (t && t.unref) t.unref();
 }
 // The same rule for everything ahead of the Finalize-gate: the search phases, their re-profiles, the
 // KB replays and FINISH retries. Each checks before it dispatches; see atReserveFloor() for why.
@@ -5636,7 +5640,12 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
 
     // ---- GLOBAL WAVE LOOP (runs until the budget; re-seeds on plateau) ----
     let wave = 0, e2eGateCount = 0, lastE2eIsoBest = 1.0, lastReprofileTput = curTput, gateFeedbackPath = '', gateHarnessPath = '', e2eIntervalHit = false;
-    const armInterval = () => { if (typeof setTimeout === 'function' && DEEP_E2E_MAX_INTERVAL_MS > 0) setTimeout(() => { e2eIntervalHit = true; }, DEEP_E2E_MAX_INTERVAL_MS); };
+    const armInterval = () => {
+      if (typeof setTimeout === 'function' && DEEP_E2E_MAX_INTERVAL_MS > 0) {
+        const t = setTimeout(() => { e2eIntervalHit = true; }, DEEP_E2E_MAX_INTERVAL_MS);
+        if (t && t.unref) t.unref();
+      }
+    };
     armInterval();
     let convergeStreak = 0, deepBurstsSpent = 0;
     try {
