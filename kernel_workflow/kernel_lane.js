@@ -267,7 +267,8 @@ const KERNEL_NAME_HINT = KERNEL_PATH_ORIG.replace(/\/+$/, '').split('/').pop();
 // sibling perf_knowledge/ so standalone runs use it too; empty if WORKFLOW_DIR is unset (no behavior change).
 const MODE = String(A.mode != null ? A.mode : 'optimize').trim() || 'optimize';
 const MEGA = MODE === 'mega';   // multi-rank operator: MEGA_STRATEGY below (docs/mega/LEAN.md)
-const TARGET_LANGUAGE = String(A.target_language != null ? A.target_language : 'triton').trim() || 'triton';
+const TARGET_LANGUAGE = String(A.target_language != null ? A.target_language
+  : (MODE === 'mega' ? 'mega' : 'triton')).trim() || 'triton';   // the experience store keys mega entries apart
 const OP_SPEC = A.op_spec || {};
 // When the op will run on the CUDA/HIP-graph-captured decode path (e2e sets op_spec.cuda_graph_safe=true),
 // the isolated oracle alone CANNOT catch a kernel that passes iso but host-syncs or lazily-compiles under
@@ -2263,7 +2264,7 @@ async function stopAfterTimeout(r, label, dir, phaseName) {
 // A workflow script has no clock (Date.now() is unavailable — it would break resume), so the time is
 // read by a tiny low-effort agent. If that read FAILS the run is NOT killed: an unreadable clock
 // returns Infinity, degrading to the old budget-only behaviour rather than truncating a healthy run.
-const DEADLINE_EPOCH = (() => {
+let DEADLINE_EPOCH = (() => {   // mode=mega without one sets its default budget at round 1
   const v = parseInt(A.deadline_epoch != null ? A.deadline_epoch : 0, 10);
   return Number.isFinite(v) && v > 0 ? v : 0;
 })();
@@ -2557,7 +2558,8 @@ function multiGpuBlock(role) {
 }
 
 // mode=mega reads a role file, then its short mode=mega fragment (each section replaces the same-named one).
-const MEGA_ROLES = new Set(['tech_lead', 'deep_engineer', 'verify_engineer', 'benchmark_engineer']);
+const MEGA_ROLES = new Set(['tech_lead', 'deep_engineer', 'verify_engineer', 'benchmark_engineer',
+  'update_experience']);
 function roleAgent(role, phase, intro, inputs) {
   const file = `${WORKFLOW_DIR}/roles/${role}.md` + (MEGA && MEGA_ROLES.has(role)
     ? `, then ${WORKFLOW_DIR}/roles/_fragments/${role}_mega.md (its sections replace the same-named ones)` : '');
@@ -2579,120 +2581,168 @@ Return ONLY the structured JSON the role file specifies (a StructuredOutput tool
 // and acceptance gates decided here in code. Phases are the lane's own multi-GPU (UT_MR) path.
 // ===========================================================================
 const STR = { type: 'string' }, NUM_N = { type: ['number', 'null'] }, BOOL = { type: 'boolean' };
-const STRS = { type: 'array', items: STR }, ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
-const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean);
+const STRS = { type: 'array', items: STR };
+const ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
+const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(','))
+  .map((s) => String(s).trim()).filter(Boolean);
 const TARGET_GUARDS = argList(A.target_guards);
-const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object' ? A.regression_floor_by_guard : {};
+const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
+  ? A.regression_floor_by_guard : {};
 // Width: independent full trajectories (one Claude session each on the whole operator), sized to what the 8-GPU
 // measurement can carry; they share a board and may take each other's code. The framework never decomposes the task.
 const MEGA_K = Math.max(1, parseInt(A.mega_directions || 2, 10) || 1);               // lanes per round
 // Investment floor; a deadline_epoch run passes a large budget and lets time end it.
-const MEGA_MIN_ATTEMPTS = Math.max(0, parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
+const MEGA_MIN_ATTEMPTS = Math.max(0,
+  parseInt(A.mega_lane_min_attempts != null ? A.mega_lane_min_attempts : 6, 10) || 0);
 const MEGA_TURN_S = Math.max(600, Number(A.mega_turn_s || 10800));                    // round window: one long session
-// Round 1 may be wider and shorter (several different designs, then the evidence picks): MoE runs drew 1.52/1.43/1.39x
-// one-launch results from two lanes each; Together's ensembles beat single trajectories. Defaults keep v8 behaviour.
-const MEGA_K1 = Math.max(1, parseInt(A.mega_directions_r1 || 0, 10) || MEGA_K), MEGA_TURN_S1 = Math.max(600, Number(A.mega_turn_s_r1 || MEGA_TURN_S));
+// Round 1 may be wider and shorter (several different designs, then the evidence picks): MoE runs drew
+// 1.52/1.43/1.39x one-launch results from two lanes each; Together's ensembles beat single trajectories.
+const MEGA_K1 = Math.max(1, parseInt(A.mega_directions_r1 || 0, 10) || MEGA_K);
+const MEGA_TURN_S1 = Math.max(600, Number(A.mega_turn_s_r1 || MEGA_TURN_S));
 const megaTurn = (r) => (r === 1 ? MEGA_TURN_S1 : MEGA_TURN_S);
 const MEGA_RESERVE_S = Math.max(600, Number(A.mega_final_reserve_s || 2700));
 const MEGA_PAIRS = Math.max(4, parseInt(A.mega_pairs || 4, 10) || 4);
 const MEGA_CONTROL = A.positive_control && typeof A.positive_control === 'object' ? A.positive_control
-  : { how: 'a calibrated device-side delay inside the measured span on every rank', expected_pct_lo: -9, expected_pct_hi: -4 };
-let stopReason = null, megaLanes = [], megaBest = null, megaLadder = {};   // ladder: launches -> best valid {lane, head, score, beats}   // lane: {id, parent*, tree, head, attempts, author_score, sent, score, verified_head, note, next, closed, ...}
+  : { how: 'a calibrated device-side delay inside the measured span on every rank',
+    expected_pct_lo: -9, expected_pct_hi: -4 };
+// lane: {id, parent*, tree, head, attempts, author_score, sent, score, verified_head, note, next, closed, seed}
+// ladder: launches -> the best valid {lane, head, score, beats, per_case}
+let stopReason = null, megaLanes = [], megaBest = null, megaLadder = {};
 let megaBaseLaunches = {};
 const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const megaLaunch = (x) => megaNum((String(x ?? '').match(/\d+/) || [])[0]);   // verify may write "7 (+1 memcpy)"
-// The deliverable = the editable paths (Analyze's modifiable_files, globs cut to their directory); dev files elsewhere are not judged or shipped.
-const megaEditable = () => [...new Set(((analysis && analysis.modifiable_files) || []).map((x) => String(x).split(/\s/)[0].split('*')[0].replace(/\/+$/, ''))
+// The deliverable = the editable paths (Analyze's modifiable_files, globs cut to their directory); dev files
+// elsewhere are not judged or shipped.
+const megaEditable = () => [...new Set(((analysis && analysis.modifiable_files) || [])
+  .map((x) => String(x).split(/\s/)[0].split('*')[0].replace(/\/+$/, ''))
   .filter((x) => x && !/^\.*$/.test(x) && !x.startsWith('/') && !x.includes('..')))];
-const megaMedian = (v) => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null; };
-const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed, note, next, archive }) =>
-  ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches, closed: !!closed, note, next, archive: archive || 'none' }));
-// Cross-run memory (scripts/mega_memory.py): recalled into the run, given per lane in turn (one place to start / the index /
-// nothing, against anchoring); this workload's kept versions become verified seed lanes; the run's deliverables go back.
-const MEGA_ARCHIVE = String(A.mega_memory || A.mega_archive || ''), MEGA_ARCHIVE_MODES = ['one', 'all', 'none']; let megaArchiveN = 0;
-const MEGA_WORKLOAD = String(A.mega_workload || KERNEL_NAME_HINT), MEGA_MEM = !!A.mega_memory; let megaSeedChecks = [], megaShipped = [];
-const megaMem = (cmd) => `python3 ${WORKFLOW_DIR}/scripts/mega_memory.py ${cmd} --store ${shq(MEGA_ARCHIVE)} --workload ${shq(MEGA_WORKLOAD)}`;
-const megaArchiveFor = (m) => ({ one: `${EVAL_DIR}/archive/TOP.md`, all: `${EVAL_DIR}/archive/INDEX.md` }[m] || '');
-const megaFrontier = () => Math.min(Infinity, ...Object.keys(megaLadder).map(Number));   // fewest launches with a verified stone
+const megaMedian = (v) => {
+  const s = [...v].sort((a, b) => a - b), m = s.length >> 1;
+  return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
+};
+const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed,
+  note, next }) => ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches,
+  closed: !!closed, note, next }));
+// Memory is the lane's experience store (WarmStart read, update_experience + experience write at the end):
+// stored versions of this operator become seed lanes verified here like any head, so a repeated task starts at
+// its best known version; the learned cards and the multi-GPU fusion method cards are optional reading.
+let megaKbSeeds = [], megaSeedChecks = [], megaDelivered = {};
+// The time budget of a run whose caller passed no deadline_epoch.
+const MEGA_BUDGET_S = Math.max(3600, parseInt(A.mega_time_budget_s || 28800, 10) || 28800);
+const megaKnowledge = () => ({
+  ...(USE_LEARNED_READ ? { LEARNED_DIR } : {}),
+  ...(KERNEL_KNOWLEDGE_DIR ? { FUSION_CARDS: `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` } : {}),
+});
+// The store groups entries by direction; mode=mega labels them by launch count, one best entry per rung.
+const megaDirection = (n) => (n ? `mega-${n}-launch` : '');
+// The fewest launches with a verified stone.
+const megaFrontier = () => Math.min(Infinity, ...Object.keys(megaLadder).map(Number));
 
-// Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%) decides nothing.
+// Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%)
+// decides nothing.
 const megaNoise = (devs) => 3 * (megaMedian(devs.map(Math.abs)) || 0);
-// The measurement sees a known change the way verify decides: the control's median is in its band and above the noise.
+// The measurement sees a known change the way verify decides: the control's median is in its band and above the
+// noise.
 function megaCalibrated(pc) {
   const ctrl = (pc && pc.control_pairs_pct || []).map(Number).filter(Number.isFinite);
   const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite);
   const med = megaMedian(ctrl);
-  return ctrl.length >= 4 && nul.length >= 4 && med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi) &&
-    Math.abs(med) > megaNoise(nul);
+  const inBand = med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi);
+  return ctrl.length >= 4 && nul.length >= 4 && inBand && Math.abs(med) > megaNoise(nul);
 }
 
-// Acceptance (evidence in, verdict out): correctness, rules, graph replay, a target win beyond the noise, floors, launches.
+// Acceptance (evidence in, verdict out): correctness, rules, graph replay, a target win beyond the noise, floors,
+// launches.
 function megaGate(ver, pairsNeeded) {
-  if (!ver || !says(ver.correctness, 'pass') || says(ver.constraints, 'fail')) return { pass: false, why: !ver ? 'no verify result' : says(ver.constraints, 'fail') ? 'task rule broken' : 'correctness' };
+  if (!ver) return { pass: false, why: 'no verify result' };
+  if (says(ver.constraints, 'fail')) return { pass: false, why: 'task rule broken' };
+  if (!says(ver.correctness, 'pass')) return { pass: false, why: 'correctness' };
   if (says(ver.graph_replay, 'fail')) return { pass: false, why: 'graph replay' };
   const pairs = Array.isArray(ver.pairs) ? ver.pairs : [];
   const cases = [...new Set(pairs.map((p) => String(p.case)))];
   const target = TARGET_GUARDS[0] || cases[0];
   const ratios = (c) => pairs.filter((p) => String(p.case) === c && megaNum(p.base_ms) && megaNum(p.cand_ms))
     .map((p) => p.base_ms / p.cand_ms);
-  const noise = megaNoise((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms)).map((p) => p.a_ms / p.b_ms - 1));   // one pair in 5 may lose
+  const noise = megaNoise((ver.null_pairs || []).filter((p) => megaNum(p.a_ms) && megaNum(p.b_ms))
+    .map((p) => p.a_ms / p.b_ms - 1));
   if (!(ver.null_pairs || []).length) return { pass: false, why: 'no null pairs' };
   for (const l of ver.launches || []) {
-    if ((megaLaunch(megaBaseLaunches[l.case]) || megaLaunch(l.base) || Infinity) < megaLaunch(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches` };
+    const base = megaLaunch(megaBaseLaunches[l.case]) || megaLaunch(l.base) || Infinity;
+    if (base < megaLaunch(l.cand)) return { pass: false, why: `${l.case}: ${l.cand} launches` };
   }
   const t = ratios(target);
   const per_case = cases.map((c) => ({ name: c, speedup: megaMedian(ratios(c)), pairs: ratios(c).length }));
   const score = megaMedian(t);
   if (t.length < pairsNeeded) return { pass: false, why: `${t.length}/${pairsNeeded} target pairs`, score, per_case };
-  const won = t.filter((r) => r > 1).length, v = { valid: true, score, per_case };   // valid: a correct stone, whatever its speed
-  if (!(score > 1 + noise) || won < t.length - Math.floor(t.length / 5)) return { ...v, pass: false, why: `target ${won}/${t.length} won, median vs 1+${noise.toFixed(4)}` };
-  for (const [c, f] of Object.entries(MEGA_FLOORS)) if ((megaMedian(ratios(c)) ?? Infinity) < Number(f)) return { ...v, pass: false, why: `${c} below floor ${f}` };
+  const won = t.filter((r) => r > 1).length, v = { valid: true, score, per_case };   // valid: correct, any speed
+  if (!(score > 1 + noise) || won < t.length - Math.floor(t.length / 5)) {   // one pair in 5 may lose
+    return { ...v, pass: false, why: `target ${won}/${t.length} won, median vs 1+${noise.toFixed(4)}` };
+  }
+  for (const [c, f] of Object.entries(MEGA_FLOORS)) {
+    if ((megaMedian(ratios(c)) ?? Infinity) < Number(f)) return { ...v, pass: false, why: `${c} below floor ${f}` };
+  }
   return { ...v, pass: true, why: '', noise };
 }
 
-const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, from_rung: NUM_N, goal: STR,
-  rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
+const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, from_rung: NUM_N,
+  goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
   graph_replay: STR, notes: STR }, ['correctness', 'pairs']);
-const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches, ladder: megaLadder });
-// The positive control runs beside round 1 (25 of 34 min before the first author on MoE); a failed one accepts nothing.
-let megaCal = null; const megaCalOk = async () => !!megaCal && megaCalibrated(((await megaCal) || {}).positive_control);
+const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches,
+  ladder: megaLadder });
+// The positive control runs beside round 1 (25 of 34 min before the first author on MoE); a failed one accepts
+// nothing.
+let megaCal = null;
+const megaCalOk = async () => !!megaCal && megaCalibrated(((await megaCal) || {}).positive_control);
 
 // Independent measurement of one head; the gate decides. A later, lower result never replaces a higher one.
 async function megaCheck(l, head, round) {
   if (!(await megaCalOk())) return;
-  const ver = await megaVerify(l, head, `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
+  const out = `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`;
+  const ver = await megaVerify(l, head, out, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
   const g = megaGate(ver, MEGA_PAIRS);
-  log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
-  const n = Math.max(0, ...(ver && ver.launches || []).map((x) => megaLaunch(x.cand) || 0)) || null;   // launches per call per rank
-  if (g.valid && n && !(megaLadder[n] && megaLadder[n].score >= g.score)) megaLadder[n] = { lane: l.id, head, score: g.score, beats: g.pass, per_case: g.per_case };
+  log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, ` +
+    `verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
+  // launches per call per rank
+  const n = Math.max(0, ...(ver && ver.launches || []).map((x) => megaLaunch(x.cand) || 0)) || null;
+  if (g.valid && n && !(megaLadder[n] && megaLadder[n].score >= g.score)) {
+    megaLadder[n] = { lane: l.id, head, score: g.score, beats: g.pass, per_case: g.per_case };
+  }
   if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head });
 }
 function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
-    TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs, OUTPUT_DIR: outDir,
-    TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
-    SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, EDITABLE: megaEditable(),
-  }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 2 * MEGA_TURN_S * 1000, timeout_marker: true });
+    TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs,
+    OUTPUT_DIR: outDir, TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(),
+    GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob), SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, EDITABLE: megaEditable(),
+  }), { phase: 'Verify', label, schema: MEGA_VERIFY_SCHEMA, timeout_ms: 2 * MEGA_TURN_S * 1000,
+    timeout_marker: true });
 }
 
-// The finalist's numbers come from a fixed script running the task's own UT in one lease (scripts/mega_ab.py), not an
-// agent's report; a checksum guards the transcription; rules and launches passed at verify. No plain commands: verify.
+// The finalist's numbers come from a fixed script running the task's own UT in one lease (scripts/mega_ab.py), not
+// an agent's report; a checksum guards the transcription; rules and launches passed at verify.
 const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
 async function megaFinal(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
   if (!(bench && bench.ab_perf_cmd)) return megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`);
-  const r = await megaRun(`mkdir -p ${out} && cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/` +
-    `scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} --correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab` +
-    (megaEditable().length ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : '') + ` | tee ${out}/ab.out`, `mega:final ${l.id}`);
+  const only = megaEditable().length
+    ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : '';
+  const r = await megaRun(`mkdir -p ${out} && cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 ` +
+    `bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/scripts/mega_ab.py ` +
+    `--cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} ` +
+    `--correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab${only} ` +
+    `| tee ${out}/ab.out`, `mega:final ${l.id}`);
   const sum = (j) => [...j].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0);
-  // A relayed line that fails its checksum is read again from the file (no re-measure): MoE 12-06 lost a 1.40x head to one.
-  for (let i = 0, o = String(r && r.out || ''); i < 3; i++, o = String(((await megaRun(`tail -n 2 ${out}/ab.out`, `mega:reread ${l.id}`)) || {}).out || '')) {
+  // A relayed line that fails its checksum is read again from the file (no re-measure): MoE 12-06 lost a 1.40x
+  // head to one.
+  let o = String(r && r.out || '');
+  for (let i = 0; i < 3; i++) {
     const [j, s] = o.trim().split('\n').slice(-2);
     if (j && Number(String(s).split(' ')[1]) === sum(j)) return { ...JSON.parse(j), constraints: 'pass' };
+    o = String(((await megaRun(`tail -n 2 ${out}/ab.out`, `mega:reread ${l.id}`)) || {}).out || '');
   }
   return null;
 }
@@ -2701,68 +2751,78 @@ const megaRun = (cmd, label) => agentT(`Run EXACTLY this and nothing else:\n\`\`
   'Return {"ok": true, "out": "<stdout>"} if it exits 0, else {"ok": false, "out": "<output>"}.',
 { phase: 'Optimize', label, effort: 'low', schema: obj({ ok: BOOL, out: STR }, ['ok']) });
 
-// Write-back: each head deliver() shipped (measured by the fixed script) is offered to memory, which keeps it only if it is the
-// fastest on its launch count and faster than every more fused version; one turn curates this run's board into the facts.
-async function megaRemember() {
-  const run = String(EVAL_DIR).split('/').slice(-2, -1)[0] || 'run';
-  const fr = await agentT(`Curate the measured knowledge of one optimization run into a facts file for later runs on the same operator.\n` +
-    `Read ${EVAL_DIR}/board.md (this run) and, if it exists, ${EVAL_DIR}/archive/${MEGA_WORKLOAD}/FACTS.md (earlier runs). Write ` +
-    `${EVAL_DIR}/memory_facts.md: at most 150 lines; keep only facts measured on this operator or hardware (with the number and the ` +
-    `run, ${run} for this one), what worked and the dead ends with why; drop what a newer measurement superseded; no plans, no guesses. ` +
-    'Return {"ok": true, "out": "<line count>"}.', { phase: 'Report', label: 'mega:facts', effort: 'low', schema: obj({ ok: BOOL, out: STR }, ['ok']) });
-  for (const x of megaShipped) {
-    const r = await megaRun(`${megaMem('commit')} --tree ${x.tree} --rev ${x.head} --paths ${shq(megaEditable().join(','))} --launches ${x.n} ` +
-      `--score ${x.score} --per-case ${shq(JSON.stringify(x.per_case || []))} --run ${shq(run)} --note ${shq(x.note || '')}` +
-      (fr && fr.ok ? ` --facts ${EVAL_DIR}/memory_facts.md` : ''), `mega:remember ${x.n}L`);
-    log(`Mega memory: ${x.n} launches ${x.score.toFixed(4)}x -> ${r && r.out}`);
-  }
-}
-
 const MEGA_STRATEGY = {
   beforeRound: async (round) => {
-    if (round === 1 && MEGA_ARCHIVE && !MEGA_MEM) await megaRun(`rm -rf ${EVAL_DIR}/archive && cp -r ${shq(MEGA_ARCHIVE)} ${EVAL_DIR}/archive && ls ${EVAL_DIR}/archive`, 'mega:archive');
+    if (round === 1 && !DEADLINE_EPOCH) {   // no deadline from the caller: the default budget from now
+      const t = Number(String(((await megaRun('date +%s', 'mega:clock')) || {}).out || '').trim());
+      if (t > 0) DEADLINE_EPOCH = t + MEGA_BUDGET_S;
+      log(`Mega WARNING: no deadline_epoch; ` +
+        (DEADLINE_EPOCH ? `using mega_time_budget_s=${MEGA_BUDGET_S} from now.` : 'clock unreadable, rounds only.'));
+    }
     if (round === 1 && STATE_DIR && String(A.mega_resume_state) === 'true') {
       const r = await megaRun(`cat ${STATE_DIR}/mega_state.json`, 'mega:resume');
-      try { const s = JSON.parse(r.out);
+      try {
+        const s = JSON.parse(r.out);
         megaLanes = s.lanes || []; megaBaseLaunches = s.base_launches || megaBaseLaunches; megaLadder = s.ladder || {};
-        megaBest = megaLanes.find((l) => l.id === s.best) || null; log(`Mega: resumed ${megaLanes.length} lane(s).`);
+        megaBest = megaLanes.find((l) => l.id === s.best) || null;
+        log(`Mega: resumed ${megaLanes.length} lane(s).`);
       } catch (e) { log('Mega: no state to resume.'); }
     }
     // Up to 3 calibration leases, pairs pooled: 4 null pairs on 8 ranks can set the noise alone (MoE v7, 12-05).
     megaCal = megaCal || (async () => {
       const pool = { control_pairs_pct: [], null_pairs_pct: [] };
       for (let i = 1; i <= 3 && !(i > 1 && megaCalibrated(pool)); i++) {
-        const r = await agentT(roleAgent('benchmark_engineer', 'calibrate', 'Prove the measurement sees a known change.', {
-          WORKSPACE: `${EVAL_DIR}/baseline`, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: megaGpus(), POSITIVE_CONTROL: MEGA_CONTROL, TARGET_GUARDS, COMMANDMENT,
-          ...(i > 1 ? { POOLED_SO_FAR: pool } : {}),
-        }), { phase: 'Benchmark', label: i > 1 ? `mega:calibrate ${i}` : 'mega:calibrate', schema: obj({ positive_control: { type: 'object' } }, ['positive_control']) });
+        const r = await agentT(roleAgent('benchmark_engineer', 'calibrate', 'Prove the measurement sees a change.', {
+          WORKSPACE: `${EVAL_DIR}/baseline`, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: megaGpus(),
+          POSITIVE_CONTROL: MEGA_CONTROL, TARGET_GUARDS, COMMANDMENT, ...(i > 1 ? { POOLED_SO_FAR: pool } : {}),
+        }), { phase: 'Benchmark', label: i > 1 ? `mega:calibrate ${i}` : 'mega:calibrate',
+          schema: obj({ positive_control: { type: 'object' } }, ['positive_control']) });
         for (const k of Object.keys(pool)) pool[k].push(...((r && r.positive_control && r.positive_control[k]) || []));
-        if (!megaCalibrated(pool)) log(`Mega: calibration ${i}: control median ${megaMedian(pool.control_pairs_pct.map(Number))}%, noise ${megaNoise(pool.null_pairs_pct.map(Number))}%; pooling another lease.`);
+        if (!megaCalibrated(pool)) {
+          log(`Mega: calibration ${i}: control median ${megaMedian(pool.control_pairs_pct.map(Number))}%, ` +
+            `noise ${megaNoise(pool.null_pairs_pct.map(Number))}%; pooling another lease.`);
+        }
       }
       return { positive_control: pool };
     })();
-    if (round === 1 && MEGA_MEM && !megaLanes.length) {   // seeds: earlier versions of this operator, verified here like any head
-      const r = await megaRun(`${megaMem('recall')} --out ${EVAL_DIR}/archive --seed-into ${EVAL_DIR}/lanes --canonical ${CANONICAL} --paths ${shq(megaEditable().join(','))}`, 'mega:recall');
-      let seeds = []; try { seeds = JSON.parse(String(r && r.out || '').trim().split('\n').pop()).seeds || []; } catch (e) { log('Mega: memory recall gave nothing.'); }
-      for (const x of seeds) {
-        const l = { id: x.id, parent: 'memory', parent_tree: CANONICAL, parent_head: '', tree: x.tree, head: x.head, attempts: MEGA_MIN_ATTEMPTS,
-          score: null, launches: x.launches, note: `memory ${x.name}: ${x.launches} launches, ${x.score}x in an earlier run`, archive: 'all' };
-        megaLanes.push(l); l.sent_key = x.head; megaSeedChecks.push(megaCheck(l, x.head, 1));
+    if (round === 1 && megaKbSeeds.length && !megaLanes.some((l) => l.seed)) {   // stored versions, verified here
+      const ed = shq(megaEditable().join(','));
+      for (const k of megaKbSeeds) {
+        const tree = `${EVAL_DIR}/lanes/${k.id}`;
+        const r = await megaRun(`rm -rf ${tree} && git clone -q ${CANONICAL} ${tree} && ` +
+          `python3 ${EXPERIENCE_STORE} remap --patch ${shq(k.patch)} --out ${tree}.diff --editable ${ed} ` +
+          `--workspace ${tree} >/dev/null; cd ${tree} && ` +
+          `{ git apply ${tree}.diff 2>/dev/null || git apply ${shq(k.patch)}; } && git add -A && ` +
+          `git -c user.name=mega -c user.email=mega@local commit -qm 'kb seed ${k.direction || k.id}' && ` +
+          'git rev-parse HEAD', `mega:seed ${k.id}`);
+        const head = String((r && r.ok && r.out) || '').trim().split('\n').pop();
+        if (!/^[0-9a-f]{40}$/.test(head)) { log(`Mega: seed ${k.id} did not apply.`); continue; }
+        const l = { id: k.id, parent: 'experience store', parent_tree: CANONICAL, parent_head: '', tree, head,
+          seed: k.exp_dir, attempts: MEGA_MIN_ATTEMPTS, score: null,
+          note: `stored ${k.direction || 'version'}, ${k.speedup}x in an earlier run` };
+        megaLanes.push(l); l.sent_key = head; megaSeedChecks.push(megaCheck(l, head, 1));
       }
-      if (seeds.length) log(`Mega: ${seeds.length} seed lane(s) from memory: ${seeds.map((x) => x.id).join(', ')}.`);
     }
-    if (round > 1 && !(await megaCalOk())) { stopReason = 'the positive control did not separate from the null arm'; return { stop: true }; }
+    if (round > 1 && !(await megaCalOk())) {
+      stopReason = 'the positive control did not separate from the null arm';
+      return { stop: true };
+    }
     const left = DEADLINE_EPOCH ? await secondsLeft(`mega-r${round}`) : Infinity;
-    if (left < MEGA_RESERVE_S + 600) { stopReason = `${Math.round(left / 60)} min left, kept for the final verify`; return { stop: true }; }
+    if (left < MEGA_RESERVE_S + 600) {
+      stopReason = `${Math.round(left / 60)} min left, kept for the final verify`;
+      return { stop: true };
+    }
     return { left };
   },
   plan: async (round, remaining, pre) => {
     const slots = Math.min(round === 1 ? MEGA_K1 : MEGA_K, remaining);
-    const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lane turns.`, {
-      EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder, TURN_S: megaTurn(round),
+    const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lanes.`, {
+      EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder,
+      TURN_S: megaTurn(round),
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
-      MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT, SKILL_DIR: WORKFLOW_DIR,
+      MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT,
+      SKILL_DIR: WORKFLOW_DIR, ...megaKnowledge(),
     }), { phase: 'Optimize', label: `mega:plan r${round}`, schema: MEGA_PLAN_SCHEMA });
     const live = (id) => megaLanes.find((l) => l.id === id && !l.closed);
     for (const id of (reply && reply.close) || []) {
@@ -2771,27 +2831,30 @@ const MEGA_STRATEGY = {
       else if (l) log(`Mega r${round}: close of ${id} refused (${l.attempts}/${MEGA_MIN_ATTEMPTS} attempts).`);
     }
     const picked = [];
-    const take = (l, goal, rewind) => { if (picked.length < slots && l.idle_until !== round && !picked.some((d) => d.lane === l)) {
+    const take = (l, goal, rewind) => {
+      if (picked.length >= slots || l.idle_until === round || picked.some((d) => d.lane === l)) return;
       l.rewind_to = /^[0-9a-f]{7,40}$/.test(String(rewind || '')) ? rewind : '';
-      picked.push({ id: `r${round}_${l.id}`, lane: l, goal: String(goal || l.next || 'continue'), specialty: 'mega' }); } };
+      picked.push({ id: `r${round}_${l.id}`, lane: l, goal: String(goal || l.next || 'continue'), specialty: 'mega' });
+    };
     for (const a of (reply && reply.lanes) || []) {
       if (live(a.lane_id)) take(live(a.lane_id), a.goal, a.rewind_to);
       else if (/^[a-z0-9_]{1,40}$/.test(String(a.lane_id || '')) && !megaLanes.some((l) => l.id === a.lane_id)) {
-        const r = megaLadder[a.from_rung], p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);   // from a rung's stone
+        // A new lane starts from the baseline, another lane's head, or a rung's stone.
+        const r = megaLadder[a.from_rung], p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
-          parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '', attempts: 0, score: null,
-          archive: MEGA_ARCHIVE ? MEGA_ARCHIVE_MODES[megaArchiveN++ % MEGA_ARCHIVE_MODES.length] : 'none' };
+          parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '',
+          attempts: 0, score: null, seed: p ? p.seed : '' };
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
-    for (const l of megaLanes) if (!l.closed && l.attempts < MEGA_MIN_ATTEMPTS) take(l, l.next);   // floor keeps its slot
+    for (const l of megaLanes) if (!l.closed && l.attempts < MEGA_MIN_ATTEMPTS) take(l, l.next);   // investment floor
     if (!picked.length && megaLanes.some((l) => !l.closed && l.idle_until === round)) return { skip: true };
     if (!picked.length) { stopReason = (reply && reply.reasoning) || 'no lane planned'; return { stop: true }; }
     return { directions: picked };
   },
-  // Persistence: a lane owns the round window (MEGA_TURN_S); an author that stops early takes another turn from its own
-  // notes while 30 min remain, and a quick turn (<10 min) that commits nothing ends it. A head its author measured
-  // above the best is verified at once, beside the next turn; the window waits only for the last verify.
+  // Persistence: a lane owns the round window (MEGA_TURN_S); an author that stops early takes another turn from its
+  // own notes while 30 min remain, and a quick turn (<10 min) that commits nothing ends it. A head its author
+  // measured above the best is verified at once, beside the next turn; the window waits only for the last verify.
   author: async (round, d) => {
     const l = d.lane;
     const now = () => (DEADLINE_EPOCH ? secondsLeft(`mega-a${round}-${l.id}`) : Infinity);
@@ -2800,17 +2863,19 @@ const MEGA_STRATEGY = {
     const checks = [];
     for (let left = left0; ; left = await now()) {
       const windowS = Math.min(megaTurn(round) - (left0 - left), left - MEGA_RESERVE_S);
-      if (eng && (!(Number.isFinite(left) && windowS > 1800) || (empty && turnLeft - left < 600))) break;   // see above
+      if (eng && (!(Number.isFinite(left) && windowS > 1800) || (empty && turnLeft - left < 600))) break;
       turnLeft = left; const head0 = l.head;
       l.attempts += 1;
       const turnS = Math.round(Math.max(600, Math.min(megaTurn(round), windowS)));
       const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
-        LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree, PARENT_HEAD: l.parent_head,
-        REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '', BOARD: megaBoard(), TURN_S: turnS, ARCHIVE: megaArchiveFor(l.archive),
-        BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, LADDER: megaLadder, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS,
-        GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
-        SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`, codebase_context: `${EVAL_DIR}/codebase_context.md`,
+        LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree,
+        PARENT_HEAD: l.parent_head, REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '',
+        BOARD: megaBoard(), TURN_S: turnS, ...megaKnowledge(),
+        BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, LADDER: megaLadder, TARGET_GUARDS,
+        REGRESSION_FLOORS: MEGA_FLOORS, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
+        SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`,
+        codebase_context: `${EVAL_DIR}/codebase_context.md`,
       }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
         timeout_ms: (turnS + 900) * 1000, timeout_marker: true, max_retries: 1 });
       if (!eng || eng.__agent_timed_out) {   // the agent may still be writing: the lane sits out next round
@@ -2821,9 +2886,12 @@ const MEGA_STRATEGY = {
       l.rewind_to = '';
       Object.assign(l, { tree: eng.tree || l.tree, head: eng.head || l.head, author_score: megaNum(eng.author_score),
         launches: megaLaunch(eng.launches), note: String(eng.note || ''), next: String(eng.next || '') });
-      const fr = megaFrontier(), key = `${l.head}`;   // a new best, a new lowest rung at any speed, or a faster stone on the lowest rung
-      if (says(eng.correctness, 'pass') && key !== l.sent_key && (l.author_score > Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0) * 1.005 ||
-          (l.launches && (l.launches < fr || (l.launches === fr && l.author_score > megaLadder[fr].score * 1.02))))) {
+      // Verify a new best, a new lowest rung at any speed, or a faster stone on the lowest rung.
+      const fr = megaFrontier(), key = `${l.head}`;
+      const best = Math.max(megaBest ? megaBest.score : 1, l.score || 0, l.sent || 0);
+      const rung = l.launches
+        && (l.launches < fr || (l.launches === fr && l.author_score > megaLadder[fr].score * 1.02));
+      if (says(eng.correctness, 'pass') && key !== l.sent_key && (l.author_score > best * 1.005 || rung)) {
         l.sent_key = key;
         l.sent = Math.max(l.sent || 0, l.author_score);
         checks.push(megaCheck(l, l.head, round));
@@ -2857,40 +2925,57 @@ const MEGA_STRATEGY = {
   afterLoop: async () => {
     await Promise.all(megaSeedChecks);
     const out = await MEGA_STRATEGY.deliver();
-    if (MEGA_MEM) await megaRemember();
+    const w = megaDelivered.fast && megaDelivered.fast.l;   // write-back parent: the stored entry it grew from
+    if (w && w.seed) Object.assign(warm_start, { exp_dir: w.seed, direction: '' });
     return out;
   },
   deliver: async () => {
-    if (!(await megaCalOk())) { cumulative = 1.0; finalWinner = null; log('Mega final: calibration failed; nothing installed.'); return null; }
-    // Delivery: the fastest verified head is installed; the most fused rung that beats the baseline, if another head,
-    // ships beside it as final_fused_patch.diff (measured by the same fixed script first, against the same base).
-    const rungs = Object.entries(megaLadder).map(([n, r]) => ({ ...r, n: +n, l: megaLanes.find((x) => x.id === r.lane) })).filter((r) => r.beats && r.l)
-      .sort((a, b) => a.n - b.n || b.score - a.score);
-    const fast = megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score).map((x) => ({ l: x, head: x.verified_head, score: x.score }));
+    if (!(await megaCalOk())) {
+      cumulative = 1.0; finalWinner = null;
+      log('Mega final: calibration failed; nothing installed.');
+      return null;
+    }
+    // Delivery: the fastest verified head is installed; the most fused rung that beats the baseline, if another
+    // head, ships beside it as final_fused_patch.diff (measured by the same fixed script first, same base).
+    const rungs = Object.entries(megaLadder)
+      .map(([n, r]) => ({ ...r, n: +n, l: megaLanes.find((x) => x.id === r.lane) }))
+      .filter((r) => r.beats && r.l).sort((a, b) => a.n - b.n || b.score - a.score);
+    const fast = megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score)
+      .map((x) => ({ l: x, head: x.verified_head, score: x.score }));
     const fu = rungs[0], ed = megaEditable().map(shq).join(' ');
     if (fu && !(fast[0] && fast[0].head === fu.head)) {
       const g = megaGate(await megaFinal(fu.l, fu.head), 2 * MEGA_PAIRS);
-      const w = g.pass && await megaRun(`git -C ${fu.l.tree} diff --binary $(git -C ${CANONICAL} rev-parse HEAD) ${fu.head}${ed ? ` -- ${ed}` : ''} > ${EVAL_DIR}/final_fused_patch.diff`, 'mega:fused');
-      if (w && w.ok) megaShipped.push({ tree: fu.l.tree, head: fu.head, n: fu.n, score: g.score, per_case: g.per_case, note: fu.l.note });
-      log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ${w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${EVAL_DIR}/final_fused_patch.diff` : `not shipped (${g.why || 'patch'})`}.`);
+      const fp = `${EVAL_DIR}/final_fused_patch.diff`;
+      const w = g.pass && await megaRun(`git -C ${fu.l.tree} diff --binary $(git -C ${CANONICAL} rev-parse HEAD) ` +
+        `${fu.head}${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:fused');
+      if (w && w.ok) megaDelivered.fused = { n: fu.n, score: g.score, patch: fp };
+      log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ` +
+        (w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${fp}.` : `not shipped (${g.why || 'patch'}).`));
     }
     const cands = [...fast, ...rungs].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
     for (const { l, head } of cands.slice(0, 3)) {
       if (DEADLINE_EPOCH && (await secondsLeft('mega-final')) < 600) break;
       const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
-      const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && git -C ${CANONICAL} fetch -q ` +   // authors may
-        `${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && ` + (megaEditable().length ? `git -C ${CANONICAL} diff --binary HEAD "$H" -- ${megaEditable().map(shq).join(' ')} | ` +   // ship the deliverable only
-        `git -C ${CANONICAL} apply --index --allow-empty && git -C ${CANONICAL} commit -q --allow-empty -m "mega: ${l.id} $H (editable paths)"` : `git -C ${CANONICAL} merge -q --ff-only "$H"`) +
-        ` && git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);   // return short shas
+      // Authors may return short shas; only the deliverable (the editable paths) is shipped.
+      const ship = ed ? `git -C ${CANONICAL} diff --binary HEAD "$H" -- ${ed} | ` +
+        `git -C ${CANONICAL} apply --index --allow-empty && ` +
+        `git -C ${CANONICAL} commit -q --allow-empty -m "mega: ${l.id} $H (editable paths)"`
+        : `git -C ${CANONICAL} merge -q --ff-only "$H"`;
+      const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && ` +
+        `git -C ${CANONICAL} fetch -q ${l.tree} '+refs/heads/*:refs/mega/${l.id}/*' && ${ship} && ` +
+        `git -C ${CANONICAL} rev-parse HEAD`, `mega:install ${l.id}`);
       if (!r || !r.ok) { log(`Mega final: installing ${l.id} failed: ${r && r.out}`); continue; }
-      cumulative = g.score; bestPerCase = g.per_case; finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
-      const n = +((Object.entries(megaLadder).find(([, x]) => x.head === head) || [])[0] || l.launches || 0);
-      if (n) megaShipped.push({ tree: l.tree, head, n, score: g.score, per_case: g.per_case, note: l.note });
-      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed. Ladder: ${JSON.stringify(megaLadder)}. Fastest: ${fast[0] ? fast[0].score : '-'}x.`);
+      cumulative = g.score; bestPerCase = g.per_case;
+      finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
+      const rung = Object.entries(megaLadder).find(([, x]) => x.head === head);
+      megaDelivered.fast = { l, n: +((rung || [])[0] || l.launches || 0) };
+      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed. ` +
+        `Ladder: ${JSON.stringify(megaLadder)}. Fastest: ${fast[0] ? fast[0].score : '-'}x.`);
       return null;
     }
-    cumulative = 1.0; finalWinner = null; log('Mega final: no lane holds against the frozen baseline.');
+    cumulative = 1.0; finalWinner = null;
+    log('Mega final: no lane holds against the frozen baseline.');
     return null;
   },
 };
@@ -3309,7 +3394,7 @@ const kbVerdict = (ver, sp) => {
 };
 let warm_start = { adopted: false, read_reason: WARM_START_ON ? 'read' : 'disabled', candidates: [] };
 let skipLoop = false;
-if (!MEGA && WARM_START_ON && !setup.resumed && KB_ROOT_OK) {
+if (WARM_START_ON && !setup.resumed && KB_ROOT_OK) {
   phase('WarmStart');
   if (!GFX) {
     warm_start.read_reason = 'missing_arch';
@@ -3422,8 +3507,12 @@ ${resolveScript}
       log(`[kb] NOTE: no ${TARGET_LANGUAGE} page, but the store holds ${otherLangs.join(', ')} — ` +
         `check the target_language this lane was invoked with.`);
     }
+    // mode=mega: stored versions become seed lanes (verified in the run like any head), never adopted here.
+    if (MEGA) {
+      megaKbSeeds = cands.filter((c) => c.patch_path).map((c) => ({ id: `kb_${c.rank}`, patch: c.patch_path,
+        speedup: c.speedup, direction: c.direction || '', exp_dir: c.exp_dir || '' }));
     // reference-only: prose is already mirrored to EVAL_DIR/kb_references by the resolver; do not apply.
-    if (!WARM_START_REF_ONLY) {
+    } else if (!WARM_START_REF_ONLY) {
       const editableCsv = ((analysis && analysis.modifiable_files) || []).join(',');
       for (const c of cands) {                              // already rank-ordered (fastest first)
         const rec = warm_start.candidates.find(x => x.rank === c.rank);
@@ -4455,7 +4544,8 @@ const report = await agentT(
 // the final re-measure); the report agent does not pick a patch (MoE 12-06: a report shipped an unverified lane head).
 if (MEGA && report) {
   const fp = `${EVAL_DIR}/final_patch.diff`, ed = megaEditable().map(shq).join(' ');
-  await megaRun(`git -C ${CANONICAL} diff --binary $(git -C ${CANONICAL} rev-list --max-parents=0 HEAD | tail -n 1) HEAD${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:patch');
+  const root = `$(git -C ${CANONICAL} rev-list --max-parents=0 HEAD | tail -n 1)`;
+  await megaRun(`git -C ${CANONICAL} diff --binary ${root} HEAD${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:patch');
   Object.assign(report, { final_patch: fp, final_speedup_geomean: cumulative });
 }
 phase('Validate');
@@ -4534,7 +4624,8 @@ if (!kbGate && UPDATE_EXPERIENCE_ON && kbAccepted && Number.isFinite(finalPrimar
       roleAgent('update_experience', 'Validate',
         'Curate one distilled learned card from this lane\'s verified win (ADD-only, measured evidence, ' +
         'ratios not wall-clock; record the pitfalls hit; total-then-per-direction for a stacked win).', {
-          SCOPE: 'lane', LEARNED_DIR, SKILL_DIR: WORKFLOW_DIR, EVAL_DIR,
+          SCOPE: MEGA ? 'mega' : 'lane', LEARNED_DIR, SKILL_DIR: WORKFLOW_DIR, EVAL_DIR,
+          ...(MEGA ? { LADDER: megaLadder, BOARD: `${EVAL_DIR}/board.md` } : {}),
           PERF_KNOWLEDGE_DIR: KERNEL_KNOWLEDGE_DIR,
           CURATION_ISOLATE: GPU_FAMILY.isolate ? 'true' : 'false',
           REQUIRED_PLATFORMS: GPU_FAMILY.isolate ? [GFX] : [],
@@ -4615,7 +4706,8 @@ if (KB_WRITE_OK && GFX && Number.isFinite(finalPrimary) && finalPrimary > 1.0) {
   // IDEA, and only a warm start supplies a real one: a round title is free-form per run, so kebabbing
   // it would mint a unique label every time and group nothing. Unlabeled is honest — resolve treats
   // such an entry as its own direction, and a curation pass assigns the shared label later.
-  const winnerDirection = kebab(warm_start.direction || '');
+  const winnerDirection = MEGA ? megaDirection(megaDelivered.fast && megaDelivered.fast.n)
+    : kebab(warm_start.direction || '');
   const metricKind = HAS_WORKLOAD ? 'time_weighted' : 'geomean';
   // Commas separate the list, so a case name may not contain one.
   const caseNames = (bestPerCase || []).map(c => c && String(c.name || '').replace(/,/g, ';'))
@@ -4632,7 +4724,7 @@ if (KB_WRITE_OK && GFX && Number.isFinite(finalPrimary) && finalPrimary > 1.0) {
     : KB_MODE === 'store'
       ? `write-remote --plane local --store ${JSON.stringify(KB_STORE_DIR)}${KB_VERSION_FLAG}`
       : 'write';
-  kb_written = await agentT(
+  const kbWrite = (finalPatch, finalPrimary, winnerDirection) => agentT(
     `You are the experience writer. Run EXACTLY this command (it applies its own gates and prints a ` +
     `single-line JSON) and return that JSON verbatim as StructuredOutput. If the command errors, return ` +
     `{"written": false, "reason": "io_error"}` +
@@ -4653,6 +4745,11 @@ ${OP_SPEC.dtype ? ` \\\n  --precision ${JSON.stringify(String(OP_SPEC.dtype))}` 
 ${warm_start.exp_dir ? ` \\\n  --parent ${JSON.stringify(warm_start.exp_dir)}` : ''}
 \`\`\``,
     { phase: 'Validate', label: 'kb:write', schema: WARMSTART_WRITE_SCHEMA });
+  kb_written = await kbWrite(finalPatch, finalPrimary, winnerDirection);
+  const fz = MEGA && megaDelivered.fused;   // mode=mega: the most fused version that beats the baseline, its own entry
+  if (fz && fz.score > 1.0) {
+    log(`[kb] fused entry: ${JSON.stringify(await kbWrite(fz.patch, fz.score, megaDirection(fz.n)))}`);
+  }
   const remoteWrite = (kb_written && kb_written.remote) || null;
   if (remoteWrite) {
     log(remoteWrite.written

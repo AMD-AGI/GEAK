@@ -47,18 +47,14 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
   exported by code (empty when nothing holds). Two results ship: the fastest (`final_patch.diff`) and the most fused
   rung that beats the baseline (`final_fused_patch.diff`). The deliverable is the diff under the editable paths;
   dev scripts elsewhere are noted, not shipped.
-- **Cross-run memory** (optional, `mega_memory=<store>`, `scripts/mega_memory.py`): what one Claude Code session cannot
-  keep, kept by code. Per workload (`mega_workload`, default the case name) the store holds a cross-run fusion ladder
-  (only the fastest version per launch count, and only while it beats every more fused one; the rest is evicted to
-  `history.jsonl`) and a bounded FACTS.md. At round 1 the store is recalled into the run (INDEX.md: this operator
-  first, then the other workloads, same family first; TOP.md: where to start), given per lane in turn (one place to
-  start / the index / nothing, against anchoring), and this operator's kept versions become seed lanes `mem_*`
-  verified in the run like any head, so the ladder and the final candidates start at the best known version (a
-  ratchet: a repeated workload does not go back). At the end the shipped heads, with the fixed script's numbers, are
-  offered back, and one turn curates the run's board into FACTS.md. The older `mega_archive` (a directory copied
-  as is) still works.
+- **Memory = the lane's experience store** (no second store). WarmStart reads stored versions of this operator;
+  each becomes a seed lane `kb_*`, verified in the run like any head, so the ladder and the final candidates start at
+  the best known version (a repeated task does not go back). The learned cards (`mega_moe`, `mega_attention`) and
+  the method cards in `perf_knowledge/optimization/multi_gpu_fusion/` are optional reading. At the end both
+  deliverables are written back labelled by launch count (`mega-<n>-launch`, so the store keeps one best entry per
+  rung), and update_experience curates a card from the ladder and the board.
 - **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
-  procedure. Knowledge under `knowledge/mega/` is optional reference; `measure.md` states the facts a number must
+  procedure. `knowledge/mega/measure.md` states the facts a number must
   survive.
 
 ## Evidence (MoE EP8, Qwen3-235B-A22B layer, 8x MI300X, t64, 13 h, same-time rescore)

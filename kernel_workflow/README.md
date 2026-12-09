@@ -188,24 +188,31 @@ correctness/benchmark harness in `kernel_path` saves the benchmark engineer from
 
 ### Mega mode (multi-rank operators)
 `mode="mega"` optimizes an operator that runs on several GPUs at once (an EP MoE layer, a TP attention
-block), usually by fusing its launches. It is a search strategy on the lane's one round loop
-(`MEGA_STRATEGY` in `kernel_lane.js`); Setup, Benchmark, Report and Validate are the lane's own multi-GPU
-phases. Design and evidence: `docs/mega/LEAN.md`.
+block) toward one fused kernel per rank, and keeps faster, less fused versions as well. It is a search strategy
+on the lane's one round loop (`MEGA_STRATEGY` in `kernel_lane.js`); Setup, Benchmark, Report and Validate are
+the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
 
-- **Lanes.** Each round up to `mega_directions` (default 3) deep_engineer lanes run in parallel, each on its own
-  git tree that persists across rounds (continue, open from the baseline or another lane, rewind to a commit).
-  One `whole` lane owns the operator and its full multi-GPU UT; `part` lanes work on one component each on a
-  single GPU and the whole lane pulls their results in. The tech_lead plans; a whole lane cannot be closed
-  before `mega_lane_min_attempts` (default 6).
-- **Board.** Every agent reads and appends to `EVAL_DIR/board.md`.
-- **Gates in code.** A head its author measured above the best is measured by verify_engineer at once, beside the
-  author's next turn (paired A/B, null pairs, launches per case, graph replay, the task's stated rules); `megaGate`
-  decides. A positive control runs beside round 1 and must land in its band above every null pair
-  (`megaCalibrated`) before anything is accepted. The best heads are measured again with twice
-  the pairs before the winner is fast-forwarded into the workspace.
+- **Lanes.** Each round up to `mega_directions` (default 2) deep_engineer lanes run in parallel, each a whole
+  attempt at the operator on its own git tree that persists across rounds; an author works a full window
+  (`mega_turn_s`) and continues from its own notes. Round 1 may be wider and shorter (`mega_directions_r1`,
+  `mega_turn_s_r1`). The tech_lead plans; one lane always aims at the fusion target.
+- **Board.** Every agent appends measured facts to `EVAL_DIR/board.md` and reads it by entry heading.
+- **Gates in code.** A new best or a new lowest launch count is measured by verify_engineer beside the author's
+  next turn; `megaGate` decides (correctness, the task's rules, graph replay, paired A/B beyond the null noise,
+  floors, launches). A positive control calibrates the measurement first.
+- **Fusion ladder and delivery.** The best verified version per launch count is kept. At the end a fixed script
+  (`scripts/mega_ab.py`) re-measures up to three finalists; code installs the fastest that holds
+  (`final_patch.diff`) and exports the most fused one that beats the baseline (`final_fused_patch.diff`).
+- **Experience store.** mega uses the lane's store like `optimize` does. WarmStart reads stored versions of this
+  operator (`target_language` defaults to `mega`); each becomes a seed lane `kb_*` that is verified in the run like
+  any head, so a repeated task starts at its best known version. Planner and authors may read the learned cards
+  (`knowledge/learned/`, sections `mega_moe`, `mega_attention`) and the method cards in
+  `perf_knowledge/optimization/multi_gpu_fusion/`. At the end both deliverables are written back, labelled by
+  launch count (`mega-<n>-launch`), and update_experience curates a card (`SCOPE=mega`).
+  `warm_start=off` and `use_learned_kb=false` give a cold run.
+- **Time.** Pass `deadline_epoch`. Without it mega reads the clock at round 1 and stops after
+  `mega_time_budget_s` (default 28800, 8 h), with a warning in the log.
 - **State.** With `state_dir` the lane registry is written every round; `mega_resume_state=true` continues it.
-- Roles read their normal file plus a short `roles/_fragments/<role>_mega.md`; knowledge under
-  `knowledge/mega/` is reference, opened when useful.
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
@@ -216,7 +223,7 @@ Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
 }})
 ```
 
-Other args: `mega_turn_s` (round window per lane, 10800; an author that returns early continues inside it), `mega_final_reserve_s` (2700), `mega_pairs` (4),
+Other args: `mega_turn_s` (10800), `mega_final_reserve_s` (2700), `mega_pairs` (4), `mega_time_budget_s` (28800),
 `positive_control` (`{how, expected_pct_lo, expected_pct_hi}`; a device-side delay by default).
 
 ### Deep Research Agent / Research phase (NEW, opt-in)
@@ -466,8 +473,7 @@ roles/               director, tech_lead, engineer, deep_engineer (deep_explore)
                      operator_family_planner (config_aware grouping + strategy hints)
 knowledge/           optimization_strategies, hip/triton/wrapper, profiling_guide,
                      amd_instinct (CDNA gfx942/gfx950), amd_rdna4 (RDNA4 gfx1201),
-                     self_monitoring, geomean_levers; for mode=mega also mega/ (measure, distributed_fusion,
-                     crash_bisection)
+                     self_monitoring, geomean_levers; for mode=mega also mega/measure.md
 knowledge/learned/   distilled experience cards (ADVISORY priors; each card self-describing via its
                      discovery header, INDEX.md GENERATED from them; written by the
                      TechLead update_experience step at the end of EVERY run). This sink is
