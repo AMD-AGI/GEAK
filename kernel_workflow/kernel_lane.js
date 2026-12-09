@@ -2264,7 +2264,7 @@ async function stopAfterTimeout(r, label, dir, phaseName) {
 // A workflow script has no clock (Date.now() is unavailable — it would break resume), so the time is
 // read by a tiny low-effort agent. If that read FAILS the run is NOT killed: an unreadable clock
 // returns Infinity, degrading to the old budget-only behaviour rather than truncating a healthy run.
-let DEADLINE_EPOCH = (() => {   // mode=mega without one sets its default budget at round 1
+const DEADLINE_EPOCH = (() => {
   const v = parseInt(A.deadline_epoch != null ? A.deadline_epoch : 0, 10);
   return Number.isFinite(v) && v > 0 ? v : 0;
 })();
@@ -2629,8 +2629,15 @@ const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, autho
 // stored versions of this operator become seed lanes verified here like any head, so a repeated task starts at
 // its best known version; the learned cards and the multi-GPU fusion method cards are optional reading.
 let megaKbSeeds = [], megaSeedChecks = [], megaDelivered = {};
-// The time budget of a run whose caller passed no deadline_epoch.
+// Without deadline_epoch mega keeps its own deadline (set at round 1); the lane's DEADLINE_EPOCH is not touched.
 const MEGA_BUDGET_S = Math.max(3600, parseInt(A.mega_time_budget_s || 28800, 10) || 28800);
+let megaDeadline = DEADLINE_EPOCH;
+const megaEpoch = async (tag) => Number(String(((await megaRun('date +%s', tag)) || {}).out || '').trim()) || 0;
+const megaLeft = async (tag) => {
+  if (DEADLINE_EPOCH) return secondsLeft(tag);
+  const t = megaDeadline ? await megaEpoch(`clock ${tag}`) : 0;
+  return t ? megaDeadline - t : Infinity;
+};
 const megaKnowledge = () => ({
   ...(USE_LEARNED_READ ? { LEARNED_DIR } : {}),
   ...(KERNEL_KNOWLEDGE_DIR ? { FUSION_CARDS: `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` } : {}),
@@ -2753,11 +2760,11 @@ const megaRun = (cmd, label) => agentT(`Run EXACTLY this and nothing else:\n\`\`
 
 const MEGA_STRATEGY = {
   beforeRound: async (round) => {
-    if (round === 1 && !DEADLINE_EPOCH) {   // no deadline from the caller: the default budget from now
-      const t = Number(String(((await megaRun('date +%s', 'mega:clock')) || {}).out || '').trim());
-      if (t > 0) DEADLINE_EPOCH = t + MEGA_BUDGET_S;
+    if (round === 1 && !megaDeadline) {   // no deadline from the caller: the default budget from now
+      const t = await megaEpoch('mega:clock');
+      if (t > 0) megaDeadline = t + MEGA_BUDGET_S;
       log(`Mega WARNING: no deadline_epoch; ` +
-        (DEADLINE_EPOCH ? `using mega_time_budget_s=${MEGA_BUDGET_S} from now.` : 'clock unreadable, rounds only.'));
+        (megaDeadline ? `using mega_time_budget_s=${MEGA_BUDGET_S} from now.` : 'clock unreadable, rounds only.'));
     }
     if (round === 1 && STATE_DIR && String(A.mega_resume_state) === 'true') {
       const r = await megaRun(`cat ${STATE_DIR}/mega_state.json`, 'mega:resume');
@@ -2807,7 +2814,7 @@ const MEGA_STRATEGY = {
       stopReason = 'the positive control did not separate from the null arm';
       return { stop: true };
     }
-    const left = DEADLINE_EPOCH ? await secondsLeft(`mega-r${round}`) : Infinity;
+    const left = await megaLeft(`mega-r${round}`);
     if (left < MEGA_RESERVE_S + 600) {
       stopReason = `${Math.round(left / 60)} min left, kept for the final verify`;
       return { stop: true };
@@ -2857,7 +2864,7 @@ const MEGA_STRATEGY = {
   // measured above the best is verified at once, beside the next turn; the window waits only for the last verify.
   author: async (round, d) => {
     const l = d.lane;
-    const now = () => (DEADLINE_EPOCH ? secondsLeft(`mega-a${round}-${l.id}`) : Infinity);
+    const now = () => megaLeft(`mega-a${round}-${l.id}`);
     const left0 = await now();
     let eng = null, turnLeft = left0, empty = false;
     const checks = [];
@@ -2897,7 +2904,7 @@ const MEGA_STRATEGY = {
         checks.push(megaCheck(l, l.head, round));
       }
       empty = (!!l.head && !!head0 && (l.head.startsWith(head0) || head0.startsWith(l.head))) || (!head0 && !l.head);
-      if (!DEADLINE_EPOCH) break;
+      if (!megaDeadline) break;
     }
     await Promise.all(checks);
     return { d, eng };
@@ -2954,7 +2961,7 @@ const MEGA_STRATEGY = {
     }
     const cands = [...fast, ...rungs].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
     for (const { l, head } of cands.slice(0, 3)) {
-      if (DEADLINE_EPOCH && (await secondsLeft('mega-final')) < 600) break;
+      if (megaDeadline && (await megaLeft('mega-final')) < 600) break;
       const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       // Authors may return short shas; only the deliverable (the editable paths) is shipped.
