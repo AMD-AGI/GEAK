@@ -194,6 +194,44 @@ kernel was frozen, built and checked on, and the same data is enforced at run ti
   after the first call): one refusing rank makes every rank native. Paths the adapter reads only in code are declared by
   `MK_GUARD_WEIGHTS` in the adapter or `guard_retrofit --weight-path`. `MK_GUARD_STRICT=1` still raises. A spec without `weights` (pre-U5) is `undeclared`: not checked, and
   `handback check` / `fuse_gate check` warn.
+- **State page span (2026-12-09).** A Mamba-style state cache (KDA / GDN: one int8 page per block that
+  `MambaBase.bind_kv_cache` unpacks into per-state views, e.g. GLM-5.3 KDA conv bf16 `[3, 6144]` + recurrent fp32
+  `[16, 128, 128]`) is padded in a real server: vLLM's hybrid allocator pads the state page up to the attention page
+  (GLM-5.3-Flash TP4: 13415424 B per page, the layer harness's unpadded page is 1085440 B). The page stride is then
+  not the kernel's size. `mk_guard.json` states the kernel's **span** apart from the page stride: tensor spec key
+  `span` = `{bytes, states: [{dtype, shape, offset, bytes}], from: "<cache path>.kv_cache"}` (`fuse_gate prepare` /
+  `guard_retrofit` from `facts/kv.json` `state_layout`, which the capture records from the frozen layer's views:
+  `mk_runtime.guard.state_layout`; `guard_retrofit --state-layout FILE` for a task captured before), with
+  `min_stride0` = the span. At admit the guard checks span <= page stride and that the framework's own per-state
+  views (`from`) have exactly the contracted in-page layout (dtype, shape, contiguous inner strides, the state
+  page's page stride and page count, byte offset from the page start); the page view the adapter passes may end
+  anywhere from the span up to the page stride. A larger page with the contracted layout is admitted; another
+  layout (a state moved, resized, retyped, an unpadded stride under a padded view) is refused, category `layout`.
+  A spec without `span` (written before) is unchanged: exact tail, which still admits the harness's unpadded page.
+  **Adapter**: build the raw page view with the span, not the page stride: `[pages, 1, 1, SPAN]` int8 with
+  stride(0) = the framework's page stride (`mk_runtime.guard.state_page_view(self.self_attn.kv_cache, SPAN)`), and
+  give the kernel that stride at run time. A view of the whole page (`[pages, 1, 1, page stride]`) from a state
+  that starts past the storage start runs past the end of the storage (`as_strided` raises: GLM-5.3 ks_v2).
+- **Backends (2026-12-09).** The weights check cannot see a backend that re-lays out a weight IN PLACE: vLLM's AITER
+  fp8 fused MoE (`VLLM_ROCM_USE_AITER_MOE=1`, the default under `VLLM_ROCM_USE_AITER=1`) shuffles `w13` / `w2`
+  (same shape / dtype / strides, `is_shuffled = True`), aiter's block-scaled linear may B-preshuffle
+  (`aiter_bpreshuffled`); a kernel built on the Triton path then reads shuffled experts (GLM-5.3 e2e: garbage
+  output). `mk_guard.json` `backends` = `{module path: facts}` for the module of every declared weight path
+  (`mk_runtime.guard.backend_facts`: `quant_method` class, `quant_method.fp8_backend` / `experts_cls` /
+  `moe_kernel.fused_experts` / `fp8_linear` / `fp8_linear.use_bpreshuffle` / `use_marlin`, the module's
+  `aiter_bpreshuffled`, its parameters' `is_shuffled`; class / enum names, no version strings), from the capture's
+  `layer_weights/rank*.json` `backends` (the frozen regime's layer) or `guard_retrofit --backends FILE`
+  (`mk_runtime.guard.layer_backends` of the layer built under the task's `meta.regime.env`). At admit (after the
+  weights check, before init) each module's live facts must equal the record; any difference refuses, category
+  `backend`, line `[mk_guard] REFUSED backend ...`; the engagement line gets a trailing `backend` key (`ok` or the
+  problem) only when the spec declares backends. No `backends` key = not checked (a pre-backend spec, unchanged
+  engagement line). `support.json` `refusals` text about a backend is now enforced by this check.
+- **Sorted MoE top-k (recorded, not refused).** A freeze regime with `MK_SORTED_MOE_TOPK=1` (the harness's native
+  reference uses `torch.topk(sorted=True)`) records `mk_guard.json` `unchecked: [{what: moe_topk_order, env, why}]`
+  (copied into every decision). A server does not read that env: its router returns the same experts in another
+  order. A kernel that runs its own router and expert sum (GLM-5.3 kda_moe) does not depend on the native order;
+  native and kernel then sum the same experts in another order, a rounding-level difference within the layer tol,
+  so this is accepted. A kernel that consumes the framework's `topk_ids` order would have to check it itself.
 - **Guard gaps closed (W5).**
   - *Code-only weight reads*: `fuse_gate.adapter_weight_reads` scans the adapter and kernel_src (`self` of the adapter
     class, a `layer` parameter, their local aliases; attribute chains, nested `getattr` with literal names -- a default

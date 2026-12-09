@@ -566,6 +566,21 @@ served by ONE kernel_src gated on both tasks. What that needs, and what the tool
   deployment even when its page pads to the same size). `fuse_gate.py guard-variants --kernel-src KS --task DT
   --task VT [--contract C]` writes it from the tasks' `guard_doc`s (top level = the first task) and refuses tasks
   that differ outside the layout keys. Not supported next to a Contract kv layout (`kv_strides`): a spec problem.
+- **Guard in a real server (2026-12-09, from the GLM-5.3-Flash e2e A/B)** ([handback.md](handback.md) §4.1, "State
+  page span" / "Backends"):
+  - *State page*: the server pads the KDA state page (13415424 B, 14631936 B with MTP k = 3) past the kernel's span
+    (conv + recurrent: 1085440 B / 1122304 B). The adapter's raw page view must be `[pages, 1, 1, SPAN]` int8 with the
+    framework's page stride as stride(0) (`guard.state_page_view(self.self_attn.kv_cache, SPAN)`; SPAN =
+    `conv_bytes(k + 1) + NH * HD * HD * 4`), never `[pages, 1, 1, page stride]`; the kernel takes the page stride at
+    run time. `mk_guard.json` `span` (from `facts/kv.json` `state_layout`) lets the guard check span <= page stride
+    plus the in-page layout of `self_attn.kv_cache` itself, so the adapter needs no layout check of its own (one
+    that compares the same views is harmless). An `mk_guard.json` written before `span` admits only the unpadded
+    page: regenerate it (`guard_retrofit --refresh-only guard.py [--state-layout FILE]`) before serving.
+  - *Backends*: the kernel bakes in the Triton fp8 fused-MoE expert layout of the freeze regime
+    (`VLLM_ROCM_USE_AITER_MOE=0`); `mk_guard.json` `backends` records the experts' / linears' quant method and backend
+    and the guard refuses (`backend`) under AITER MoE (in-place shuffled experts) instead of producing garbage.
+  - *Sorted top-k*: `MK_SORTED_MOE_TOPK` only changes the harness's native reference; recorded as `unchecked`
+    (`moe_topk_order`), accepted: the kernel runs its own router and expert sum.
 - **Contract**: the stage references must know the verify semantics. `ref_stages.py` reads the step's `spec_decode`
   (`q`, `num_accepted_tokens`) from the state cache record (`S.extra(r, i)`): `kda_conv` / `kda_rule` run per request
   (`kda_conv_verify`, `kda_rule_verify`: state ports `[R, 3 + k, conv]` / `[R, 16, 128, 128]` in, `[R, 3 + k, conv]`

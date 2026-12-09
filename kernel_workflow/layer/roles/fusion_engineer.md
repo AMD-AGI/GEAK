@@ -99,7 +99,10 @@ You add `mk_<kind>.py` (the persistent kernel) and rewrite `mk_adapter.py`:
   next to `mk_kv_layout.json`; read it before you write the adapter). `admit` checks the installed framework build
   against the freeze's and those tensors' dtype, shape, strides, block size, K / V split and alignment against
   `mk_guard.json` and `mk_kv_layout.json` once per layer instance, then caches the answer; a refusal is the native
-  path. `mk_guard.json` `weights` (`[{path, dtype, shape, stride}]`, prepare derived it from the Contract stages'
+  path. A Mamba-style state page (spec key `span`): pass `[pages, 1, 1, SPAN]` int8 with the framework's page
+  stride (`guard.state_page_view(self.<attn>.kv_cache, SPAN)`) and take the page stride at run time -- a server
+  pads the page past your span (docs/handback.md §4.1 "State page span"). `mk_guard.json` `backends` (the MoE /
+  linear backends of the freeze regime) is checked too: do not re-check them in the adapter. `mk_guard.json` `weights` (`[{path, dtype, shape, stride}]`, prepare derived it from the Contract stages'
   `weights` and `layer_weights/rank*.json`) is what the guard resolves on the layer before your init: every weight /
   buffer path your adapter or kernel reads must be in it, named exactly as you read it (`a.b.c`, or
   `module.path|attr.chain`); add any path you read that is missing (with the dtype / shape / stride from
