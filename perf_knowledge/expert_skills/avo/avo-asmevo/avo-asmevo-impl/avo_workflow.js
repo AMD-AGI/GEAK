@@ -63,6 +63,7 @@ const {
 const {
   authoritativeGeneratedPersistentVerification,
 } = await import('./lib/asm_screening_artifacts.mjs');
+const { randomUUID } = await import('node:crypto');
 const {
   materializeSourceCorrectnessReport, verifyFormalArtifacts,
   verifySourcePairedArtifacts,
@@ -859,12 +860,7 @@ function enforceAsmPatchScope(checked) {
 function enforceWorkerLanguageScope(result) {
   return enforceAsmPatchScope(enforceLanguageKnowledgeEvidence(result));
 }
-const newPersistentScreeningSession = () => {
-  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
-    return globalThis.crypto.randomUUID();
-  }
-  return `${LANGUAGE_MODE}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-};
+const newPersistentScreeningSession = () => randomUUID();
 
 function normalizePersistentScreening(
   ver, sessionPrefix, workspace, expectedRepeats = VERIFY_REPEATS,
