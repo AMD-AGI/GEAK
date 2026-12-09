@@ -53,15 +53,6 @@ const EXP_ROOT = String(A.exp_root || (WORKFLOW_DIR.replace(/\/[^/]*$/, '') + '/
   }
 })();
 
-// SINGLE-LANGUAGE PASS-THROUGH (mode=optimize | author) — byte-compatible with
-// the pre-dispatcher behavior. Forward EVERY arg to the worker unchanged (the
-// worker ignores dispatcher-only args like `backends`). One nesting level.
-// mode=mega goes to the same worker (its multi-rank lane strategy).
-// ===========================================================================
-if (MODE === 'optimize' || MODE === 'author' || MODE === 'mega') {
-  phase('Bakeoff');            // reuse a declared phase slot for the single passthrough lane
-  log(`mode=${MODE}: ${MODE === 'mega' ? '' : 'single-language '}pass-through -> ${WORKER}`);
-=======
 const obj = (props, required) => ({ type: 'object', properties: props, required: required || [], additionalProperties: true });
 const arrStr = { type: 'array', items: { type: 'string' } };
 const arrObj = { type: 'array', items: { type: 'object', additionalProperties: true } };
@@ -101,40 +92,6 @@ if (!CONFIG_AWARE && (MODE === 'optimize' || MODE === 'author' || MODE === 'mega
   return r;
 }
 
-// From here on: mode=bakeoff — the multi-language bake-off orchestrator. Pass
-// args.backends to pick the languages, or leave it empty to auto-discover.
-// ===========================================================================
-if (MODE !== 'bakeoff') {
-  throw new Error(`unknown mode='${MODE}'. Use optimize | author | bakeoff | mega.`);
-}
-// Bake-off lanes each take a slice of gpu_ids, so multi-GPU jobs are only supported by the
-// single-language modes for now.
-if ((A.gpus_per_job != null && String(A.gpus_per_job).trim() !== '1') || String(A.job_gpu_ids || '').trim()) {
-  throw new Error('mode=bakeoff does not support gpus_per_job > 1 or job_gpu_ids; use mode=optimize or mode=author.');
-}
-
-// Sibling e2e_workflow dir — we REFERENCE its op_benchmarker role + bench scripts in place (no copy).
-const E2E_WF_DIR = String(A.e2e_workflow_dir ||
-  (WORKFLOW_DIR.replace(/\/[^/]*$/, '') + '/e2e_workflow')).replace(/\/+$/, '');
-const EXP_ROOT = String(A.exp_root || (WORKFLOW_DIR.replace(/\/[^/]*$/, '') + '/exp')).replace(/\/+$/, '');
-const EXPECTED_GFX = String(A.expected_gfx || '').trim().toLowerCase();
-const EXPECTED_TARGET = String(A.expected_target || '').trim().toLowerCase();
-const EXPECTED_DEVICE_NAME = String(A.expected_device_name || '').trim();
-const EXPECTED_PHYSICAL_CU_COUNT = Number(A.expected_physical_cu_count || 0);
-if (!!EXPECTED_GFX !== !!EXPECTED_TARGET) {
-  throw new Error('expected_gfx and expected_target must be supplied together');
-}
-if ((EXPECTED_GFX && !/^gfx[0-9a-f]+$/.test(EXPECTED_GFX)) ||
-    (EXPECTED_TARGET && !['r9700', 'r9600d', 'w7900', 'unknown'].includes(EXPECTED_TARGET))) {
-  throw new Error('invalid bakeoff identity: expected_gfx must be a gfx token and expected_target r9700|r9600d|w7900|unknown');
-}
-if (['r9700', 'r9600d'].includes(EXPECTED_TARGET) && EXPECTED_GFX !== 'gfx1201') {
-  throw new Error(`expected_target=${EXPECTED_TARGET} requires expected_gfx=gfx1201`);
-}
-if (EXPECTED_GFX === 'gfx1200' || EXPECTED_TARGET === 'gfx1200') {
-  throw new Error('gfx1200 is not supported: this workflow is hardware-validated only on R9700 / gfx1201');
-}
-=======
 // ---- GPU families: keep this block identical in kernel_workflow.js, kernel_lane.js and e2e_workflow.js ----
 // Per-GPU-family policy, looked up by ISA. The Workflow sandbox has no import, so each workflow carries
 // a copy (kernel_workflow/scripts/test_gpu_family_table.js keeps them identical). An ISA no row
