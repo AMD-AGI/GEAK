@@ -128,5 +128,10 @@ metadata with the built-in token, reads new or changed PRs with the LLM through 
 `LITELLM_BASE_URL` and `LITELLM_API_KEY` secrets, and publishes the generated site to the
 repository's Pages root. Each scan rechecks PR states and reuses unchanged readings.
 Set the `DASHBOARD_LLM_MODEL` variable to change the model.
+The LiteLLM proxy is only reachable inside AMD's network, so the build job runs on a
+self-hosted runner registered to this repository with the single label `geak-dashboard`
+(no default labels, so other self-hosted jobs never land on it). Pull requests from forks
+build on a GitHub-hosted runner without secrets and with `--no-llm`. Deployment to Pages
+runs on a GitHub-hosted runner.
 A successful deployment is served at [the GEAK Pages site](https://amd-agi.github.io/GEAK/).
 A failed collection prevents deployment, preserving the last published snapshot.

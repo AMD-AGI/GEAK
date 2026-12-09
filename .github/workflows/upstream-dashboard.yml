@@ -38,7 +38,10 @@ jobs:
         (github.event.issue.number == 689 || github.event.label.name == 'dashboard-member' ||
          (github.event_name == 'issues' && (startsWith(github.event.issue.title, '[Dashboard PR]') ||
           startsWith(github.event.changes.title.from, '[Dashboard PR]')))))))
-    runs-on: ubuntu-latest
+    # The LLM gateway is only reachable inside AMD's network, so builds run on the dedicated
+    # self-hosted runner (label geak-dashboard, no default labels). Fork PRs get no secrets and
+    # build on a GitHub-hosted runner with --no-llm.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'geak-dashboard' }}
     permissions:
       contents: read
       issues: read
