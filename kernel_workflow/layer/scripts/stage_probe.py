@@ -349,20 +349,39 @@ def call_q(call):
     return int(sp.get("q") or 1) if isinstance(sp, dict) else 1
 
 
-def verify_numerics(num, q):
-    """A port's numerics on a target_verify call of q tokens per request. A port whose contract numerics declare
-    ``"verify_compose": "tokens"`` (a recurrent state written after each of the request's q tokens: the state
-    after token t is t + 1 sequential single-token updates of the derived bound) gets ``q`` times its tol /
-    max_abs (first-order composition of the q updates; the reference starts from the kernel's input state);
-    every other port, and every decode call, keeps its numerics."""
-    if q <= 1 or not isinstance(num, dict) or num.get("verify_compose") != "tokens":
-        return num
-    out = dict(num)
-    for k in ("tol", "max_abs"):
-        if isinstance(out.get(k), (int, float)):
-            out[k] = out[k] * q
-    out["verify_composed"] = {"q": q, "single_token": {k: num.get(k) for k in ("tol", "max_abs") if k in num}}
-    return out
+def composes_tokens(num, q):
+    """True when a port's numerics compose per verify token on a call of ``q`` tokens per request: the contract
+    numerics declare ``"verify_compose": "tokens"`` (a recurrent state written after each of the request's q
+    tokens), the call is a target_verify call (q > 1) and the output is not exact."""
+    return (q > 1 and isinstance(num, dict) and num.get("verify_compose") == "tokens"
+            and not CS.is_count_numerics(num))
+
+
+def port_err(got, ref, num, q):
+    """``(ok, err, tol)`` of one port of a probe call of ``q`` tokens per request.
+
+    A port whose numerics compose per verify token (:func:`composes_tokens`) holds the state after each token in
+    its column axis: the reference is ``[R, q, ...]`` and column ``t`` is ``t + 1`` sequential single-token updates
+    from the read state (the reference starts from the kernel's input state), so column ``t`` is judged at
+    ``(t + 1)`` x the single-token tol -- first order: each update's own rounding plus the earlier columns' error
+    carried through a decay (``exp(g) <= 1``) and a ``(I - beta k k^T)`` step (``0 < beta < 1``), neither of which
+    grows it. ``err`` is the worst column's error in single-token units (``max_t err_t / (t + 1)``) and ``tol``
+    the single-token tol, so ``ok == err <= tol``. A reference without that column axis gets NO composition (the
+    single-token tol on the whole port). Every other port, and every decode call: ``contract_stage.compare``."""
+    if tuple(got.shape) != tuple(ref.shape) and got.numel() == ref.numel():
+        got = got.reshape(ref.shape)
+    tol = num.get("tol", num.get("max_abs"))
+    if not composes_tokens(num, q) or ref.dim() < 2 or int(ref.shape[1]) != int(q):
+        ok, err = CS.compare(got, ref, num)
+        return ok, err, tol
+    single = float(num["tol"])
+    worst, ok = 0.0, True
+    for t in range(int(q)):
+        ok_t, err_t = CS.compare(got[:, t], ref[:, t], dict(num, tol=single * (t + 1)))
+        ok = ok and ok_t
+        e = err_t / (t + 1) if math.isfinite(err_t) else float("inf")
+        worst = max(worst, e)
+    return ok, worst, single
 
 
 def _err(got, ref, num):
@@ -602,9 +621,7 @@ class Judge:
                     ref = self._ref(sid, key, X, r, calls)
                     for name, rv in zip(self.C.ports(sid)[1], ref):
                         got = as_port(calls[r]["ports"][sid][name], self.C.port_spec(sid, name), calls[r].get("width", 1))
-                        num = verify_numerics(self.C.numerics(sid, name), call_q(calls[r]))
-                        ok, err = _err(got, rv, num)
-                        tol = num.get("tol", num.get("max_abs"))
+                        ok, err, tol = port_err(got, rv, self.C.numerics(sid, name), call_q(calls[r]))
                         if (not ok and worst["ok"]) or (ok == worst["ok"] and err >= worst["err"]):
                             worst = {"err": err, "ok": ok, "tol": tol, "rank": r, "port": name}
             except Exception as exc:  # the contract's code on probed data
@@ -739,8 +756,7 @@ class Judge:
                             dt = port_dtype(spec)
                             vals[r][(sid, name)] = rv.to(getattr(torch, dt)) if dt else rv
                             got = as_port(calls[r]["ports"][sid][name], spec, calls[r].get("width", 1))
-                            num = verify_numerics(self.C.numerics(sid, name), call_q(calls[r]))
-                            _, err = _err(got, rv, num)
+                            _, err, _ = port_err(got, rv, self.C.numerics(sid, name), call_q(calls[r]))
                             worst = max(worst, err) if math.isfinite(err) else float("inf")
                     errs[sid] = worst
                     if sid == self.kv_sid and self.kv_lay is not None:

@@ -580,7 +580,10 @@ served by ONE kernel_src gated on both tasks. What that needs, and what the tool
   None); without it, a native router near tie (GLM-5.3: 8th/9th biased score 3.6e-5 apart) fails every kernel on that
   draw -- re-freeze (`run --from scaffold`) tasks frozen before.
 - **Probe numerics**: a state port written after each verify token can declare `"verify_compose": "tokens"` in its
-  contract numerics (stage_probe: q x the single-token tol on a verify call).
+  contract numerics: on a verify call its reference is `[R, q, ...]` and state column t (t + 1 sequential updates
+  from the read state) is judged at (t + 1) x the single-token tol (`stage_probe.port_err`; the reported err is the
+  worst column in single-token units). Column 0 keeps the single-token bound; a reference without the column axis
+  gets no composition. The flag is a Contract change: it needs the user's sign-off like any other tol.
 - **Probe** (`stage_probe.py`): verify calls record their `q` / `num_accepted` (`kv.spec_decode`) and the judged
   extra carries the CALL's accepted (a fresh / cached step's, not the source step's); a verify state window's q
   columns get their own logical span in the block table; a verify step's state columns are not "changed outside";

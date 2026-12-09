@@ -103,17 +103,63 @@ class ProbeVerifyTest(unittest.TestCase):
 
 
 class VerifyNumericsTest(unittest.TestCase):
-    def test_compose_only_flagged_ports_on_verify_calls(self):
-        num = {"tol": 4e-6, "verify_compose": "tokens", "derivation": ["one token"]}
-        self.assertIs(SP.verify_numerics(num, 1), num)                      # decode: unchanged
-        v = SP.verify_numerics(num, 4)
-        self.assertAlmostEqual(v["tol"], 16e-6)
-        self.assertEqual(v["verify_composed"], {"q": 4, "single_token": {"tol": 4e-6}})
-        self.assertEqual(num["tol"], 4e-6)                                   # not mutated
-        plain = {"tol": 0.0156}
-        self.assertIs(SP.verify_numerics(plain, 4), plain)                  # unflagged: unchanged
+    """stage_probe.port_err: a token-composed state port is judged per state column at (t + 1) x the single-token
+    tol (column t = t + 1 sequential updates), never q x everywhere."""
+
+    NUM = {"tol": 1e-3, "verify_compose": "tokens", "derivation": ["one token"]}
+
+    def _states(self, R=2, q=4, n=64):
+        import torch
+        g = torch.Generator().manual_seed(0)
+        ref = torch.randn(R, q, n, generator=g, dtype=torch.float64)
+        return ref
+
+    def _bump(self, ref, col, rel):
+        """``ref`` with one element of column ``col`` off by ``rel`` x (|ref| + RMS of the column) there (that
+        column's max_rel_err == rel)."""
+        got = ref.clone()
+        rms = float(ref[:, col].pow(2).mean().sqrt())
+        v = float(ref[0, col, 0])
+        got[0, col, 0] = v + rel * (abs(v) + rms)
+        return got
+
+    def test_column_scaled_tol(self):
+        ref = self._states()
+        tol = self.NUM["tol"]
+        # column 0 (one update): the single-token tol, not 4x
+        ok, err, t = SP.port_err(self._bump(ref, 0, 1.5 * tol), ref, self.NUM, 4)
+        self.assertFalse(ok)
+        self.assertAlmostEqual(err, 1.5 * tol, places=9)
+        self.assertEqual(t, tol)
+        ok, _, _ = SP.port_err(self._bump(ref, 0, 0.9 * tol), ref, self.NUM, 4)
+        self.assertTrue(ok)
+        # column 1 (two updates): 2x
+        self.assertTrue(SP.port_err(self._bump(ref, 1, 1.9 * tol), ref, self.NUM, 4)[0])
+        self.assertFalse(SP.port_err(self._bump(ref, 1, 2.1 * tol), ref, self.NUM, 4)[0])
+        # column 3 (four updates): 4x, err reported in single-token units
+        ok, err, _ = SP.port_err(self._bump(ref, 3, 3.9 * tol), ref, self.NUM, 4)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(err, 3.9 * tol / 4, places=9)
+        self.assertFalse(SP.port_err(self._bump(ref, 3, 4.1 * tol), ref, self.NUM, 4)[0])
+
+    def test_no_composition(self):
+        ref = self._states()
+        bad = self._bump(ref, 3, 1.5 * self.NUM["tol"])
+        # a decode call, an unflagged port, a reference without the column axis: the single-token tol everywhere
+        self.assertFalse(SP.port_err(bad, ref, {"tol": 1e-3}, 4)[0])
+        self.assertFalse(SP.port_err(bad.reshape(8, 64), ref.reshape(8, 64), self.NUM, 4)[0])
+        self.assertFalse(SP.port_err(bad, ref, self.NUM, 1)[0])
+        # exact outputs stay exact
         exact = {"tol": 0.0, "max_abs": 0.0, "verify_compose": "tokens"}
-        self.assertEqual(SP.verify_numerics(exact, 4)["max_abs"], 0.0)       # exact stays exact
+        self.assertFalse(SP.composes_tokens(exact, 4))
+        ok, err, _ = SP.port_err(bad.float(), ref.float(), exact, 4)
+        self.assertFalse(ok)
+        self.assertGreaterEqual(err, 1.0)                                    # a count of differing bytes
+
+    def test_flat_kernel_port_takes_ref_shape(self):
+        ref = self._states()
+        ok, _, _ = SP.port_err(ref.reshape(8, 64).clone(), ref, self.NUM, 4)
+        self.assertTrue(ok)
 
     def test_call_q(self):
         self.assertEqual(SP.call_q({"kv": {"multi": True, "spec_decode": {"q": 4, "num_accepted_tokens": [1]}}}), 4)
