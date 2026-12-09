@@ -573,6 +573,14 @@ served by ONE kernel_src gated on both tasks. What that needs, and what the tool
   pre-write state columns. `check-refs` on the verify task: every check passes (self_attn 0.0069, LAYER 0.10).
   The layer tol of a verify task comes from `contract_stage.py calibrate --write --rerun-controls` on it like any
   task (the Freeze tol 0.02 is the baseline-noise tol, not a kernel tol).
+- **Layer tol / compare**: a verify task frozen with `--spec-k` carries the Freeze baseline-noise tol (0.02) until the
+  Contract's `calibrate --write --rerun-controls` runs on it (GLM-5.3 kda_moe: 0.4703 on the verify task, 0.2428 on the
+  decode task). An mHC decoder layer (forward `positions, hidden_states, residual, post, comb`, four carried outputs)
+  only gets a compare form with router near-tie handling since freeze_layer 9bf938eb (compare_spec fell through to
+  None); without it, a native router near tie (GLM-5.3: 8th/9th biased score 3.6e-5 apart) fails every kernel on that
+  draw -- re-freeze (`run --from scaffold`) tasks frozen before.
+- **Probe numerics**: a state port written after each verify token can declare `"verify_compose": "tokens"` in its
+  contract numerics (stage_probe: q x the single-token tol on a verify call).
 - **Probe** (`stage_probe.py`): verify calls record their `q` / `num_accepted` (`kv.spec_decode`) and the judged
   extra carries the CALL's accepted (a fresh / cached step's, not the source step's); a verify state window's q
   columns get their own logical span in the block table; a verify step's state columns are not "changed outside";
