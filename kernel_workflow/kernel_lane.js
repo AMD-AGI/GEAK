@@ -2853,7 +2853,8 @@ const MEGA_STRATEGY = {
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
           parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '',
           attempts: 0, score: null, seed: p ? p.seed : '' };
-        lane.cold = round === 1 && !p && !megaLanes.some((x) => x.cold);   // the first new lane from the baseline
+        // With two or more round-1 slots, the first new lane from the baseline is the no-knowledge control.
+        lane.cold = round === 1 && slots >= 2 && !p && !megaLanes.some((x) => x.cold);
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }

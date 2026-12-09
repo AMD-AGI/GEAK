@@ -309,6 +309,10 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(/"LEARNED_DIR":"\/wf\/knowledge\/learned"/.test(kp.prompt) && /"FUSION_CARDS":"\/pk\/optimization\/multi_gpu_fusion"/.test(kp.prompt),
     'the learned cards and the fusion method cards are offered to the plan');
   ok(kb.lanes().find((l) => l.id === 'n').cold === true, 'the first new round-1 lane from the baseline gets no knowledge');
+  const one = sandbox({ args: { target_guards: 't64', mega_directions: 1, learned: true },
+    replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'only', goal: 'g' }] } } });
+  await one.MEGA_STRATEGY.beforeRound(1); await one.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
+  ok(!one.lanes()[0].cold, 'with one lane per round there is no control lane: the only lane gets the knowledge');
   kb.calls.length = 0;
   await kb.MEGA_STRATEGY.author(1, { lane: kb.lanes().find((l) => l.id === 'n'), goal: 'g' });
   const ap = kb.calls.find((c) => c.label === 'mega:author r1 n');
