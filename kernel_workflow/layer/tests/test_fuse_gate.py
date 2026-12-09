@@ -1332,6 +1332,30 @@ class ScratchWsCacheTest(unittest.TestCase):
 
     def test_never_the_task_itself(self):
         self.assertFalse(G.scratch_ws_cache(self.task, self.task))
+
+    def test_candidate_ws_keeps_a_git_workspace(self):
+        """--out next to a dev workspace under git: the gate refuses instead of deleting its history."""
+        dst = os.path.join(self.d, "dev", "workspace")
+        os.makedirs(os.path.join(dst, ".git"))
+        with open(os.path.join(dst, "notes.md"), "w") as fh:
+            fh.write("keep")
+        with self.assertRaises(SystemExit) as cm:
+            G.candidate_ws(self.task, self.ks, dst)
+        self.assertIn("git work tree", str(cm.exception))
+        self.assertTrue(os.path.isfile(os.path.join(dst, "notes.md")))
+
+    def test_candidate_ws_refuses_its_own_input(self):
+        dst = os.path.join(self.d, "w2", "workspace")
+        ks = os.path.join(dst, "kernel_src")
+        os.makedirs(ks)
+        with self.assertRaises(SystemExit) as cm:
+            G.candidate_ws(self.task, ks, dst)
+        self.assertIn("inside", str(cm.exception))
+        self.assertTrue(os.path.isdir(ks))
+        # a gate-made scratch workspace (no .git) is replaced as before
+        dst3 = os.path.join(self.d, "w3", "workspace")
+        os.makedirs(dst3)
+        self.assertEqual(G.candidate_ws(self.task, self.ks, dst3), dst3)
         self.assertFalse(G.scratch_ws_cache(self.task, self.task + "/"))
         self.assertFalse(os.path.lexists(os.path.join(self.task, "cache")))
 

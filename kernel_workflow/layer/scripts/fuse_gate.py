@@ -277,11 +277,28 @@ def copy_ws(src, dst):
     return dst
 
 
+def candidate_ws_refusal(kernel_src, dst):
+    """Why the gate must not replace ``dst`` (``<dir of --out>/workspace``) with its scratch copy, else None:
+    ``dst`` is under version control (a lane / dev workspace: its history would be deleted) or holds the
+    ``--kernel-src`` being checked."""
+    dst = os.path.abspath(dst)
+    if os.path.exists(os.path.join(dst, ".git")):
+        return (f"{dst} is a git work tree (a lane / dev workspace); the gate replaces <dir of --out>/workspace "
+                f"with its own copy -- put --out in another dir")
+    ks = os.path.realpath(kernel_src)
+    if ks == os.path.realpath(dst) or ks.startswith(os.path.realpath(dst) + os.sep):
+        return f"--kernel-src {kernel_src} is inside {dst}, which the gate replaces -- put --out in another dir"
+    return None
+
+
 def candidate_ws(task, kernel_src, dst):
     """The layer task with only its kernel_src/ replaced: what install would leave in the task dir. A
     lane workspace's own files outside kernel_src/ (notes, benches, results) never reach the verdict."""
     if not os.path.isdir(kernel_src):
         raise SystemExit(f"{kernel_src}: no such kernel_src dir")
+    refuse = candidate_ws_refusal(kernel_src, dst)
+    if refuse:
+        raise SystemExit(f"check --kernel-src: {refuse}")
     copy_ws(task, dst)
     shutil.rmtree(os.path.join(dst, "kernel_src"), ignore_errors=True)
     shutil.copytree(kernel_src, os.path.join(dst, "kernel_src"), symlinks=True,
