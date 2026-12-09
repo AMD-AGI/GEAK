@@ -32,5 +32,5 @@ class ExternalWorkflowTest(unittest.TestCase):
             subprocess.run(cmd, env=env, check=True, capture_output=True)
             handoff = prompt.read_text()
             self.assertIn(str(entry), handoff)
-            self.assertIn(str(REPO / "geak-omni/kernel-workflow/SKILL.md"), handoff)
+            self.assertIn(str(REPO / "omni/kernel-workflow/SKILL.md"), handoff)
             self.assertIn(str(task), handoff)

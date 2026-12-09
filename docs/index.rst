@@ -6,7 +6,7 @@ an experiment, assigns a module and uses the module's evidence to decide the
 next step. Independent tasks can run in parallel. The objective and acceptance
 criteria stay with the workload.
 
-.. image:: ../geakx/docs/dynamic-loop.png
+.. image:: ../examples/images/dynamic-loop.png
    :alt: Brain issues a plan to a module and uses its report to plan the next experiment.
 
 Start with :doc:`install/install` and :doc:`how-to/run-agent`. See

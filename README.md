@@ -2,7 +2,7 @@
 
 GEAK-X is an agent skill for optimizing model serving on AMD GPUs. Its Brain uses the workload profile, permitted experience and measured results to choose the next experiment. It can tune a serving configuration, optimize kernels in parallel, or return a candidate for another round of work.
 
-![The GEAK-X dynamic loop. Brain makes a plan, a module runs an experiment, and its report informs the next decision.](geakx/docs/dynamic-loop.png)
+![The GEAK-X dynamic loop. Brain makes a plan, a module runs an experiment, and its report informs the next decision.](examples/images/dynamic-loop.png)
 
 ## Start a workload
 
@@ -14,6 +14,6 @@ OOB is the default kernel optimizer. A plan or scenario can explicitly select th
 
 ## Standalone skills
 
-[GEAK Omni](geak-omni/README.md) contains independently maintained skills. Its [Kernel Workflow skill](geak-omni/kernel-workflow/SKILL.md) points to the versioned GEAK V4 implementation.
+[GEAK Omni](omni/README.md) contains independently maintained skills. Its [Kernel Workflow skill](omni/kernel-workflow/SKILL.md) points to the versioned GEAK V4 implementation.
 
 [Design principles](geakx/PRINCIPLES.md) · [Contributing](CONTRIBUTING.md) · [Apache 2.0 license](LICENSE.md)

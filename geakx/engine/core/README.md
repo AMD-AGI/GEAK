@@ -2,7 +2,7 @@
 
 `geakx/run.py` executes the config's `order`, revalidates retained results on resume
 and runs each slot's finalizer. It is an executor, not the
-[Brain](../../brain/SKILL.md). The [default route](../../docs/pipeline.svg) runs Baseline, Profile, UT, Roofline, Optimize and Apply back. Apply back calls Evaluate to judge the serving comparison.
+[Brain](../../brain/SKILL.md). The [default route](../../../examples/images/pipeline.svg) runs Baseline, Profile, UT, Roofline, Optimize and Apply back. Apply back calls Evaluate to judge the serving comparison.
 
 ## Commands
 

@@ -14,7 +14,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GEAK_ROOT="${GEAK_ROOT:-$(cd "$HERE/../../../.." && pwd)}"
-OMNI_SKILL="$GEAK_ROOT/geak-omni/kernel-workflow/SKILL.md"
+OMNI_SKILL="$GEAK_ROOT/omni/kernel-workflow/SKILL.md"
 V4_ROOT="${WORK_ROOT:?WORK_ROOT}/tools/geak-v4"
 WF_DIR="$V4_ROOT/kernel_workflow"
 WF_JS="$WF_DIR/kernel_workflow.js"

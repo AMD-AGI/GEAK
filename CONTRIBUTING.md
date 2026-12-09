@@ -5,7 +5,7 @@ For this preview, branch from `geak-x-preview` and target that branch in the pul
 ## Where to contribute
 
 - Start changes to GEAK-X with [PRINCIPLES.md](geakx/PRINCIPLES.md). Each [module](geakx/stages/README.md) owns its contract and acceptance criteria.
-- Keep standalone skills in [GEAK Omni](geak-omni/README.md), one directory per skill. Its `SKILL.md` describes when to use it and how to verify the result.
+- Keep standalone skills in [GEAK Omni](omni/README.md), one directory per skill. Its `SKILL.md` describes when to use it and how to verify the result.
 - Keep historical measurements and checksum anchors with their provenance. Add interpretations in [Brain's experience library](geakx/brain/experience/README.md).
 - Document user-facing changes in [the V5 guide](docs/index.rst). Follow the existing naming and formatting conventions in the affected directory.
 
