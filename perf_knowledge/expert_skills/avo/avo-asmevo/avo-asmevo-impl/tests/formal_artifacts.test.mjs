@@ -15,7 +15,7 @@ import {
 
 const root = mkdtempSync(join(tmpdir(), 'formal-artifacts-'));
 const asmBackend = resolve(
-  dirname(fileURLToPath(import.meta.url)), '../../asm-workflow/backend');
+  dirname(fileURLToPath(import.meta.url)), '../asm_layer/backend');
 try {
   const capture = join(root, 'capture');
   mkdirSync(join(capture, 'memory'), { recursive: true });

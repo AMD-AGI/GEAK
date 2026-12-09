@@ -11,6 +11,14 @@ const {
 const RUN_AVO = path.resolve(
   path.dirname(new URL(import.meta.url).pathname), '../run_avo.mjs');
 
+// AsmEvo's shim refuses to start without a complete kerncap capture.
+function fakeCapture(root) {
+  const capture = path.join(root, 'capture');
+  mkdirSync(capture, { recursive: true });
+  writeFileSync(path.join(capture, 'capture_complete'), '');
+  return capture;
+}
+
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     encoding: 'utf8', ...options,
@@ -75,6 +83,8 @@ return { workspace, seeded, pruned, remains: existsSync(args.workspace) };
       scriptPath: workflow,
       args: {
         kernel_path: repo,
+        target_language: 'asm',
+        capture_dir: fakeCapture(root),
         workflow_dir: root,
         exp_root: exp,
         repo,
@@ -127,7 +137,7 @@ return { workspace, pruned, removedPaths, legacy };
     writeFileSync(config, JSON.stringify({
       scriptPath: workflow,
       args: {
-        kernel_path: repo, workflow_dir: root, exp_root: exp, repo, workspace: provisioned,
+        kernel_path: repo, target_language: 'asm', capture_dir: fakeCapture(root), workflow_dir: root, exp_root: exp, repo, workspace: provisioned,
       },
     }));
     run(process.execPath, [RUN_AVO, config]);

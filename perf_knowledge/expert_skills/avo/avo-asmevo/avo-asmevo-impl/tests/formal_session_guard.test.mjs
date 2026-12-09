@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL(
-  '../../workflows/scripts/formal_session_guard.sh', import.meta.url));
+  '../asm_layer/scripts/formal_session_guard.sh', import.meta.url));
 let passed = 0;
 function test(name, fn) {
   try { fn(); passed++; console.log(`ok   - ${name}`); }

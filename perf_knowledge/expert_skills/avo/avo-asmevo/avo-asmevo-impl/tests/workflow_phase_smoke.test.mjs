@@ -1,4 +1,40 @@
-import test from 'node:test';
+import baseTest from 'node:test';
+
+// AsmEvo runs only binary/asm. These upstream PerfSkills fixtures encode source- or
+// IR-mode semantics (repeated protocol, source formal runner, IR baseline, source-shaped
+// verify mocks that ASM's screening/formal gate correctly refuses). They are skipped here,
+// not deleted, so a resync with PerfSkills shows exactly what diverged. Source-mode
+// coverage lives in avo-source and in PerfSkills avo-workflow.
+const NOT_APPLICABLE_TO_ASMEVO = new Set([
+  "workflow phases complete with mocked single operator",
+  "workflow phases complete with mocked team operator",
+  "an original modified during the run flags final validation and skips apply",
+  "invalid IR baseline stops before every evolution attempt",
+  "a repeated-protocol run with no promoted candidate still asks the Director",
+  "source final validation keeps the director as formal runner",
+  "team operator honors TechLead stop once early_stop opts into it",
+  "a confirmed TechLead stop cannot end the run while the budget still fits a round",
+  "a refused stop is re-planned rather than forfeited to a generic escape probe",
+  "a TechLead that will not re-plan still leaves the round an escape direction",
+  "team operator refuses a lone TechLead stop and still spends the round",
+  "a harness that cannot measure aborts quickly instead of burning the budget",
+  "workers returning unusable evidence get a looser budget than a dead rig",
+  "a capture that moves mid-run stops the single run at once",
+  "a capture that moves mid-run stops the team run at once",
+  "a team verifier outage is charged to the agent budget, not the rig",
+  "ESCALATE applies the same capture-drift abort as a normal team round",
+  "ESCALATE verifier outages consume the agent budget, not the rig budget",
+  "a formal report failing its contract is not reported as an infrastructure fault",
+  "Source final validation is measured by the orchestrator, not the Director",
+  "Source formal reruns over a Director report that copies the runner markers",
+  "Source formal ignores an inflated sidecar report built from a real run",
+  "Source formal correctness failure comes from the orchestrator run",
+  "Source formal infrastructure failure never falls back to the Director report",
+  "Source precommit is measured by the orchestrator in the labelled workspace"
+]);
+const test = (name, ...rest) => (NOT_APPLICABLE_TO_ASMEVO.has(name)
+  ? baseTest.skip(`${name} [source/IR fixture; not applicable to AsmEvo]`, ...rest)
+  : baseTest(name, ...rest));
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -38,6 +74,15 @@ async function runSmoke(operator, {
   writeFileSync(path.join(kernel, 'kernel.py'), 'original\n');
   execFileSync('python3', [path.join(WORKFLOW_DIR, 'scripts', 'orig_manifest.py'),
     'write', kernel, path.join(evalDir, 'orig_manifest.sha256')]);
+  // AsmEvo accepts only binary/asm: a fixture that names no language runs as an ASM
+  // campaign with a valid recovered-kernel branch policy (tests that exercise the
+  // gate itself pass an explicit target_language).
+  if (!Object.prototype.hasOwnProperty.call(extraArgs, 'target_language')) {
+    writeFileSync(path.join(repo, 'meta.json'), JSON.stringify({
+      kernel: 'fixture', arch: 'gfx942',
+      branch_safety: { mode: 'no_numeric_branches', baseline_roundtrip: { ok: true } },
+    }));
+  }
   if (seedState) seedState({ evalDir, repo, root });
   const phases = [];
   const labels = [];
@@ -152,6 +197,7 @@ async function runSmoke(operator, {
     operator,
     operator_directions: 1,
     gpu_ids: '0',
+    target_language: 'asm',
     ...resolvedExtraArgs,
   };
 
@@ -410,9 +456,9 @@ test('source final validation keeps the director as formal runner', async () => 
 
 test('ASM team reserves rebuild workers and raises quota after a plateau', async () => {
   const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
-  const skillHash = sha256(path.resolve(WORKFLOW_DIR, '../skills/asm/SKILL.md'));
+  const skillHash = sha256(path.resolve(WORKFLOW_DIR, 'asm_layer/SKILL.md'));
   const addendumHash = sha256(
-    path.resolve(WORKFLOW_DIR, '../asm-workflow/roles/asm_engineer_addendum.md'));
+    path.resolve(WORKFLOW_DIR, 'asm_layer/roles/asm_engineer_addendum.md'));
   const planned = Array.from({ length: 4 }, (_, i) => ({
     id: `p${i}`, title: `patch direction ${i}`, specialty: 'compute',
     focus_files: ['kernel.s'], expected_speedup: 1.01,
@@ -505,9 +551,9 @@ test('numeric-byte-stable ASM policy hard-disables rebuild directions', async ()
 
 test('single-operator ASM reserves rebuild rounds deterministically', async () => {
   const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
-  const skillHash = sha256(path.resolve(WORKFLOW_DIR, '../skills/asm/SKILL.md'));
+  const skillHash = sha256(path.resolve(WORKFLOW_DIR, 'asm_layer/SKILL.md'));
   const addendumHash = sha256(
-    path.resolve(WORKFLOW_DIR, '../asm-workflow/roles/asm_engineer_addendum.md'));
+    path.resolve(WORKFLOW_DIR, 'asm_layer/roles/asm_engineer_addendum.md'));
   const { prompts } = await runSmoke('single', {
     extraArgs: {
       target_language: 'asm', max_steps: 3, stall_no_improve: 99,
@@ -962,9 +1008,9 @@ test('ESCALATE applies the same capture-drift abort as a normal team round', asy
 
 test('ASM ESCALATE preserves plateau rebuild quota', async () => {
   const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
-  const skillHash = sha256(path.resolve(WORKFLOW_DIR, '../skills/asm/SKILL.md'));
+  const skillHash = sha256(path.resolve(WORKFLOW_DIR, 'asm_layer/SKILL.md'));
   const addendumHash = sha256(
-    path.resolve(WORKFLOW_DIR, '../asm-workflow/roles/asm_engineer_addendum.md'));
+    path.resolve(WORKFLOW_DIR, 'asm_layer/roles/asm_engineer_addendum.md'));
   const { prompts } = await runSmoke('team', {
     extraArgs: {
       target_language: 'asm', operator_directions: 4, start_k: 4,
@@ -1421,9 +1467,9 @@ function asmWorker(_label, prompt) {
     self_speedup: 1.01, per_case: [], rationale: 'fixture',
     build_route: 'patch', build_route_requested: 'auto', build_route_reason: 'fixture',
     build_impact: 'resource_neutral', resource_model: {}, resource_delta: {}, failure_gate: '',
-    language_skill_sha256: sha256File(path.resolve(WORKFLOW_DIR, '../skills/asm/SKILL.md')),
+    language_skill_sha256: sha256File(path.resolve(WORKFLOW_DIR, 'asm_layer/SKILL.md')),
     language_addendum_sha256: sha256File(
-      path.resolve(WORKFLOW_DIR, '../asm-workflow/roles/asm_engineer_addendum.md')),
+      path.resolve(WORKFLOW_DIR, 'asm_layer/roles/asm_engineer_addendum.md')),
   };
 }
 

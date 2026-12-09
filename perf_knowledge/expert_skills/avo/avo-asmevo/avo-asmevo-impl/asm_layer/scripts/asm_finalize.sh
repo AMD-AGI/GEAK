@@ -63,7 +63,7 @@ if os.path.isfile(formal_report):
     sys.exit(0)
 
 # AsmEvo is capture-only: without the accepted formal report there is no oracle
-# evidence for this object, and the synthetic diffverify oracle is not allowed.
+# evidence for this object, and the synthetic-input oracle is not allowed.
 print("asm_finalize: no accepted realcap_paired_result.json in the work dir; "
       "AsmEvo finalizes only formally accepted candidates", file=sys.stderr)
 sys.exit(1)
