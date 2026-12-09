@@ -1690,10 +1690,22 @@ def variant_manifest(man, widths, ctxs):
         raise ValueError("ut_manifest.json has no case to model the variant on")
     seed0 = max([int(s) for c in cases for s in c.get("seeds") or []] + [0]) + 1
     out, k = [], 0
+    verify = tmpl.get("regime") == "target_verify" and int(tmpl.get("q") or 0) >= 2
     for w in widths:
         for c in ctxs:
             case = {key: v for key, v in tmpl.items() if key not in ("boundary", "residues")}
-            out.append(dict(case, sig=UM.sig_of(w, c), width=int(w), ctx=int(c), seeds=[seed0 + k]))
+            if verify:
+                # a verify case: T = reqs x q tokens, its own seeded acceptance schedule for that request count
+                q, seed = int(tmpl["q"]), seed0 + k
+                r = int(w) // q
+                if r * q != int(w):
+                    raise ValueError(f"variant width {w} is not a multiple of the verify q {q}")
+                aseed = seed + UM.VERIFY_ACCEPT_SALT
+                out.append(dict(case, sig=UM.verify_sig(r, q, c), width=int(w), reqs=r, ctx=int(c), seeds=[seed],
+                                accept={"seed": aseed,
+                                        "schedule": UM.verify_schedule(aseed, r, q - 1, int(tmpl["steps"]))}))
+            else:
+                out.append(dict(case, sig=UM.sig_of(w, c), width=int(w), ctx=int(c), seeds=[seed0 + k]))
             k += 1
     new = dict(man, layer_cases=out)
     if isinstance(new.get("sequence"), dict):
@@ -1727,6 +1739,12 @@ def variant_cases(text, widths, ctxs):
     if not isinstance(spec, dict) or not set(CASES_SPEC_KEYS) <= set(spec):
         raise ValueError(f"{NO_SPEC} (SPEC lacks one of {' / '.join(CASES_SPEC_KEYS)}: a hand-written cases.py)")
     want = {"contexts": [int(c) for c in ctxs], "widths": [int(w) for w in widths]}
+    ver = spec.get("verify")
+    if isinstance(ver, dict) and ver.get("k"):
+        # a target_verify task: SPEC widths are its decode widths (none), its verify batches are verify.reqs
+        q = int(ver["k"]) + 1
+        want = {"contexts": want["contexts"], "widths": [],
+                "verify": dict(ver, reqs=[int(w) // q for w in widths])}
     if all(spec[k] == v for k, v in want.items()):
         return text
     return text[:m.start(1)] + json.dumps(dict(spec, **want)) + text[m.end(1):]
@@ -1833,6 +1851,9 @@ def build_variant(task, kernel_src, dst, widths, ctxs, tol=None, notes=None):
     os.makedirs(cache)
     meta = _json(os.path.join(dst, "meta.json"), {})
     meta.update(widths=[int(w) for w in widths], context_buckets=[int(c) for c in ctxs])
+    if isinstance(meta.get("verify"), dict) and meta["verify"].get("k"):     # widths are reqs x q tokens
+        q = int(meta["verify"]["k"]) + 1
+        meta["verify"] = dict(meta["verify"], reqs=[int(w) // q for w in widths])
     if tol is not None:
         meta["tol"] = tol
         meta["numerics"] = dict(meta.get("numerics") or {}, layer_tol=tol)
@@ -1870,8 +1891,17 @@ def gpu_cases(meta, support):
     reaches the largest context would not see the native path there."""
     sw = sorted(support["widths"])
     ctxs = sorted(c for c in _ints(meta.get("context_buckets")) if c <= support["max_context"]) or [support["max_context"]]
-    out_w = next((w for w in sorted(_ints(meta.get("widths"))) if w not in sw), None) or (max(sw) + 1)
     ext = _uniq([ctxs[0], ctxs[-1]])
+    sd = support.get("spec_decode") if isinstance(support.get("spec_decode"), dict) else None
+    if sd and int(sd.get("q") or 0) >= 2:
+        # a target_verify task: widths are TOKEN widths reqs x q; the fallback is a request count outside the
+        # supported set (its batch is still a uniform q-token verify batch, so only the request count is out of
+        # support), the boundary the extreme supported request counts
+        q = int(sd["q"])
+        reqs = sorted(_ints(sd.get("reqs"))) or sorted({w // q for w in sw})
+        out_r = next(r for r in range(1, max(reqs) + 2) if r not in reqs)
+        return (out_r * q, ext), (_uniq([reqs[0] * q, reqs[-1] * q]), ext)
+    out_w = next((w for w in sorted(_ints(meta.get("widths"))) if w not in sw), None) or (max(sw) + 1)
     return (out_w, ext), (_uniq([sw[0], sw[-1]]), ext)
 
 
