@@ -110,7 +110,7 @@ const headlineMetrics = [g => metricFamily(g) === "Token throughput",
 
 function headlines(entries) {
   const picks = headlineMetrics.map(test => ranked(entries.filter(test))[0]).filter(Boolean);
-  return picks.length ? picks : ranked(entries).slice(0, 1);
+  return picks.length ? picks : ranked(entries.filter(g => g.family !== "Other")).slice(0, 1);
 }
 
 function gainCell(label, entries = [], pick = e => ranked(e).slice(0, 1)) {
@@ -388,6 +388,7 @@ function render() {
   $("page").textContent = (page + 1) + " / " + pages;
   $("prev").disabled = page === 0;
   $("next").disabled = page + 1 >= pages;
+  renderGroups(filtered);
   updateUrl();
 }
 
@@ -433,13 +434,14 @@ function renderWeek() {
   $("week-list").replaceChildren(...items);
 }
 
-function renderGroups() {
+// Follows every filter except status, like the Overall status counts, so the state split stays visible.
+function renderGroups(shown) {
   const groups = [
     ["Community", "Upstream open-source projects", pr => pr.repo !== "AMD-AGI/AKLR"],
     ["AKLR", "AMD-AGI/AKLR kernel library", pr => pr.repo === "AMD-AGI/AKLR"]
   ];
   $("groups").replaceChildren(...groups.map(([name, about, member]) => {
-    const prs = snapshot.prs.filter(member);
+    const prs = shown.filter(member);
     const recent = prs.filter(thisWeek);
     const card = element("div", "group");
     const head = element("div", "group-head");
@@ -462,7 +464,6 @@ function renderGroups() {
 }
 
 renderWeek();
-renderGroups();
 fillMulti("repo", snapshot.repositories);
 fillMulti("author", snapshot.members);
 document.addEventListener("click", event => {

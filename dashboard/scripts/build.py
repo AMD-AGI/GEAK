@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a static snapshot of public upstream PRs authored by registered GitHub users."""
 import argparse
+import hashlib
 from datetime import datetime, timezone
 from html import escape
 import json
@@ -254,10 +255,19 @@ def collect(members, cache, links=(), *, read=True):
         if author.casefold() != opener.casefold():
             row["submitted_by"] = opener
         old = cache.get(url)
-        # The LLM reads a PR again only when the PR or the model changes.
-        if (old and old.get("extracted_at") and old["details"].get("extractor") == extractor() and
-                old["updated_at"] == updated and old["state"] == state and old.get("author") == author and
-                old.get("submitted_by") == row.get("submitted_by") and old.get("co_authors") == coauthors):
+        sources = [(url, pr.get("body") or "")]
+        authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
+        for comment in discussion:
+            if (comment.get("user") or {}).get("login", "").casefold() in authors:
+                sources.append((comment["html_url"], comment.get("body") or ""))
+        # Status, timestamps and reviews refresh on every scan. The LLM reads a PR again only when the
+        # text it reads (title, description, the authors' comments) or the extractor changes.
+        row["sources_digest"] = hashlib.sha256(json.dumps([row["title"], sources]).encode()).hexdigest()
+        unchanged = old and old.get("extracted_at") and old["details"].get("extractor") == extractor() and (
+            old.get("sources_digest") == row["sources_digest"] or
+            # Snapshots from before the digest existed: fall back to the PR's update time once.
+            ("sources_digest" not in old and old["updated_at"] == updated))
+        if unchanged:
             row["details"] = old["details"]
             row["extracted_at"] = old["extracted_at"]
         elif not read:
@@ -265,11 +275,6 @@ def collect(members, cache, links=(), *, read=True):
                                                              "kernels": [], "stages": [], "kernel_gain": [], "model_gain": []}
             row["extracted_at"] = (old or {}).get("extracted_at")
         else:
-            sources = [(url, pr.get("body") or "")]
-            authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
-            for comment in discussion:
-                if (comment.get("user") or {}).get("login", "").casefold() in authors:
-                    sources.append((comment["html_url"], comment.get("body") or ""))
             try:
                 row["details"] = extract(row["title"], sources)
                 row["extracted_at"] = now.isoformat(timespec="seconds")

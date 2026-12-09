@@ -50,6 +50,7 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(llm.e2e_uplift([ttft, p50, {"family": "Interactivity", "context": "p90 interactivity", "uplift": 9.0},
                                          {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 9.0)
         self.assertEqual(llm.e2e_uplift([ttft, p50]), 102.0)
+        self.assertIsNone(llm.e2e_uplift([{"family": "Other", "context": "server launch time", "uplift": 900.0}]))
 
     def test_quotes_must_come_from_the_cited_comment(self):
         reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", speedup_low=1.3, speedup_high=1.3, quote="1.3x faster", source=1)])
@@ -244,6 +245,16 @@ class BuildTests(unittest.TestCase):
             cache = {r["url"]: r for r in rows}
             with patch.object(build, "extract", side_effect=AssertionError("unexpected re-extraction")):
                 self.assertEqual(build.collect(["alice"], cache), rows)
+            # A new review or a state change refreshes the row without reading the PR again.
+            pulls[1]["updated_at"] = "2026-03-01T00:00:00Z"
+            with patch.object(build, "extract", side_effect=AssertionError("unexpected re-extraction")):
+                self.assertEqual(build.collect(["alice"], cache)[0]["updated_at"], "2026-03-01T00:00:00Z")
+            # An edited description is read again.
+            pulls[1]["body"] += "\nModel gain: +5% output tok/s"
+            with patch.object(build, "extract", side_effect=read) as reread:
+                build.collect(["alice"], cache)
+            self.assertEqual([c.args[1][0][0] for c in reread.call_args_list], [PR + "1"])
+            pulls[1]["body"] = pulls[1]["body"].rsplit("\n", 1)[0]
             pulls[2]["draft"], pulls[3]["state"] = False, "open"
             current = build.collect(["alice"], cache)
             self.assertEqual({r["number"]: r["state"] for r in current},
