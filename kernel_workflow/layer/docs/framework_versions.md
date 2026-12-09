@@ -142,6 +142,23 @@ Columns: **fw / src** = installed framework version and the source commit the ta
   - state caches are not idempotent: a candidate that calls the layer more often than native (e.g. an internal
     autotune) advances the state and is judged against the wrong step.
   - the CPU test failures of the 5aea30579 entry (knowledge drift) are unchanged.
+  - (2026-12-09, mk_glm53_mtp) a full `vllm serve` of GLM-5.3-Flash hangs right after the weights load: vLLM's ROCm
+    extensible-KV-cache probe (`vllm/utils/vmm_driver.py`, `hipMemSetAccess`) never returns on this HIP runtime. Serve
+    with `--disable-extensible-kv-cache` (and `--limit-mm-per-prompt '{"image":0,"video":0}'`, else the multimodal
+    preprocessor demands the Rust frontend). MTP (`--speculative-config '{"method":"mtp","num_speculative_tokens":3}'`)
+    then works; with `--no-enable-prefix-caching` on top, the startup kernel warmup faults (HSA memory fault) unless
+    `--kernel-config '{"enable_jit_warmup": false}'` or `--enforce-eager`. The layer harness never launches a server and is
+    not affected.
+  - aiter's `mha_varlen_fwd_bf16_nlogits_nbias_mask_lse_ndropout_nskip_nqscale` is not shipped (its JIT build fails): a
+    batched prefill of short chunks WITH context takes layer 3's sparse-MLA dense-MHA route and fails. The prefix vehicle
+    therefore prefills multi-sequence cases one sequence at a time (`prefix_live._prefill_each`).
+  - GLM-5.3's mHC decoder layer returns four tensors: it needs the `carried` compare form (router near-tie handling) from
+    `freeze_layer.compare_spec`; a task frozen before that fix has no compare form and fails candidates on native's own
+    router near ties (re-freeze from scaffold, then re-calibrate).
+  - On this host the GPUs of one TP group read 10-17 % busy (no process) whenever the other group is busy: `gpu_lock.sh`'s
+    idle pre-check then refuses ("foreign work"); runs sharing the host set `GEAK_GPU_REQUIRE_IDLE=0` (the lock still
+    serializes), and stub timing can read "contended" while the other group runs heavy work (rerun when quiet).
+  - MTP target_verify (k=3) is frozen and gated on this image: `docs/direct_layer.md`, layer-ut.md "target_verify".
 - harness commits needed: those of the 5aea30579 entry, `cd9c1405` (state caches, null block 0, hybrid cache sizes,
   quant mapping, sorted MoE top-k, prune keep layer + 2).
 
