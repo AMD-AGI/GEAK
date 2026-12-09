@@ -51,7 +51,7 @@ standard: `delta% > 0.5% noise band AND cand_min > ref_max` on a tight same-sess
 | [`by_kernel/megamoe_ep8_mi355x.md`](by_kernel/megamoe_ep8_mi355x.md) | EP8 MoE → persistent kernel(s) | **1.17x @ T=64, 1.22x @ T=8192** rank-max (measured) | multi-GPU fusion |
 | [`by_kernel/mega_attention_mi355x.md`](by_kernel/mega_attention_mi355x.md) | TP attention regions fused into 1-2 launches | **1.58x** output boundary, 1.17x block, 1.13-1.20x DCP verify (measured) | multi-GPU fusion |
 | [`by_kernel/mega_moe_mi355x.md`](by_kernel/mega_moe_mi355x.md) | EP / TP MoE regions fused into 1-6 launches | **1.22x** MegaMoE 8192, 1.12-1.19x at 64, 1.06x GLM-5.3 decode (measured) | multi-GPU fusion |
-| [`by_kernel/fusion_geak_vs_bare_claude_code_mi355x.md`](by_kernel/fusion_geak_vs_bare_claude_code_mi355x.md) | L3 mega: GEAK vs a bare Claude Code session | attention block 1.32x vs 1.01x; EP8 MoE 1.16x vs 1.45x (measured) | workflow comparison |
+| [`by_kernel/fusion_geak_vs_bare_claude_code_mi300x.md`](by_kernel/fusion_geak_vs_bare_claude_code_mi300x.md) | L3 mega: GEAK vs a bare Claude Code session | attention block 1.32x vs 1.01x; EP8 MoE 1.16x vs 1.45x (measured) | workflow comparison |
 
 ## Cross-links
 - Workflows: [`../workflows/`](../workflows/) · Operators: [`../operators/`](../operators/)
@@ -61,4 +61,4 @@ standard: `delta% > 0.5% noise band AND cand_min > ref_max` on a tight same-sess
 ## Sources
 - Provenance ledger for the GEMM/attention levers: `GEAK/e2e_workflow/knowledge/{gemm_tuning/aiter_gemm_tuning.md,gemm_attention_backends.md}`.
 
-<!-- MANIFEST: case_studies index — routes to by_model/{qwen3.5-27b_sglang_e2e,deepseek_mla_mi300x,llama_fp8_serving,glm53_tp4ep4_l3_mega_mi355x} and by_kernel/{gemm_aiter_db_tuning,gated_delta_backend_swap,fused_norm_quant_win,mfma_tile_selection,megamoe_ep8_mi355x,mega_attention_mi355x,mega_moe_mi355x,fusion_geak_vs_bare_claude_code_mi355x}; every number labelled measured-by-us vs vendor-reported. -->
+<!-- MANIFEST: case_studies index — routes to by_model/{qwen3.5-27b_sglang_e2e,deepseek_mla_mi300x,llama_fp8_serving,glm53_tp4ep4_l3_mega_mi355x} and by_kernel/{gemm_aiter_db_tuning,gated_delta_backend_swap,fused_norm_quant_win,mfma_tile_selection,megamoe_ep8_mi355x,mega_attention_mi355x,mega_moe_mi355x,fusion_geak_vs_bare_claude_code_mi300x}; every number labelled measured-by-us vs vendor-reported. -->

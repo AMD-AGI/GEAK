@@ -1,17 +1,17 @@
 ---
-title: L3 mega fusion on MI355X — GEAK against a bare Claude Code session
+title: L3 mega fusion on MI300X — GEAK against a bare Claude Code session
 kind: case_study
-gens: [gfx950]
+gens: [gfx942]
 dtypes: [bf16, fp8_e4m3, mxfp4]
 regimes: [decode]
 status: experimental
 updated: 2026-12-09
 sources:
-  - bare Claude Code runs on 8x MI355X, 2026-11-28 (Opus, adaptive thinking, minimal prompt, no skill)
+  - bare Claude Code runs on 8x MI300X, 2026-11-28 (Opus, adaptive thinking, minimal prompt, no skill)
   - GEAK kernel_workflow / mode=mega runs on the same cases, 2026-11
 ---
 
-# L3 mega fusion: GEAK against a bare Claude Code session (MI355X)
+# L3 mega fusion: GEAK against a bare Claude Code session (MI300X)
 
 > **Measured-by-us.** Each bare-session patch was re-scored on a clean copy with the case's own verify script, the
 > baseline measured before and after on the same GPUs (denominator = their mean). The GEAK column was measured in a
@@ -33,6 +33,6 @@ sources:
 - Both bare sessions stopped on their own judgement well inside their budget (2.7 h of 8 h, 9 h of 16 h).
 
 ## Sources
-- Bare Claude Code runs on 8x MI355X, 2026-11-28: the attention block (8 h budget) and the EP8 MoE (16 h budget);
+- Bare Claude Code runs on 8x MI300X (gfx942), 2026-11-28: the attention block (8 h budget) and the EP8 MoE (16 h budget);
   re-scored with each case's verify script. GEAK numbers from the KF-vs-CC progress log
   of the same cases, 2026-11. Measured-by-us.

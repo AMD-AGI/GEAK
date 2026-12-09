@@ -115,6 +115,6 @@
   it, the stored starting points.
 - `case_studies/by_kernel/megamoe_ep8_mi355x.md`: the full size table (1 to 16384 tokens/rank, decode buckets 128 /
   256 now covered by a single kernel at 1.15-1.19x), the 64-token roofline steps, and what the deployed workload calls.
-- **New**: `case_studies/by_kernel/fusion_geak_vs_bare_claude_code_mi355x.md` (the two L3 cases against a bare
-  session), `optimization/multi_gpu_fusion/l3_regions_by_model.md` (L3 regions per model and config) and
+- **New**: `case_studies/by_kernel/fusion_geak_vs_bare_claude_code_mi300x.md` (the two L3 cases against a bare
+  Claude Code session, measured on MI300X), `optimization/multi_gpu_fusion/l3_regions_by_model.md` (L3 regions per model and config) and
   `optimization/multi_gpu_fusion/mi355x_stack_notes.md`; `when_to_fuse.md` gains the measured fuse-or-tune rules.
