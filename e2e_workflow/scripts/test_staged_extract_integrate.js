@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'e2e_workflow.js'), 'utf8');
 const phaseSlice = src.slice(
-  src.indexOf('const RAW_PHASES ='),
+  src.indexOf('const PHASES ='),
   src.indexOf('const ST = A.state || {};')
 );
 

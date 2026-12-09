@@ -1191,10 +1191,10 @@ const MODEL_NAME_HINT = (MODEL_PATH || KERNEL_PATH).replace(/\/+$/, '').split('/
 // Phase-scoped driving (so a long run survives host-session compaction): args.phases = subset of
 // {setup,config,tune,head,kernel,final,extract,integrate}, default 'all'. State crosses phases via
 // the return value (no fs): pass the prior return back as args.state. Unrequested phases load carried state.
-const RAW_PHASES = String(A.phases || 'all').split(',').map(s => s.trim()).filter(Boolean);
 const PHASES = (() => {
+  const RAW_PHASES = String(A.phases || 'all').split(',').map(s => s.trim()).filter(Boolean);
   const expanded = new Set(RAW_PHASES);
-  if (expanded.has('extract') && !(A.state && Array.isArray(A.state.headQueue) && A.state.headQueue.length)) {
+  if (expanded.has('extract') && !(A.state && (A.state.eval_dir || (Array.isArray(A.state.headQueue) && A.state.headQueue.length)))) {
     expanded.add('setup');
   }
   if (expanded.has('integrate') && !expanded.has('no_final')) {
@@ -5323,7 +5323,7 @@ function tuningIntegrateInputs() {
 // ===========================================================================
 // PHASE: Extract (staged Stage 1 for external / Forge multi-host collaborators)
 // ===========================================================================
-if (want('extract') && headQueue.length && HEAD_BUDGET > 0) {
+if (want('extract') && !KERNEL_EXTRACT_ON && headQueue.length && HEAD_BUDGET > 0) {
   phase('Extract');
   const toExtract = headQueue.slice(0, HEAD_BUDGET).map((c, i) => ({
     ...c, idx: i, gpu_id: GPU_LIST[i % GPU_LIST.length],
@@ -5332,7 +5332,7 @@ if (want('extract') && headQueue.length && HEAD_BUDGET > 0) {
   log(`[extract-phase] extracting ${toExtract.length} head task(s) for external collaborator fan-out${SHARED_KB_PRIOR ? ` (SHARED_KB prior: ${SHARED_KB_PRIOR})` : ''}.`);
   extractedHeads = [];
   for (const h of toExtract) {
-    const ext = await extractWithBaseline(
+    const extracted = await extractWithBaseline(
       'kernel_extractor', 'extract_op',
       'Build a standalone op unittest for a head kernel (staged extract for external collaborators).' + sharedKbPriorNote(), {
         EVAL_DIR, MODEL_PATH, GPU_ID: h.gpu_id, WORKLOAD, KERNEL: h, GEMM_SYNTH: gemmSynthFor(h),
@@ -5343,19 +5343,19 @@ if (want('extract') && headQueue.length && HEAD_BUDGET > 0) {
         PREFILL_M_NOTE: 'also include the profiled large prefill M (chunk size, ~thousands) per (N,K)',
       },
       { phase: 'Extract', label: `extract_op ${h.short_name}`, schema: EXTRACT_OP_SCHEMA });
-    if (ext && ext.smoke === 'pass' && ext.task_dir && hasFrozenBaseline(ext)) {
+    if (extracted && extracted.smoke === 'pass' && extracted.task_dir && hasFrozenBaseline(extracted)) {
       extractedHeads.push({
-        short_name: h.short_name, task_dir: ext.task_dir, op_kind: ext.op_kind || h.op_kind || '',
+        short_name: h.short_name, task_dir: extracted.task_dir, op_kind: extracted.op_kind || h.op_kind || '',
         pct_gpu_time: h.pct_gpu_time || 0,
         roofline_pct: h.roofline_pct || 0, headroom_class: h.headroom_class || '',
-        target_callable: ext.target_callable || h.target_callable || '',
+        target_callable: extracted.target_callable || h.target_callable || '',
         live_call_seam: h.live_call_seam || '', engagement_check: h.engagement_check || '',
-        workload_path: ext.workload_path || '',
-        shared_kb_path: `${ext.task_dir}/SHARED_KB.md`,
-        shapes: ext.shapes || {}, dtype: ext.dtype || '', regime: h.regime || '',
+        workload_path: extracted.workload_path || '',
+        shared_kb_path: `${extracted.task_dir}/SHARED_KB.md`,
+        shapes: extracted.shapes || {}, dtype: extracted.dtype || '', regime: h.regime || '',
       });
     } else {
-      flaggedHeads.push({ short_name: h.short_name, pct_gpu_time: h.pct_gpu_time, stage: 'extract', gate: 'extract_failed', reason: extractFailWhy(ext) });
+      flaggedHeads.push({ short_name: h.short_name, pct_gpu_time: h.pct_gpu_time, stage: 'extract', gate: 'extract_failed', reason: extractFailWhy(extracted) });
     }
   }
   log(`[extract-phase] extracted ${extractedHeads.length}/${toExtract.length} head task(s).`);
