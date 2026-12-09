@@ -29,6 +29,8 @@ Single-GPU fusion (epilogue/prologue, norm+quant) is `[[optimization/kernel_fusi
 | `[[optimization/multi_gpu_fusion/persistent_kernel_sync.md]]` | readiness counters, memory scope, residency, replay safety; what gfx950 actually emits |
 | `[[optimization/multi_gpu_fusion/debugging_fused_kernels.md]]` | localizing a fault or hang inside one launch |
 | `[[optimization/multi_gpu_fusion/measuring_fused_kernels.md]]` | timing an 8-rank operator, proving the A/B ran two binaries, measuring overlap |
+| `[[optimization/multi_gpu_fusion/l3_regions_by_model.md]]` | where L3 mega fusion applies per model and serving config: DeepSeek-V4-Pro, GLM-5.x |
+| `[[optimization/multi_gpu_fusion/mi355x_stack_notes.md]]` | MI355X toolchain, communication and box issues that cost runs |
 
 ## Five rules that cost the most to learn
 

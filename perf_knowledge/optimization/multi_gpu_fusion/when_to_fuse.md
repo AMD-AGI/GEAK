@@ -55,6 +55,18 @@ Record per edge: handover yes/no and why; measured headroom; waves and window; s
   reference design is cited, name the mechanism copied; fast GEMM libraries take pre-quantized input
   and keep dispatch/combine outside.
 
+## Fuse or tune: what the measurements said (MI355X / MI300X, six operators)
+- Compare the **best** of each path: fusion first tunes its members, then fuses, so "fused" is compared with "each
+  member tuned", never with today's kernels.
+- **The fused structure alone never gained more than ~5%**, and three of six were slower (0.32-0.84x) until stage
+  parity was restored. With in-kernel work after fusion all six beat the tuned production path (1.05x-1.50x), and
+  most of the gain came from that in-kernel work (MegaMoE 67-77%, attention-output ~97%).
+- Decide with **G - L**: G = what only fusion can add (removed waits and HBM round trips, overlap), L = what fusion
+  costs (one resource shape for every stage, grid fill, lost per-stage tuning). Measure G with a no-payload control
+  and several M; read L from metadata and stage-parity arms.
+- **Fixed rules predicted badly**: decisions frozen in advance from such estimates were right in 2 of 7 regions,
+  against 57-62% for agents that measured as they went. Use the rules to order the tries, not to skip them.
+
 ## The cheaper-lever ladder (stop at the first rung that closes the measured gap)
 1. Remove work (algorithm, layout, padding, precision).
 2. Fuse adjacent kernels that share operands.

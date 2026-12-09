@@ -102,3 +102,19 @@
   baselines and fused results per tokens/rank, operator traps, the positive-control recipe.
 - Cross-links from `optimization/README.md`, `optimization/kernel_fusion_strategy.md` and
   `case_studies/README.md`. No operator, taxonomy or SOTA-card change.
+
+## MI355X multi-GPU fusion results (2026-12-09)
+- **New**: `case_studies/by_kernel/mega_attention_mi355x.md`: four TP4 attention regions on MI355X (output
+  boundary, whole verify block, context-parallel tail, DSA verify block): what fused, what limited it, starting
+  from a stored implementation.
+- **New**: `case_studies/by_model/glm53_tp4ep4_l3_mega_mi355x.md`: GLM-5.3 TP4/EP4 decode, L3 mega fusion of the
+  attention and MoE blocks, results to e2e and why the ceiling was low.
+- Two learned cards (`mega_moe`, `mega_attention`, gfx950 decode) from the GLM-5.3 run.
+- **New**: `case_studies/by_kernel/mega_moe_mi355x.md`: five MoE regions on MI355X (MegaMoE EP8 small and large
+  tokens/rank, a replicated-activation TP/EP block, the GLM-5.2 and GLM-5.3 MoE regions): what fused, what limited
+  it, the stored starting points.
+- `case_studies/by_kernel/megamoe_ep8_mi355x.md`: the full size table (1 to 16384 tokens/rank, decode buckets 128 /
+  256 now covered by a single kernel at 1.15-1.19x), the 64-token roofline steps, and what the deployed workload calls.
+- **New**: `case_studies/by_kernel/fusion_geak_vs_bare_claude_code_mi355x.md` (the two L3 cases against a bare
+  session), `optimization/multi_gpu_fusion/l3_regions_by_model.md` (L3 regions per model and config) and
+  `optimization/multi_gpu_fusion/mi355x_stack_notes.md`; `when_to_fuse.md` gains the measured fuse-or-tune rules.

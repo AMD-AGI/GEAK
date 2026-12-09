@@ -37,17 +37,49 @@ hidden 7168, inter 3072, MXFP8 activations and MXFP4 weights (1x32 blocks, e8m0 
 | dispatch payload per rank | ≈7 KiB·6T; ≈363 MB at T=8192 (xGMI-bound) |
 
 ## Baseline and best fused result
-| T = mtpr | frozen baseline | best fused | structure |
-|---|---|---|---|
-| 64 | 0.3458 ms | 0.2946 ms (1.174x) | one persistent kernel (`megamoe_small_mtpr_fusion`) |
-| 128 | 0.3612 ms | none faster (two-launch 0.877x) | — |
-| 256 | 0.4573 ms | 1.035x | two-launch pipeline |
-| 2048 | 1.5721 ms | 1.096x | two-launch pipeline |
-| 4096 | 2.5075 ms | 1.207x | two-launch pipeline |
-| 8192 | 4.6751 ms | ≈3.85 ms (1.216x graph A/B; 1.155x certified) | two-launch pipeline (`megamoe_ep_mega_fusion`) |
-| 16384 | 9.0004 ms | 1.194x | two-launch pipeline, 8192 tuning |
+Paired CUDA-graph A/B against the frozen 4-launch baseline, 3 rounds per size (a range finder; the full workflow
+re-test is stricter). "T / cap" = tokens per rank / operator capacity (`max_tok_per_rank`).
 
-GEAK `mode=mega` without any expert skill reached **1.13x at MTPR 64** and **1.16x at MTPR 8192**.
+| T / cap | best known | launches | structure |
+|---|---|---|---|
+| 1 / 64 | 1.31x | 1 | single persistent kernel (v3.5); only ~6 experts per rank are touched |
+| 16 / 64, 32 / 64, 32 / 32 | 1.16-1.17x | 1 | single persistent kernel (v3.5) |
+| 64 / 64 | 1.17-1.19x (frozen 0.345 ms -> 0.295 ms) | 1 | single persistent kernel (v3.5) |
+| 84 / 128, 128 / 128 | 1.16x, 1.15x | 1 | single kernel with decode-bucket GEMM2 configs, multi-round send, work split evenly over the 8 XCDs (v3.2-decode) |
+| 168 / 256 | 1.19x | 1 | v3.2-decode |
+| 256 / 256 | 1.035x (single kernel 0.97x) | 2 | two-launch pipeline |
+| 512-1024 | 1.05-1.06x | 2 | two-launch pipeline (earlier build) |
+| 2048, 4096 | 1.10x, 1.21x | 2 | two-launch pipeline (earlier build; the 8192 tuning gives 1.08x, 1.18x) |
+| 8192 | 1.22x (frozen 4.68 ms -> 3.85 ms; 1.155x certified run) | 2 | two-launch pipeline, 8192 tuning (`megamoe_ep_mega_fusion`) |
+| 16384 | 1.19x | 2 | two-launch pipeline, 8192 tuning |
+
+- The structure boundary is near **200 tokens/rank**: a capacity-256 operator called with 168 tokens is best as one
+  kernel, with 256 tokens as the two-launch pipeline. The two-launch pipeline loses at 128 and below (0.88-0.90x).
+- The v3.5 kernel asserts at capacities above 64 (its GEMM2 tile and residency assumptions); v3.2-decode covers 128 /
+  256 but lacks v3.3-v3.5's later levers and is ~4% slower at 64.
+- The single kernel loses at 256 / 256 because a 32-row GEMM2 M-tile splits ~35-row experts into two tiles and reads
+  their weights twice; a 64-row tile at 256 and above avoids it.
+- Large-token levers are size-tuned: the 8192 tuning is best at 8192 and 16384 and worse than the earlier build at
+  2048 and 4096.
+- GEAK `mode=mega` without any expert skill reached **1.13x at MTPR 64** and **1.16x at MTPR 8192**.
+
+### Where the 64-token gain came from (roofline efficiency 68.1% -> 76.5%, 1.13x)
+| step | cumulative |
+|---|---|
+| fuse quant, dispatch, GEMM1, GEMM2 and combine into one kernel, with GEMM1/GEMM2 tiles overlapped | 1.06x |
+| overlap GEMM2 results with the combine transfer | 1.11x |
+| remove extra waits and synchronization | 1.12x |
+| prefetch GEMM2 weights into cache | 1.13x |
+
+### What the deployed workload actually calls (InferenceX agentic, DeepSeek-V4-Pro, EP8)
+- The deployment builds **one capacity-8192 instance for every call**. Decode calls carry 70-112 rows per rank at
+  conc 128, 84-196 at conc 256, 140-308 at conc 384; full 8192-token prefill chunks are 14-35% of MoE time.
+  MegaMoE is about 32% of rank wall time.
+- A capacity-matched instance alone is already much faster at small T than the deployed capacity-8192 one (about
+  0.5x the time at 1 token, 0.8x at 64), so capacity-bucketed instances are a large part of the real gain, and a
+  `_mtpr<cap>` guard measured against a same-capacity baseline understates it.
+- A hand-built package (decode single kernel per bucket + prefill pipeline) measured +10-11% e2e at conc 128/256 and
+  +3% at conc 384, GSM8K unchanged.
 
 ## Regimes
 - **Latency / partial weights (T ≈ 1–8).** 6–31 of 48 experts touched; fixed costs dominate (launch
@@ -59,8 +91,8 @@ GEAK `mode=mega` without any expert skill reached **1.13x at MTPR 64** and **1.1
   the best was ~291 µs graph time: GEMMs ≈1.12x the HBM ideal, front end ≈20 µs, combine tail ≈4 µs.
   Levers: one persistent kernel; each weight byte read once with per-CU contiguous chunks and
   non-temporal loads; GEMM2 on an m-tile as soon as its GEMM1 stripes finish (per-tile counters);
-  overlap the front end only through bytes already in flight; combine fused into the tail. 256–1024:
-  measure both families.
+  overlap the front end only through bytes already in flight; combine fused into the tail. The
+  single kernel holds up to ~200 tokens/rank; from 256 the two-launch pipeline wins (see the table).
 - **Compute + communication (T ≥ ~2048).** Math and payloads both exceed the weight read. Levers:
   persistent two-launch pipeline (quantization separate), stripe-level GEMM1 completion feeding GEMM2,
   GEMM2 preemption under skew, in-kernel combine after local drain, block-FP8 transport. Single-kernel
