@@ -61,9 +61,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           # An LLM reads each new or changed PR. Unchanged PRs reuse the cached reading.
-          ANTHROPIC_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
-          ANTHROPIC_API_KEY: ${{ secrets.LITELLM_API_KEY }}
-          DASHBOARD_LLM_MODEL: ${{ vars.DASHBOARD_LLM_MODEL || 'claude-opus-5-5' }}
+          # AMD LLM gateway; the base URL is the repository variable DASHBOARD_LLM_BASE_URL.
+          ANTHROPIC_BASE_URL: ${{ vars.DASHBOARD_LLM_BASE_URL }}
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.AMD_LLM_API_KEY }}
+          ANTHROPIC_CUSTOM_HEADERS: "Ocp-Apim-Subscription-Key: ${{ secrets.AMD_LLM_API_KEY }}"
+          DASHBOARD_LLM_MODEL: ${{ vars.DASHBOARD_LLM_MODEL || 'claude-opus-5.5' }}
           # Pull requests from forks get no secrets; their preview reuses cached readings only.
           NO_LLM: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json $([ "$NO_LLM" = true ] && echo --no-llm)
