@@ -47,7 +47,7 @@ h2{font-size:23px;letter-spacing:-.035em}
 .timezone{margin-left:auto;color:var(--muted);font-size:12px}
 .filters{flex-wrap:wrap;gap:9px;padding:17px 23px 21px}
 .filters input,.filters select,.filters button,.pagination button{border:1px solid #cbd4dc;border-radius:5px;min-height:38px;background:white;padding:6px 10px;font-size:13px}
-.search{flex:1 1 230px;max-width:450px}
+.search{flex:0 1 200px;margin-left:auto}
 .search input,.filters select{width:100%}
 .filters select,.filters button,.pagination button{cursor:pointer}
 .columns,.pr-heading{display:grid;grid-template-columns:minmax(150px,2.2fr) minmax(78px,.9fr) minmax(82px,.85fr) 90px minmax(74px,.83fr) repeat(2,minmax(92px,1.2fr)) repeat(3,minmax(77px,.8fr)) 8px;align-items:center;gap:10px;padding:0 18px}

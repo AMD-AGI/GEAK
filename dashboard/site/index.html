@@ -35,7 +35,6 @@
         <p>On GitHub, click <strong>Create</strong> to submit the prefilled issue.</p>
       </div>
       <form class="filters" role="search" onsubmit="return false">
-        <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search PRs, kernels, models…" autocomplete="off"></label>
         <details class="multi" id="repo" data-all="All repositories" data-unit="repositories"><summary></summary><fieldset><legend class="sr">Repositories</legend></fieldset></details>
         <details class="multi" id="author" data-all="All authors" data-unit="authors"><summary></summary><fieldset><legend class="sr">Authors</legend></fieldset></details>
         <fieldset class="dates"><legend class="sr">Date range</legend>
@@ -45,6 +44,7 @@
         </fieldset>
         <label><span class="sr">Sort</span><select id="sort"><option value="">Sort by E2E uplift</option><option value="updated">Sort by updated time</option><option value="submitted">Sort by submitted time</option></select></label>
         <button type="button" id="reset" hidden>Clear filters</button>
+        <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search…" title="Search PRs, kernels, models" autocomplete="off"></label>
       </form>
       <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span>Repository</span><span>Status</span><span>Model name</span><span>Kernel gain</span><span>Model gain</span><span>Submitted time</span><span>Merged time</span><span>Updated time</span><span></span></div>
       <div id="list"></div>
