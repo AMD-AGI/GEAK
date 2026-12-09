@@ -391,6 +391,10 @@ function spawnClaudeProcess(prompt, label, timeoutMs, extraEnv = {}) {
           env: process.env, config: CFG, formal: agentLabelDefersReap(label),
         }),
         ...agentHeadlessEnv(),
+        // AsmEvo: formal paired-ABBA evidence is produced only by the orchestrator
+        // (lib/formal_control.runFormalRetest, which sets this to 0 for its own
+        // child). No agent may start asm_formal_retest.sh / asm_verify.sh --formal.
+        GEAK_FORMAL_RETEST_FORBIDDEN: '1',
         ...extraEnv,
         HOME: CLAUDE_HOME, IS_SANDBOX: '1', [AGENT_TAG_VAR]: tag,
       },

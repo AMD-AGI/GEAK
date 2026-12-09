@@ -8,7 +8,7 @@ roofline* and stops when there is no real headroom left — the behavior that le
 the agent out-optimize a human expert instead of plateauing early.
 
 Peak numbers come from
-[`kernel_knowledge/hardware/cdna3_mi300/peak_tables.md`](../../kernel_knowledge/hardware/cdna3_mi300/peak_tables.md)
+`kernel_base/knowledge/amd_instinct.md` (MI300X peaks)
 and are encoded once in `lib/roofline.mjs` (JS) ⇄ `scripts/avo_lineage.py` (Python).
 **Keep those two in sync** if you edit the peak table.
 

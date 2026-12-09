@@ -291,3 +291,12 @@ def test_avo_source_still_rejects_low_level_targets(tmp_path):
             assert "avo-asmevo" not in r.stdout
             continue
         assert r.returncode == 2 and "source-level optimization only" in r.stderr
+
+
+def test_every_agent_is_forbidden_to_start_formal_sessions():
+    # The shim marks every agent; only runFormalRetest's own child flips it back.
+    env_block = RUN_AVO[RUN_AVO.index("...agentHeadlessEnv(),"):]
+    env_block = env_block[:env_block.index("...extraEnv,")]
+    assert "GEAK_FORMAL_RETEST_FORBIDDEN: '1'" in env_block
+    control = (IMPL / "lib" / "formal_control.mjs").read_text()
+    assert "[FORMAL_RETEST_FORBIDDEN_VAR]: '0'" in control

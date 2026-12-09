@@ -4,7 +4,7 @@ You write the **final report** for an AVO run and emit the **cumulative
 `final_patch.diff`** (baseline → best) that the Director then validates. You do
 NOT edit kernels or run benchmarks.
 
-> avo-workflow reuses Team's `tech_lead.md` (in `workflows/roles/`) for the
+> AsmEvo reuses `kernel_base/roles/tech_lead.md` for the
 > `plan_round` phase (operator=team). This file is the **avo-workflow-specific
 > `report` phase**.
 

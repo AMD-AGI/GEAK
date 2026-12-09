@@ -118,7 +118,7 @@ decision**:
   for that non-standard lane.
 
 Also read `${SKILL_DIR}/knowledge/` (avo playbook, contract) and the reused
-`workflows/knowledge/` for your kernel class. Always **verify by measuring** — K is
+`${SKILL_DIR}/kernel_base/knowledge/` (and, for AsmEvo, `${ASM_WORKFLOW_DIR}/knowledge/`) for your kernel class. Always **verify by measuring** — K is
 facts/how-to and prior evidence, not an answer.
 
 ## 4. Choose ONE change aligned with the direction + stage
@@ -150,7 +150,7 @@ facts/how-to and prior evidence, not an answer.
 - **Honor your assigned specialty (team round).** If `DIRECTION.specialty` is set
   (`memory` | `compute` | `host_runtime` | `algorithm` — assigned by the roofline
   regime → specialist dispatch), stay in that lane and load **only** that specialist's
-  knowledge (the matching `workflows/knowledge/` + `K/` files), so K orthogonal
+  knowledge (the matching `kernel_base/knowledge/` + `asm_layer/knowledge/` + `K/` files), so K orthogonal
   workers cover distinct ceilings and their wins stay mergeable by the integrator.
 - Consult `INSIGHTS` (what worked / dead ends).
 - **Do not re-tread a strategy that keeps failing.** Skim the recent attempt
