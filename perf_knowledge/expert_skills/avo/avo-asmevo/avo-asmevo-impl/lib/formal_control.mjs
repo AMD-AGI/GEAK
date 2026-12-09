@@ -239,10 +239,11 @@ export function formalReportRequiresRun(reportPath, sessionId) {
 }
 
 /**
- * Limited delayed retries for formal infrastructure_unhealthy (phantom live_busy,
- * neighbor DPM noise). Matches the binary-lane policy: rerun only after infra
- * failure; measurement verdicts (accepted / unstable / no_significant_gain /
- * correctness_failed) stay terminal.
+ * Limited delayed retries for formal sessions the rig spoiled: infrastructure_unhealthy
+ * (phantom live_busy) and unstable with unstable_cause=environment (fclk/mclk left
+ * the A/A-calibrated level and the in-session remeasure budget ran out). Verdicts
+ * about the candidate (accepted / no_significant_gain / correctness_failed, and
+ * unstable for bimodal / aa_calibration / contaminated_samples) stay terminal.
  *
  * Defaults: 2 extra attempts (3 total), 60s delay. Caps: retries 0..5, delay 0..600s.
  * Handoff/env: formal_infra_retries / GEAK_FORMAL_INFRA_RETRIES,
@@ -274,8 +275,13 @@ export function formalInfraRetryPolicy({
   };
 }
 
-export function isRetryableFormalInfraFailure(status, { returncode = null } = {}) {
-  if (String(status || '').toLowerCase() === 'infrastructure_unhealthy') return true;
+export function isRetryableFormalInfraFailure(
+  status, { returncode = null, unstableCause = '' } = {},
+) {
+  const normalized = String(status || '').toLowerCase();
+  if (normalized === 'infrastructure_unhealthy') return true;
+  if (normalized === 'unstable'
+      && String(unstableCause || '').toLowerCase() === 'environment') return true;
   // Harness crashed before writing a status; treat as infra when non-zero.
   if ((status == null || status === '') && returncode != null && Number(returncode) !== 0) {
     return true;
@@ -287,22 +293,28 @@ export function readFormalRetestStatus(workspace, { languageMode = 'asm' } = {})
   const mode = String(languageMode || '').toLowerCase();
   const name = mode === 'source' ? 'paired_result.json' : 'realcap_paired_result.json';
   const reportPath = join(resolve(workspace), name);
-  if (!existsSync(reportPath)) return { status: '', reportPath, reason: 'missing' };
+  if (!existsSync(reportPath)) {
+    return { status: '', reportPath, reason: 'missing', unstableCause: '' };
+  }
   try {
     const report = JSON.parse(readFileSync(reportPath, 'utf8'));
     const status = String(
       report.status || report.formal_status || '',
     ).toLowerCase();
+    const unstableCause = String(report.statistics?.unstable_cause || '');
     return {
       status,
       reportPath,
-      reason: String(report.reason || (report.health && report.health.reason) || ''),
+      reason: String(report.reason || (report.health && report.health.reason) || '')
+        || (unstableCause ? `unstable_cause=${unstableCause}` : ''),
+      unstableCause,
     };
   } catch (error) {
     return {
       status: '',
       reportPath,
       reason: `unreadable:${error?.message || error}`,
+      unstableCause: '',
     };
   }
 }
@@ -479,10 +491,12 @@ export async function runFormalRetest({
     onceArgs.deadlineMs = deadlineMs;
     last = await runFormalRetestOnce(onceArgs);
     if (last.skipped) return { ...last, attempts: attempt };
-    const { status, reason } = readFormalRetestStatus(workspace, { languageMode });
+    const { status, reason, unstableCause } = readFormalRetestStatus(
+      workspace, { languageMode });
     const retryable = isRetryableFormalInfraFailure(status, {
-      returncode: last.returncode,
+      returncode: last.returncode, unstableCause,
     });
+    const label = status || 'no_report';
     if (!retryable || attempt >= totalAttempts) {
       return {
         ...last,
@@ -493,7 +507,7 @@ export async function runFormalRetest({
     }
     const waitMs = policy.delayMs;
     if (Number.isFinite(deadlineMs) && Date.now() + waitMs >= deadlineMs) {
-      log(`formal retest: infrastructure_unhealthy`
+      log(`formal retest: ${label}`
         + `${reason ? ` (${String(reason).slice(0, 120)})` : ''}; `
         + `no time left for delayed retry ${attempt}/${policy.maxExtraAttempts}`);
       return {
@@ -504,7 +518,7 @@ export async function runFormalRetest({
         infra_retry_stopped: 'deadline_before_delay',
       };
     }
-    log(`formal retest: infrastructure_unhealthy`
+    log(`formal retest: ${label}`
       + `${reason ? ` (${String(reason).slice(0, 120)})` : ''}; `
       + `delayed retry ${attempt}/${policy.maxExtraAttempts} in ${Math.round(waitMs / 1000)}s`);
     await sleep(waitMs);

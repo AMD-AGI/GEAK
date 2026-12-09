@@ -399,6 +399,9 @@ test('formal infra retry policy defaults and caps', () => {
   }), { maxExtraAttempts: 1, delayMs: 30_000 });
   assert.equal(isRetryableFormalInfraFailure('infrastructure_unhealthy'), true);
   assert.equal(isRetryableFormalInfraFailure('unstable'), false);
+  assert.equal(isRetryableFormalInfraFailure('unstable', { unstableCause: 'environment' }), true);
+  assert.equal(isRetryableFormalInfraFailure('unstable', { unstableCause: 'bimodal' }), false);
+  assert.equal(isRetryableFormalInfraFailure('unstable', { unstableCause: 'aa_calibration' }), false);
   assert.equal(isRetryableFormalInfraFailure('accepted'), false);
   assert.equal(isRetryableFormalInfraFailure('', { returncode: 70 }), true);
   assert.equal(isRetryableFormalInfraFailure('', { returncode: 0 }), false);
@@ -488,4 +491,54 @@ test('infra unhealthy retries with delay; unstable does not', async () => {
   assert.equal(unstable.attempts, 1);
   assert.equal(unstable.infra_retried, false);
   assert.equal(unstable.formal_status, 'unstable');
+});
+
+
+test('environment-unstable formal retries; bimodal unstable does not', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'formal-env-retry-'));
+  const report = join(workspace, 'realcap_paired_result.json');
+  const run = async (sequence) => {
+    let calls = 0;
+    const sleeps = [];
+    const result = await runFormalRetest({
+      languageMode: 'asm',
+      irWorkflowDir: '/repo/ir-workflow',
+      asmWorkflowDir: '/repo/asm-workflow',
+      gpuCandidates: '4',
+      workspace,
+      sessionId: 's1',
+      deadlineMs: Date.now() + 60_000,
+      infraRetries: 2,
+      infraRetryDelayS: 1,
+      sleep: async (ms) => { sleeps.push(ms); },
+      log: () => {},
+      spawnProcess: () => {
+        const child = new EventEmitter();
+        child.pid = 700000 + calls;
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        const body = sequence[Math.min(calls, sequence.length - 1)];
+        calls += 1;
+        queueMicrotask(() => {
+          writeFileSync(report, JSON.stringify({ session_id: 's1', ...body }));
+          child.emit('close', 0, null);
+        });
+        return child;
+      },
+    });
+    return { result, calls, sleeps };
+  };
+  const env = { status: 'unstable', statistics: { unstable_cause: 'environment' } };
+  const ok = await run([env, { status: 'accepted', statistics: {} }]);
+  assert.equal(ok.calls, 2);
+  assert.deepEqual(ok.sleeps, [1000]);
+  assert.equal(ok.result.formal_status, 'accepted');
+
+  const bimodal = await run([{ status: 'unstable', statistics: { unstable_cause: 'bimodal' } }]);
+  assert.equal(bimodal.calls, 1);
+  assert.equal(bimodal.result.formal_status, 'unstable');
+
+  const exhausted = await run([env]);
+  assert.equal(exhausted.calls, 3);
+  assert.equal(exhausted.result.formal_status, 'unstable');
 });

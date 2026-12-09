@@ -42,6 +42,10 @@ export GEAK_GPU_PREFLIGHT=1
 # more than a minute to drain; keep fail-closed but wait longer before giving up.
 export GEAK_GPU_PREFLIGHT_STALE_KFD_WAIT_SECONDS="${GEAK_GPU_PREFLIGHT_STALE_KFD_WAIT_SECONDS:-180}"
 export GEAK_GPU_FORMAL_STALE_KFD_WAIT_SECONDS="${GEAK_GPU_FORMAL_STALE_KFD_WAIT_SECONDS:-180}"
+# A batch whose fclk/mclk leaves the A/A-calibrated level is re-measured in-session;
+# the harness default (0.3 of the blocks, 10s apart) allows a single re-measure on 5 blocks.
+export GEAK_REALCAP_MAX_REMEASURE_FRACTION="${GEAK_REALCAP_MAX_REMEASURE_FRACTION:-0.6}"
+export GEAK_REALCAP_REMEASURE_COOLDOWN_S="${GEAK_REALCAP_REMEASURE_COOLDOWN_S:-30}"
 
 if [ -z "${GEAK_REALCAP_SESSION_TIMEOUT:-}" ]; then
     PRECONDITION_CALLS=1
