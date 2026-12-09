@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """Assemble or check a fusion region hand-back (kernel_src/, support.json, init.py, ut_result.json, notes.md).
 
-    fusion_handback.py assemble --task-dir T --out D [--final-patch P --lane-result JSON --region JSON --check]
-    fusion_handback.py check --task-dir T --handback D [--run --gpu N --timeout S]
+    fusion_handback.py assemble --task-dir T (--out D | --out-root R) [--final-patch P --lane-result JSON --region JSON
+                                --check --gpu SPEC --timeout S]
+    fusion_handback.py check --task-dir T --handback D [--run --gpu SPEC --timeout S]
+
+Every hand-back is bound to its candidate: candidate_digest is the sha256 of its kernel_src/ (without _handback/).
+--out-root R assembles into R/<digest[:16]>, so two candidates never share a directory, and an assembly always starts
+from an empty directory (nothing of an earlier candidate survives). ut_result.json counts as correctness evidence only
+when its candidate_digest equals the hand-back's; anything else (missing, another candidate's, a provisional lane
+result) is re-verified by re-running the task's unittest on --gpu, and fails the check when no GPU is given.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -57,13 +65,41 @@ def _ranks(d):
     return n if n > 0 else (2 if (d or {}).get("mega") else 1)
 
 
-def assemble(task_dir, final_patch, lane_result, out, region=None):
+_DIGEST_SKIP = {HB_DIR, "__pycache__", ".torch_ext"}
+
+
+def candidate_digest(kernel_src):
+    """sha256 over kernel_src/'s files (relative path + content), _handback/ and build caches excluded."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(kernel_src):
+        dirs[:] = sorted(d for d in dirs if d not in _DIGEST_SKIP)
+        for f in sorted(files):
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, kernel_src).replace(os.sep, "/")
+            h.update(rel.encode() + b"\0")
+            if os.path.islink(full):
+                h.update(b"L" + os.readlink(full).encode())
+            else:
+                with open(full, "rb") as fh:
+                    h.update(b"F" + fh.read())
+            h.update(b"\0")
+    return h.hexdigest()
+
+
+def _lane_passed(lane):
+    st = str((lane or {}).get("validation_status") or "").lower()
+    return st not in FAILED and st != "flagged" and not (lane or {}).get("provisional")
+
+
+def assemble(task_dir, final_patch, lane_result, out, region=None, out_root=None):
     problems, warnings = [], []
     src = os.path.join(task_dir, "kernel_src")
     if not os.path.isdir(src):
-        return {"ok": False, "problems": [f"task dir has no kernel_src/: {task_dir}"], "warnings": [], "handback": out}
-    os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="hb_", dir=out)
+        return {"ok": False, "problems": [f"task dir has no kernel_src/: {task_dir}"], "warnings": [],
+                "handback": out or out_root or ""}
+    base = out_root or os.path.dirname(os.path.abspath(out))
+    os.makedirs(base, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="hb_", dir=base)
     try:
         shutil.copytree(src, os.path.join(work, "kernel_src"), symlinks=True)
         if final_patch:
@@ -73,9 +109,14 @@ def assemble(task_dir, final_patch, lane_result, out, region=None):
                 problems.append(f"final_patch does not apply to the task's kernel_src/: {p.stderr.strip()[:400]}")
         else:
             warnings.append("no final_patch: the hand-back is the task's kernel_src/ as it is")
+        digest = candidate_digest(os.path.join(work, "kernel_src"))
+        if out_root:
+            out = os.path.join(out_root, digest[:16])
+        # A fresh directory per assembly: no file of an earlier candidate (or an earlier try) survives.
+        if os.path.lexists(out):
+            shutil.rmtree(out) if os.path.isdir(out) and not os.path.islink(out) else os.remove(out)
+        os.makedirs(out)
         dst = os.path.join(out, "kernel_src")
-        if os.path.exists(dst):
-            shutil.rmtree(dst)
         shutil.copytree(os.path.join(work, "kernel_src"), dst, symlinks=True)
         hb = os.path.join(dst, HB_DIR)
         if os.path.isdir(hb):
@@ -85,18 +126,30 @@ def assemble(task_dir, final_patch, lane_result, out, region=None):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     lane = lane_result or {}
+    # An implementer's ut_result.json is evidence for THIS candidate only when it names this candidate's digest.
+    utp = os.path.join(out, "ut_result.json")
+    ut_own = _load(utp)
+    if os.path.exists(utp) and not (isinstance(ut_own, dict) and ut_own.get("candidate_digest") == digest):
+        os.replace(utp, os.path.join(out, "ut_result.unbound.json"))
+        warnings.append("the implementer's ut_result.json does not name this candidate's digest: kept as "
+                        "ut_result.unbound.json, not used as evidence")
     if region is not None and not os.path.exists(os.path.join(out, "support.json")):
         _dump(os.path.join(out, "support.json"), {
             "phases": list(region.get("phases") or []) or ["the region UT's cases"],
             "m_range": region.get("m_range") or "the region UT's cases", "dtypes": [], "refusals": [], "derived": True,
             **({"required_gpu_count": region["required_gpu_count"]} if region.get("required_gpu_count") else {})})
         warnings.append("support.json was not written by the implementer: derived from the region (phases, m_range)")
-    if not os.path.exists(os.path.join(out, "ut_result.json")):
-        _dump(os.path.join(out, "ut_result.json"), {
+    if not os.path.exists(utp):
+        # The lane validated exactly final_patch, the patch applied here: its result is bound to this digest, unless
+        # the lane itself did not pass it (flagged, failed) or offered it provisionally (no finalist re-test).
+        bound = bool(final_patch) and _lane_passed(lane)
+        _dump(utp, {
             "source": "kernel_lane", "note": "the lane's director re-ran the region UT on a fresh copy of the task dir",
             "validation_status": lane.get("validation_status", ""), "timing_basis": lane.get("timing_basis", ""),
             "final_speedup": lane.get("final_speedup"), "final_weighted": lane.get("final_weighted"),
-            "final_geomean": lane.get("final_geomean"), "report_path": lane.get("report_path", "")})
+            "final_geomean": lane.get("final_geomean"), "report_path": lane.get("report_path", ""),
+            **({"provisional": lane["provisional"]} if lane.get("provisional") else {}),
+            **({"candidate_digest": digest} if bound else {})})
     if not os.path.exists(os.path.join(out, "notes.md")):
         text = ""
         rp = lane.get("report_path") or ""
@@ -106,7 +159,7 @@ def assemble(task_dir, final_patch, lane_result, out, region=None):
         with open(os.path.join(out, "notes.md"), "w") as fh:
             fh.write(text or f"# Hand-back\n\nAssembled from a kernel lane result: {json.dumps(lane)[:2000]}\n")
         warnings.append("notes.md was not written by the implementer: taken from the lane report")
-    return {"ok": not problems, "problems": problems, "warnings": warnings, "handback": out}
+    return {"ok": not problems, "problems": problems, "warnings": warnings, "handback": out, "candidate_digest": digest}
 
 
 def _run_unittest(task_dir, handback, gpu, timeout):
@@ -136,6 +189,7 @@ def _run_unittest(task_dir, handback, gpu, timeout):
 
 def check(task_dir, handback, run=False, gpu="", timeout=7200):
     problems, warnings = [], []
+    rerun = None
     meta = _load(os.path.join(task_dir, "meta.json"), {})
     if not meta:
         problems.append(f"task dir has no readable meta.json: {task_dir}")
@@ -171,7 +225,25 @@ def check(task_dir, handback, run=False, gpu="", timeout=7200):
     notes = os.path.join(handback, "notes.md")
     if not os.path.isfile(notes) or os.path.getsize(notes) == 0:
         problems.append("notes.md is missing or empty")
+    digest = candidate_digest(ks) if os.path.isdir(ks) else ""
     ut = _load(os.path.join(handback, "ut_result.json"))
+    if not problems and not (isinstance(ut, dict) and digest and ut.get("candidate_digest") == digest):
+        # Missing, another candidate's or provisional evidence: re-verify THIS candidate instead of trusting it.
+        why = ("ut_result.json is missing" if not isinstance(ut, dict) else
+               "ut_result.json is provisional (no finalist re-test)" if ut.get("provisional") else
+               "ut_result.json is not bound to this candidate (candidate_digest missing or different)")
+        if gpu == "" and not run:
+            problems.append(f"{why}, and no --gpu was given to re-verify it")
+        else:
+            warnings.append(f"{why}: re-ran the task's unittest on the hand-back")
+            rerun = _run_unittest(task_dir, handback, gpu, timeout)
+            _dump(os.path.join(handback, "ut_result.kf.json"), rerun)
+            ut = {"source": "kf_rerun", "correctness": rerun["correctness"], "validation_status": rerun["correctness"],
+                  "final_weighted": rerun["speedup"] or None, "extra_mem_mb": rerun["extra_mem_mb"],
+                  "candidate_digest": digest}
+            _dump(os.path.join(handback, "ut_result.json"), ut)
+            if rerun["exit_code"] != 0:
+                problems.append(f"re-verifying the hand-back with the task's unittest failed (exit {rerun['exit_code']})")
     sp = _speedup(ut)
     min_sp = float(((meta or {}).get("acceptance") or {}).get("min_speedup") or 0)
     if not isinstance(ut, dict):
@@ -194,8 +266,10 @@ def check(task_dir, handback, run=False, gpu="", timeout=7200):
             warnings.append("ut_result.json has no extra_mem_mb: the memory gate was not measured on this hand-back")
     if not os.path.isfile(os.path.join(task_dir, "controls", "controls.json")):
         warnings.append("the task dir has no controls/controls.json (UT built before the unified standard)")
-    res = {"handback": handback, "speedup": sp}
-    if run and not problems:
+    res = {"handback": handback, "speedup": sp, "candidate_digest": digest}
+    if rerun is not None:
+        res["rerun"] = {k: rerun[k] for k in ("exit_code", "correctness", "speedup", "extra_mem_mb")}
+    elif run and not problems:
         kf = _run_unittest(task_dir, handback, gpu, timeout)
         _dump(os.path.join(handback, "ut_result.kf.json"), kf)
         res["rerun"] = {k: kf[k] for k in ("exit_code", "correctness", "speedup", "extra_mem_mb")}
@@ -225,10 +299,14 @@ def main(argv=None):
     a.add_argument("--task-dir", required=True)
     a.add_argument("--final-patch", default="")
     a.add_argument("--lane-result", default="{}", help="the kernel lane's return, as JSON")
-    a.add_argument("--out", required=True)
+    o = a.add_mutually_exclusive_group(required=True)
+    o.add_argument("--out", help="the hand-back directory (emptied first)")
+    o.add_argument("--out-root", help="assemble into <out-root>/<candidate_digest[:16]>")
     a.add_argument("--region", default="", help="the region's facts as JSON (phases, m_range, required_gpu_count): a lane that wrote "
                    "no support.json gets one derived from them")
     a.add_argument("--check", action="store_true", help="check the assembled hand-back too")
+    a.add_argument("--gpu", default="", help="gpu_lock.sh spec (an id or group:<ids>) to re-verify unbound evidence on")
+    a.add_argument("--timeout", type=int, default=7200)
     c = sub.add_parser("check")
     c.add_argument("--task-dir", required=True)
     c.add_argument("--handback", required=True)
@@ -238,9 +316,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd == "assemble":
         lane, region = _loads(args.lane_result or "{}", {}), _loads(args.region, None) if args.region else None
-        res = assemble(args.task_dir, args.final_patch, lane, args.out, region)
+        res = assemble(args.task_dir, args.final_patch, lane, args.out, region, args.out_root)
         if args.check and res["ok"]:
-            chk = check(args.task_dir, args.out)
+            chk = check(args.task_dir, res["handback"], gpu=args.gpu, timeout=args.timeout)
             res = {**chk, "warnings": res["warnings"] + chk["warnings"]}
     else:
         res = check(args.task_dir, args.handback, args.run, args.gpu, args.timeout)

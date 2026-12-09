@@ -60,8 +60,8 @@ class HandbackTest(unittest.TestCase):
         self.task = _task(self.root)
         self.out = os.path.join(self.root, "handback")
 
-    def problems(self, out=None):
-        return " | ".join(fh.check(self.task, out or self.out)["problems"])
+    def problems(self, out=None, **kw):
+        return " | ".join(fh.check(self.task, out or self.out, **kw)["problems"])
 
     def test_assemble_from_a_lane_then_check_leaves_the_task_dir_alone(self):
         res = fh.assemble(self.task, _lane_patch(self.root, self.task), LANE, self.out)
@@ -83,7 +83,9 @@ class HandbackTest(unittest.TestCase):
         self.assertTrue(any("derived" in w for w in res["warnings"]))
         sup = _rd(os.path.join(out2, "support.json"))
         self.assertEqual((sup["phases"], sup["m_range"], sup["derived"]), (["decode"], "1-64", True))
-        self.assertEqual(self.problems(out2), "")
+        # No final_patch: the lane validated nothing for this tree, so its evidence is re-verified.
+        self.assertIn("no --gpu", self.problems(out2))
+        self.assertEqual(self.problems(out2, run=True), "")
 
     def _outside(self, support=SUPPORT, ut=None, src=STOCK):
         _wr(os.path.join(self.out, "kernel_src", "fused.py"), src)
@@ -122,11 +124,68 @@ class HandbackTest(unittest.TestCase):
         self._outside()
         self.assertIn("required_gpu_count must be 4", self.problems())
         _wr(os.path.join(self.out, "support.json"), {**SUPPORT, "required_gpu_count": 4})
-        self.assertEqual(self.problems(), "")
+        self.assertEqual(self.problems(run=True), "")
         out2 = os.path.join(self.root, "handback_m")
         fh.assemble(self.task, "", LANE, out2, {"phases": ["decode"], "m_range": "1-64", "required_gpu_count": 4})
         self.assertEqual(_rd(os.path.join(out2, "support.json"))["required_gpu_count"], 4)
-        self.assertEqual(self.problems(out2), "")
+        self.assertEqual(self.problems(out2, run=True), "")
+
+    def test_evidence_is_bound_to_the_candidate_and_stale_files_never_survive(self):
+        root = os.path.join(self.root, "hb_root")
+        a = fh.assemble(self.task, _lane_patch(self.root, self.task), LANE, None, None, root)
+        self.assertTrue(a["ok"], a)
+        self.assertEqual(a["handback"], os.path.join(root, a["candidate_digest"][:16]))
+        self.assertEqual(_rd(os.path.join(a["handback"], "ut_result.json"))["candidate_digest"], a["candidate_digest"])
+        self.assertTrue(fh.check(self.task, a["handback"])["ok"])
+        # Another candidate (no patch): its own directory, and the first one's evidence is not inherited.
+        b = fh.assemble(self.task, "", LANE, None, {"phases": ["decode"], "m_range": "1-64"}, root)
+        self.assertNotEqual(a["handback"], b["handback"])
+        self.assertNotIn("candidate_digest", _rd(os.path.join(b["handback"], "ut_result.json")))
+        self.assertIn("not bound", self.problems(b["handback"]))
+        # Same --out reused: emptied first, so an earlier ut_result.json is not kept.
+        _wr(os.path.join(self.out, "ut_result.json"), {"correctness": "pass", "speedup": 9.0, "candidate_digest": "x"})
+        fh.assemble(self.task, "", LANE, self.out)
+        self.assertNotEqual(_rd(os.path.join(self.out, "ut_result.json")).get("final_speedup"), 9.0)
+        self.assertNotIn("candidate_digest", _rd(os.path.join(self.out, "ut_result.json")))
+
+    def test_digest_changes_with_the_code_and_a_mismatch_is_reverified(self):
+        a = fh.assemble(self.task, _lane_patch(self.root, self.task), LANE, self.out)
+        _wr(os.path.join(self.out, "kernel_src", "fused.py"), "def run(x):\n    return x + 0\n")
+        self.assertNotEqual(fh.candidate_digest(os.path.join(self.out, "kernel_src")), a["candidate_digest"])
+        self.assertIn("not bound", self.problems())
+        chk = fh.check(self.task, self.out, run=True)
+        self.assertTrue(chk["ok"], chk)
+        self.assertEqual(chk["rerun"]["correctness"], "pass")
+        self.assertEqual(_rd(os.path.join(self.out, "ut_result.json"))["candidate_digest"], chk["candidate_digest"])
+        self.task = _task(os.path.join(self.root, "bad"), unittest_src="import sys\nsys.exit(1)\n")
+        _wr(os.path.join(self.out, "kernel_src", "fused.py"), "def run(x):\n    return x - 0\n")
+        self.assertIn("re-verifying", self.problems(run=True))
+
+    def test_provisional_or_unpassed_lane_results_are_not_evidence(self):
+        for lane in ({**LANE, "provisional": "cand_a"}, {**LANE, "validation_status": "flagged"}):
+            out = os.path.join(self.root, f"hb_{len(os.listdir(self.root))}")
+            res = fh.assemble(self.task, self._patch(), lane, out)
+            self.assertNotIn("candidate_digest", _rd(os.path.join(out, "ut_result.json")))
+            self.assertTrue(res["ok"])
+            self.assertIn("no --gpu", self.problems(out))
+
+    def _patch(self):
+        d = tempfile.mkdtemp(dir=self.root)
+        return _lane_patch(d, self.task)
+
+    def test_an_implementer_ut_result_counts_only_with_this_candidates_digest(self):
+        ws_root = tempfile.mkdtemp(dir=self.root)
+        patch = _lane_patch(ws_root, self.task)
+        ws = os.path.join(ws_root, "ws")
+        _wr(os.path.join(ws, "kernel_src", "_handback", "ut_result.json"), {"correctness": "pass", "speedup": 3.0,
+                                                                            "candidate_digest": "stale"})
+        subprocess.run(["git", "add", "-A"], cwd=ws, check=True)
+        with open(patch, "w") as f:
+            subprocess.run(["git", "--no-pager", "diff", "--cached", "HEAD"], cwd=ws, check=True, stdout=f)
+        res = fh.assemble(self.task, patch, LANE, self.out)
+        self.assertTrue(any("ut_result.unbound.json" in w for w in res["warnings"]), res)
+        ut = _rd(os.path.join(self.out, "ut_result.json"))
+        self.assertEqual((ut["source"], ut["candidate_digest"]), ("kernel_lane", res["candidate_digest"]))
 
     def test_cli_prints_one_json_object(self):
         p = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "fusion_handback.py"), "assemble",

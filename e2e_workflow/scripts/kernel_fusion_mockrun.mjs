@@ -184,14 +184,16 @@ const workflow = async (ref, wfArgs) => {
   return { eval_dir: `${EV}/kernels/_exp/${short}`, final_patch: `${EV}/kernels/_exp/${short}/final_patch.diff`,
     final_geomean: iso, final_weighted: iso, final_speedup: iso, validation_status: 'accepted', winner: { source: 'triton' },
     report_path: `${EV}/kernels/_exp/${short}/tech_lead_report.md`,
-    // A mode=mega lane reports whether it selected a finalist; *_nodeliver: it did not, and its registry holds a
-    // scored candidate (*_nodeliver_scored) or none.
+    // A mode=mega lane reports whether it selected a finalist; *_nodeliver: it did not. Its registry holds a scored
+    // candidate (*_scored, *_unvouched) or none; only *_scored has the lane vouch for it as mega_provisional.
     ...(wfArgs.mode === 'mega' ? { mode: 'mega', mega_deliverable: !scenario.includes('nodeliver'),
       ...(scenario.includes('nodeliver') ? { final_speedup: 0, final_weighted: 0, final_geomean: 0,
-        mega_candidate_registry: scenario.includes('scored')
+        mega_candidate_registry: scenario.includes('scored') || scenario.includes('unvouched')
           ? [{ id: 'cand_a', status: 'scored', absolute_score: 1.2, patch: `${EV}/kernels/_exp/${short}/cand_a.diff` },
             { id: 'cand_b', status: 'runnable', absolute_score: 1.5, patch: `${EV}/kernels/_exp/${short}/cand_b.diff` }]
-          : [] } : {}) } : {}) };
+          : [],
+        ...(scenario.includes('scored') ? { mega_provisional: { id: 'cand_a', patch: `${EV}/kernels/_exp/${short}/cand_a.diff`,
+          head: 'abc1234', absolute_score: 1.2, reason: 'finalist re-test not run: time budget exhausted' } } : {}) } : {}) } : {}) };
 };
 const args = {
   workflow_dir: WF_DIR, kernel_workflow_dir: path.resolve(WF_DIR, '..', 'kernel_workflow'),

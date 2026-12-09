@@ -47,7 +47,7 @@ function scripted(opts) {
       : { stop: true, reasoning: 'done', directions: [] })],
     [/^mega:plan r\d+$/, () => ({ stop: true, reasoning: 'done', directions: [] })],
     [/^mega:search:fused$/, () => ({ candidate_id: 'fused', candidate_status: 'runnable', claim_complete: true,
-      head: 'abc1234', launch_count: n, build: true, gpu_executed: true, activation: { switch_name: 'FUSE' } })],
+      head: 'abc1234', patch_file: `${E}/fused.diff`, launch_count: n, build: true, gpu_executed: true, activation: { switch_name: 'FUSE' } })],
     [/^mega:verify:fused$/, () => (opts.failFirst && verifies++ === 0
       ? { ...verify, status: 'correctness_failed', correctness: 'fail' } : verify)],
     [/^mega (candidate state|state verify)/, (p) => {
@@ -55,7 +55,8 @@ function scripted(opts) {
       const gen = (p.match(/STATE_GENERATION: (\S+)/) || [])[1];
       return { state_written: true, state_sequence: seq, state_generation: gen };
     }],
-    [/^director:mega-finalist-1$/, () => ({ claim_complete: true, attempt_id: 'f', evidence_manifest: 'fe',
+    [/^director:mega-finalist-1$/, () => (opts.finalistFails ? { claim_complete: true, attempt_id: 'f',
+      evidence_manifest: 'fe', selected_candidate_id: 'fused', selected_score: 0, candidates: [] } : { claim_complete: true, attempt_id: 'f', evidence_manifest: 'fe',
       selected_candidate_id: 'fused', selected_tree: `${E}/mega_selected`, selected_head: 'sel1234',
       materialized_from_head: 'abc1234', selected_score: speed, candidates: [{ candidate_id: 'fused',
         tree: '/x/state/candidates/fused/tree', head: 'abc1234', score: speed, status: 'verified', claim_complete: true,
@@ -133,6 +134,21 @@ ok(unfused.result.mega_deliverable === true && Math.abs(unfused.result.final_spe
 const mustFuse = await run({ speed: 1.08, controlPct: -6, launches: 4, args: { mega_launch_gate: 'true' } });
 ok(mustFuse.result.mega_deliverable === false && !mustFuse.calls.includes('mega:search:fused'),
   'with mega_launch_gate=true an unfused direction is refused before authoring');
+
+// The lane, not its caller, decides what goes out without a finalist (mega_provisional).
+const tight = { mega_closeout_reserve_s: 28500 };   // the search runs; no time is left for a finalist turn
+const noTime = await run({ speed: 1.12, controlPct: -6, args: tight });
+const pv = noTime.result.mega_provisional || {};
+ok(noTime.result.mega_deliverable === false && !noTime.calls.includes('director:mega-finalist-1') &&
+  pv.id === 'fused' && pv.head === 'abc1234' && pv.patch === `${E}/fused.diff` && Math.abs(pv.absolute_score - 1.12) < 1e-6 && /budget/.test(pv.reason),
+  `a scored candidate whose finalist re-test was skipped only for time is returned as mega_provisional (${JSON.stringify(pv)})`);
+const failed = await run({ speed: 1.12, controlPct: -6, finalistFails: true });
+ok(failed.result.mega_deliverable === false && failed.calls.includes('director:mega-finalist-1') &&
+  !('mega_provisional' in failed.result), 'a candidate that FAILED its finalist re-test is never offered as provisional');
+ok(!('mega_provisional' in good.result) && !('mega_provisional' in slow.result) && !('mega_provisional' in blind.result),
+  'a delivered run, a slower candidate and an uncalibrated run carry no mega_provisional');
+const slowNoTime = await run({ speed: 0.97, controlPct: -6, args: tight });
+ok(!('mega_provisional' in slowNoTime.result), 'out of time, a candidate that does not beat the baseline is not provisional');
 
 console.log(failures ? `FAILED: ${failures}` : 'PASS: mode=mega flow');
 process.exit(failures ? 1 : 0);

@@ -2803,6 +2803,9 @@ let noHardware = 0;
 let stopReason = null;
 let megaSelection = null;
 let megaSelectionPassed = false;
+// The best scored candidate whose finalist re-test was not run ONLY because the time budget ran out (never one
+// that failed it, and never after an unsafe timeout). Offered to the caller as mega_provisional, see megaFinish.
+let megaBudgetSkipped = null;
 let FINAL_WORKSPACE = null;
 let WORKFLOW_REVISION_START = null;
 let reportReady = false;
@@ -3508,6 +3511,7 @@ async function megaAfterLoop() {
   for (let i = 0; i < finalists.length; i++) {
     const c = finalists[i];
     const r = await megaFinalistTurn(c, i);
+    if (r === null) { megaBudgetSkipped = megaBudgetSkipped || c; break; }   // skipped for time, not failed
     if (r && r.__agent_timed_out) { megaUnsafeTimeout = r; break; }
     verdict = megaFinalVerdict(r, [c]);
     if (verdict.pass) {
@@ -3643,6 +3647,20 @@ async function megaAfterReport() {
 }
 // Validation runs only on a reported, selected finalist; it checks identity, not speed again.
 function megaSkipsValidation() { return !(reportReady && finalWinner && megaSelectionPassed); }
+// The lane's own provisional policy: a candidate goes out without a passed finalist only when
+//  - no finalist was selected and no agent timed out unsafely,
+//  - its finalist re-test was skipped for budget (not failed),
+//  - it carries the full hard-pass correctness evidence on a calibrated score above 1.0x, and
+//  - its patch is the verified head (no unverified newer commit on top).
+// Anything else returns null: the caller then has no result to integrate.
+function megaProvisional() {
+  const c = megaBudgetSkipped && megaCandidateById(megaBudgetSkipped.id);
+  if (!c || megaSelectionPassed || megaUnsafeTimeout || !megaCalibration.ready) return null;
+  if (!(['scored', 'finalist'].includes(c.status) && megaHardPass(c) && c.absolute_score > 1.0 && c.patch && c.head)) return null;
+  if (c.working_head && !sameCommit(c.working_head, c.head)) return null;
+  return { id: c.id, patch: c.patch, head: c.head, absolute_score: c.absolute_score, attempt_id: c.attempt_id,
+    evidence_manifest: c.evidence_manifest, reason: 'finalist re-test not run: time budget exhausted' };
+}
 function megaValidateInputs() {
   return { KERNEL_PATH_ORIG, EVAL_DIR, WORKSPACE: FINAL_WORKSPACE, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_SINGLE,
     APPLY_TO_ORIGINAL, COMMANDMENT, FINAL_PATCH: report.final_patch, TECH_LEAD_REPORTED_GEOMEAN: report.final_speedup_geomean,
@@ -3677,6 +3695,7 @@ async function megaFinish() {
     final_speedup: deliverable ? cumulative : 0, final_geomean: finalGeomean, validation_status: deliverable ? status : 'flagged',
     acceptance_caveats: ACCEPTANCE_CAVEATS, rounds: round, budget_used: dispatched, budget_total: BUDGET,
     stop_reason: stopReason, report_path: report ? report.report_path : '', final_patch: report ? report.final_patch : '',
+    ...(!deliverable && megaProvisional() ? { mega_provisional: megaProvisional() } : {}),
   };
 }
 // ===========================================================================
