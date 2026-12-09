@@ -398,8 +398,10 @@ function bestKernel(prs) {
   return Number.isFinite(best) ? (1 + best / 100).toFixed(2) + "×" : "—";
 }
 
-function miniStat(label, value, note) {
+// A state colors the stat like the matching Overall status card.
+function miniStat(label, value, note, state) {
   const stat = element("div", "mini-stat");
+  if (state) stat.dataset.state = state;
   stat.append(element("span", "", label), element("strong", "", String(value)));
   if (note) stat.append(element("small", "", note));
   return stat;
@@ -410,9 +412,9 @@ function renderWeek() {
   const submitted = recent.filter(pr => new Date(pr.created_at) > weekStart);
   const merged = recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart);
   $("week-range").textContent = weekStart.toISOString().slice(0, 10) + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
-  $("week-stats").replaceChildren(miniStat("New PRs", submitted.length), miniStat("Merged", merged.length),
+  $("week-stats").replaceChildren(miniStat("New PRs", submitted.length, "", "all"), miniStat("Merged", merged.length, "", "merged"),
     // In review is a current state: every open PR that is not a draft, whenever it was submitted.
-    miniStat("In review", snapshot.prs.filter(pr => pr.state === "submitted").length, "open, not draft"),
+    miniStat("In review", snapshot.prs.filter(pr => pr.state === "submitted").length, "open, not draft", "submitted"),
     miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
   const items = recent.map(pr => {
     const item = element("li");
@@ -443,9 +445,10 @@ function renderGroups() {
     const stats = element("div", "mini-stats");
     const count = s => prs.filter(pr => pr.state === s).length;
     stats.append(
-      miniStat("PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week"),
-      miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week"),
-      miniStat("Open", count("submitted") + count("draft"), count("draft") + " draft"),
+      miniStat("All PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week", "all"),
+      miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week", "merged"),
+      miniStat("Submitted", count("submitted"), "open, not draft", "submitted"),
+      miniStat("Draft", count("draft"), "", "draft"),
       miniStat("Contributors", contributors(prs), contributors(recent) + " active this week"),
       miniStat("Best E2E", bestUplift(prs).replace(" E2E", ""), prs.filter(pr => pr.e2e_uplift != null).length + " PRs with E2E data"),
       miniStat("Best kernel", bestKernel(prs), prs.filter(pr => pr.details.kernel_gain?.length).length + " PRs with kernel data"));
