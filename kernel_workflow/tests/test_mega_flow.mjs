@@ -21,6 +21,7 @@ const perCase = (s) => [{ name: GUARDS.target, baseline_ms: 1, optimized_ms: 1 /
 function scripted(opts) {
   const speed = opts.speed;
   const n = opts.launches || 2;
+  let epoch = 1800000000;
   let verifies = 0;
   const pc = { ran: true, claim_complete: true, attempt_id: 'pc1', evidence_manifest: 'm', switch_present: true,
     measured_pct: opts.controlPct, passed: true, control_pairs_pct: [-6, -6, -6, -6, -6],
@@ -34,6 +35,8 @@ function scripted(opts) {
   return [
     [/^director:setup$/, () => ({ eval_dir: E, workspace: `${E}/workspace`, baseline_dir: `${E}/baseline`, kernel_name: 'moe',
       baseline_frozen: true, mega_workspace_from_original: true, workflow_revision: 'rev', device_gfx: 'gfx950' })],
+    // Wall clock: each read advances opts.tick seconds (default 60); clock:false = unreadable.
+    [/^mega clock /, () => (opts.clock === false ? {} : { epoch: (epoch += opts.tick || 60) })],
     [/^warm_start:resolve$/, () => ({ read_reason: 'read', slug: 'moe__mega__gfx950', canonical_id: 'geak:kernel:moe',
       candidates: [{ rank: 1, slug: 'moe__mega__gfx950', speedup: 1.2, direction: 'xcd-local', patch_path: '/kb/p.diff',
         exp_dir: '/kb/e1' }] })],
@@ -141,6 +144,15 @@ ok(unfused.result.mega_deliverable === true && Math.abs(unfused.result.final_spe
 const mustFuse = await run({ speed: 1.08, controlPct: -6, launches: 4, args: { mega_launch_gate: 'true' } });
 ok(mustFuse.result.mega_deliverable === false && !mustFuse.calls.includes('mega:search:fused'),
   'with mega_launch_gate=true an unfused direction is refused before authoring');
+
+// A 3 h budget keeps a 1.5 h final reserve: charged at its allocated time, one turn spends the window; at the
+// time it really took (minutes here), the failed first turn is continued in round 2.
+const tight = { mega_time_budget_s: 10800, mega_final_reserve_s: 5400 };
+const wall = await run({ speed: 1.12, controlPct: -6, failFirst: true, args: tight });
+const modeled = await run({ speed: 1.12, controlPct: -6, failFirst: true, clock: false, args: tight });
+ok(wall.calls.filter((l) => l === 'mega:search:fused').length === 2 &&
+  modeled.calls.filter((l) => l === 'mega:search:fused').length === 1,
+  'rounds are charged the wall time they took; an unreadable clock falls back to the allocated time');
 
 const kb = await run({ speed: 1.12, controlPct: -6, kb: true,
   args: { warm_start: 'on', use_learned_kb: 'true', update_experience: 'on' } });

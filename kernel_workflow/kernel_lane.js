@@ -2608,8 +2608,11 @@ if (MEGA && A.region_ut) {
   }
   for (const [k, v] of Object.entries(u)) if (A[k] == null && k !== 'ut') A[k] = v;
 }
-// Modeled time (allocated phase slices, not wall time) so a replay follows the same budget path.
+// Run time against mega_time_budget_s. A workflow script cannot read the time itself, so an agent reads
+// `date +%s` at each round, Verify and finalist (journaled, so a replay follows the same path). Between
+// reads a turn is charged its allocated time; an unreadable clock keeps that charge.
 let MEGA_CLOCK_MS = 0;
+let megaStartEpoch = null;
 const MEGA_PREP_MODEL_MS = 90 * 1000;
 const argList = (value) => (Array.isArray(value) ? value : String(value || '').split(','))
   .map((s) => String(s).trim()).filter(Boolean);
@@ -2815,6 +2818,20 @@ let reportReady = false;
 const ACCEPTANCE_CAVEATS = [];
 
 function megaNowMs() { return MEGA_CLOCK_MS; }
+// Wall time since the run started, in ms, or null when the clock read failed.
+async function megaWallMs(tag) {
+  const t = await agentT('Run EXACTLY this command and nothing else:\n```bash\ndate +%s\n```\n' +
+    'Return {"epoch": <the integer it printed>}. Do NOT modify any file and do NOT run anything else.',
+    { phase: 'Optimize', label: `mega clock ${tag}`, effort: 'low', schema: CLOCK_SCHEMA, timeout_ms: 120000, max_retries: 1 });
+  if (!t || !Number.isFinite(t.epoch)) return null;
+  if (megaStartEpoch == null) megaStartEpoch = t.epoch;
+  return Math.max(0, (t.epoch - megaStartEpoch) * 1000);
+}
+async function megaSyncClock(tag) {
+  const now = await megaWallMs(tag);
+  if (now != null) MEGA_CLOCK_MS = now;
+  return now;
+}
 function megaAdvanceMs(ms) { MEGA_CLOCK_MS += Math.max(0, Number(ms) || 0); }
 
 // Planner and engineer read the task skill's guides; Verify owns admission, the skill is knowledge.
@@ -3282,7 +3299,11 @@ function megaEngineerTurn(currentRound, d) {
         await megaPersistState(currentRound);
         return { d, clock, stop: true, reason: `engineer timeout on ${id}; stopped to keep a single writer per lane` };
       }
-      const verifyStep = async () => megaVerifyTurn(currentRound, d, clock, { eng, meta, existing, lane, outDir, attempts });
+      const verifyStep = async () => {
+        const now = await megaWallMs(`verify ${id} r${currentRound}`);
+        if (now != null) clock.ms = now;
+        return megaVerifyTurn(currentRound, d, clock, { eng, meta, existing, lane, outDir, attempts });
+      };
       return { d, clock, verifyStep };
     },
   };
@@ -3352,6 +3373,7 @@ function megaVerifyTurn(currentRound, d, clock, t) {
 // winner is selected by measurement, never merged into or applied to CANONICAL.
 const MEGA_STRATEGY = {
   beforeRound: async (currentRound) => {
+    await megaSyncClock(`r${currentRound}`);
     if (megaNowMs() / 1000 >= MEGA_TIME_BUDGET_S - MEGA_FINAL_RESERVE_S) {
       stopReason = `dispatch deadline reached; ${Math.round(MEGA_FINAL_RESERVE_S / 60)} minutes kept for the final re-test`;
       return { stop: true };
@@ -3496,6 +3518,7 @@ function megaFinalVerdict(s, finalists) {
   return { pass: reasons.length === 0, reasons, source, row };
 }
 async function megaFinalistTurn(c, i) {
+  await megaSyncClock(`finalist ${i + 1}`);
   const remainingS = MEGA_TIME_BUDGET_S - megaNowMs() / 1000 - MEGA_CLOSEOUT_RESERVE_S;
   if (remainingS < 600) { log(`MEGA finalist skipped: ${Math.round(remainingS)}s left.`); return null; }
   const timeoutS = Math.min(MEGA_FINAL_TIMEOUT_S, remainingS);
@@ -3516,8 +3539,10 @@ async function megaFinalistTurn(c, i) {
 }
 async function megaAfterLoop() {
   if (!stopReason) {
+    // mode=mega does not stop on rounds without improvement: name the condition that actually ended the loop.
     stopReason = dispatched >= BUDGET ? `direction budget exhausted (${dispatched}/${BUDGET})`
-      : noImprove >= MAX_NO_IMPROVE ? `${noImprove} rounds without a better candidate`
+      : deadlineHit ? 'deadline_epoch reached; no new round may start'
+      : round >= MAX_ROUNDS ? `max_rounds reached (${MAX_ROUNDS})`
       : `loop ended after ${round} round(s)`;
   }
   log(`Rounds ended: ${stopReason}`);
@@ -3575,6 +3600,7 @@ async function megaAfterSetup() {
     throw new Error('MEGA SETUP REFUSED: the workspace must be seeded from the original kernel path.');
   }
   WORKFLOW_REVISION_START = String(setup.workflow_revision || '');
+  await megaSyncClock('start');
   // Multi-GPU fusion method cards (reference only); absent when the run withholds perf_knowledge.
   if (KERNEL_KNOWLEDGE_DIR) MEGA_GUIDES.MEGA_FUSION_KNOWLEDGE = `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion`;
   // A grown registry does not fit in the setup reply: read it from STATE.json in chunks.
