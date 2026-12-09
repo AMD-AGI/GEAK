@@ -6,7 +6,7 @@ candidate `.co` (patched/rebuilt) is numerically equivalent to the original by
 running both on identical seeded inputs under an inferred launch spec and
 comparing every output buffer by **cosine similarity** (asm_opt_agent.md §6, G3).
 
-This is the implementation of the §8 "差分验证 harness" item, built on the
+This is the implementation of the §8 "differential verification harness" item, built on the
 sibling `co2s` package for ELF + metadata decoding.
 
 ## Why it's harder than the asm_bench harness

@@ -60,6 +60,3 @@ formal report; `final_patch.diff` touches only `kernel.s`; when accepted,
 `final_artifacts/optimized.{s,co}` exist and `sha256(optimized.co)` equals the
 report's `artifact.candidate_sha256`; `result.json` status is `ok` or `no_gain`.
 A no-gain campaign is a valid outcome.
-
-Recorded results of these layers for the initial migration: see the AsmEvo dev log
-referenced in `../MIGRATION_DESIGN.md` (Deviations / validation notes).

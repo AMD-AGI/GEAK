@@ -18,7 +18,6 @@ perf_knowledge/expert_skills/avo/          AVO agents (one directory per agent)
   avo-source/                              source-level AVO
   avo-asmevo/                              this agent (AsmEvo)
     README.md                              this file
-    MIGRATION_DESIGN.md                    design + deviations
     examples/                              one portable example (capture kept outside git)
     avo-asmevo-impl/                       implementation
       run_geak_asmevo.py                   GEAK entry point

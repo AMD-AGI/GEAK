@@ -1,88 +1,102 @@
-# AVO-ASM correctness/performance 后端分离与 persistent HIP ABI 测速设计
+# AVO-ASM: separate correctness/performance backends and persistent HIP ABI timing
 
-日期：2026-07-30
+Date: 2026-07-30
 
-状态：HIP ABI 单 HSACO load/validate/perf 与双 module persistent ABBA/BAAB MVP
-已实现；module-variable 双映射、dirty-region restore 和隔离 GPU 正式校准待完成
+Status: HIP ABI single-HSACO load/validate/perf and the dual-module persistent ABBA/BAAB
+MVP are implemented; dual mapping of module variables, dirty-region restore and formal
+calibration on an isolated GPU are still to do.
 
-关联文档：
+Related documents:
 
 - `AVO_ASM_SPEEDUP_RELIABILITY_REPORT.md`
 - `AVO_ASM_UNIFIED_TIMING_FIX_PLAN.md`
 - `AVO_CAPTURE_SPECIFIC_HSACO_PAIR_HARNESS_DESIGN.md`
 
-## 1. 背景与结论
+## 1. Background and conclusion
 
-Triton、HIP、FlyDSL 等源码 kernel 通常已有稳定的宿主测试程序。它们在同一进程内完成参数构造、warmup 和重复计时，因此 AVO 的优化收益通常比裸 `.hsaco/.co` 路径稳定。
+Source kernels (Triton, HIP, FlyDSL, ...) usually come with a stable host test program. It
+builds the arguments, warms up and times repeatedly in one process, so AVO gains on them
+are usually more stable than on a bare `.hsaco/.co`.
 
-当前 `.hsaco/.co` 在配置 `GEAK_CAPTURE_DIR` 后，将两类职责都交给 realcap：
+Today, once `GEAK_CAPTURE_DIR` is set, a `.hsaco/.co` hands both jobs to realcap:
 
-- correctness：`kerncap validate <capture> --hsaco <candidate>`
-- performance：`kerncap replay <capture> --hsaco <candidate> --iterations N --json`
+- correctness: `kerncap validate <capture> --hsaco <candidate>`
+- performance: `kerncap replay <capture> --hsaco <candidate> --iterations N --json`
 
-realcap 对真实 dispatch、真实 kernarg 和真实显存快照的恢复能力适合 correctness，但当前 performance 路径会为 baseline/candidate 反复启动 replay 进程、恢复地址空间和加载 code object。对于 5--20 us 的短 kernel，这些跨 invocation 状态变化会放大 GPU regime、初始化和内存恢复差异。
+realcap's restore of the real dispatch, the real kernarg and the real device-memory
+snapshot suits correctness. But the current performance path restarts the replay process,
+restores the address space and loads the code object again for the baseline and for the
+candidate. For a short 5--20 us kernel, these cross-invocation state changes amplify
+differences in GPU regime, initialization and memory restore.
 
-因此采用以下分离：
+So the jobs are split:
 
 ```text
 Correctness backend: realcap validate
-Performance backend: kerncap replay（默认）
-                     persistent HIP ABI harness（显式可选）
+Performance backend: kerncap replay (default)
+                     persistent HIP ABI harness (explicit opt-in)
 ```
 
-核心原则：
+Principles:
 
-1. 默认仍使用 `kerncap replay`，保持现有行为和兼容性。
-2. `hip-abi` 是 kernel performance 的可选扩展，不改变 correctness oracle。
-3. HIP ABI harness 必须由 realcap capture 自动构建，不能依赖 LLM 猜测函数签名。
-4. baseline 和 candidate 必须在同一进程、同一 stream、同一组内存和同一 GPU 锁内 paired 测量。
-5. 任何 backend 切换、降级或重建都必须进入 JSON 报告；formal 测速禁止静默 fallback。
+1. `kerncap replay` stays the default, keeping current behaviour and compatibility.
+2. `hip-abi` is an optional extension for kernel performance; it does not change the
+   correctness oracle.
+3. The HIP ABI harness must be built automatically from the realcap capture; it must not
+   rely on an LLM guessing the function signature.
+4. Baseline and candidate must be measured paired: same process, same stream, same memory
+   and the same GPU lock.
+5. Every backend switch, downgrade or rebuild must appear in the JSON report; formal timing
+   forbids silent fallback.
 
-### 1.1 当前实现状态
+### 1.1 Current implementation status
 
-已实现：
+Implemented:
 
-- `kerncap replay ... --hip-abi`：基于 capture 恢复 raw kernarg、VA memory、
-  dispatch 参数和 module variables，经 HIP Module API 加载 baseline 或替换 HSACO。
-- HIP event 逐 dispatch 计时，JSON 中记录 `launch_backend: hip-abi`。
-- `kerncap validate ... --hsaco CANDIDATE --hip-abi`：baseline 与 candidate 均经
-  HIP ABI 路径执行，并对 post-execution regions 做 byte-exact 比较。
-- `KERNCAP_REPLAY_PATH`：允许测试或部署时显式选择新构建的 replay binary。
-- 修正仅设置 `HIP_VISIBLE_DEVICES` 时 HSA agent 与 HIP device 可能不一致的问题。
+- `kerncap replay ... --hip-abi`: restores the raw kernarg, VA memory, dispatch parameters
+  and module variables from the capture, and loads the baseline or a replacement HSACO
+  through the HIP Module API.
+- Per-dispatch HIP event timing; the JSON records `launch_backend: hip-abi`.
+- `kerncap validate ... --hsaco CANDIDATE --hip-abi`: baseline and candidate both run
+  through the HIP ABI path, and the post-execution regions are compared byte-exact.
+- `KERNCAP_REPLAY_PATH`: lets tests or deployments explicitly select a newly built replay
+  binary.
+- Fixed a mismatch between the HSA agent and the HIP device when only
+  `HIP_VISIBLE_DEVICES` is set.
 
-PA capture 功能 smoke：
+PA capture functional smoke:
 
-- kernel：`aiter_pa_bf16_noquant_gqa16`
-- baseline/candidate HSACO 均成功由 HIP Module API load 和 dispatch。
-- `avo-v1` candidate correctness：`79 of 79 regions identical`。
-- perf JSON 已能输出 HIP event timing。
+- kernel: `aiter_pa_bf16_noquant_gqa16`
+- baseline and candidate HSACO both load and dispatch through the HIP Module API.
+- `avo-v1` candidate correctness: `79 of 79 regions identical`.
+- the perf JSON reports HIP event timing.
 
-尚未实现：
+Not yet implemented:
 
-- baseline/candidate 双 module 常驻同一进程的 ABBA/BAAB。
-- dirty-region restore 与长 event window。
-- `asm_verify.sh --perf-backend hip-abi` 的上层路由。
-- hip-abi formal backend 和 authoritative paired report。
+- ABBA/BAAB with the baseline and candidate modules resident in the same process.
+- dirty-region restore and a long event window.
+- routing from `asm_verify.sh --perf-backend hip-abi`.
+- a hip-abi formal backend and an authoritative paired report.
 
-由于 smoke 时 GPU 存在外部 KFD 进程，当前 timing 只证明 perf 路径可运行，
-不能作为 PA 收益或稳定性结论。
+During the smoke run the GPU had a foreign KFD process, so the timing only shows that the
+perf path runs; it is not a conclusion about PA gain or stability.
 
-## 2. 当前调用链
+## 2. Current call chain
 
-入口：
+Entry:
 
 ```text
 asm-workflow/scripts/asm_verify.sh
   -> asm-workflow/backend/geak_asm_harness.py
        -> build_candidate()
-       -> GEAK_CAPTURE_DIR 存在：
+       -> GEAK_CAPTURE_DIR exists:
             correctness -> kerncap validate
             performance -> kerncap replay
-       -> capture 不存在：
+       -> no capture:
             correctness/performance -> synthetic diffverify
 ```
 
-关键实现：
+Key code:
 
 - `asm-workflow/scripts/asm_verify.sh`
 - `asm-workflow/backend/geak_asm_harness.py::_realcap_main`
@@ -92,90 +106,94 @@ asm-workflow/scripts/asm_verify.sh
 - `asm-workflow/tools/kerncap/kerncap/validator.py`
 - `asm-workflow/tools/kerncap/src/replay.cpp`
 
-`kerncap replay --hip-launch` 已能使用 HIP Module API 加载 code object 和原始 kernarg，但当前用途主要是兼容 rocprofv3：该分支逐次 `hipDeviceSynchronize()`，且没有向 `raw_ns` 写入 GPU event timing，因此不能直接作为正式 perf backend。
+`kerncap replay --hip-launch` can already load the code object and the raw kernarg through
+the HIP Module API, but it exists mainly for rocprofv3 compatibility: it calls
+`hipDeviceSynchronize()` after every launch and does not write GPU event timing into
+`raw_ns`, so it cannot be used directly as a formal perf backend.
 
-## 3. 目标与非目标
+## 3. Goals and non-goals
 
-### 3.1 目标
+### 3.1 Goals
 
-- correctness 与 performance 独立选择 backend。
-- correctness 始终可继续使用真实 capture 输出作为 oracle。
-- performance 默认不变；用户可显式选择 `hip-abi`。
-- `hip-abi` 在一个常驻进程内同时加载 baseline/candidate。
-- 使用 HIP events 和长测量窗口，避免单次短 dispatch 量化。
-- 支持 screening 和 formal paired ABBA/BAAB。
-- 报告包含 backend、capture/candidate/baseline identity、原始 timing 和健康状态。
+- Choose the correctness and performance backends independently.
+- Correctness can always keep using the real captured outputs as the oracle.
+- Performance is unchanged by default; users can explicitly choose `hip-abi`.
+- `hip-abi` loads baseline and candidate together in one resident process.
+- Use HIP events and a long measurement window to avoid quantizing single short dispatches.
+- Support screening and formal paired ABBA/BAAB.
+- The report contains the backend, the capture/candidate/baseline identity, raw timing and
+  health status.
 
-### 3.2 非目标
+### 3.2 Non-goals
 
-- 不把 capture 反编译成可维护的 typed HIP 源码。
-- 不根据符号名猜测 C++ 函数原型。
-- 不取消 GPU 物理锁、preflight、温度/时钟检查或 A/A 校准。
-- 不允许 `hip-abi` 的结果与 `replay` 结果在同一 lineage 中无标记混用。
+- Decompiling the capture into maintainable typed HIP source.
+- Guessing the C++ function prototype from the symbol name.
+- Removing the physical GPU lock, preflight, temperature/clock checks or A/A calibration.
+- Mixing `hip-abi` and `replay` results in one lineage without marking them.
 
-## 4. 对外接口
+## 4. External interface
 
 ### 4.1 `asm_verify.sh`
 
-新增独立 backend 选项：
+New, independent backend options:
 
 ```bash
-# 当前默认，行为不变
+# current default, behaviour unchanged
 bash asm_verify.sh WORK --correctness --full-benchmark \
   --correctness-backend realcap \
   --perf-backend replay
 
-# correctness 仍走 realcap，perf 改为 persistent HIP ABI
+# correctness still on realcap, perf on the persistent HIP ABI harness
 bash asm_verify.sh WORK --correctness --full-benchmark \
   --correctness-backend realcap \
   --perf-backend hip-abi
 ```
 
-建议取值：
+Proposed values:
 
 ```text
 --correctness-backend auto|realcap|diffverify
 --perf-backend        replay|hip-abi|diffverify
 ```
 
-默认值：
+Defaults:
 
 ```text
-capture 存在：
+capture exists:
   correctness_backend = realcap
   perf_backend        = replay
 
-capture 不存在：
+no capture:
   correctness_backend = diffverify
   perf_backend        = diffverify
 ```
 
-对应环境变量：
+Environment variables:
 
 ```bash
 GEAK_ASM_CORRECTNESS_BACKEND=auto
 GEAK_ASM_PERF_BACKEND=replay
 ```
 
-优先级：
+Precedence:
 
 ```text
 CLI > environment > meta.json > built-in default
 ```
 
-### 4.2 kerncap kernel-perf 扩展
+### 4.2 kerncap kernel-perf extension
 
-新增独立 `perf` 命令，避免继续扩张 correctness-oriented `validate`：
+A separate `perf` command, so the correctness-oriented `validate` does not keep growing:
 
 ```bash
-# 默认 backend：委托现有 kerncap replay
+# default backend: delegates to the existing kerncap replay
 kerncap perf CAPTURE \
   --candidate candidate.co \
   --backend replay \
   --iterations 300 \
   --json
 
-# 从 realcap 信息构建并运行 persistent HIP ABI harness
+# build and run the persistent HIP ABI harness from the realcap data
 kerncap perf CAPTURE \
   --baseline baseline.co \
   --candidate candidate.co \
@@ -187,36 +205,39 @@ kerncap perf CAPTURE \
   --json
 ```
 
-也可提供便于调试和复用的显式构建命令：
+An explicit build command can also be offered for debugging and reuse:
 
 ```bash
 kerncap build-abi-harness CAPTURE --output abi_harness/
 kerncap perf abi_harness/ --baseline A.co --candidate B.co --backend hip-abi
 ```
 
-正式工作流优先使用一体化 `kerncap perf`，以避免生成目录被误改或复用过期 artifact。
+Formal workflows should prefer the all-in-one `kerncap perf`, so a generated directory is
+not edited by mistake or reused as a stale artifact.
 
-### 4.3 fallback 规则
+### 4.3 Fallback rules
 
-- `--perf-backend replay`：只允许 replay。
-- `--perf-backend hip-abi`：构建或执行失败时 fail closed，不静默切回 replay。
-- 未来如增加 `--perf-backend auto`，screening 可回退 replay，但报告必须记录 `requested_backend`、`effective_backend` 和 `fallback_reason`。
-- formal/precommit/final 禁止 backend fallback。
+- `--perf-backend replay`: replay only.
+- `--perf-backend hip-abi`: a build or run failure fails closed; no silent switch back to
+  replay.
+- If `--perf-backend auto` is added later, screening may fall back to replay, but the
+  report must record `requested_backend`, `effective_backend` and `fallback_reason`.
+- formal / pre-commit / final forbid backend fallback.
 
-## 5. HIP ABI harness 构建
+## 5. Building the HIP ABI harness
 
-### 5.1 输入
+### 5.1 Inputs
 
-从 capture 读取：
+Read from the capture:
 
-- `dispatch.json`：kernel symbol、grid、block、LDS、private segment。
-- `metadata.json`：kernarg size、slot offset/type、架构和 code object identity。
-- `kernarg_raw.bin`：原始 kernarg 字节。
-- `memory_regions.json` 与 memory blobs：真实 device-memory 快照。
-- `module_variables.json`：全局/模块变量恢复信息。
-- baseline HSACO 与 candidate HSACO。
+- `dispatch.json`: kernel symbol, grid, block, LDS, private segment.
+- `metadata.json`: kernarg size, slot offset/type, architecture and code object identity.
+- `kernarg_raw.bin`: the raw kernarg bytes.
+- `memory_regions.json` and the memory blobs: the real device-memory snapshot.
+- `module_variables.json`: global/module variable restore data.
+- the baseline HSACO and the candidate HSACO.
 
-构建 manifest：
+Build manifest:
 
 ```json
 {
@@ -235,11 +256,11 @@ kerncap perf abi_harness/ --baseline A.co --candidate B.co --backend hip-abi
 }
 ```
 
-任一 identity 变化都必须重建 harness。
+Any identity change must rebuild the harness.
 
-### 5.2 ABI 恢复方式
+### 5.2 Recovering the ABI
 
-不生成 typed kernel declaration，而使用 HIP Module API：
+No typed kernel declaration is generated; the HIP Module API is used instead:
 
 ```text
 hipModuleLoadData
@@ -249,84 +270,95 @@ HIP_LAUNCH_PARAM_BUFFER_SIZE
 hipModuleLaunchKernel
 ```
 
-直接复用 capture 的 raw kernarg，保持 padding、标量布局和 ABI 对齐。设备指针仍由 kerncap 已有的 VA-faithful region restore 逻辑处理；不能只对顶层指针做普通 `hipMalloc` 替换，否则可能破坏：
+The captured raw kernarg is reused as is, which keeps padding, scalar layout and ABI
+alignment. Device pointers are still handled by kerncap's existing VA-faithful region
+restore. Replacing only the top-level pointers with plain `hipMalloc` allocations could
+break:
 
-- region 内部指针；
-- aliasing；
-- page/block table；
-- module/global variable 指针；
-- 指向 allocation 中间 offset 的参数。
+- pointers inside regions;
+- aliasing;
+- page/block tables;
+- module/global variable pointers;
+- arguments that point to an offset inside an allocation.
 
-第一版应复用 `replay.cpp` 的地址空间恢复和 module-variable restore，而不是另写一套内存图推断器。
+The first version should reuse the address-space restore and module-variable restore of
+`replay.cpp` instead of writing a separate memory-graph inference.
 
-### 5.3 常驻 paired 执行
+### 5.3 Resident paired execution
 
-单进程生命周期：
+Single-process lifecycle:
 
 ```text
-初始化 HSA/HIP 和物理 GPU
-  -> 恢复 capture memory / module variables
-  -> 加载 baseline module A
-  -> 加载 candidate module B
-  -> 获取相同 kernel symbol
-  -> correctness 已由独立 realcap validate 完成
+initialize HSA/HIP and the physical GPU
+  -> restore capture memory / module variables
+  -> load baseline module A
+  -> load candidate module B
+  -> get the same kernel symbol
+  -> correctness already done by a separate realcap validate
   -> warmup A/B
   -> A/B paired timing blocks
-  -> 输出 raw JSON
+  -> write raw JSON
 ```
 
-每个 observation 的规则：
+Rules for each observation:
 
-1. 在计时窗口外恢复可写 region 和 module variables。
-2. 对 kernel 做固定次数 warmup。
-3. HIP event 只包围连续的 `window_iterations` 次 launch。
-4. 窗口内不执行 `hipDeviceSynchronize()`、内存恢复或文件 I/O。
-5. event 结束后同步并计算 `elapsed/window_iterations`。
-6. ABBA 与 BAAB 交替，baseline/candidate 共享 stream 和 allocation。
+1. Restore writable regions and module variables outside the timing window.
+2. Warm up the kernel a fixed number of times.
+3. HIP events bracket only `window_iterations` back-to-back launches.
+4. No `hipDeviceSynchronize()`, memory restore or file I/O inside the window.
+5. After the stop event, synchronize and compute `elapsed/window_iterations`.
+6. ABBA and BAAB alternate; baseline and candidate share the stream and allocations.
 
-不能沿用当前 `--hip-launch` 的“每次 launch 后同步”实现作为主计时器。
+The current `--hip-launch` "synchronize after every launch" implementation must not be
+used as the main timer.
 
-### 5.4 mutable state
+### 5.4 Mutable state
 
-重复执行前必须知道哪些 region 会被写入。建议按优先级：
+Before repeating execution, the harness must know which regions are written. In order of
+preference:
 
-1. capture 已标注的 output/write region；
-2. correctness baseline 前后 snapshot 差异推导的 dirty region；
-3. 无法可靠分类时，恢复全部 captured region。
+1. output/write regions already marked in the capture;
+2. dirty regions derived from the before/after snapshot difference of the correctness
+   baseline;
+3. when they cannot be classified reliably, restore every captured region.
 
-第一版以正确性优先，可恢复全部 region，但恢复操作必须位于计时窗口之外。后续再优化为 dirty-region restore。
+The first version puts correctness first and may restore every region, but restore must
+happen outside the timing window. Dirty-region restore is a later optimization.
 
-## 6. 统计协议
+## 6. Statistical protocol
 
 ### 6.1 Screening
 
-- backend 可选 `hip-abi`。
-- 至少 2 个 fresh paired blocks。
-- 只用于候选排序，不写入正式 lineage speedup。
-- backend 构建失败则该候选 screening 失败；是否使用 replay 重试由上层明确决定。
+- the backend may be `hip-abi`.
+- at least 2 fresh paired blocks.
+- used only to rank candidates; never written as a formal lineage speedup.
+- if the backend fails to build, that candidate's screening fails; whether to retry with
+  replay is decided explicitly by the caller.
 
 ### 6.2 Formal
 
-- correctness 必须先由 `realcap validate` 通过。
-- baseline/candidate/capture SHA 必须与 perf manifest 一致。
-- 同一进程内执行 paired ABBA/BAAB。
-- A/A calibration 必须使用同一个 HIP ABI harness。
-- block health、GPU UUID/BDF、温度和 fclk/mclk 检查继续生效。
-- A/A CI 不覆盖 1.0、出现双峰或 backend identity 不一致时状态为 `unstable`。
+- correctness must first pass `realcap validate`.
+- the baseline/candidate/capture SHA must match the perf manifest.
+- paired ABBA/BAAB runs in one process.
+- A/A calibration must use the same HIP ABI harness.
+- block health, GPU UUID/BDF, temperature and fclk/mclk checks stay in force.
+- the status is `unstable` when the A/A CI does not cover 1.0, the distribution is bimodal,
+  or the backend identity differs.
 
-### 6.3 跨 backend 校准
+### 6.3 Cross-backend calibration
 
-`hip-abi` 升级为 formal backend 前，每个 kernel family 至少完成：
+Before `hip-abi` becomes a formal backend, each kernel family must at least complete:
 
-1. baseline A/A：replay 与 hip-abi 各自测量零假设分布。
-2. 多个已知候选：比较 speedup 排序和置信区间。
-3. 两种 backend 的 paired speedup CI 应重叠。
-4. 若存在系统偏差，必须解释来自 launch path、memory restore、cache state 还是计时器。
-5. 未通过校准时，`hip-abi` 只能用于 screening，formal 仍使用 replay。
+1. baseline A/A: replay and hip-abi each measure the null distribution.
+2. several known candidates: compare the speedup ranking and confidence intervals.
+3. the paired speedup CIs of the two backends should overlap.
+4. any systematic bias must be explained as coming from the launch path, memory restore,
+   cache state or the timer.
+5. until calibration passes, `hip-abi` is for screening only and formal keeps using replay.
 
-## 7. 输出契约
+## 7. Output contract
 
-统一 perf JSON：
+Unified perf JSON:
 
 ```json
 {
@@ -359,7 +391,7 @@ hipModuleLaunchKernel
 }
 ```
 
-Correctness JSON 独立保存，并通过以下字段绑定到 perf：
+The correctness JSON is stored separately and bound to perf through:
 
 ```text
 capture_sha256
@@ -369,36 +401,36 @@ dispatch_sha256
 session_id
 ```
 
-只有 correctness/perf identity 全部一致，commit gate 才可接受。
+The commit gate accepts only when the correctness and perf identities all match.
 
-## 8. 代码改动规划
+## 8. Code change plan
 
-### Phase 1：后端解耦，默认行为不变
+### Phase 1: decouple the backends, default behaviour unchanged
 
-实现状态（2026-07-30）：
+Status (2026-07-30):
 
-- `geak_asm_harness.py` 已新增 `--perf-backend {kerncap-replay,hip-abi}`；
-- correctness 始终走 `kerncap validate`，不受 perf backend 选择影响；
-- `asm_verify.sh` 透传该选项，默认仍为 `kerncap-replay`；
-- screening 与 paired-abba formal 路径均可显式选择 `hip-abi`；
-- formal HIP ABI 报告写入 `hip_abi_paired_result.json`，包含 A/A、A/B blocks、
-  CI、CV、calibrated margin 和 backend contract。
+- `geak_asm_harness.py` has `--perf-backend {kerncap-replay,hip-abi}`;
+- correctness always goes through `kerncap validate`, whatever the perf backend;
+- `asm_verify.sh` passes the option through; the default stays `kerncap-replay`;
+- both the screening and the paired-abba formal paths can explicitly choose `hip-abi`;
+- the formal HIP ABI report is written to `hip_abi_paired_result.json`, with A/A and A/B
+  blocks, CI, CV, calibrated margin and the backend contract.
 
-修改：
+Changes:
 
 - `asm-workflow/scripts/asm_verify.sh`
 - `asm-workflow/backend/geak_asm_harness.py`
 
-内容：
+Content:
 
-- 新增 correctness/perf backend 参数解析。
-- 将 `_realcap_main` 拆分为 correctness orchestration 与 perf orchestration。
-- 默认 `realcap + replay`。
-- 将现有 `--emit-realcap-cmd` 泛化为 `--emit-perf-cmd`，保持 Metrix/roofline
-  所需的“输出单条可执行 profile command”契约。
-- 报告新增 requested/effective backend。
+- parse correctness/perf backend arguments.
+- split `_realcap_main` into correctness orchestration and perf orchestration.
+- default `realcap + replay`.
+- generalize the existing `--emit-realcap-cmd` to `--emit-perf-cmd`, keeping the
+  "print one executable profile command" contract that Metrix/roofline need.
+- add requested/effective backend to the report.
 
-测试：
+Tests:
 
 - `asm-workflow/backend/tests/test_kerncap_runner.py`
 - `asm-workflow/backend/tests/test_realcap.py`
@@ -407,27 +439,31 @@ session_id
 - `asm-workflow/backend/tests/test_harness_route.py`
 - `asm-workflow/backend/tests/test_scripts_smoke.py`
 
-### Phase 2：kerncap persistent HIP ABI perf
+### Phase 2: kerncap persistent HIP ABI perf
 
-实现状态（2026-07-30）：
+Status (2026-07-30):
 
-- `kerncap replay --paired-hsaco B --paired-blocks N --paired-warmup W` 已实现；
-- captured baseline A 与 candidate B 在同一进程同时 `hipModuleLoadData`；
-- block 顺序按 ABBA/BAAB 交替；
-- 每次 timed launch 前恢复全部 captured regions，HIP events 只包围 kernel；
-- candidate 自身 AMDGPU metadata 的 kernarg size 必须与 capture 一致；
-- JSON 已包含每个 observation 的 raw event samples、block speedup 与总 speedup；
-- Python CLI/API 和 AVO screening/formal orchestration 已接入。
+- `kerncap replay --paired-hsaco B --paired-blocks N --paired-warmup W` is implemented;
+- the captured baseline A and candidate B are both `hipModuleLoadData`-ed in one process;
+- block order alternates ABBA/BAAB;
+- every captured region is restored before each timed launch, and HIP events bracket only
+  the kernel;
+- the kernarg size in the candidate's own AMDGPU metadata must match the capture;
+- the JSON contains per-observation raw event samples, block speedups and the overall
+  speedup;
+- the Python CLI/API and the AVO screening/formal orchestration are wired in.
 
-当前限制：
+Current limits:
 
-- all-region restore 已实现，dirty-region restore 尚未实现；
-- 含有效 module-variable snapshot 的 capture 会在 paired 模式 fail closed；
-- A/A 与 A/B 各自为一个 persistent process，尚未合并为单一长生命周期 process；
-- GPU health 目前在 A/A、A/B phase 边界检查，不是每个 C++ 内部 block 边界；
-- PA 功能烟测已通过，但机器存在外部 KFD process，当前 speedup 不作为正式结果。
+- all-region restore is implemented; dirty-region restore is not;
+- a capture with a live module-variable snapshot fails closed in paired mode;
+- A/A and A/B each run in their own persistent process, not yet one long-lived process;
+- GPU health is checked at the A/A and A/B phase boundaries, not at every internal C++
+  block boundary;
+- the PA functional smoke passed, but the machine had a foreign KFD process, so the
+  current speedup is not a formal result.
 
-修改：
+Changes:
 
 - `asm-workflow/tools/kerncap/kerncap/cli.py`
 - `asm-workflow/tools/kerncap/kerncap/__init__.py`
@@ -435,92 +471,101 @@ session_id
 - `asm-workflow/tools/kerncap/kerncap/reproducer.py`
 - `asm-workflow/tools/kerncap/kerncap/templates/hsaco_harness.hip.j2`
 
-现有 `hsaco_harness.hip.j2` 已提供 HIP Module API harness 模板，可作为生成层起点；
-但内存与指针恢复仍必须复用 `replay.cpp` 的 VA-faithful 路径。若保持 ASM backend
-与 kerncap 解耦，可新增 `asm-workflow/backend/realcap/hip_harness.py`，仅负责构建缓存、
-identity 校验和命令拼装，不重复实现底层显存恢复。
+The existing `hsaco_harness.hip.j2` already provides a HIP Module API harness template and
+can be the starting point of the generation layer, but memory and pointer restore must
+still reuse the VA-faithful path of `replay.cpp`. To keep the ASM backend decoupled from
+kerncap, a new `asm-workflow/backend/realcap/hip_harness.py` may handle only the build
+cache, identity checks and command assembly, without re-implementing the low-level memory
+restore.
 
-建议将 `replay.cpp` 中以下能力抽成可复用对象：
+Factor these capabilities of `replay.cpp` into reusable objects:
 
-- capture parsing；
-- VA-faithful memory restore；
-- module-variable restore；
-- module/function loading；
-- raw kernarg launch；
-- timing/reporting。
+- capture parsing;
+- VA-faithful memory restore;
+- module-variable restore;
+- module/function loading;
+- raw kernarg launch;
+- timing/reporting.
 
-新增能力：
+New capabilities:
 
-- 同时加载 baseline/candidate module；
-- HIP event window timing；
-- persistent ABBA/BAAB；
-- dirty/all-region block restore；
-- machine-readable paired JSON。
+- load the baseline and candidate modules together;
+- HIP event window timing;
+- persistent ABBA/BAAB;
+- dirty/all-region block restore;
+- machine-readable paired JSON.
 
-测试：
+Tests:
 
 - `asm-workflow/tools/kerncap/tests/unit/test_api.py`
 - `asm-workflow/tools/kerncap/tests/unit/test_validator.py`
-- 新增 `test_perf_cli.py`
-- 新增双 HSACO integration test。
-- `asm-workflow/backend/tests/test_roofline_telemetry.py` 验证 `--emit-perf-cmd`
-  与 profiler 命令兼容。
+- new `test_perf_cli.py`
+- new dual-HSACO integration test.
+- `asm-workflow/backend/tests/test_roofline_telemetry.py` checks that `--emit-perf-cmd`
+  stays compatible with the profiler command.
 
-### Phase 3：screening 接入
+### Phase 3: screening
 
-- 已支持 `--perf-backend hip-abi` 或 `GEAK_PERF_BACKEND=hip-abi` 显式启用。
-- 默认仍为 `kerncap-replay`，不改变已有调用行为。
-- PA correctness + HIP ABI screening 的端到端功能烟测已通过。
+- explicitly enabled with `--perf-backend hip-abi` or `GEAK_PERF_BACKEND=hip-abi`.
+- the default stays `kerncap-replay`; existing callers are unchanged.
+- the PA correctness + HIP ABI screening end-to-end functional smoke passed.
 
-### Phase 4：formal 可选接入
+### Phase 4: optional formal
 
-- paired-abba formal 已可选接入，并输出独立 backend/identity 报告。
-- 正式启用仍要求该 capture/kernel family 完成隔离 GPU 的跨 backend 校准。
-- final validation 必须使用与 precommit 相同 backend，或明确执行双 backend 复核。
+- paired-abba formal can opt in and writes its own backend/identity report.
+- enabling it for real still requires cross-backend calibration of that capture/kernel
+  family on an isolated GPU.
+- final validation must use the same backend as pre-commit, or explicitly run a
+  dual-backend review.
 
-## 9. 风险与保护措施
+## 9. Risks and safeguards
 
-| 风险 | 保护措施 |
+| Risk | Safeguard |
 |---|---|
-| HIP launch 与原 HSA packet 语义不同 | 对 grid/block/LDS/kernarg 做 manifest 校验，并与 replay 校准 |
-| 重复执行改变输入/输出状态 | 每个 observation 前恢复 dirty/all regions |
-| pointer graph 或 aliasing 被破坏 | 复用 VA-faithful restore，不自行猜测普通 `hipMalloc` ABI |
-| HIP event 只测到 enqueue | event 记录在同一 stream，并在结束 event 上同步 |
-| baseline/candidate module 状态不同 | 同进程加载、同 stream、交替顺序、对称 warmup |
-| 显式选择 hip-abi 后静默回退 | fail closed；formal 禁止 fallback |
-| 不同 backend 的 speedup 混入 lineage | 报告 backend identity，commit gate 强制一致 |
-| GPU contention/DVFS 仍造成漂移 | 保留物理锁、preflight、block health 和 A/A |
+| HIP launch semantics differ from the original HSA packet | manifest check of grid/block/LDS/kernarg, and calibration against replay |
+| repeated execution changes input/output state | restore dirty/all regions before each observation |
+| the pointer graph or aliasing is broken | reuse the VA-faithful restore; never guess a plain `hipMalloc` ABI |
+| HIP events only measure the enqueue | record events on the same stream and synchronize on the stop event |
+| baseline and candidate module state differ | same-process load, same stream, alternating order, symmetric warmup |
+| silent fallback after explicitly choosing hip-abi | fail closed; formal forbids fallback |
+| speedups from different backends mixed into a lineage | report the backend identity; the commit gate requires it to match |
+| GPU contention/DVFS still causes drift | keep the physical lock, preflight, block health and A/A |
 
-## 10. 验收标准
+## 10. Acceptance criteria
 
-功能：
+Function:
 
-- `.co/.hsaco` correctness 可独立选择 `realcap`。
-- perf 默认仍为 `replay`。
-- `--perf-backend hip-abi` 可从同一 capture 自动构建并执行。
-- hip-abi 失败时不产生可提交 speedup。
+- `.co/.hsaco` correctness can independently choose `realcap`.
+- perf stays `replay` by default.
+- `--perf-backend hip-abi` builds and runs automatically from the same capture.
+- a hip-abi failure never produces a committable speedup.
 
-稳定性：
+Stability:
 
-- clean GPU 上 baseline A/A CI 覆盖 1.0。
-- persistent hip-abi 的跨 block CV 不高于 replay，目标至少下降 30%。
-- baseline/candidate 顺序翻转不改变收益方向。
-- 对无改动 A/A、byte-identical code object 不得报告显著收益。
+- on a clean GPU the baseline A/A CI covers 1.0.
+- the cross-block CV of persistent hip-abi is no higher than replay; target at least 30%
+  lower.
+- swapping the baseline/candidate order does not change the direction of the gain.
+- an unchanged A/A or a byte-identical code object must never report a significant gain.
 
-一致性：
+Consistency:
 
-- correctness 与 perf 使用相同 capture/candidate identity。
-- replay 与 hip-abi 对已知候选的 speedup CI 重叠。
-- precommit 与 final backend 配置可追踪且不会静默变化。
+- correctness and perf use the same capture/candidate identity.
+- replay and hip-abi speedup CIs overlap on known candidates.
+- the pre-commit and final backend configuration is traceable and never changes silently.
 
-## 11. 推荐落地顺序
+## 11. Recommended order
 
-1. 先完成 backend 参数和报告 schema 解耦，默认行为完全不变。
-2. 将现有 `replay.cpp --hip-launch` 补齐 GPU event timing，但暂不作为 formal backend。
-3. 增加双 module、单进程 paired 模式。
-4. 在 PA、FMHA BWD 和一个稳定 FMOE kernel 上做 A/A 与 A/B 校准。
-5. hip-abi 先用于 screening；稳定性和一致性达标后再允许 formal opt-in。
+1. First decouple the backend arguments and the report schema, with default behaviour
+   completely unchanged.
+2. Add GPU event timing to the existing `replay.cpp --hip-launch`, but do not use it as a
+   formal backend yet.
+3. Add the dual-module, single-process paired mode.
+4. Calibrate A/A and A/B on PA, FMHA BWD and one stable FMOE kernel.
+5. Use hip-abi for screening first; allow formal opt-in only after stability and
+   consistency meet their targets.
 
-最终目标不是“用 HIP harness 替换 realcap”，而是：
+The end goal is not "replace realcap with a HIP harness", but:
 
-> 用 realcap 保证真实输入上的功能等价，用 persistent HIP ABI harness 提供低噪声、同进程、配对的 kernel performance 测量。
+> realcap guarantees functional equivalence on real inputs; the persistent HIP ABI harness
+> provides low-noise, same-process, paired kernel performance measurement.

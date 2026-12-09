@@ -18,8 +18,8 @@ export const meta = {
 // ===========================================================================
 // avo_workflow.js — AsmEvo (avo-asmevo) native deterministic loop.
 //
-// GEAK integration of PerfSkills avo-workflow's target_language=asm path
-// (see ../MIGRATION_DESIGN.md). Only binary/asm targets are accepted; the IR and
+// GEAK integration of PerfSkills avo-workflow's target_language=asm path.
+// Only binary/asm targets are accepted; the IR and
 // source branches inherited from the multi-mode engine are short-circuited
 // (IR_MODE=false, LANGUAGE_MODE='asm') and never execute.
 //
