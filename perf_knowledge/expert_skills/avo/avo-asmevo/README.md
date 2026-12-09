@@ -215,7 +215,8 @@ Under `<exp_root>/avo_<task>_<ts>/<task>/`:
 - `avo_repo/` — git lineage of `kernel.s` with `avo-vN` tags (`ref.co`, harness and
   reports are ignored by git).
 - `avo_state/lineage.json`, `attempts.jsonl`, `evolution_log/`, `supervisor_log.jsonl`.
-- `director_precommit/` + `validation_workspace_*` formal reports per nominated candidate.
+- `avo_state/formal_intake/precommit_v<N>__<session>/` — the formal report of **every**
+  nominated candidate (accepted or rejected); `avo_state/final_validation/` for the final one.
 - `final_patch.diff` — `kernel.s` diff `avo-v0 → best`.
 - `director_validation.json` — final formal validation against the true K0.
 - `final_artifacts/optimized.s` + `optimized.co` — only when the final validation is

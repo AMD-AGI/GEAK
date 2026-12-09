@@ -42,7 +42,10 @@ test('per-call agent env reaches the spawned CLI', () => {
   assert.match(src, /spawnClaude\(fullPrompt, label, remainingMs, opts\.env \|\| \{\}\)/);
   assert.match(src, /spawnClaudeProcess\(prompt, label, timeoutMs, extraEnv\)/);
   const spawnFn = src.slice(src.indexOf('function spawnClaudeProcess'));
-  assert.match(spawnFn, /\.\.\.agentHeadlessEnv\(\),\s*\.\.\.extraEnv,/);
+  // AsmEvo inserts GEAK_FORMAL_RETEST_FORBIDDEN=1 between the headless env and the
+  // per-call env; per-call env (e.g. the orchestrator's) still wins.
+  assert.match(spawnFn,
+    /\.\.\.agentHeadlessEnv\(\),[\s\S]*?GEAK_FORMAL_RETEST_FORBIDDEN: '1',\s*\.\.\.extraEnv,/);
 });
 
 test('agent Bash tool outlives multi-minute benchmarks by default', () => {

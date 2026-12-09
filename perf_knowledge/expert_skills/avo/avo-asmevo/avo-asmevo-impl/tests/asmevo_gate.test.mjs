@@ -94,3 +94,7 @@ test('language guard keeps ASM workers inside kernel.s/window.s', () => {
   assert.equal(guarded.directions.length, 1);
   assert.notEqual(guarded.directions[0].specialty, 'host_runtime');
 });
+
+test('every formal session keeps its own intake directory (rejected evidence is not overwritten)', () => {
+  assert.match(WORKFLOW, /formal_intake\/\$\{label\s*\n?\s*\? `\$\{label\}\$\{sessionId \? `__\$\{sessionId\}` : ''\}`/);
+});

@@ -421,3 +421,17 @@ differs from the design above and why.
     (PerfSkills compatibility); `binary` only changes Setup.
 14. **`apply_to_original`** is never executed for ASM (inherited: the workflow skips
     `PHASE=apply` in ASM mode); the deliverable is `final_artifacts/optimized.{s,co}`.
+15. **Per-session formal intake** (found in the M4 campaign). PerfSkills stored each
+    pre-commit formal report under `avo_state/formal_intake/precommit_v<N>`; a rejected
+    nomination and the later accepted candidate share that label, so the rejected
+    session's evidence was overwritten. AsmEvo keys the directory as
+    `precommit_v<N>__<session_id>`; the final session keeps `final_<session>`.
+16. **Validation notes (M2–M4, gfx942 MI300X, GPUs 0–1).** Formal A/A on pa: 1.00036
+    [0.99964, 1.00073], `no_significant_gain`; nop candidate: 0.99908 [0.99843, 1.00018],
+    not committed. Team campaign on pa (5400 s budget): 3 commits (`avo-v1..v3`, all with
+    accepted pre-commit formal), 2 nominations rejected, final formal vs true K0 1.3907×
+    CI [1.3902, 1.3977], byte-exact 8/8 regions, `optimized.co` bound to the formal
+    artifact sha256. The patch only adds `nt`/`sc1` cache-policy bits to 168 buffer loads
+    and 2 stores. The gain is measured under the generated-persistent replay contract
+    (device-side memory restore + cache flush before each launch); its size in the full
+    aiter pipeline, where neighbouring kernels share L2, has not been measured.

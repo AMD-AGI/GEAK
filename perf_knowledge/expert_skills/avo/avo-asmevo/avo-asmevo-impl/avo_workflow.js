@@ -1952,7 +1952,11 @@ async function ingestFormalDirectorReport(
   } else if (FORMAL_EVIDENCE_MODE) {
     const intake = preserveFormalEvidence(
       reportPath,
-      `${AVO_STATE}/formal_intake/${label || sessionId || 'final'}`,
+      // One directory per formal session: a rejected nomination and the later
+      // accepted candidate share the next-version label (precommit_vN), and the
+      // rejected session's report is evidence that must not be overwritten.
+      `${AVO_STATE}/formal_intake/${label
+        ? `${label}${sessionId ? `__${sessionId}` : ''}` : (sessionId || 'final')}`,
       EVAL_DIR,
     );
     log(`Preserved formal intake evidence at ${intake.reportPath}`);
