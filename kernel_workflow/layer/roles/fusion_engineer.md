@@ -102,7 +102,10 @@ You add `mk_<kind>.py` (the persistent kernel) and rewrite `mk_adapter.py`:
   path. A Mamba-style state page (spec key `span`): pass `[pages, 1, 1, SPAN]` int8 with the framework's page
   stride (`guard.state_page_view(self.<attn>.kv_cache, SPAN)`) and take the page stride at run time -- a server
   pads the page past your span (docs/handback.md §4.1 "State page span"). `mk_guard.json` `backends` (the MoE /
-  linear backends of the freeze regime) is checked too: do not re-check them in the adapter. `mk_guard.json` `weights` (`[{path, dtype, shape, stride}]`, prepare derived it from the Contract stages'
+  linear backends of the freeze regime) is checked too: do not re-check them in the adapter. `mk_guard.json`
+  `moe_topk_order` (frozen with `MK_SORTED_MOE_TOPK=1`): if your output does not depend on the framework's top-k
+  order (your kernel runs its own router), set `MK_TOPK_ORDER_INDEPENDENT = True` in the adapter, else a server
+  with an unsorted router refuses. `mk_guard.json` `weights` (`[{path, dtype, shape, stride}]`, prepare derived it from the Contract stages'
   `weights` and `layer_weights/rank*.json`) is what the guard resolves on the layer before your init: every weight /
   buffer path your adapter or kernel reads must be in it, named exactly as you read it (`a.b.c`, or
   `module.path|attr.chain`); add any path you read that is missing (with the dtype / shape / stride from

@@ -208,6 +208,11 @@ kernel was frozen, built and checked on, and the same data is enforced at run ti
   anywhere from the span up to the page stride. A larger page with the contracted layout is admitted; another
   layout (a state moved, resized, retyped, an unpadded stride under a padded view) is refused, category `layout`.
   A spec without `span` (written before) is unchanged: exact tail, which still admits the harness's unpadded page.
+  Retrofitting an old handback (`guard_retrofit --task T --state-layout FILE --out <handback copy>/kernel_src`)
+  also rewrites the copy's `support.json` `kv_layout.runtime_check` to the new tensors (`support_updated`; the guard
+  refuses a handback whose two copies differ). A D2 kernel (decode + MTP verify) passes every task: `--task DT
+  --task VT --state-layout S_DT --state-layout S_VT` (or `fuse_gate guard-variants` with the same options): each
+  variant gets its own span.
   **Adapter**: build the raw page view with the span, not the page stride: `[pages, 1, 1, SPAN]` int8 with
   stride(0) = the framework's page stride (`mk_runtime.guard.state_page_view(self.self_attn.kv_cache, SPAN)`), and
   give the kernel that stride at run time. A view of the whole page (`[pages, 1, 1, page stride]`) from a state
@@ -218,20 +223,33 @@ kernel was frozen, built and checked on, and the same data is enforced at run ti
   (`aiter_bpreshuffled`); a kernel built on the Triton path then reads shuffled experts (GLM-5.3 e2e: garbage
   output). `mk_guard.json` `backends` = `{module path: facts}` for the module of every declared weight path
   (`mk_runtime.guard.backend_facts`: `quant_method` class, `quant_method.fp8_backend` / `experts_cls` /
-  `moe_kernel.fused_experts` / `fp8_linear` / `fp8_linear.use_bpreshuffle` / `use_marlin`, the module's
-  `aiter_bpreshuffled`, its parameters' `is_shuffled`; class / enum names, no version strings), from the capture's
-  `layer_weights/rank*.json` `backends` (the frozen regime's layer) or `guard_retrofit --backends FILE`
-  (`mk_runtime.guard.layer_backends` of the layer built under the task's `meta.regime.env`). At admit (after the
-  weights check, before init) each module's live facts must equal the record; any difference refuses, category
-  `backend`, line `[mk_guard] REFUSED backend ...`; the engagement line gets a trailing `backend` key (`ok` or the
-  problem) only when the spec declares backends. No `backends` key = not checked (a pre-backend spec, unchanged
-  engagement line). `support.json` `refusals` text about a backend is now enforced by this check.
-- **Sorted MoE top-k (recorded, not refused).** A freeze regime with `MK_SORTED_MOE_TOPK=1` (the harness's native
-  reference uses `torch.topk(sorted=True)`) records `mk_guard.json` `unchecked: [{what: moe_topk_order, env, why}]`
-  (copied into every decision). A server does not read that env: its router returns the same experts in another
-  order. A kernel that runs its own router and expert sum (GLM-5.3 kda_moe) does not depend on the native order;
-  native and kernel then sum the same experts in another order, a rounding-level difference within the layer tol,
-  so this is accepted. A kernel that consumes the framework's `topk_ids` order would have to check it itself.
+  `moe_kernel.fused_experts` / `fp8_linear` / `fp8_linear.use_bpreshuffle` / `use_marlin` / `rocm_aiter_moe_enabled`
+  / `use_rocm_aiter_moe`, the module's `aiter_bpreshuffled` / `rocm_aiter_fmoe_enabled`, its parameters'
+  `is_shuffled`; class / enum names, no version strings), from the capture's `layer_weights/rank*.json` `backends`
+  (the frozen regime's layer) or `guard_retrofit` / `guard-variants --backends FILE`
+  (`mk_runtime.guard.backend_record` of the layer built under the task's `meta.regime.env`). `backends_probes`
+  records the probe set the facts were taken with; the guard probes the live module with that set (absent = the
+  first set), so adding a probe never invalidates an older record. At admit (after the weights check, before init)
+  each module's live facts must equal the record; any difference refuses, category `backend`, line `[mk_guard]
+  REFUSED backend ...`. The engagement line's `backend` key is `ok`, the problem, or `undeclared`. **No `backends` key
+  = not checked**: every kernel delivered before this (e.g. the GLM-5.3 eval_c2 handback, ks_v2) is still admitted
+  under AITER MoE; the line says `backend: undeclared` and `fuse_gate check` / `handback check` warn "declares no
+  backends". Re-deliver it with `guard_retrofit --backends`. A module whose facts hold only the quant method class
+  (a framework build exposing none of the probes) is listed in `backends_unidentified` with a warning: there AITER
+  and Triton look the same. `support.json` `refusals` text about a backend is enforced by this check.
+  The facts come from the serving engine's layer (capture / a freeze-regime server); the harness gates run the
+  layer the harness rebuilds, whose facts the guard compares too: a difference fails the gate with category
+  `backend` (re-record the facts from the rebuilt layer, `backend_record`).
+- **Sorted MoE top-k.** A freeze regime with `MK_SORTED_MOE_TOPK=1` (the harness's native reference picks the top-k
+  with `torch.topk(sorted=True)`) records `mk_guard.json` `moe_topk_order: {validated_on: sorted, env, why}`: the
+  kernel was checked only against a sorted native top-k. A server does not read that env; its router returns the
+  same experts in another order. At admit the guard (`mk_runtime.guard.moe_topk_order`) admits when the live router
+  sorts (the harness patch's `_mk_sorted_topk`, or `VLLM_BATCH_INVARIANT` read by vLLM's grouped top-k router:
+  `sorted`) or the adapter declares `MK_TOPK_ORDER_INDEPENDENT = True` (class or module attribute: `declared`, the
+  author's statement that the output does not depend on the native top-k order -- e.g. the kernel runs its own router
+  and expert sum, GLM-5.3 kda_moe, where the order only changes the summation order at rounding level); else refused,
+  category `backend`, reason `moe_topk_order: ...`. A kernel that consumes the framework's `topk_ids` order must not
+  declare it.
 - **Guard gaps closed (W5).**
   - *Code-only weight reads*: `fuse_gate.adapter_weight_reads` scans the adapter and kernel_src (`self` of the adapter
     class, a `layer` parameter, their local aliases; attribute chains, nested `getattr` with literal names -- a default

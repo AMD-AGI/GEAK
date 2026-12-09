@@ -575,12 +575,17 @@ served by ONE kernel_src gated on both tasks. What that needs, and what the tool
     run time. `mk_guard.json` `span` (from `facts/kv.json` `state_layout`) lets the guard check span <= page stride
     plus the in-page layout of `self_attn.kv_cache` itself, so the adapter needs no layout check of its own (one
     that compares the same views is harmless). An `mk_guard.json` written before `span` admits only the unpadded
-    page: regenerate it (`guard_retrofit --refresh-only guard.py [--state-layout FILE]`) before serving.
+    page: regenerate it (`guard_retrofit --refresh-only guard.py [--state-layout FILE]`; a D2 kernel: every
+    `--task` with its own `--state-layout`) before serving. A delivered adapter that builds the whole-page view must
+    be changed too: its view of a padded page runs past the storage before the guard sees it.
   - *Backends*: the kernel bakes in the Triton fp8 fused-MoE expert layout of the freeze regime
     (`VLLM_ROCM_USE_AITER_MOE=0`); `mk_guard.json` `backends` records the experts' / linears' quant method and backend
-    and the guard refuses (`backend`) under AITER MoE (in-place shuffled experts) instead of producing garbage.
-  - *Sorted top-k*: `MK_SORTED_MOE_TOPK` only changes the harness's native reference; recorded as `unchecked`
-    (`moe_topk_order`), accepted: the kernel runs its own router and expert sum.
+    and the guard refuses (`backend`) under AITER MoE (in-place shuffled experts) instead of producing garbage. A
+    spec without `backends` is not checked (`backend: undeclared` on the engagement line, a check / handback
+    warning).
+  - *Sorted top-k*: `MK_SORTED_MOE_TOPK` only changes the harness's native reference; `mk_guard.json`
+    `moe_topk_order` then refuses an unsorted server router unless the adapter declares
+    `MK_TOPK_ORDER_INDEPENDENT = True` (kda_moe: the kernel runs its own router and expert sum).
 - **Contract**: the stage references must know the verify semantics. `ref_stages.py` reads the step's `spec_decode`
   (`q`, `num_accepted_tokens`) from the state cache record (`S.extra(r, i)`): `kda_conv` / `kda_rule` run per request
   (`kda_conv_verify`, `kda_rule_verify`: state ports `[R, 3 + k, conv]` / `[R, 16, 128, 128]` in, `[R, 3 + k, conv]`
