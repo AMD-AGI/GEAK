@@ -97,8 +97,12 @@ end-to-end result with its metric, relative change, absolute values, benchmark c
 and a verbatim quote. A result is kept only when the quote's numbers appear in the cited
 source. The expanded row shows one tile per metric family the PR reports (token throughput,
 interactivity, TPOT, TTFT, latency…), best measurement first, with every measurement listed.
-Each result's improvement is normalized as a speedup, so a 50% latency cut and a 2× throughput
-both count as +100%. The largest one is the PR's **E2E uplift** and ranks the list.
+Every result is shown in one direction, larger is better. Kernel results read as a speedup
+(`1.28×`, baseline/optimized time). End-to-end results read as a percent gain over baseline
+(`13.5%`): optimized/baseline − 1 for throughput or interactivity, baseline/optimized − 1 for
+latency, TTFT or TPOT, so a 50% latency cut and a 2× throughput both read as 100%. A regression
+shows below `1.00×` or below `0%`. The author's original figure is kept next to each result.
+The largest end-to-end gain is the PR's **E2E uplift** and ranks the list.
 A PR is read again only when it changes or the model changes.
 The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
 

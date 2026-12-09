@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 from attribution import authored_prs, description_authors, discover
 from description import description_blocks
-from llm import ExtractionError, configured, e2e_uplift, extract, model_name
+from llm import ExtractionError, configured, e2e_uplift, extract, extractor
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
@@ -131,7 +131,10 @@ def registered_members(comments=None, issues=None):
 
 def graphql(query, variables):
     result, _ = page(API + "/graphql", json.dumps({"query": query, "variables": variables}).encode())
-    if result.get("errors"):
+    # A member's PR list can include repositories behind another organization's SAML or access policy.
+    # GitHub then nulls those entries and still returns the rest, which covers every public tracked repository.
+    blocked = all(e.get("type") == "FORBIDDEN" or "SAML" in e.get("message", "") for e in result.get("errors", []))
+    if result.get("errors") and not (blocked and result.get("data")):
         raise RuntimeError("GitHub attribution query failed: " + str(result["errors"][0]["message"]))
     return result["data"]
 
@@ -252,7 +255,7 @@ def collect(members, cache, links=(), *, read=True):
             row["submitted_by"] = opener
         old = cache.get(url)
         # The LLM reads a PR again only when the PR or the model changes.
-        if (old and old.get("extracted_at") and old["details"].get("extractor") == model_name() and
+        if (old and old.get("extracted_at") and old["details"].get("extractor") == extractor() and
                 old["updated_at"] == updated and old["state"] == state and old.get("author") == author and
                 old.get("submitted_by") == row.get("submitted_by") and old.get("co_authors") == coauthors):
             row["details"] = old["details"]

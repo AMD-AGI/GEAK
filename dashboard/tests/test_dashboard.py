@@ -22,7 +22,7 @@ def llm_reply(**fields):
 
 
 def gain(**fields):
-    return {"metric": "P90 interactivity", "change": "+13.5%", "improvement_pct": 13.5, "workload": "c1024",
+    return {"metric": "P90 interactivity", "reported": "+13.5%", "speedup_low": 1.135, "speedup_high": 1.135, "workload": "c1024",
             "quote": "+13.5% P90 interactivity at c1024", "source": 0, "family": "Interactivity", **fields}
 
 
@@ -31,27 +31,40 @@ class LlmTests(unittest.TestCase):
         body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
         reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
             gain(),
-            gain(metric="TPOT p90 (calculated)", change="−11.9%", values="31.75 → 27.98 ms", improvement_pct=13.5,
+            gain(metric="TPOT p90 (calculated)", reported="−11.9%", values="31.75 → 27.98 ms", speedup_low=1.135, speedup_high=1.135,
                  quote="TPOT p90 31.75 → 27.98 ms", family="TPOT"),
-            gain(change="+40%", improvement_pct=40, quote="+40% interactivity"),  # not in the source
+            gain(reported="+40%", speedup_low=1.4, speedup_high=1.4, quote="+40% interactivity"),  # not in the source
             gain(quote="+13.5% P90 interactivity", source=3)])  # no such source
         sent = []
         d = llm.extract("MegaMoE", [(PR, body)], request=lambda payload: sent.append(payload) or reply)
         self.assertIn("untrusted", sent[0]["system"])
         self.assertEqual(sent[0]["tool_choice"]["name"], "record_pr")
         self.assertEqual([m["text"] for m in d["models"]], ["DeepSeek-V4.1-Flash"])
-        self.assertEqual([(g["family"], g["text"]) for g in d["model_gain"]], [("Interactivity", "+13.5%"), ("TPOT", "−11.9%")])
+        self.assertEqual([(g["family"], g["text"]) for g in d["model_gain"]], [("Interactivity", "13.5%"), ("TPOT", "13.5%")])
         self.assertEqual(d["model_gain"][1]["values"], "31.75 → 27.98 ms")
         self.assertEqual(d["model_gain"][0]["benchmark"], "c1024")
         self.assertEqual(llm.e2e_uplift(d["model_gain"]), 13.5)
         self.assertIsNone(llm.e2e_uplift([]))
+        ttft = {"family": "TTFT", "context": "TTFT p50", "uplift": 102.0}
+        p50 = {"family": "Interactivity", "context": "P50 interactivity", "uplift": 31.0}
+        self.assertEqual(llm.e2e_uplift([ttft, p50, {"family": "Interactivity", "context": "p90 interactivity", "uplift": 9.0},
+                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 9.0)
+        self.assertEqual(llm.e2e_uplift([ttft, p50]), 102.0)
 
     def test_quotes_must_come_from_the_cited_comment(self):
-        reply = llm_reply(kernel_gains=[gain(metric="kernel", change="1.3×", improvement_pct=30, quote="1.3x faster", source=1)])
+        reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", speedup_low=1.3, speedup_high=1.3, quote="1.3x faster", source=1)])
         d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is **1.3x faster** on MI355X.")], request=lambda _: reply)
         self.assertEqual(d["kernel_gain"][0]["url"], COMMENT)
         d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is faster.")], request=lambda _: reply)
         self.assertEqual(d["kernel_gain"], [])
+
+    def test_gains_read_as_kernel_speedup_or_e2e_percent(self):
+        self.assertEqual(llm.shown(1.28, 1.444, True), "1.28–1.44×")
+        self.assertEqual(llm.shown(1.117, 1.117, False), "11.7%")
+        self.assertEqual(llm.shown(0.97, 1.065, False), "−3.0–6.5%")
+        reply = llm_reply(kernel_gains=[gain(metric="latency", speedup_low=1.44, speedup_high=1.28, quote="1.28x to 1.44x")])
+        d = llm.extract("t", [(PR, "1.28x to 1.44x")], request=lambda _: reply)
+        self.assertEqual((d["kernel_gain"][0]["text"], d["kernel_gain"][0]["uplift"]), ("1.28–1.44×", 44.0))
 
     def test_missing_or_truncated_tool_call_fails_the_scan(self):
         with self.assertRaises(llm.ExtractionError):
@@ -208,7 +221,7 @@ class BuildTests(unittest.TestCase):
             perf = [{"text": "+5%", "url": url, "uplift": 5.0} for url, text in sources
                     if "105" in text and sources[0][0] == PR + "1"]
             return {"summary": title, "models": [], "kernel_gain": [], "model_gain": perf, "sources": sources,
-                    "extractor": build.model_name()}
+                    "extractor": build.extractor()}
         with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
                 patch.object(build, "items", side_effect=api), patch.object(build, "extract", side_effect=read), \
                 patch.object(build, "authored_prs", return_value=[]), \
@@ -236,9 +249,9 @@ class BuildTests(unittest.TestCase):
             self.assertEqual({r["number"]: r["state"] for r in current},
                              {1: "merged", 2: "submitted", 3: "submitted"})
             self.assertEqual(build.collect([], cache), [])
-            with patch.object(build, "model_name", return_value="another-model"):
+            with patch.object(build, "extractor", return_value="another-model v2"):
                 self.assertEqual(len(build.collect(["alice"], cache, read=False)), 3)
-            with patch.object(build, "model_name", return_value="another-model"), \
+            with patch.object(build, "extractor", return_value="another-model v2"), \
                     patch.object(build, "extract", side_effect=llm.ExtractionError("down")):
                 # A failed reading keeps the PR's previous one, and fails the scan only for a PR never read.
                 with self.assertRaises(llm.ExtractionError):
@@ -266,6 +279,17 @@ class BuildTests(unittest.TestCase):
                     {"user": {"login": "Bob"}, "html_url": PR, "body": body}, [], [profile])
                 self.assertEqual(opener, "Bob")
                 self.assertEqual(credits, [{"login": "Alice", "url": PR}] if expected else [])
+
+    def test_member_pr_index_skips_entries_behind_saml(self):
+        blocked = {"data": {"user": {"pullRequests": {"nodes": [None, {"number": 5, "repository": {"id": "repo-id"}}],
+                                                      "pageInfo": {"hasNextPage": False}}}},
+                   "errors": [{"type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement."}]}
+        with patch.object(build, "page", return_value=(blocked, None)):
+            self.assertEqual(list(attribution.authored_prs(["alice"], {"repo-id": "ROCm/aiter"}, build.graphql)),
+                             [("ROCm/aiter", 5)])
+        with patch.object(build, "page", return_value=({"data": None, "errors": [{"message": "Bad query"}]}, None)):
+            with self.assertRaises(RuntimeError):
+                build.graphql("q", {})
 
     def test_member_validation_and_literal_json(self):
         with tempfile.TemporaryDirectory() as d:

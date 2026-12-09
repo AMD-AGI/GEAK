@@ -26,7 +26,7 @@ def authored_prs(members, repos_by_id, graphql):
         cursor = None
         while True:
             page = graphql(query, {"login": login, "cursor": cursor})["user"]["pullRequests"]
-            for pr in page["nodes"]:
+            for pr in filter(None, page["nodes"]):
                 repo = repos_by_id.get(pr["repository"]["id"])
                 if repo:
                     yield repo, pr["number"]

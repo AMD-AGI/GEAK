@@ -68,7 +68,8 @@ h2{font-size:23px;letter-spacing:-.035em}
 .stamp{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .clock,.gain-context,.gain-count{display:block;margin-top:3px;color:var(--muted);font-size:11px;line-height:1.35}
 .gain-context{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.gain strong{font-variant-numeric:tabular-nums;font-weight:650}
+.gain strong{display:block;font-variant-numeric:tabular-nums;font-weight:650}
+.gain .gain-context+strong{margin-top:7px}
 .gain-count{font-size:10px}
 .benchmark-cases{display:block;white-space:pre-line;color:var(--muted);margin:3px 0 7px}
 .repo{font-weight:550;overflow-wrap:anywhere}

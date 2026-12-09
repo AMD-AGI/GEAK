@@ -96,7 +96,7 @@ function timeCell(label, timestamp) {
 }
 
 function uplift(pr) {
-  return pr.e2e_uplift == null ? "" : (pr.e2e_uplift >= 0 ? "+" : "") + pr.e2e_uplift.toFixed(1) + "% E2E";
+  return pr.e2e_uplift == null ? "" : pr.e2e_uplift.toFixed(1).replace("-", "−") + "% E2E";
 }
 
 function ranked(entries = []) {
@@ -104,14 +104,25 @@ function ranked(entries = []) {
   return [...entries].sort((a, b) => (b.uplift ?? -Infinity) - (a.uplift ?? -Infinity));
 }
 
-function gainCell(label, entries = []) {
+// The row shows token throughput and P90 interactivity when the PR reports them, otherwise its best result.
+const headlineMetrics = [g => metricFamily(g) === "Token throughput",
+  g => metricFamily(g) === "Interactivity" && /\bp90\b/i.test(g.context || "")];
+
+function headlines(entries) {
+  const picks = headlineMetrics.map(test => ranked(entries.filter(test))[0]).filter(Boolean);
+  return picks.length ? picks : ranked(entries).slice(0, 1);
+}
+
+function gainCell(label, entries = [], pick = e => ranked(e).slice(0, 1)) {
   const cell = labeledCell(label, "gain");
-  const first = ranked(entries)[0];
-  if (first) {
-    cell.append(element("strong", "", first.text));
-    if (first.context) cell.append(element("span", "gain-context", [first.context, first.benchmark].filter(Boolean).join(" · ")));
-    cell.title = first.evidence || first.text;
-    if (entries.length > 1) cell.append(element("span", "gain-count", "Best of " + entries.length + " measurements"));
+  const shown = pick(entries);
+  if (shown.length) {
+    for (const entry of shown) {
+      cell.append(element("strong", "", entry.text));
+      if (entry.context) cell.append(element("span", "gain-context", [entry.context, entry.benchmark].filter(Boolean).join(" · ")));
+    }
+    cell.title = shown.map(e => [e.context, e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
+    if (entries.length > shown.length) cell.append(element("span", "gain-count", "of " + entries.length + " measurements"));
   } else {
     cell.append(element("span", "missing", "Not reported"));
   }
@@ -158,7 +169,7 @@ function performancePanel(details) {
     const first = gains[0];
     tile.append(element("span", "metric-label", family));
     tile.append(link(first.text, first.url));
-    for (const note of [first.context, first.values, first.benchmark]) {
+    for (const note of [first.context, first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
       if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
     }
     if (gains.length > 1) {
@@ -166,7 +177,7 @@ function performancePanel(details) {
       rest.append(element("summary", "", "All " + gains.length + " measurements"));
       for (const g of gains) {
         const line = element("div");
-        line.append(link(g.text, g.url), element("small", "", [g.context, g.values, g.benchmark].filter(Boolean).join(" · ")));
+        line.append(link(g.text, g.url), element("small", "", [g.context, g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
         rest.append(line);
       }
       tile.append(rest);
@@ -303,7 +314,7 @@ function prCard(pr) {
   }
   if (!pr.details.models.length) model.append(element("span", "missing", "Not reported"));
   heading.append(identity, author, element("span", "repo", repoName), status, model,
-    gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain),
+    gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain, headlines),
     timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
   card.append(heading);
   card.addEventListener("toggle", () => {
