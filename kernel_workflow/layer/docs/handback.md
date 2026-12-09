@@ -142,7 +142,8 @@ derives the list the same way, so a dropped one is "refusals lack". A task witho
 target_verify rows with fewer than k + 1 tokens or mixed with prefill rows, and plain decode when only target_verify
 was frozen; widths are refused per phase (`target_verify requests not in [..] (tokens not in [..])`, a decode width
 list only for a decode phase) and `support.json` gains `spec_decode` {num_speculative_tokens, q, reqs, decode_widths}
-(its `widths` are verify TOKEN widths); `fuse_gate prepare` writes `mk_guard.json` `spec_decode` {num_speculative_tokens, q, reqs, phases} and
+(its `widths` are verify TOKEN widths, not narrowed by a decode Contract's `widths` [1]; `check` accepts `spec_decode` as
+an optional extension key, a decode task's support.json never has it); `fuse_gate prepare` writes `mk_guard.json` `spec_decode` {num_speculative_tokens, q, reqs, phases} and
 `mk_runtime.guard.admit` refuses a layer whose submodules' `num_spec` differ from k (or report none). A decode-only
 task's guard and refusals are unchanged.
 

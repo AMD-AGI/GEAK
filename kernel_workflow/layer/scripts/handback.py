@@ -127,7 +127,10 @@ SUPPORT_TYPES = {"phases": list, "widths": list, "max_context": int, "tp": list,
 # V3 extension keys (ours, after the KF keys; not in the template): the framework build the kernel was
 # frozen, built and checked on (Freeze's meta.framework) and the KV layout it addresses (kernel_src/mk_kv_layout.json
 # + the mk_guard.json tensor specs mk_runtime.guard enforces). Both required; any other key is still refused.
+# (+ spec_decode: an MTP target_verify task's k / q / request counts, written by pack for a verify task only, so a
+# decode task's support.json keys are unchanged)
 SUPPORT_EXT_TYPES = {"framework": dict, "kv_layout": dict}
+SUPPORT_OPT_TYPES = {"spec_decode": dict}
 # Attention backends whose engine-core KV cache is K/V-outermost (LHBNC) for a single-spec model. The contract's
 # kv_write.layout.kv_strides are the captured page's contiguous strides (block outermost): a kernel built on them
 # reads the wrong KV inside such a server (design v3 §7.3 #2; the R5 issue: the contract kv_strides assume block-outermost pages;
@@ -398,7 +401,10 @@ def support_of(task, meta, contract, refusals, ks=None):
     sj = _json(os.path.join(contract, "stages.json"), {}) if contract else {}
     sj = sj if isinstance(sj, dict) else {}
     widths = _ints(meta.get("widths")) or [1]
-    if sj.get("widths"):
+    ver = meta.get("verify") if isinstance(meta.get("verify"), dict) and meta["verify"].get("k") else None
+    if sj.get("widths") and not ver:
+        # a verify task's widths are TOKEN widths (requests x q) of its target_verify cases: a decode Contract's
+        # widths_feasible ([1]) are decode widths and do not narrow them (the task's own frozen cases do)
         widths = [w for w in widths if w in set(_ints(sj["widths"]))]
     ctxs = _ints(meta.get("context_buckets"))
     max_context = max(ctxs) if ctxs else 0
@@ -415,7 +421,6 @@ def support_of(task, meta, contract, refusals, ks=None):
                "refusals": _uniq(r["what"] for r in full),
                "framework": dfw if dfw is not None else FG.framework_stamp(meta),
                "kv_layout": kv_layout_of(ks or os.path.join(task, "kernel_src"))}
-    ver = meta.get("verify") if isinstance(meta.get("verify"), dict) and meta["verify"].get("k") else None
     if ver:     # D1: widths are TOKEN widths of verify batches (requests x q); only a verify task has the key
         support["spec_decode"] = {"num_speculative_tokens": int(ver["k"]), "q": int(ver["k"]) + 1,
                                   "reqs": _ints(ver.get("reqs")), "decode_widths": _ints(ver.get("decode_widths"))}
@@ -1500,7 +1505,10 @@ def _schema_problems(support, desc=False):
             problems.append(f"support.json: no {k!r}")
         elif not isinstance(support[k], types.get(k, object)) or isinstance(support[k], bool):
             problems.append(f"support.json: {k} is {type(support[k]).__name__}")
-    extra = sorted(set(support) - set(keys) - set(SUPPORT_EXT_TYPES))
+    for k, t in SUPPORT_OPT_TYPES.items():
+        if k in support and not isinstance(support[k], t):
+            problems.append(f"support.json: {k} is {type(support[k]).__name__}")
+    extra = sorted(set(support) - set(keys) - set(SUPPORT_EXT_TYPES) - set(SUPPORT_OPT_TYPES))
     if extra:
         problems.append(f"support.json: keys outside the KF template {extra}")
     for k in ("widths", "tp", "ep"):
