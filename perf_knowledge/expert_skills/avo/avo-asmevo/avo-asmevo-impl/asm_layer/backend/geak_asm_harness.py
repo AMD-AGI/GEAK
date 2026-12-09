@@ -2036,11 +2036,21 @@ def _batch_spread_policy(aa_blocks: list[dict], max_median_to_min: float,
     return policy
 
 
-def _telemetry_clocks(telemetry: dict | None) -> dict:
-    """Median fclk/mclk a batch actually ran at (in-batch sysfs telemetry)."""
+def _telemetry_clocks(telemetry: dict | None) -> dict | None:
+    """Median fclk/mclk a batch actually ran at (in-batch sysfs telemetry).
+
+    Uses only samples taken while the shader clock was up when the summary has
+    them. A batch whose telemetry has no such sample carries no clock evidence
+    (None); missing telemetry stays {} and fails the clock gate closed.
+    """
+    telemetry = telemetry or {}
+    active = "active_samples" in telemetry
+    if active and not telemetry["active_samples"]:
+        return None
     clocks = {}
     for name in ("fclk", "mclk"):
-        stats = (telemetry or {}).get(f"{name}_mhz") or {}
+        key = f"{name}_active_mhz" if active else f"{name}_mhz"
+        stats = telemetry.get(key) or {}
         if stats.get("median") is not None:
             clocks[name] = float(stats["median"])
     return clocks
@@ -2099,7 +2109,7 @@ def _batch_environment_shift(forward_blocks: list[dict],
                     worst_robust, robust if robust is not None
                     else (spread if spread is not None else float("inf")))
     clock_drift = {}
-    if clock_reference:
+    if clock_reference and batch_clocks is not None:
         for name, expected in clock_reference.items():
             actual = (batch_clocks or {}).get(name)
             if actual is None or actual != expected:

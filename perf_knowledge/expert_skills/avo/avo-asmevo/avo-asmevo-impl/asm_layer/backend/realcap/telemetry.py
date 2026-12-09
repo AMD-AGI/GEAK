@@ -108,12 +108,31 @@ def _stats(values: list[float]) -> dict | None:
     }
 
 
+def _active_sclk_mhz() -> float:
+    try:
+        return float(os.environ.get("GEAK_REALCAP_ACTIVE_SCLK_MHZ", "1000"))
+    except ValueError:
+        return 1000.0
+
+
 def summarize(samples: list[dict], elapsed_s: float) -> dict:
     peer_max = [max(s["peer_busy_pct"]) for s in samples if s.get("peer_busy_pct")]
     peer_mean = [statistics.mean(s["peer_busy_pct"])
                  for s in samples if s.get("peer_busy_pct")]
+    # A short replay keeps the GPU busy for a few percent of the batch; samples
+    # in the idle gaps report whatever idle DPM level fclk/mclk sit at
+    # (1300/900, 1550/1100 or 1800/1300 on MI300X), while every sample taken
+    # with sclk up showed 1800/1300. Clocks the timed launches ran at are the
+    # ones seen while the shader clock is up.
+    threshold = _active_sclk_mhz()
+    active = [s for s in samples
+              if s.get("sclk_mhz") is not None and s["sclk_mhz"] >= threshold]
     return {
         "samples": len(samples),
+        "active_samples": len(active),
+        "active_sclk_threshold_mhz": threshold,
+        "fclk_active_mhz": _stats([s.get("fclk_mhz") for s in active]),
+        "mclk_active_mhz": _stats([s.get("mclk_mhz") for s in active]),
         "elapsed_s": round(elapsed_s, 3),
         "sclk_mhz": _stats([s.get("sclk_mhz") for s in samples]),
         "fclk_mhz": _stats([s.get("fclk_mhz") for s in samples]),
