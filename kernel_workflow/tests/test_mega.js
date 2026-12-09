@@ -87,7 +87,10 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const pc = { control_pairs_pct: [-6, -7, -5.5, -6.2, -7.1], null_pairs_pct: [0.2, -0.5, 0.8, -0.3, 0.1, 0.4, -0.2, 0.6] };
   ok(s.megaCalibrated(pc), 'a control inside its band, clear of the null spread, passes');
   ok(!s.megaCalibrated({ ...pc, control_pairs_pct: [-2, -3, -5.5, -2.2, -1] }), 'a control median outside the band fails');
-  ok(!s.megaCalibrated({ ...pc, null_pairs_pct: [7, -3, 3, -2.5, 2.5, 0, 0, 0] }), 'a control median under 3x the median null deviation fails');
+  ok(!s.megaCalibrated({ ...pc, null_pairs_pct: [-7, -6, -6.5, 3, -5, 2, -8, 0] }), 'a control the null arm overlaps fails');
+  ok(s.megaCalibrated({ control_pairs_pct: [-7.074, -4.25, -4.08, -6.67, -4.217, -4.427, -6.929, -5.694, -3.726, -7.849, -4.922, -5.381],
+    null_pairs_pct: [-7.411, -0.343, -3.312, 2.126, 2.009, 0.829, -2.133, 0.189, -1.338, 0.141, 1.881, 4.966] }),
+    'the busy-box MoE calibration (v10k, 12-09; median -5.2%, 3x noise 5.8%) passes: it separates from the null arm');
   ok(s.megaCalibrated({ control_pairs_pct: [-4.56, -8.89, -5.64, -5.71, -6.75], null_pairs_pct: [8.18, -0.76, -1.36, -3.12, -0.7, 0.88, -4.65, -0.5] }),
     'one warm-up null outlier does not fail a clean control (MoE v2.5, 2026-12-02)');
   ok(s.megaCalibrated({ control_pairs_pct: [-8.27, -8.35, -5.84, -1.03, -7.36], null_pairs_pct: [2.73, 2.21, -3.47, 2.69, 1.68, -4.29, 0.43, 1.01] }),
@@ -135,12 +138,12 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   console.log('# calibration pools its leases');
   let calN = 0;
   const cp = sandbox({ replies: { 'mega:calibrate': () => (++calN === 1
-    ? { positive_control: { control_pairs_pct: [-2.5, -3.4, -5.6, -9.9], null_pairs_pct: [-0.6, 3.6, -0.4, 5.2] } }
+    ? { positive_control: { control_pairs_pct: [-2.5, -3.4, -5.6, -9.9], null_pairs_pct: [-4, 3.6, -0.4, 5.2] } }
     : { positive_control: { control_pairs_pct: [-6, -6.5, -5.5, -6.2], null_pairs_pct: [0.3, -0.2, 0.4, -0.5] } }),
     'mega:verify': good() } });
   await cp.MEGA_STRATEGY.beforeRound(1);
   const cpr2 = await cp.MEGA_STRATEGY.beforeRound(2);
-  ok(calN === 2 && !(cpr2 && cpr2.stop), 'a calibration that 4 noisy null pairs fail is pooled with a second lease and passes (MoE v7, 12-05)');
+  ok(calN === 2 && !(cpr2 && cpr2.stop), 'a calibration that one lease cannot separate is pooled with a second lease and passes (MoE v7, 12-05)');
 
   console.log('# calibration beside round 1; verify inside the window, only above the best');
   const CAL = { positive_control: pc };

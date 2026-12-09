@@ -2652,14 +2652,16 @@ const megaFrontier = () => Math.min(Infinity, ...Object.keys(megaLadder).map(Num
 // Noise for gate and calibration: 3x the median null deviation; one odd 8-rank run (MoE 2026-12: 54%, 8.2%)
 // decides nothing.
 const megaNoise = (devs) => 3 * (megaMedian(devs.map(Math.abs)) || 0);
-// The measurement sees a known change the way verify decides: the control's median is in its band and above the
-// noise.
+// The measurement sees a known change: the control's median is in its band and at least 3 in 4 control pairs lie
+// below the null arm's lower quartile (a rank separation). The 3x-noise bar is the gate's, not this check's: on a
+// busy 8-rank box (MoE v10k, 12-09) a clean -5.2% control (12/12 below every null quartile) failed it and the run
+// stopped with 1.4-1.5x one-launch heads unverified.
 function megaCalibrated(pc) {
   const ctrl = (pc && pc.control_pairs_pct || []).map(Number).filter(Number.isFinite);
-  const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite);
-  const med = megaMedian(ctrl);
+  const nul = (pc && pc.null_pairs_pct || []).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  const med = megaMedian(ctrl), q1 = nul[Math.floor((nul.length - 1) / 4)];
   const inBand = med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi);
-  return ctrl.length >= 4 && nul.length >= 4 && inBand && Math.abs(med) > megaNoise(nul);
+  return ctrl.length >= 4 && nul.length >= 4 && inBand && ctrl.filter((x) => x < q1).length >= 0.75 * ctrl.length;
 }
 
 // Acceptance (evidence in, verdict out): correctness, rules, graph replay, a target win beyond the noise, floors,
