@@ -6838,13 +6838,17 @@ if (want('final')) {
   FINAL_PHASE_STARTED = true;   // the one place the reserve exemption is granted — by position, not label
   phase('Finalize');
   await finalPhaseFence('finalize', 'Finalize');
+  const finalizeInputs = (fields) => ({
+    EVAL_DIR, BASELINE_THROUGHPUT: BASELINE_TPUT, SKILL_DIR: WORKFLOW_DIR,
+    ...fields,
+    ...TUNING_FINALIZE_INPUTS,
+  });
   finalize = await safeAgent(
-    roleAgent('e2e_integrator', 'finalize', 'Assemble the final overlay + patch + launch script bundle.' + agentxFinalizeNote(), {
-      EVAL_DIR, FINAL_OVERLAY: curOverlay, ACCEPTED_FLAGS: curFlags, ACCEPTED_ENV: curEnv,
+    roleAgent('e2e_integrator', 'finalize', 'Assemble the final overlay + patch + launch script bundle.' + agentxFinalizeNote(), finalizeInputs({
+      FINAL_OVERLAY: curOverlay, ACCEPTED_FLAGS: curFlags, ACCEPTED_ENV: curEnv,
       ...pdOut(false),
-      ACCEPTED_KERNELS: allAccepted, BASELINE_THROUGHPUT: BASELINE_TPUT, SKILL_DIR: WORKFLOW_DIR,
-      ...TUNING_FINALIZE_INPUTS,
-    }),
+      ACCEPTED_KERNELS: allAccepted,
+    })),
     { phase: 'Finalize', label: 'e2e_integrator:finalize', schema: FINALIZE_SCHEMA });
   finalTput = (finalize && finalize.final_throughput_tok_s) || curTput;
   // The stock bundle's number is Setup's canonical one, not Finalize's search leg.
@@ -6934,11 +6938,11 @@ if (want('final')) {
       const subEnv = subset.map((k) => k.apply_env).filter(Boolean).join(' ') || INIT_ENV;
       const subFin = await safeAgent(
         roleAgent('e2e_integrator', 'finalize',
-          `Assemble a bisect-rollback bundle (${tag}) containing ONLY the ${subset.length} listed accepted kernel(s) on top of BASELINE_OVERLAY (exclude all other patches).` + agentxFinalizeNote(), {
-          EVAL_DIR, FINAL_OVERLAY: INIT_BASE_OVERLAY, ACCEPTED_FLAGS: subFlags, ACCEPTED_ENV: subEnv,
-          ACCEPTED_KERNELS: subset, BASELINE_THROUGHPUT: BASELINE_TPUT, SKILL_DIR: WORKFLOW_DIR,
-          BISECT_SUBSET_TAG: tag, ...TUNING_FINALIZE_INPUTS,
-        }),
+          `Assemble a bisect-rollback bundle (${tag}) containing ONLY the ${subset.length} listed accepted kernel(s) on top of BASELINE_OVERLAY (exclude all other patches).` + agentxFinalizeNote(), finalizeInputs({
+          FINAL_OVERLAY: INIT_BASE_OVERLAY, ACCEPTED_FLAGS: subFlags, ACCEPTED_ENV: subEnv,
+          ACCEPTED_KERNELS: subset,
+          BISECT_SUBSET_TAG: tag,
+        })),
         { phase: 'Validate', label: `e2e_integrator:bisect_finalize:${tag}`, schema: FINALIZE_SCHEMA });
       if (!subFin) return { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
       const subClaimed = subFin.final_throughput_tok_s || BASELINE_TPUT;
