@@ -391,6 +391,8 @@ def result_for(config: dict, code: int, error: str = "") -> dict:
         "output_artifacts": raw.get("output_artifacts", []),
         "best_version": raw.get("best_version", ""),
         "num_commits": raw.get("num_commits", 0),
+        "committed_geomean": raw.get("committed_geomean", 0),
+        "measured_geomean": raw.get("measured_geomean"),
         "steps": raw.get("steps", 0),
         "report_path": raw.get("report_path", ""),
         "formal_report_path": raw.get("formal_report_path", ""),

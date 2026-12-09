@@ -3912,7 +3912,7 @@ const runContract = (overrides = {}) => {
     'revalidation_required', 'validation_unavailable',
   ].includes(validationStatus);
   return {
-    engine: 'avo-workflow',
+    engine: 'avo-asmevo',
     eval_dir: EVAL_DIR,
     kernel_name: KERNEL_NAME,
     final_geomean: 0,

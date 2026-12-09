@@ -348,3 +348,76 @@ run_geak_asmevo.py ──► run_avo.mjs ──► avo_workflow.js
 ## 13. 确认后实现入口
 
 评审通过后，在 `AsmEvo_geak` 上按 §9 执行 M1：建目录、复制底板、接入 `run_geak_asmevo.py` 与 `asm_layer` 骨架，并保持 `geak_ir_asm_binary` 分支不动。
+
+---
+
+## Deviations（实现记录 / implementation notes）
+
+Recorded during the M1–M5 implementation on `AsmEvo_geak`. Each item names what
+differs from the design above and why.
+
+1. **Orchestration base (§4.1).** `avo-source-impl` was copied as the package base
+   (shell, `kernel_base/`, test layout), but `avo_workflow.js`, `run_avo.mjs`, `lib/`,
+   `roles/` and the lineage scripts come from PerfSkills `avo-workflow`
+   (`multi-level-avo@755bd79`) with avo-source's GEAK deltas re-applied. *Why:*
+   avo-source is PerfSkills `GEAK-v4-integrated@8a57517`, where the ASM path was
+   removed/gated off; ~80 later ASM/formal hardening commits (formal_control,
+   orchestrator-owned formal, pre-commit nomination floor, screening artifacts,
+   capture identity binding) exist only on the PerfSkills line. Grafting them
+   file-by-file into the stripped source file would have re-derived the same code.
+2. **IR/source paths are short-circuited, not physically deleted.** `ASM_MODE=true`,
+   `IR_MODE=false`, `LANGUAGE_MODE='asm'`, `IR_FEEDBACK_REQUESTED=false` are constants
+   and the entry points reject other languages, so those branches are dead. Physical
+   pruning is a follow-up (PLAN.md): keeping the file diffable against PerfSkills makes
+   future hardening easy to port. IR-only roles/scripts (`avo_verify_ir.md`,
+   `ir_*`, `source_paired_formal.py`, `avo_runner.md`, `avo_verify.md`) were removed.
+3. **ASM language layer source (§4.2/§6).** Backend and `asm_preprocess.sh`/
+   `asm_verify.sh` come from `geak_ir_asm_binary:kernel_workflow/asm` (validated fixes);
+   `asm_build/formal_retest/screening_evaluate/finalize.sh` and
+   `formal_session_guard.sh` from PerfSkills, adapted: the lane's `asm_verify.sh` takes
+   `--formal` (instead of `--benchmark-protocol paired-abba`), so
+   `asm_formal_retest.sh` calls `asm_verify.sh --formal`, and `--formal` is refused
+   unless entered through `asm_formal_retest.sh` and refused under
+   `GEAK_FORMAL_RETEST_FORBIDDEN=1`.
+4. **kerncap / GEAK root resolution.** Scripts source `asm_layer/scripts/_geak_env.sh`,
+   which walks up to the directory holding `tools/kerncap/ensure_kerncap.sh` (the lane's
+   fixed `../../..` does not fit the deeper AsmEvo path). `backend/gpu_lock.py` resolved
+   its lock directory as `parents[3]/..`, which in this layout would have been a private
+   directory inside `perf_knowledge/`; it now resolves `<GEAK>/../.avo_gpu_locks`, the
+   same directory the lane uses, so AsmEvo and the lane serialize on the same per-GPU
+   locks.
+5. **GPU lock layering.** Formal and screening sessions run
+   `GEAK gpu_lock.sh <g> python3 backend/gpu_lock.py --device <g> -- asm_verify.sh …`.
+   GEAK's `gpu_lock.sh` gives node-wide GEAK serialization; `gpu_lock.py` keeps the
+   ASM-specific KFD preflight/drain, UUID/BDF lock and command timeout the formal
+   protocol relies on. Agent COMMANDMENT commands use `gpu_lock.sh` and the harness
+   takes the inner lock itself.
+6. **kerncap install policy.** `asm_preprocess.sh` (run by agents) calls
+   `ensure_kerncap.sh --check-only`; installation happens only in
+   `run_geak_asmevo.py` before launch (dry-run is check-only). Avoids concurrent
+   installs into the shared venv from parallel agents.
+7. **Formal is forbidden to every agent**, not just the Director (PerfSkills set
+   `GEAK_FORMAL_RETEST_FORBIDDEN=1` only for Director calls). The orchestrator's own
+   formal child sets it to 0.
+8. **Integrity manifest covers the K0 object**, not the whole task directory
+   (`orig_manifest.sha256` of `asm_object`); the capture (hundreds of MB) is protected by
+   the capture-identity sha256 that every formal report re-checks.
+9. **Profiling v1 is static** (`asm_profile.sh` → lane `asm_static_profile.py`); the
+   kernel_base benchmark/profile roles were rewritten for ASM (avo-source's are
+   source-oriented); `kernel_base/roles/tech_lead.md` is PerfSkills' language-aware
+   version; `profile_kernel.sh` dropped.
+10. **No synthetic oracle anywhere.** `asm_finalize.sh` lost its diffverify fallback and
+    fails without an accepted `realcap_paired_result.json`. `diffverify/` stays only
+    because `geak_asm_harness.py` imports it at module load (§6.5 allows library use).
+11. **Knowledge (§6.3)** files are carried uncompressed with an AsmEvo note (capture
+    oracle, static profiling, non-vendored `docs/`/`isa/` links); `asm_diagnostics.md`,
+    `rebuild_asm_skill.md`, `methodology_and_hazards.md` added; a compact
+    `asm_layer/SKILL.md` replaces PerfSkills `skills/asm/SKILL.md` as
+    `LANGUAGE_SKILL_PATH`. The `isa/` instruction tree and `docs/` are not vendored.
+12. **Tests.** PerfSkills' `workflow_phase_smoke.test.mjs` runs as ASM by default; 25
+    fixtures that encode source/IR semantics are skipped by name (kept for resync).
+    avo-source's design `docs/` were not copied (they remain in avo-source).
+13. **`target_language` aliases** `amdgcn`/`gcn` are accepted and normalized to `asm`
+    (PerfSkills compatibility); `binary` only changes Setup.
+14. **`apply_to_original`** is never executed for ASM (inherited: the workflow skips
+    `PHASE=apply` in ASM mode); the deliverable is `final_artifacts/optimized.{s,co}`.
