@@ -19,8 +19,9 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
 - `BOARD` is shared by every agent of this run and grows: list its entries (`grep -n '^## ' BOARD`), read the ones that
   bear on your goal, and append (never rewrite) what another lane could use:
   a measured number with its setup, a dead end and why, a bound, a bug. Entries start with `## <lane id> <title>`.
-- Optional reading, when given: `LEARNED_DIR/INDEX.md` (learned cards from earlier runs; sections `mega_moe`,
-  `mega_attention`) and `FUSION_CARDS/README.md` (multi-GPU fusion method cards). Take what fits; measure it yourself.
+- Optional reading, when given (none means design on your own): the `mega_moe` / `mega_attention` sections of
+  `LEARNED_DIR/INDEX.md` and `FUSION_CARDS/README.md`. Open a card when it bears on your next step or you are stuck,
+  not all up front; skip cards not tagged with `TARGET_GFX`. They are hypotheses: your measurement decides.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says what makes a
   number survive it.
 

@@ -2623,8 +2623,8 @@ const megaMedian = (v) => {
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
 };
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed,
-  note, next }) => ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches,
-  closed: !!closed, note, next }));
+  note, next, cold }) => ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches,
+  closed: !!closed, note, next, ...(cold ? { knowledge: 'none' } : {}) }));
 // Memory is the lane's experience store (WarmStart read, update_experience + experience write at the end):
 // stored versions of this operator become seed lanes verified here like any head, so a repeated task starts at
 // its best known version; the learned cards and the multi-GPU fusion method cards are optional reading.
@@ -2638,8 +2638,10 @@ const megaLeft = async (tag) => {
   const t = megaDeadline ? await megaEpoch(`clock ${tag}`) : 0;
   return t ? megaDeadline - t : Infinity;
 };
-const megaKnowledge = () => ({
-  ...(USE_LEARNED_READ ? { LEARNED_DIR } : {}),
+// Pulled, not pushed: paths only, read when useful. One lane of round 1 gets none (against anchoring, and so a run
+// can compare lanes with and without it).
+const megaKnowledge = (l) => (l && l.cold ? {} : {
+  TARGET_GFX: GFX, ...(USE_LEARNED_READ ? { LEARNED_DIR } : {}),
   ...(KERNEL_KNOWLEDGE_DIR ? { FUSION_CARDS: `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` } : {}),
 });
 // The store groups entries by direction; mode=mega labels them by launch count, one best entry per rung.
@@ -2851,6 +2853,7 @@ const MEGA_STRATEGY = {
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
           parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '',
           attempts: 0, score: null, seed: p ? p.seed : '' };
+        lane.cold = round === 1 && !p && !megaLanes.some((x) => x.cold);   // the first new lane from the baseline
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
@@ -2878,7 +2881,7 @@ const MEGA_STRATEGY = {
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
         LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree,
         PARENT_HEAD: l.parent_head, REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '',
-        BOARD: megaBoard(), TURN_S: turnS, ...megaKnowledge(),
+        BOARD: megaBoard(), TURN_S: turnS, ...megaKnowledge(l),
         BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, LADDER: megaLadder, TARGET_GUARDS,
         REGRESSION_FLOORS: MEGA_FLOORS, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
         SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`,

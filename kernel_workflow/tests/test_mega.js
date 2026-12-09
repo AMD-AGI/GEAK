@@ -28,7 +28,7 @@ function sandbox(opts = {}) {
     const COMMANDMENT = '/e/COMMANDMENT.md', TASK = 'task', BASELINE_PER_CASE = [], STATE_DIR = '';
     const DEADLINE_EPOCH = opts.deadline || 0;
     const USE_LEARNED_READ = !!A.learned, LEARNED_DIR = '/wf/knowledge/learned', KERNEL_KNOWLEDGE_DIR = A.pk || '';
-    const EXPERIENCE_STORE = '/wf/scripts/experience_store.py', warm_start = {};
+    const EXPERIENCE_STORE = '/wf/scripts/experience_store.py', warm_start = {}, GFX = 'gfx942';
     const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_LIST = ['0', '1'], GPU_RESOURCE = { gpusPerJob: 2 };
     let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
     const history = { rounds: [] };
@@ -308,6 +308,11 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const kp = kb.calls.find((c) => c.label === 'mega:plan r1');
   ok(/"LEARNED_DIR":"\/wf\/knowledge\/learned"/.test(kp.prompt) && /"FUSION_CARDS":"\/pk\/optimization\/multi_gpu_fusion"/.test(kp.prompt),
     'the learned cards and the fusion method cards are offered to the plan');
+  ok(kb.lanes().find((l) => l.id === 'n').cold === true, 'the first new round-1 lane from the baseline gets no knowledge');
+  kb.calls.length = 0;
+  await kb.MEGA_STRATEGY.author(1, { lane: kb.lanes().find((l) => l.id === 'n'), goal: 'g' });
+  const ap = kb.calls.find((c) => c.label === 'mega:author r1 n');
+  ok(ap && !/LEARNED_DIR|FUSION_CARDS/.test(ap.prompt), 'its author is given neither the cards nor the method cards');
   await kb.MEGA_STRATEGY.afterLoop();
   ok(JSON.stringify(kb.ladder()).includes(`"head":"${head}"`) && kb.state().finalWinner && kb.state().finalWinner.id === 'kb_1' && kb.warm_start.exp_dir === '/kb/e1',
     'the seed is verified, can be delivered (a repeated task does not go back), and is the write-back parent');
@@ -326,7 +331,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 430, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 440, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');

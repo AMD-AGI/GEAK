@@ -22,7 +22,8 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   stored versions of THIS operator from the experience store, verified in this run like any head: continue one, or start
   a lane from it (`parent`), when that is the shortest way past it; at least one lane designs on its own.
   From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is strongest toward the target and speed;
-  a lane not planned simply waits. `LEARNED_DIR` and `FUSION_CARDS`, when given, are optional reading.
+  a lane not planned simply waits. `LEARNED_DIR` and `FUSION_CARDS`, when given, are optional reading; a lane with
+  `knowledge: none` was given neither (keep it as long as its evidence holds up: it is the run's check on anchoring).
 - `goal` is the outcome you want, not a procedure.
 
 Return `lanes: [{lane_id, parent, from_rung, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
