@@ -41,4 +41,20 @@ test('roofline saturation de-weighting prioritizes underperforming prefill GEMM 
     { short_name: 'b', pct_gpu_time: 20 },
   ];
   assert.deepEqual(api.rankHeadsByRoofline(noRoof).map((h) => h.short_name), ['a', 'b']);
+
+  // Real Stage A roofline output (0..1 fraction, confidence: 'low', expected_e2e_gain_pct):
+  // compute-bound prefill GEMM (+3.42% expected) must sort ahead of 97.5% saturated wvSplitK.
+  const stageA = [
+    { short_name: 'wvSplitK_hf_sml_', pct_gpu_time: 47.98, roofline: { pct: 0.9748, confidence: 'low', expected_e2e_gain_pct: 0 } },
+    { short_name: 'wvSplitK_hf_big_', pct_gpu_time: 17.58, roofline: { pct: 0.9801, confidence: 'low', expected_e2e_gain_pct: 0 } },
+    { short_name: 'Cijk_prefill', pct_gpu_time: 14.94, roofline: { pct: 0.6937, confidence: 'low', expected_e2e_gain_pct: 3.42 } },
+    { short_name: 'unmodelled_attn', pct_gpu_time: 20.0 },
+  ];
+  const rankedStageA = api.rankHeadsByRoofline(stageA);
+  assert.deepEqual(
+    rankedStageA.map((h) => h.short_name),
+    ['Cijk_prefill', 'unmodelled_attn', 'wvSplitK_hf_sml_', 'wvSplitK_hf_big_'],
+  );
+  assert.equal(rankedStageA[2].roofline_deweighted, true);
+  assert.equal(rankedStageA[3].roofline_deweighted, true);
 });

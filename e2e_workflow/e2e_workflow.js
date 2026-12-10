@@ -523,17 +523,24 @@ function rooflineHeadWeight(h, opts = {}) {
   const satThresh = Number.isFinite(opts.satThresholdPct) ? opts.satThresholdPct : ROOFLINE_SAT_THRESHOLD_PCT;
   const satFloor = Number.isFinite(opts.satFloor) ? opts.satFloor : ROOFLINE_SAT_FLOOR;
   const pct = Number(h && h.pct_gpu_time) || 0;
-  const roofPct = Number(h && h.roofline_pct);
-  const conf = String((h && h.roofline_confidence) || '').trim().toLowerCase();
-  const hclass = String((h && h.headroom_class) || '').trim().toLowerCase();
-  const expGain = Number(h && h.expected_e2e_gain_pct);
-  const hasRoofline = conf !== 'low' && (
+  const nested = (h && typeof h.roofline === 'object' && h.roofline) || {};
+  const rawRoofPct = Number(h && h.roofline_pct != null ? h.roofline_pct : nested.pct);
+  // profile_roofline.json and system_architect.md emit roofline_pct in 0..1 (e.g. 0.9748); accept 0..100 too.
+  const roofPct = Number.isFinite(rawRoofPct) && rawRoofPct > 0
+    ? (rawRoofPct <= 1.0 ? rawRoofPct * 100 : rawRoofPct)
+    : Number.NaN;
+  const hclass = String((h && (h.headroom_class != null ? h.headroom_class : nested.headroom)) || '').trim().toLowerCase();
+  const expGain = Number(h && h.expected_e2e_gain_pct != null ? h.expected_e2e_gain_pct : nested.expected_e2e_gain_pct);
+  // Allow Stage A rooflines (confidence: 'low') to participate in soft reordering without pruning.
+  const hasRoofline = (
     (Number.isFinite(roofPct) && roofPct > 0) ||
     hclass === 'saturated' || hclass === 'underperforming' || hclass === 'moderate' ||
     (Number.isFinite(expGain) && expGain > 0)
   );
   if (!hasRoofline) {
-    return { hasRoofline: false, saturated: false, satPenalty: 1.0, score: pct * 0.35 };
+    // Unmodelled head: conservative Amdahl expected E2E gain (%) assuming 1.10x speedup,
+    // on the same percentage-point scale as expected_e2e_gain_pct.
+    return { hasRoofline: false, saturated: false, satPenalty: 1.0, score: pct * (1 - 1 / 1.10) };
   }
   const saturated = hclass === 'saturated' || (Number.isFinite(roofPct) && roofPct >= satThresh);
   const satPenalty = saturated ? satFloor : 1.0;
