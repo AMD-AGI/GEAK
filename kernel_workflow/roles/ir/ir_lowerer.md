@@ -4,7 +4,7 @@ Applies when `TARGET_LANGUAGE` is `ir`. Where this file conflicts with `director
 Paths below:
 
 - `IR=$WORKFLOW_DIR/ir` (scripts, backend, knowledge)
-- `ENSURE=$WORKFLOW_DIR/../tools/kerncap/ensure_kerncap.sh`
+- `ENSURE=$WORKFLOW_DIR/../perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh`
 
 The editable artifact is the kernel's IR text, `kernel.ir` (Triton/Gluon TTGIR, HIP device LLVM IR, FlyDSL
 LLVM-dialect MLIR — see "Languages" below). Every build re-lowers

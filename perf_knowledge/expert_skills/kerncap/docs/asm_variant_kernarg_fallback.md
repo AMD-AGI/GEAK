@@ -1,7 +1,7 @@
 # kerncap patch — accept assembly-origin `--hsaco` variants (kernarg fallback)
 
 **Date:** 2026-06-23
-**Scope:** `tools/kerncap/src/replay.cpp`, `tools/kerncap/src/CMakeLists.txt`
+**Scope:** `perf_knowledge/expert_skills/kerncap/src/replay.cpp`, `perf_knowledge/expert_skills/kerncap/src/CMakeLists.txt`
 **Why:** enable `kerncap validate/replay --hsaco <variant>` for AMD **assembly-origin**
 kernels (aiter hand-written `.co`, Tensile rocBLAS) so the asm-workflow optimize loop
 can gate correctness/timing on a REAL captured dispatch.
@@ -187,7 +187,7 @@ target_link_libraries(kerncap-replay PRIVATE
 ## 4. Rebuild
 
 ```bash
-cd tools/kerncap
+cd perf_knowledge/expert_skills/kerncap
 pip install .         # scikit-build-core -> recompiles libkerncap.so + kerncap-replay
 ```
 

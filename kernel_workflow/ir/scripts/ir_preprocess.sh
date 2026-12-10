@@ -11,7 +11,7 @@
 # ir_capture.json / capture/), or the phase-1 layout (kernel.py + capture/ or workload.json).
 # Language: --lang > ir_capture.json ir_lang > config.yaml task_type > source features.
 #
-#   Step 0  tools/kerncap/ensure_kerncap.sh must print KERNCAP_READY=1; resolve task/lang;
+#   Step 0  perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh must print KERNCAP_READY=1; resolve task/lang;
 #           ir_capture.json "env" is exported for this script and its children (meta.runtime_env)
 #   Step 1  lower: triton/gluon warmup() -> TTGIR; hip task build -> TU LLVM IR (+llc ref.co);
 #           flydsl warmup(case) with FLYDSL_DUMP_IR -> LLVM-dialect MLIR + embedded ref.co
@@ -35,7 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IR_BACKEND="$(cd "$SCRIPT_DIR/../backend" && pwd)"
 ASM_BACKEND="$(cd "$SCRIPT_DIR/../../asm/backend" && pwd)"
 GEAK_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ENSURE="$GEAK_ROOT/tools/kerncap/ensure_kerncap.sh"
+ENSURE="$GEAK_ROOT/perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh"
 
 die() { echo "ir_preprocess: $*" >&2; echo "GEAK_IR_BASELINE_FROZEN=0"; exit 1; }
 

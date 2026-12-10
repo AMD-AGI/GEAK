@@ -7,7 +7,7 @@ Upstream: `PerfSkills-avo@35193b4` (read-only). GPUs 0–3 only, through `gpu_lo
 Run dirs: `/home/liuji/GEAK_lowlevel_dev/ir_test_runs/<milestone>/`, tasks in `ir_test_tasks/`.
 
 Notation: `G=GEAK`, `R=ir_test_runs`, `L=$G/kernel_workflow/scripts/gpu_lock.sh`,
-`KPY=$G/tools/kerncap/.venv/bin/python3`.
+`KPY=$G/perf_knowledge/expert_skills/kerncap/.venv/bin/python3`.
 
 ## Step 0 — guide (DONE)
 `ir_multilang_dev_guide.md` written from the design + upstream diffs + GEAK code; committed with the
@@ -28,7 +28,7 @@ What was done (hunk by hunk, `git show <sha> -- <path> | patch -p3`):
 - `asm/backend/tests/test_realcap_paired.py` (port of `35193b4`, minus the one test that needs
   `compare_hsaco_backend_variance`, which GEAK does not ship) and `test_hotspot_kernel_regex.py`
   (`KernelSpanTest` + `BaselineCaptureGuardTest` only; `KernelRegexTest` tests `hotspot.py`, not in GEAK).
-- `tools/kerncap/kerncap/pair_harness.py`: `377a8bb` only (deviation D1 below). kerncap reinstalled
+- `perf_knowledge/expert_skills/kerncap/kerncap/pair_harness.py`: `377a8bb` only (deviation D1 below). kerncap reinstalled
   non-editable by `ensure_kerncap.sh` (stamp changed; installed `pair_harness.py` == source; `share/`
   assets unchanged — `pair_harness.py` is not one of them).
 - `ir/backend/capture_provider.py`: `377a8bb`+`41651db` (`_link_or_copy` at module top, `copy_function`
@@ -54,7 +54,7 @@ Commands / results (test S)
 ```
 cd $G/kernel_workflow/asm/backend && $KPY -m pytest tests -q                                   # 29 passed
 cd $G/kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend $KPY -m pytest tests -q  # 66 passed
-bash $G/tools/kerncap/ensure_kerncap.sh --check-only                                           # KERNCAP_READY=1
+bash $G/perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only                                           # KERNCAP_READY=1
 # ASM identity (patch route), same inputs as phase-1 T7
 bash asm_preprocess.sh $S/asm_task/_gemm_a16_w16_kernel.co $R/m0/asm_ws --capture $S/capture_artifact/capture
 cd $R/m0/asm_ws && ASM_ROUTE=patch bash $L 0 bash asm_verify.sh . --formal
@@ -120,7 +120,7 @@ GEAK additions
 
 T1
 ```
-bash tools/kerncap/ensure_kerncap.sh --check-only                       # KERNCAP_READY=1
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only                       # KERNCAP_READY=1
 cd kernel_workflow/ir/backend
 PYTHONPATH=$PWD:$PWD/../../asm/backend:/home/liuji/ml_avo_multilang/pydeps/flydsl022 $KPY -m pytest tests -q
                                                                          # 88 passed (FlyDSL rebuild fidelity runs)
@@ -206,7 +206,7 @@ semantic-sha-equal to the independent compile the capture saw (separate FlyDSL c
 Formal identity (rmsnorm ≈13 µs, preshuffle ≈19 µs in replay): see the table in "M4/M3 formal sessions".
 
 Findings / changes
-- **Correctness oracle hole (fixed in `tools/kerncap`, commit `ee50bf20`)**: deleting both output
+- **Correctness oracle hole (fixed in `perf_knowledge/expert_skills/kerncap`, commit `ee50bf20`)**: deleting both output
   `rocdl.raw.ptr.buffer.store`s (0 global stores in `candidate.s`) still gave `CORRECTNESS=pass`. Cause: the
   capture is taken after the kernel ran, and the generated runner finds outputs by 0xFF-filling *whole
   regions*; x, gamma and y are 256 KB tensors in ONE 2 MB caching-allocator region, so filling it breaks the
@@ -371,10 +371,10 @@ Real speedup was not required; every gate fired as designed (byte-exact oracle, 
 
 Final checks
 ```
-bash tools/kerncap/ensure_kerncap.sh --check-only                                   # KERNCAP_READY=1
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only                                   # KERNCAP_READY=1
 cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend:/home/liuji/ml_avo_multilang/pydeps/flydsl022 $KPY -m pytest tests -q   # 90 passed
 cd kernel_workflow/asm/backend && $KPY -m pytest tests -q                            # 30 passed
-cd tools/kerncap && PYTHONPATH=. .venv/bin/python3 -m pytest tests/unit -q            # 225 passed
+cd perf_knowledge/expert_skills/kerncap && PYTHONPATH=. .venv/bin/python3 -m pytest tests/unit -q            # 225 passed
 node kernel_workflow/scripts/test_asm_lane.js                                        # PASS
 git diff d9286dcf -- kernel_workflow/kernel_workflow.js                              # empty
 ```
@@ -391,7 +391,7 @@ git diff d9286dcf -- kernel_workflow/kernel_workflow.js                         
 - GPU-health preflight (`fclk drift`) fails frequently on GPUs 0–3 (phase-1 issue, still present). **Resolved
   later**: idle fclk is DPM state under `auto`; see `small_kernel_formal_dev_log.md`.
 - The oracle is one captured dispatch (all languages); IR winners may specialize to it.
-- The generated-runner fix (pooled input/output regions, D4) lives in GEAK's `tools/kerncap`; upstream
+- The generated-runner fix (pooled input/output regions, D4) lives in GEAK's `perf_knowledge/expert_skills/kerncap`; upstream
   `PerfSkills-avo` has the same hole.
 - HIP `kernel_name` is a prefix; kerncap binds the first matching dispatch (c2 → `wvSplitK_hf_sml_`). A task that
   needs a specific instantiation must name it more precisely in `ir_capture.json`.

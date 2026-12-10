@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IR_BACKEND="$(cd "$SCRIPT_DIR/../backend" && pwd)"
 ASM_BACKEND="$(cd "$SCRIPT_DIR/../../asm/backend" && pwd)"
 GEAK_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KERNCAP_VENV="${KERNCAP_VENV:-$GEAK_ROOT/tools/kerncap/.venv}"
+KERNCAP_VENV="${KERNCAP_VENV:-$GEAK_ROOT/perf_knowledge/expert_skills/kerncap/.venv}"
 
 fail() { echo "FAIL"; echo "ir_verify: $*" >&2; exit 2; }
 
@@ -30,7 +30,7 @@ shift || true
 [ "$#" -eq 0 ] && set -- --full-benchmark
 [ -f "$WORK/meta.json" ] && [ -f "$WORK/ref.co" ] && [ -f "$WORK/kernel.ir" ] \
     || fail "$WORK is not an IR work dir (run ir_preprocess.sh)"
-[ -x "$KERNCAP_VENV/bin/python3" ] || fail "kerncap venv missing; run tools/kerncap/ensure_kerncap.sh"
+[ -x "$KERNCAP_VENV/bin/python3" ] || fail "kerncap venv missing; run perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh"
 
 export PATH="$KERNCAP_VENV/bin:${ROCM_PATH:-/opt/rocm}/bin:${ROCM_PATH:-/opt/rocm}/llvm/bin:$PATH"
 export PYTHONPATH="$IR_BACKEND:$ASM_BACKEND:${PYTHONPATH:-}"

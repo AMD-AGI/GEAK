@@ -4,7 +4,7 @@ Applies when `TARGET_LANGUAGE` is `asm` or `binary`. Where this file conflicts w
 `director.md`, this file wins. Paths below:
 
 - `ASM=$WORKFLOW_DIR/asm` (scripts, backend, knowledge)
-- `ENSURE=$WORKFLOW_DIR/../tools/kerncap/ensure_kerncap.sh`
+- `ENSURE=$WORKFLOW_DIR/../perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh`
 
 The task has no source and no reference implementation. K0 is the code object captured by kerncap;
 the capture (real kernarg + device memory of one dispatch) is the only input data, and the

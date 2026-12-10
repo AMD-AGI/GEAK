@@ -2,8 +2,8 @@
 
 How kerncap harvests a single REAL kernel dispatch (kernarg + full device-memory
 snapshot + code object) from a running ROCm application, and replays it faithfully in
-isolation. Implementation: `tools/kerncap/src/kerncap.hip` (capture) and
-`tools/kerncap/src/replay.cpp` (replay).
+isolation. Implementation: `perf_knowledge/expert_skills/kerncap/src/kerncap.hip` (capture) and
+`perf_knowledge/expert_skills/kerncap/src/replay.cpp` (replay).
 
 ---
 
@@ -169,6 +169,6 @@ Validate  --hsaco <variant>               byte-compare output regions vs capture
 - **Differential / record-and-replay testing** — capture real inputs once, replay many
   variants against a frozen reference (the methodology behind kerncap validate).
 
-Inside this repo: `tools/kerncap/README.md` (usage), `tools/kerncap/CLAUDE.md` (design
+Inside this repo: `perf_knowledge/expert_skills/kerncap/README.md` (usage), `perf_knowledge/expert_skills/kerncap/CLAUDE.md` (design
 notes), `src/kernarg_metadata.{hpp,cpp}` (the metadata parser), `src/replay.cpp`
 (VA-faithful replay), and `docs/asm_variant_kernarg_fallback.md` (the variant-kernarg fix).

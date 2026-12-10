@@ -1,12 +1,12 @@
 #!/bin/bash
 # ensure_kerncap.sh — make sure kerncap (this directory) is installed and usable.
 #
-# Usage: bash tools/kerncap/ensure_kerncap.sh [--check-only] [--force]
+# Usage: bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh [--check-only] [--force]
 #   --check-only  never install; only report readiness
 #   --force       reinstall from this directory even if a working kerncap exists
 #
 # kerncap is installed into a private venv ($KERNCAP_VENV, default
-# tools/kerncap/.venv) layered over the base interpreter's packages, so a shared
+# perf_knowledge/expert_skills/kerncap/.venv) layered over the base interpreter's packages, so a shared
 # container Python (possibly holding a different kerncap) is never modified.
 # Consumers put "$KERNCAP_VENV/bin" first on PATH.
 #
@@ -42,7 +42,7 @@ ls "$ROCM_PATH"/lib/librocprofiler-sdk.so* >/dev/null 2>&1 \
     || not_ready "rocprofiler-sdk not found under $ROCM_PATH/lib"
 # System nlohmann JSON headers (Ubuntu/Debian: nlohmann-json3-dev). Not a ROCm package.
 [ -f /usr/include/nlohmann/json.hpp ] \
-    || not_ready "nlohmann/json.hpp missing; install nlohmann-json3-dev (or equivalent)"
+    || not_ready "nlohmann/json.hpp missing; install nlohmann-json3-dev or json-devel (RHEL/EPEL)"
 
 # 2a. Materialize kerncap/share/pair_harness from src/ only. share/ is generated
 #     (gitignored). JSON comes from the system nlohmann package, not a vendored copy.

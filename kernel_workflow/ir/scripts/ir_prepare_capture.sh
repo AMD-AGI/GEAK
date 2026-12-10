@@ -7,15 +7,15 @@
 #   ir_prepare_capture.sh WORK kerncap DESTINATION KERNEL [options] -- COMMAND...
 #
 # kerncap mode runs the workload under an isolated TRITON_CACHE_DIR and re-aligns an unedited
-# Triton workspace onto the captured specialization. kerncap comes from tools/kerncap's private venv.
+# Triton workspace onto the captured specialization. kerncap comes from perf_knowledge/expert_skills/kerncap's private venv.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IR_BACKEND="$(cd "$SCRIPT_DIR/../backend" && pwd)"
 GEAK_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KERNCAP_VENV="${KERNCAP_VENV:-$GEAK_ROOT/tools/kerncap/.venv}"
+KERNCAP_VENV="${KERNCAP_VENV:-$GEAK_ROOT/perf_knowledge/expert_skills/kerncap/.venv}"
 [ -x "$KERNCAP_VENV/bin/python3" ] || {
-    echo "ir_prepare_capture: kerncap venv missing; run tools/kerncap/ensure_kerncap.sh" >&2
+    echo "ir_prepare_capture: kerncap venv missing; run perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh" >&2
     exit 2
 }
 export PATH="$KERNCAP_VENV/bin:${ROCM_PATH:-/opt/rocm}/bin:$PATH"

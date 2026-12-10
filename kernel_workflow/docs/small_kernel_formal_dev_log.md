@@ -21,7 +21,7 @@ Tools (dev only, not part of the product): `/home/liuji/GEAK_lowlevel_dev/small_
   `bgload.py` + `with_load.sh` (looping torch bf16 matmul on the locked GPU, optional duty cycle).
 All on GPU 2 under `gpu_lock.sh 2`, GPU otherwise idle.
 
-### How the runner times a launch (`tools/kerncap/src/replay.cpp`, HIP path, paired mode)
+### How the runner times a launch (`perf_knowledge/expert_skills/kerncap/src/replay.cpp`, HIP path, paired mode)
 Per timed launch: `restore_memory()` (synchronous `hsa_memory_copy` of every region from the pristine VRAM copy) →
 `restore_module_variables()` → `settle_after_restore()` (host sleep max(2000 µs, 2×(last kernel + restore)),
 then a synchronous 512 MiB `hsa_amd_memory_fill`) → `hipEventRecord(start, null stream)` →
@@ -248,9 +248,9 @@ Both match the t6 screening/formal point estimates (1.110x, ≈1.046x) that were
 ```
 cd kernel_workflow/asm/backend && $KPY -m pytest tests -q            # 50 passed (30 old + 20 new)
 cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend:<flydsl022> $KPY -m pytest tests -q   # 90 passed
-cd tools/kerncap && PYTHONPATH=. .venv/bin/python3 -m pytest tests/unit -q                                   # 225 passed
+cd perf_knowledge/expert_skills/kerncap && PYTHONPATH=. .venv/bin/python3 -m pytest tests/unit -q                                   # 225 passed
 node kernel_workflow/scripts/test_asm_lane.js                       # PASS; all 14 test_*.js PASS; test_lane_stop.mjs rc 0
-bash tools/kerncap/ensure_kerncap.sh --check-only                   # KERNCAP_READY=1
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only                   # KERNCAP_READY=1
 git diff 91ea5a45 -- kernel_workflow/kernel_workflow.js kernel_workflow/kernel_lane.js   # empty
 ```
 

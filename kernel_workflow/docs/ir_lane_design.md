@@ -12,7 +12,7 @@
 1. 新增 `target_language=ir`：编辑对象是 kernel 的 **IR 文本**（Triton 为 `kernel.ttgir`，HIP 为 `kernel.ll`），比 asm 高一层；由编译器重新 lowering 出 `.co`，KD / 资源声明由后端重新生成。
 2. 优化 loop **完全复用 GEAK kernel lane**，与 ASM/binary 相同的接入方式：按语言叠加 role（overlay）+ 迁移最小 harness。
 3. 与 ASM/binary 保持同一套约束：**输入只用 kerncap 构建**，**测试只走 generated-persistent harness**，fail closed；kerncap 安装成功是硬门槛。
-4. **最大化复用已迁移的 ASM 资产**：`kernel_workflow/asm/backend`（co2s toolchain、realcap、generated-persistent session、gpu_lock）、`tools/kerncap`、`ensure_kerncap.sh`、`asm_static_profile.py`。
+4. **最大化复用已迁移的 ASM 资产**：`kernel_workflow/asm/backend`（co2s toolchain、realcap、generated-persistent session、gpu_lock）、`perf_knowledge/expert_skills/kerncap`、`ensure_kerncap.sh`、`asm_static_profile.py`。
 5. 第一阶段以 **Triton TTGIR** 为主路径；HIP LLVM-IR 作为同一框架下的第二阶段（原因见 §7）。
 
 **非目标（明确不迁移）**
@@ -152,7 +152,7 @@ kernel_workflow/ir/
     tests/  test_capture_provider.py test_relower_options.py test_ir_probe.py test_build_route.py（按需适配）
   scripts/
     ir_preprocess.sh       # PYTHONPATH = ir/backend + asm/backend；kerncap venv
-    ir_prepare_capture.sh  # KERNCAP 指向 tools/kerncap
+    ir_prepare_capture.sh  # KERNCAP 指向 perf_knowledge/expert_skills/kerncap
     ir_verify.sh           # 仿照 asm_verify.sh：--build-only/--correctness/--benchmark/--full-benchmark/--formal
                            # 无 capture 即失败；只允许 generated-persistent；禁止 triton_source / diff oracle
   knowledge/
@@ -163,12 +163,12 @@ kernel_workflow/ir/
 ```
 
 - `ir_oracle_selection.md` 不迁移原文，只在 `ir_lowerer.md` 中保留"仅 kerncap"一句话规则。
-- 依赖方向：`ir/` → `asm/backend`（`co2s.toolchain`、`realcap`、`geak_asm_harness` 的 formal 基础设施、`gpu_lock`）→ `tools/kerncap`。不复制 asm 代码。
+- 依赖方向：`ir/` → `asm/backend`（`co2s.toolchain`、`realcap`、`geak_asm_harness` 的 formal 基础设施、`gpu_lock`）→ `perf_knowledge/expert_skills/kerncap`。不复制 asm 代码。
 - `geak_ir_harness.py` 顶层 `from diffverify import runner` 已由 `asm/backend/diffverify` 满足（import-only）。
 
 ### 4.4 kerncap
 
-无新增：沿用 `tools/kerncap` + `ensure_kerncap.sh`（`KERNCAP_READY=1` 硬门槛）。`ir_prepare_capture.sh` 的 kerncap 模式使用同一个私有 venv。
+无新增：沿用 `perf_knowledge/expert_skills/kerncap` + `ensure_kerncap.sh`（`KERNCAP_READY=1` 硬门槛）。`ir_prepare_capture.sh` 的 kerncap 模式使用同一个私有 venv。
 
 ### 4.5 静态分析
 
@@ -217,7 +217,7 @@ Triton 用例（AsmEvo kit，只读，capture 只建符号链接）：
 
 ## 8. 实施顺序
 
-1. 迁移 `kernel_workflow/ir/` 最小 backend + 脚本（复用 `asm/backend` 与 `tools/kerncap`），IR 单测通过。
+1. 迁移 `kernel_workflow/ir/` 最小 backend + 脚本（复用 `asm/backend` 与 `perf_knowledge/expert_skills/kerncap`），IR 单测通过。
 2. 准备 `_gemm_a16_w16_kernel` 的 IR 任务目录，跑通特化对齐 + T2 identity + T3 + T4（不经过 LLM）。
 3. 写 `roles/ir/*.md`。
 4. `kernel_lane.js` 推广 overlay（§4.1）+ T5。

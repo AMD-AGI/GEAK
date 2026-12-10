@@ -102,9 +102,9 @@ Key code:
 - `asm-workflow/backend/geak_asm_harness.py::_realcap_main`
 - `asm-workflow/backend/geak_asm_harness.py::_realcap_timing_once`
 - `asm-workflow/backend/geak_asm_harness.py::_paired_block`
-- `asm-workflow/tools/kerncap/kerncap/cli.py::replay`
-- `asm-workflow/tools/kerncap/kerncap/validator.py`
-- `asm-workflow/tools/kerncap/src/replay.cpp`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/kerncap/cli.py::replay`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/kerncap/validator.py`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/src/replay.cpp`
 
 `kerncap replay --hip-launch` can already load the code object and the raw kernarg through
 the HIP Module API, but it exists mainly for rocprofv3 compatibility: it calls
@@ -465,11 +465,11 @@ Current limits:
 
 Changes:
 
-- `asm-workflow/tools/kerncap/kerncap/cli.py`
-- `asm-workflow/tools/kerncap/kerncap/__init__.py`
-- `asm-workflow/tools/kerncap/src/replay.cpp`
-- `asm-workflow/tools/kerncap/kerncap/reproducer.py`
-- `asm-workflow/tools/kerncap/kerncap/templates/hsaco_harness.hip.j2`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/kerncap/cli.py`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/kerncap/__init__.py`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/src/replay.cpp`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/kerncap/reproducer.py`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/kerncap/templates/hsaco_harness.hip.j2`
 
 The existing `hsaco_harness.hip.j2` already provides a HIP Module API harness template and
 can be the starting point of the generation layer, but memory and pointer restore must
@@ -497,8 +497,8 @@ New capabilities:
 
 Tests:
 
-- `asm-workflow/tools/kerncap/tests/unit/test_api.py`
-- `asm-workflow/tools/kerncap/tests/unit/test_validator.py`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/tests/unit/test_api.py`
+- `asm-workflow/perf_knowledge/expert_skills/kerncap/tests/unit/test_validator.py`
 - new `test_perf_cli.py`
 - new dual-HSACO integration test.
 - `asm-workflow/backend/tests/test_roofline_telemetry.py` checks that `--emit-perf-cmd`

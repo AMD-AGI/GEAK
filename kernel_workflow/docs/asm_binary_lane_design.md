@@ -149,12 +149,12 @@ kernel_workflow/asm/
     rebuild_asm_skill.md             # 来自 skills/asm/rebuild-asm/SKILL.md
 ```
 
-### 4.4 kerncap：`GEAK/tools/kerncap`
+### 4.4 kerncap：`GEAK/perf_knowledge/expert_skills/kerncap`
 
-- 从 `PerfSkills-avo/asm-workflow/tools/kerncap` 原样迁入完整 pip 包（C++ 源码、vendor、Python 包、`share/pair_harness` 模板、templates、tests、docs、skill）。
-- 迁入设计文档：`AVO_CAPTURE_SPECIFIC_HSACO_PAIR_HARNESS_DESIGN.md`、`AVO_ASM_CORRECTNESS_PERF_BACKEND_DESIGN.md` → `tools/kerncap/docs/`。
+- 从 `PerfSkills-avo/asm-workflow/perf_knowledge/expert_skills/kerncap` 原样迁入完整 pip 包（C++ 源码、vendor、Python 包、`share/pair_harness` 模板、templates、tests、docs、skill）。
+- 迁入设计文档：`AVO_CAPTURE_SPECIFIC_HSACO_PAIR_HARNESS_DESIGN.md`、`AVO_ASM_CORRECTNESS_PERF_BACKEND_DESIGN.md` → `perf_knowledge/expert_skills/kerncap/docs/`。
 - 删除预编译 `kerncap/bin/kerncap-replay*`（由 CMake 构建）；`pyproject.toml` 去掉 `extend = "../ruff.toml"`，安装时 `SETUPTOOLS_SCM_PRETEND_VERSION=0.1.0`。
-- `tools/kerncap/ensure_kerncap.sh`：依赖检查（hipcc / cmake / ROCm / rocprofiler-sdk）→ 必要时 `pip install tools/kerncap` → 自检（`kerncap --version`、`import kerncap.pair_harness`、`libkerncap.so` 与 `kerncap-replay` 存在、`kerncap generate-pair-harness --help`）→ `KERNCAP_READY=1|0`。
+- `perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh`：依赖检查（hipcc / cmake / ROCm / rocprofiler-sdk）→ 必要时 `pip install perf_knowledge/expert_skills/kerncap` → 自检（`kerncap --version`、`import kerncap.pair_harness`、`libkerncap.so` 与 `kerncap-replay` 存在、`kerncap generate-pair-harness --help`）→ `KERNCAP_READY=1|0`。
 - **硬门槛**：ir / asm / binary 的 Setup 第 0 步必须拿到 `KERNCAP_READY=1`，否则中止。
 
 ### 4.5 静态分析：`asm_static_profile.py`
@@ -190,7 +190,7 @@ node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.j
 | `_gemm_a16_w16_kernel`（主） | Triton GEMM | 151 MB |
 | `fused_moe_kernel_gptq_awq`（可选） | vLLM/SGLang Triton MoE | 1.2 GB |
 
-1. **T1 kerncap**：`ensure_kerncap.sh` → `KERNCAP_READY=1`；`pytest tools/kerncap/tests/unit`（至少 `test_pair_harness.py`）。
+1. **T1 kerncap**：`ensure_kerncap.sh` → `KERNCAP_READY=1`；`pytest perf_knowledge/expert_skills/kerncap/tests/unit`（至少 `test_pair_harness.py`）。
 2. **T2 harness 冒烟（无 LLM）**：未修改 `kernel.s` 在 `ASM_ROUTE=patch` 与 `ASM_ROUTE=rebuild` 下均 correctness 通过、formal A/A CI 包含 1.0。
 3. **T3 静态分析**：`asm_static_profile.py` 在用例上输出合法 JSON 与锚点。
 4. **T4 negative**：人为破坏一条指令 → correctness 失败；删除 capture → Setup 中止；伪造 `KERNCAP_READY=0` → Setup 中止。

@@ -10,7 +10,7 @@ Paths:
   `<id>_capture.log`, `<id>_gate.log`, `<id>_ws/`)
 - optimize runs `aiter8_binary_runs/<id>/`
 
-kerncap: GEAK `tools/kerncap` private venv only (`KERNCAP_READY=1` before every capture and gate).
+kerncap: GEAK `perf_knowledge/expert_skills/kerncap` private venv only (`KERNCAP_READY=1` before every capture and gate).
 Every capture ran via `gpu_lock.sh <g> kerncap extract <symbol> --cmd "<driver>" --language hip`.
 Captures were serialized on GPU 1.
 
@@ -49,7 +49,7 @@ Every driver checks its result against a torch reference before capture.
    regions by filling each pointer region with 0xFF and re-running the reference. The bf16gemm kernel's
    split 0 spins until `sema[tile]==0`, so a poisoned semaphore hangs the probe. The probe then waited
    the full `--timeout` (1795 s) per probe, ~1 h per correctness call (`bf16gemm_64x64_gate.hung1.log`).
-   `tools/kerncap/kerncap/pair_harness.py` now bounds probe runs at `max(120 s, 4x base run + 30 s)`.
+   `perf_knowledge/expert_skills/kerncap/kerncap/pair_harness.py` now bounds probe runs at `max(120 s, 4x base run + 30 s)`.
    A hung probe is handled exactly like a crashed probe already was (the region is not a pure output),
    so classification semantics are unchanged. kerncap unit tests pass (15/15) and the venv was reinstalled
    via `ensure_kerncap.sh`. Only bf16gemm has a semaphore; the other 7 gates are unaffected.
@@ -64,7 +64,7 @@ Every driver checks its result against a torch reference before capture.
 ## Identity gate (asm_preprocess + `ASM_ROUTE=patch asm_verify.sh --formal`)
 
 ```
-bash tools/kerncap/ensure_kerncap.sh --check-only
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only
 HIP_VISIBLE_DEVICES=<g> bash kernel_workflow/scripts/gpu_lock.sh <g> \
   bash kernel_workflow/asm/scripts/asm_preprocess.sh <task>/<name>.co <prep>/<id>_ws --capture <task>/capture
 cd <prep>/<id>_ws && ASM_ROUTE=patch bash .../gpu_lock.sh <g> bash .../asm_verify.sh . --formal

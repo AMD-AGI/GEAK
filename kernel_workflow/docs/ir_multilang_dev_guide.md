@@ -8,7 +8,7 @@ implementing are recorded in both files (section "Deviations" at the end of this
 Notation: `G=/home/liuji/GEAK_lowlevel_dev/GEAK`, `UP=/home/liuji/ml_avo_multilang/PerfSkills-avo`
 (read-only), `IR=$G/kernel_workflow/ir`, `ASM=$G/kernel_workflow/asm`,
 `RUNS=/home/liuji/GEAK_lowlevel_dev/ir_test_runs`, `TASKS=/home/liuji/GEAK_lowlevel_dev/ir_test_tasks`,
-`LOCK=$G/kernel_workflow/scripts/gpu_lock.sh`, `KPY=$G/tools/kerncap/.venv/bin/python3`.
+`LOCK=$G/kernel_workflow/scripts/gpu_lock.sh`, `KPY=$G/perf_knowledge/expert_skills/kerncap/.venv/bin/python3`.
 Upstream file at a commit: `git -C $UP show 35193b4:<path>`; hunks: `git -C $UP show <sha>` or
 `git -C $UP diff 5304212 35193b4 -- <path>`.
 
@@ -21,7 +21,7 @@ Upstream file at a commit: `git -C $UP show 35193b4:<path>`; hunks: `git -C $UP 
 | `asm/backend/{geak_asm_harness,hotwindow}.py` | byte-identical | `7d1f19f`, `0d91d62`, `29794ce` apply cleanly |
 | `asm/backend/asm_static_profile.py` | GEAK-only | kernel label comes from `hotwindow._kernel_span` → fixed by `29794ce` |
 | `asm/backend/tests/` | only `test_restore_contract.py` | upstream `test_realcap_paired.py` / `test_hotspot_kernel_regex.py` are ported (minus parts needing modules GEAK does not have) |
-| `tools/kerncap/kerncap/pair_harness.py` | identical to base | `377a8bb`/`41651db`; see D1 |
+| `perf_knowledge/expert_skills/kerncap/kerncap/pair_harness.py` | identical to base | `377a8bb`/`41651db`; see D1 |
 | `ir/scripts/*.sh`, `roles/ir/*.md` | GEAK-only (phase 1) | rewritten in place, interfaces kept |
 
 GEAK local additions that MUST survive every merge (grep after each milestone):
@@ -41,7 +41,7 @@ source). `ir_verify.sh`/`ir_preprocess.sh` remain the only entry points the role
 | `asm/backend/hotwindow.py` | port | `29794ce` (`_kernel_span`: comment-stripped label, end at `.Lfunc_end`/`.size`) |
 | `asm/backend/tests/test_realcap_paired.py` | new (port of `35193b4` version) | drop `import compare_hsaco_backend_variance` and the one test using it (module not in GEAK) |
 | `asm/backend/tests/test_hotspot_kernel_regex.py` | new (partial port) | only `KernelSpanTest` (`29794ce`) + `BaselineCaptureGuardTest` (`0d91d62`); `KernelRegexTest` needs `hotspot.py` (not in GEAK, non-goal: rocprof) |
-| `tools/kerncap/kerncap/pair_harness.py` | port, fixed | `377a8bb` (`copy_function=_link_or_copy`) with `_link_or_copy` at **module level** (D1) |
+| `perf_knowledge/expert_skills/kerncap/kerncap/pair_harness.py` | port, fixed | `377a8bb` (`copy_function=_link_or_copy`) with `_link_or_copy` at **module level** (D1) |
 | `ir/backend/capture_provider.py` | port | `377a8bb`+`41651db` (`_link_or_copy` at top, `copy_function=` in `_copy_to_durable`) |
 | `ir/backend/geak_ir_preprocess.py` | port | `d90ead2` (`_TTGIR_RELOWER_EXTRA`, `relower_extra_options`, `_relower_options` update) |
 | `ir/backend/capture_provider.py` | port | `d90ead2` (same table + `options.update(relower_extra_options(metadata))` in `align_triton_specialization`) |
@@ -49,7 +49,7 @@ source). `ir_verify.sh`/`ir_preprocess.sh` remain the only entry points the role
 | `ir/backend/tests/test_relower_extra.py` | port | `d90ead2` |
 | `ir/scripts/ir_verify.sh` | GEAK | `--build-only` path gets the same `_rebuild_fidelity_error` check (it is the Setup identity smoke) |
 | `roles/ir/ir_profile.md` | GEAK | drop the `sed` comment-strip workaround (asm_static_profile now accepts `k: ; @k`) |
-| `tools/kerncap` reinstall | — | `bash tools/kerncap/ensure_kerncap.sh` (non-editable reinstall on stamp change; `share/` assets unchanged — `pair_harness.py` is not a `share/` asset), then `--check-only` → `KERNCAP_READY=1` |
+| `perf_knowledge/expert_skills/kerncap` reinstall | — | `bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh` (non-editable reinstall on stamp change; `share/` assets unchanged — `pair_harness.py` is not a `share/` asset), then `--check-only` → `KERNCAP_READY=1` |
 
 Not synced: `9a47340`, engine/policy/planner/lineage/binary-set/deploy, `ir_finalize.sh` (not in GEAK).
 
@@ -191,7 +191,7 @@ cd $ASM/backend && $KPY -m pytest tests -q
 - **D3** `triton2triton` does not imply Triton: the Gluon task keeps that `task_type`, so `ir_task.py` lets the
   source features (gluon import + `@gluon.jit`) decide inside the Triton family.
 - **D4** (M3) the generated-persistent correctness was blind to "writes nothing" when outputs share a pooled
-  capture region with inputs (FlyDSL rmsnorm). `tools/kerncap/kerncap/pair_harness.py` runner now also
+  capture region with inputs (FlyDSL rmsnorm). `perf_knowledge/expert_skills/kerncap/kerncap/pair_harness.py` runner now also
   poisons per-pointer output spans; strictly additive (`ee50bf20`). Not in the original plan; required by
   the fail-closed rule.
 - **D5** (M3) FlyDSL can use dynamic LDS (preshuffle); `_check_flydsl_lds` added to the FlyDSL build route

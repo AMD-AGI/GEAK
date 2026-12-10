@@ -11,7 +11,7 @@ probes for the case choice: `aka8_ir_prep/explore/{time_*.py,*_time.log}` (torch
 
 ## Gate commands (per id, `P=aka8_ir_prep/<id>`, `L=gpu_lock.sh`, `V=kernel_workflow/ir/scripts`)
 ```
-bash tools/kerncap/ensure_kerncap.sh --check-only                     # KERNCAP_READY=1
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only                     # KERNCAP_READY=1
 cd $P && HIP_VISIBLE_DEVICES=<g> GEAK_GPU_SETTLE_S=120 bash $L <g> bash $V/ir_preprocess.sh aka8_ir_tasks/<id> $P/ir_ws --capture-dest $P/capture
 env -u PYTHONPATH bash $V/ir_verify.sh $P/ir_ws --build-only /tmp/<id>_identity.co
 cd $P/ir_ws && bash $L <g> bash $V/ir_verify.sh . --correctness

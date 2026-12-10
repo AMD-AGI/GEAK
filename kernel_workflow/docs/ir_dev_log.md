@@ -27,7 +27,7 @@ What was done
   other than generated-persistent; `--exploratory` (the triton_source / diff oracles), `--perf-backend`,
   `--benchmark-protocol`/`paired-abba` (use `--formal`), `--profile`, `--emit-realcap-cmd`.
   `TRITON_ALWAYS_COMPILE=1`, capture symlinked into the generated harness.
-- `scripts/ir_prepare_capture.sh`: unchanged interface; kerncap from `tools/kerncap/.venv`.
+- `scripts/ir_prepare_capture.sh`: unchanged interface; kerncap from `perf_knowledge/expert_skills/kerncap/.venv`.
 - `scripts/ir_preprocess.sh` = Setup steps 0–4 (same deviation as the ASM lane: deterministic script,
   the role only calls it): kerncap gate → capture source decided before any work (`--capture`,
   `$GEAK_CAPTURE_DIR`, `<task>/capture`, else `<task>/workload.json` → kerncap mode into
@@ -46,7 +46,7 @@ What was done
   every fail-closed path of `ir_verify.sh` / `ir_preprocess.sh`, harness contract incl.
   `oracle_capture_mismatch` and `abi_mismatch`).
 
-Deviation: `tools/kerncap/ensure_kerncap.sh`
+Deviation: `perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh`
 - The private venv linked `/opt/venv` site-packages with a plain path `.pth`, which does not execute that
   directory's own `.pth` files, so the editable `triton` (and `aiter`) were not importable from the
   kerncap venv python (the IR lane needs triton + kerncap in one interpreter). The link is now
@@ -56,14 +56,14 @@ Deviation: `tools/kerncap/ensure_kerncap.sh`
 
 Commands / results (T1)
 ```
-bash tools/kerncap/ensure_kerncap.sh --check-only   # stale .pth → READY=0 (expected, before fix-up)
-bash tools/kerncap/ensure_kerncap.sh                # → KERNCAP_READY=1 (rewrites the .pth)
-bash tools/kerncap/ensure_kerncap.sh --check-only   # → KERNCAP_READY=1
-cd /tmp && tools/kerncap/.venv/bin/python3 -c 'import kerncap, triton'   # kerncap from .venv, triton OK
-env PATH=/opt/venv/bin:/usr/bin:/bin ROCM_PATH=/nonexistent bash tools/kerncap/ensure_kerncap.sh  # READY=0
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only   # stale .pth → READY=0 (expected, before fix-up)
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh                # → KERNCAP_READY=1 (rewrites the .pth)
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only   # → KERNCAP_READY=1
+cd /tmp && perf_knowledge/expert_skills/kerncap/.venv/bin/python3 -c 'import kerncap, triton'   # kerncap from .venv, triton OK
+env PATH=/opt/venv/bin:/usr/bin:/bin ROCM_PATH=/nonexistent bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh  # READY=0
 cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend \
-   ../../../tools/kerncap/.venv/bin/python3 -m pytest tests -q   # 61 passed (0 skipped)
-cd kernel_workflow/asm/backend && ../../../tools/kerncap/.venv/bin/python3 -m pytest tests -q  # 8 passed
+   ../../../perf_knowledge/expert_skills/kerncap/.venv/bin/python3 -m pytest tests -q   # 61 passed (0 skipped)
+cd kernel_workflow/asm/backend && ../../../perf_knowledge/expert_skills/kerncap/.venv/bin/python3 -m pytest tests -q  # 8 passed
 ```
 
 ## M2 — `_gemm_a16_w16_kernel` IR task, specialization alignment, T2–T4 (DONE)
@@ -227,9 +227,9 @@ No `roles/ir/`, `roles/asm/`, `ASM_ROUTE`, `ir_verify` or `TARGET_LANGUAGE=ir` t
 
 Final checks
 ```
-cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend ../../../tools/kerncap/.venv/bin/python3 -m pytest tests -q  # 62 passed
+cd kernel_workflow/ir/backend && PYTHONPATH=$PWD:$PWD/../../asm/backend ../../../perf_knowledge/expert_skills/kerncap/.venv/bin/python3 -m pytest tests -q  # 62 passed
 node kernel_workflow/scripts/test_asm_lane.js   # PASS;  node interface/runtime/engine/test_lane_stop.mjs  # pass
-bash tools/kerncap/ensure_kerncap.sh --check-only   # KERNCAP_READY=1
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only   # KERNCAP_READY=1
 ```
 
 ## Open issues

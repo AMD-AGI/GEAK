@@ -4,7 +4,7 @@
 # Usage:
 #   bash asm_preprocess.sh <K0.co|K0.hsaco|kernel.s> <work_dir> [--capture <dir>] [extra args...]
 #
-#   Step 0  tools/kerncap/ensure_kerncap.sh must print KERNCAP_READY=1
+#   Step 0  perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh must print KERNCAP_READY=1
 #   Step 1  binary: recover kernel.s from K0 (symbolic CFG, S0 byte-exact round-trip gate)
 #           asm:    assemble kernel.s; it must round-trip to the captured kernel.hsaco
 #   Step 2  capture complete (kerncap); ref.co := capture/kernel.hsaco, byte-identical to K0
@@ -22,7 +22,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND="$(cd "$SCRIPT_DIR/../backend" && pwd)"
 GEAK_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ENSURE="$GEAK_ROOT/tools/kerncap/ensure_kerncap.sh"
+ENSURE="$GEAK_ROOT/perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh"
 
 die() { echo "asm_preprocess: $*" >&2; echo "GEAK_ASM_BASELINE_FROZEN=0"; exit 1; }
 

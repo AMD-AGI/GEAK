@@ -133,12 +133,12 @@ node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.j
 | `0d91d62` | ASM harness：`ref.co` 的 `.text` 与 capture `kernel.hsaco` 不同 → `rebuild_not_faithful` 拒绝测量 | `asm/backend/geak_asm_harness.py`（+ 测试） | 高 |
 | `d90ead2` | Triton IR 重建回放 post-TTGIR 选项；未修改重建 ISA 不一致 → `rebuild_not_faithful` | `ir/backend`（preprocess / capture_provider / harness）+ `test_relower_extra.py` | 高 |
 | `58bd0d7`、`922452f`、`a19f53e`、`538ca5b`、`b223679`、`fa7cad9`（HIP 部分）、`c32ea14`（triton sidecar 部分） | HIP / FlyDSL / Gluon IR 路线 | `ir/backend`、`ir/drivers` | 本设计主体 |
-| `377a8bb` / `41651db` | capture 硬链接代替复制 | `tools/kerncap/kerncap/pair_harness.py` + `share/` 副本，`ir/backend/capture_provider.py` | 中 |
+| `377a8bb` / `41651db` | capture 硬链接代替复制 | `perf_knowledge/expert_skills/kerncap/kerncap/pair_harness.py` + `share/` 副本，`ir/backend/capture_provider.py` | 中 |
 | `29794ce` | hotwindow 接受编译器注释的 kernel 标签 | `asm/backend/hotwindow.py`；同时修正 `asm_static_profile.py` 的 kernel 标签解析，移除 role 中的绕行说明 | 低 |
 
 不同步：`9a47340`（Linex trace 清理）、binary set / deploy / engine / policy / planner / lineage、Gluon / FlyDSL 编写技能与 Source 层 seeds、configs。
 
-同步规则：逐个提交对照 diff 移植（不整文件覆盖），保留 GEAK 本地增量；`tools/kerncap` 改动后重新安装（非 editable 安装，`share/` 副本要同时更新）并重跑 `ensure_kerncap.sh`。
+同步规则：逐个提交对照 diff 移植（不整文件覆盖），保留 GEAK 本地增量；`perf_knowledge/expert_skills/kerncap` 改动后重新安装（非 editable 安装，`share/` 副本要同时更新）并重跑 `ensure_kerncap.sh`。
 
 ## 7. 测试计划
 
