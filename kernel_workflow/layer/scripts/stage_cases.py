@@ -390,9 +390,10 @@ class _StageCasesMixin:
     """The stage-harness half of ``StageCases``, over any framework's ``DecoderCases`` (MRO)."""
 
     def __init__(self, stage_dir, *, layer_task, native_dir, stage, target, prefix, contexts, widths,
-                 eager_per_sig=2, replay_draws=3, slack=8):
+                 eager_per_sig=2, replay_draws=3, slack=8, verify=None):
         super().__init__(layer_task, target=target, prefix=prefix, contexts=contexts, widths=widths,
-                         eager_per_sig=eager_per_sig, fresh_steps=0, replay_draws=replay_draws, slack=slack)
+                         eager_per_sig=eager_per_sig, fresh_steps=0, replay_draws=replay_draws, slack=slack,
+                         verify=verify)
         self.stage_dir, self.native_dir, self.stage_id = stage_dir, native_dir, stage
         self.S = self.io = self.spec = self.fn = None
         self._refs, self._base = {}, {}

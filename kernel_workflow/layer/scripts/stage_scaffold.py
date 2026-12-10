@@ -523,7 +523,7 @@ def set_native(root, only=""):
 
 
 def _layer_spec(task):
-    """The layer task's ``cases.SPEC`` (layer class, prefix, contexts, widths)."""
+    """The layer task's ``cases.SPEC`` (layer class, prefix, contexts, widths, and verify when it has one)."""
     path = os.path.join(task, "cases.py")
     spec = importlib.util.spec_from_file_location("_layer_cases", path)
     mod = importlib.util.module_from_spec(spec)
@@ -531,7 +531,10 @@ def _layer_spec(task):
     s = getattr(mod, "SPEC", None)
     if not isinstance(s, dict) or not {"target", "prefix", "contexts", "widths"} <= set(s):
         raise SystemExit(f"{path}: no SPEC with target / prefix / contexts / widths (a hand-written cases.py)")
-    return {k: s[k] for k in ("target", "prefix", "contexts", "widths")}
+    out = {k: s[k] for k in ("target", "prefix", "contexts", "widths")}
+    if s.get("verify"):         # a task frozen with --spec-k: its target_verify sigs ({k, reqs}); a verify-only
+        out["verify"] = s["verify"]     # task (widths []) has no other sigs
+    return out
 
 
 def _sha(path):

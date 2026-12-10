@@ -607,6 +607,38 @@ class StageScaffoldTest(unittest.TestCase):
         self.assertFalse(r["ok"])
 
 
+class LayerSpecVerifyTest(unittest.TestCase):
+    """A task frozen with --spec-k (verify-only: widths []) keeps its SPEC verify in every stage's cases.SPEC."""
+
+    def _task(self, spec):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "cases.py"), "w") as fh:
+            fh.write(f"SPEC = {json.dumps(spec)}\n")
+        return d
+
+    def test_layer_spec_keeps_verify(self):
+        base = {"target": "m:L", "prefix": "model.layers.4", "contexts": [4096], "widths": []}
+        v = {"k": 5, "reqs": [1, 2]}
+        self.assertEqual(SS._layer_spec(self._task(dict(base, verify=v))), dict(base, verify=v))
+        self.assertEqual(SS._layer_spec(self._task(base)), base)
+
+    def test_stage_cases_passes_verify_to_decoder_cases(self):
+        import inspect
+        self.assertIn("verify", inspect.signature(SC._StageCasesMixin.__init__).parameters)
+        seen = {}
+
+        class Base:
+            def __init__(self, task_dir, **kw):
+                seen.update(kw)
+
+        class C(SC._StageCasesMixin, Base):
+            pass
+        C("/s", layer_task="/t", native_dir="/n", stage="a", target="m:L", prefix="p", contexts=[1], widths=[],
+          verify={"k": 5, "reqs": [1]})
+        self.assertEqual(seen["verify"], {"k": 5, "reqs": [1]})
+
+
 @unittest.skipUnless(T.HAVE_TORCH, "torch")
 class StageCasesTest(unittest.TestCase):
     def test_redraw_keeps_rms_and_marked_or_integer_inputs(self):
