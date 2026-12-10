@@ -41,12 +41,13 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
 - **Fusion ladder**: the best verified head per launch count, including correct heads still slower than the
   baseline (a head with fewer launches than any rung is verified at any speed). Lanes can start from any rung
   (`from_rung`).
-- **Delivery, decided in code end to end**: the fixed script `scripts/mega_ab.py` re-measures up to three
-  finalists (the task's own UT, one lease, ABBA and null pairs, a checksum; a relay that fails the checksum is read
-  again from the file, never re-measured); the first that holds is installed by code, and the final patch is
-  exported by code (empty when nothing holds). Two results ship: the fastest (`final_patch.diff`) and the most fused
-  rung that beats the baseline (`final_fused_patch.diff`). The deliverable is the diff under the editable paths;
-  dev scripts elsewhere are noted, not shipped.
+- **Delivery, decided in code end to end**: the fixed script `scripts/mega_ab.py` (the task's own UT, one lease,
+  ABBA and null pairs, a checksum; a relay that fails the checksum is read again from the file, never re-measured)
+  times every verified head and re-measures up to three finalists; a head it timed at verify gets only its pairs
+  again, pooled with them. The first that holds is installed by code, and the final patch is exported by code
+  (empty when nothing holds). Two results ship: the fastest (`final_patch.diff`) and the most fused rung that beats
+  the baseline (`final_fused_patch.diff`). The deliverable is the diff under the editable paths plus files a head
+  adds beside an editable file (a new kernel module); dev scripts elsewhere are noted, not shipped.
 - **Memory = the lane's experience store** (no second store). WarmStart reads stored versions of this operator;
   each becomes a seed lane `kb_*`, verified in the run like any head, so the ladder and the final candidates start at
   the best known version (a repeated task does not go back). The learned cards (`mega_moe`, `mega_attention`) and
@@ -82,6 +83,23 @@ which is why round 1 can now try several whole designs and keep the strongest ve
 
 At one launch mode=mega beat the bare session in every delivered run. All runs passed an isolation audit (no read
 of earlier runs, notes or sibling runs).
+
+Current code, 8 h, one-launch versions (m64): Qwen3-32B TP2 1.42x with this operator's stored version as a seed
+lane, 1.30x for the run's lane given no knowledge, bare session 1.01x; Qwen3-30B-A3B TP2 (a model no run had seen)
+1.29x / 1.28x for the lanes without / with prose knowledge, bare session 1.24x.
+
+## Evidence (8x MI355X, gfx950, 4 GPUs per case, 12 h, two cases in parallel)
+
+| case (target) | lean mode=mega | earlier mode=mega |
+|---|---|---|
+| MegaMoE EP4 (64 tokens/rank) | **1.35x at 1 launch** (re-measured 1.36x; 8192 tokens 1.24x) | 1.16x at 4 launches |
+| attention output, TP4 (64 tokens) | **1.90x at 1 launch** at the stock precision (8 / 256 tokens 2.40x / 1.32x) | 1.58x at 1 launch |
+
+The attention head was found at 2.24x with an int7-compressed all-reduce and a bf16 router (per-output errors 2-4x
+the stock, inside the task's tolerance); 1.90x is the same kernel with a bf16 all-reduce and an fp32-equivalent
+router, every error at the stock's. The per-output precision gate now rejects the former in code. Neither run
+delivered: the final re-measure dropped the new kernel module (attention) and read no timing from the UT's own
+format (MoE), and the install used a git flag this box's git lacks. All three are fixed.
 
 Splitting the task into part lanes was the framework deciding the decomposition; a component that only pays once
 overlapped with its neighbours cannot win alone. Lanes are now whole and independent.
