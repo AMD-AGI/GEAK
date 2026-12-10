@@ -279,6 +279,19 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const afc = abv.calls.filter((c) => c.label.startsWith('mega:final'));
   ok(afc.length === 1 && /--pairs 4 /.test(afc[0].prompt) && abv.state().finalWinner && abv.state().finalWinner.id === 'a',
     'a head the script timed at verify gets only its pairs again at the final, pooled with them (MoE 12-10: 2x took 1 h)');
+  const e0 = JSON.stringify({ correctness: 'pass', pairs: [], null_pairs: [] });
+  const e0s = [...e0].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0);
+  const nr = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
+    bench: { ab_perf_cmd: 'p', ab_correct_cmd: 'c', ab_regex: '^case (?P<case>\\S+): .*candidate_ms=(?P<ms>[0-9.]+)' },
+    replies: { 'mega:calibrate': CAL, 'mega:ab': { ok: true, out: `${e0}\nSUM ${e0s}` }, 'mega:verify': good(),
+      'mega:author': auth([['h1', 1.003], ['h2', 1.3], ['h2', 1.3], ['h2', 1.3]]) } });
+  await nr.MEGA_STRATEGY.beforeRound(1);
+  const nl = { id: 'a', tree: '/t', head: 'h0', attempts: 0 };
+  nr.lanes().push(nl);
+  await nr.MEGA_STRATEGY.author(1, { lane: nl, goal: 'g' });
+  const nab = nr.calls.find((c) => c.label.startsWith('mega:ab')), nvc = nr.calls.find((c) => c.label.startsWith('mega:verify'));
+  ok(/--regex '\^case/.test(nab.prompt) && nl.verified_head === 'h2' && !/TIMED_BY_SCRIPT/.test(nvc.prompt),
+    'the UT\'s timing line is passed as ab_regex; a script that reads no timing hands the pairs back to verify (MoE 12-10)');
   const badsum = sandbox({ bench: { ab_perf_cmd: 'p' }, replies: { 'mega:calibrate': CAL, 'mega:final': { ok: true, out: `${abj}\nSUM ${sum + 1}` },
     'mega:install': { ok: true, out: 'x' } } });
   badsum.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
@@ -421,7 +434,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 520, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 545, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');

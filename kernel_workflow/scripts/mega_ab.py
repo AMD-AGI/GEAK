@@ -34,9 +34,10 @@ def run(cmd, cwd, timeout):
 
 
 def times(out, rx):
+    named = {'ms', 'case'} <= set(rx.groupindex)
     t = {}
     for m in rx.finditer(out):
-        t[m.group(2)] = float(m.group(1))
+        t[m.group('case') if named else m.group(2)] = float(m.group('ms') if named else m.group(1))
     return t
 
 
@@ -55,7 +56,8 @@ def main():
     ap.add_argument('--cand-head', required=True)
     ap.add_argument('--perf', required=True)
     ap.add_argument('--correct', default='')
-    ap.add_argument('--regex', default=r'^Perf: ([0-9.]+) ms \((\S+)\)')
+    ap.add_argument('--regex', default=r'^Perf: ([0-9.]+) ms \((\S+)\)',
+                    help="one timing line: groups (ms, case), or named groups 'ms' and 'case' in any order")
     ap.add_argument('--pairs', type=int, default=8)
     ap.add_argument('--nulls', type=int, default=4)
     ap.add_argument('--scratch', required=True)

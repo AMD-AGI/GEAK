@@ -3,8 +3,9 @@
 After the baseline, count device launches per call per rank of the baseline on every timed case, and add
 `baseline_launches: [{case, launches}]` to the return, plus `ab_perf_cmd` and `ab_correct_cmd`: the UT's own
 performance and correctness commands as they run from a workspace root with no lock wrapper and no placeholder
-(the finalist is measured by a fixed script with them; performance prints the UT's `Perf: <ms> ms (<case>)` lines,
-correctness exits 0 on pass). If the correctness output prints each output's error against an independent reference
+(a fixed script times every verified head with them; correctness exits 0 on pass). Unless performance prints
+`Perf: <ms> ms (<case>)` lines, add `ab_regex`: a Python regex with named groups `case` and `ms` matching the line
+that carries this tree's own time per case (for a UT that times a baseline and a candidate itself, the candidate's). If the correctness output prints each output's error against an independent reference
 (not against the baseline's output), add `ab_err` ({output name: Python regex with groups `case` and `err` matching
 those lines}, e.g. `{"logits": "case=(?P<case>\\S+).*logits=(?P<err>[0-9.e-]+)"}`) and `ab_err_tol` (the task's
 error tolerance): precision is then judged in code. The positive control runs separately (PHASE=calibrate).

@@ -2743,9 +2743,9 @@ const megaCalOk = async () => !!megaCal && megaCalibrated(((await megaCal) || {}
 async function megaCheck(l, head, round) {
   if (!(await megaCalOk())) return;
   const out = `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`;
-  let ver;
-  if (bench && bench.ab_perf_cmd) {   // the script measures the deliverable; verify adds launches, replay, rules
-    const ab = await megaScript(l, head, out, MEGA_PAIRS, `mega:ab r${round} ${l.id}`);
+  let ver, ab = megaScripted() ? await megaScript(l, head, out, MEGA_PAIRS, `mega:ab r${round} ${l.id}`) : undefined;
+  if (megaUnread(ab)) ab = undefined;
+  if (ab !== undefined) {   // the script measures the deliverable; verify adds launches, replay, rules
     const v = ab && ab.correctness === 'pass' &&
       await megaVerify(l, head, out, 0, `mega:verify r${round} ${l.id}`, true);
     ver = ab && { ...(v || {}), correctness: v ? ab.correctness : 'fail', pairs: ab.pairs, null_pairs: ab.null_pairs,
@@ -2756,7 +2756,7 @@ async function megaCheck(l, head, round) {
       .accuracy;
   }
   const g = megaGate(ver, MEGA_PAIRS);
-  if (g.pass && bench && bench.ab_perf_cmd) megaAb[head] = ver;   // the final tops it up
+  if (g.pass && megaScripted()) megaAb[head] = ver;   // the final tops it up
   log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, ` +
     `verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
   // launches per call per rank
@@ -2792,19 +2792,26 @@ function megaVerify(lane, head, outDir, pairs, label, timed = false) {
 // pick (the best of many verifies is biased high). Without the script the final is an agent verify, 2x the pairs.
 const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
 const megaAb = {};   // head -> its passing verify, timed by the script
+let megaNoAb = false;   // the script read no timing from the UT (MoE 12-10: no ab_regex, 1 h for 0 pairs)
+const megaScripted = () => !!(bench && bench.ab_perf_cmd) && !megaNoAb;
+const megaUnread = (j) => { if (!j || j.correctness !== 'pass' || (j.pairs || []).length) return false;
+  log('Mega: the A/B script read no timing lines from the UT (ab_regex?); verify measures instead.');
+  return (megaNoAb = true); };
 async function megaScript(l, head, out, pairs, label) {
   const r = await megaRun(`mkdir -p ${out} && cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 ` +
     `bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/scripts/mega_ab.py ` +
     `--cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} ` +
     `--correct ${shq(bench.ab_correct_cmd || '')} --pairs ${pairs} --scratch ${out}/ab${megaOnly()}` +
+    `${bench.ab_regex ? ` --regex ${shq(bench.ab_regex)}` : ''}` +
     `${megaErrArgs()} | tee ${out}/ab.out`, label);
   return megaChecked(r && r.out, `${out}/ab.out`, l.id);
 }
 async function megaFinalGate(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
-  if (!(bench && bench.ab_perf_cmd)) {
+  if (!megaScripted()) {
     return megaGate(await megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`), 2 * MEGA_PAIRS);
   }
   const v = megaAb[head], j = await megaScript(l, head, out, (v ? 1 : 2) * MEGA_PAIRS, `mega:final ${l.id}`);
+  if (megaUnread(j)) return megaFinalGate(l, head, out);
   const both = v && j && { ...v, ...j, pairs: [...v.pairs, ...j.pairs], null_pairs: [...v.null_pairs, ...j.null_pairs],
     launches: v.launches, graph_replay: v.graph_replay };
   return megaGate(v ? both : j && { ...j, constraints: 'pass' }, 2 * MEGA_PAIRS);

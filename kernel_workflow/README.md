@@ -198,7 +198,8 @@ the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
   `mega_turn_s_r1`). The tech_lead plans; one lane always aims at the fusion target.
 - **Board.** Every agent appends measured facts to `EVAL_DIR/board.md` and reads it by entry heading.
 - **Gates in code.** A new best or a new lowest launch count is measured beside the author's next turn: with the
-  benchmark's A/B commands the fixed script `scripts/mega_ab.py` times the deliverable and verify_engineer adds
+  benchmark's A/B commands (and `ab_regex` for the UT's timing line) the fixed script `scripts/mega_ab.py` times the
+  deliverable (if it reads no timing, verify measures instead) and verify_engineer adds
   launches, graph replay and rules; `megaGate` decides (correctness, the task's rules, precision per output when the UT prints it, graph replay,
   paired A/B beyond the null noise,
   floors, launches). A positive control calibrates the measurement first.
