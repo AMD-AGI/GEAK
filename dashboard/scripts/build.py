@@ -331,6 +331,10 @@ def private_record(entry):
         raise ValueError(f"title is required: {url}")
     if not isinstance(entry.get("description", ""), str) or not isinstance(entry.get("base_branch", ""), str):
         raise ValueError(f"description and base_branch must be text: {url}")
+    models = entry.get("models")
+    if models is not None and (not isinstance(models, list) or
+                               not all(isinstance(m, str) and m.strip() for m in models)):
+        raise ValueError(f"models must be a list of model names: {url}")
     created = timestamp(entry.get("created_at"), "created_at", url)
     merged = timestamp(entry.get("merged_at"), "merged_at", url) if state == "merged" else None
     if state != "merged" and entry.get("merged_at"):
@@ -340,7 +344,8 @@ def private_record(entry):
             "url": f"https://github.com/{repo}/pull/{number}",
             "title": entry["title"].strip(), "author": logins[0], "co_authors": logins[1:], "state": state,
             "created_at": created, "merged_at": merged, "updated_at": updated,
-            "base_branch": entry.get("base_branch") or None, "description": entry.get("description", "")}
+            "base_branch": entry.get("base_branch") or None, "description": entry.get("description", ""),
+            "models": [m.strip() for m in models] if models else None}
 
 
 def read_private_prs(path):
@@ -397,7 +402,12 @@ def collect_private(entries, members, cache, *, read=True):
             continue
         row = {**entry, "author": registered.get(entry["author"].casefold(), entry["author"]), "co_authors": coauthors,
                "closed_at": entry["merged_at"], "description_blocks": [], "reviews": [], "private": True}
-        rows.append(read_details(row, [(row["url"], row["description"])], cache.get(row["url"]), now, read))
+        models = row.pop("models")
+        row = read_details(row, [(row["url"], row["description"])], cache.get(row["url"]), now, read)
+        if models:
+            # The author's model names replace the LLM's reading, e.g. for a kernel the description ties to no model.
+            row["details"] = {**row["details"], "models": [{"text": m, "url": row["url"]} for m in dict.fromkeys(models)]}
+        rows.append(row)
     return rows
 
 

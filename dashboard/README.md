@@ -121,7 +121,8 @@ submitted ones:
 ```
 
 `state` is `merged` or `submitted` (open and ready for review; GitHub's `open` also works). Drafts are not counted; `merged_at` is only for merged PRs.
-Times are UTC. `co_authors` and `updated_at` are optional, and `updated_at` defaults to the merge
+Times are UTC. `co_authors`, `updated_at` and `models` are optional; `models`, e.g. `["MiniMax-M4"]`,
+sets the model names instead of the LLM's reading of the description. `updated_at` defaults to the merge
 or submit time. The usual rules apply: a registered author or co-author, and the LLM reads the
 description for models, kernels and gains. Everything in the record is published on the public
 dashboard, so include only what may be made public. The row links to the PR, which only people

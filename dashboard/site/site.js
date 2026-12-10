@@ -558,6 +558,7 @@ function checkRecord(record) {
     !(typeof record.title === "string" && record.title.trim() && record.title !== privateTemplate.title) && "title",
     !(login.test(record.author) && record.author !== privateTemplate.author) && "author (a GitHub login, without @)",
     !(record.co_authors ?? []).every?.(c => login.test(c)) && "co_authors (GitHub logins, without @)",
+    !(record.models ?? []).every?.(m => typeof m === "string" && m.trim()) && "models (a list of model names)",
     !["merged", "submitted", "open"].includes(record.state) && "state (merged or submitted; drafts are not counted)",
     !time.test(record.created_at) && "created_at (UTC, e.g. 2026-12-01T08:00:00Z)",
     record.state === "merged" && !time.test(record.merged_at) && "merged_at",

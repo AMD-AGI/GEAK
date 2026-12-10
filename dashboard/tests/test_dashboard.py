@@ -347,7 +347,7 @@ class BuildTests(unittest.TestCase):
             path = Path(d) / "private-prs.json"
             for bad in ({"url": "https://github.com/ROCm/aiter/pull/1"}, {"state": "open"}, {"author": "@alice"},
                         {"created_at": "2026-12-01"}, {"state": "submitted"}, {"title": " "},
-                        {"state": "draft", "merged_at": None}):
+                        {"state": "draft", "merged_at": None}, {"models": "MiniMax-M4"}, {"models": [""]}):
                 path.write_text(json.dumps([{**record, **bad}]))
                 with self.assertRaises(ValueError):
                     build.read_private_prs(path)
@@ -372,6 +372,12 @@ class BuildTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual((row["author"], row["co_authors"]), ("alice", [{"login": "Bob", "url": row["url"]}]))
         self.assertEqual((row["state"], row["private"], row["e2e_uplift"]), ("merged", True, 10.0))
+        # Model names given in the record replace the LLM's reading.
+        with patch.object(build, "extract", return_value={**details, "models": [{"text": "Other", "url": "u"}]}):
+            named = build.collect_private([{**entries[0], "models": ["MiniMax-M4", "MiniMax-M4"]}], ["alice"], {})[0]
+        self.assertEqual(named["details"]["models"], [{"text": "MiniMax-M4", "url": entries[0]["url"]}])
+        self.assertNotIn("models", named)
+        self.assertEqual(rows[0]["details"]["models"], [])  # no names given: the LLM's reading stays
 
     def test_private_records_submitted_as_issues_need_a_credited_registered_submitter(self):
         record = {"url": "https://github.com/Inferact/moo/pull/73", "title": "Fuse MoE", "author": "alice",
