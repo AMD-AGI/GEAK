@@ -11,9 +11,10 @@ image tokens". The run's TTFT and decode numbers are its p50 over the repetition
 number for a length is the median of its runs. Packages alternate ABBA across
 rounds so slow drift (thermals) lands on both sides.
 
-    python3 bench.py ab --model M --base A --cand B --out DIR [--lens 1024,2048]
+    python3 bench.py ab --model M --base A --cand B --out DIR [--lens 1024,2048] [--noise-from AA.json]
 """
 import argparse
+import json
 import os
 import re
 import statistics
@@ -106,6 +107,35 @@ def gate(base, cand, noise, lens=(1024, 2048)):
     return {"accepted": bool(won), "won": won, "per_len": per_len, "noise": noise}
 
 
+# A band wider than this means the box moved more between two runs of the SAME package than any
+# candidate this work produces moves it (a table refresh is about 10% of TTFT), so every gate would
+# reject regardless of merit. Measuring anyway costs hours per lane, so refuse up front instead.
+MAX_BAND = 0.05
+# The band never narrows below this: two runs of one package always differ a little.
+MIN_BAND = 0.01
+
+
+def noise_band(aa_gate):
+    """Per-metric noise band from an A/A gate: the largest |delta| over lengths, at least MIN_BAND."""
+    rows = aa_gate["per_len"].values()
+    return {"ttft": max([MIN_BAND] + [abs(r["ttft_gain"]) for r in rows]),
+            "decode": max([MIN_BAND] + [abs(r["decode_delta"]) for r in rows])}
+
+
+def _too_noisy_message(band, where):
+    return ("[ab] the A/A band is "
+            + ", ".join(f"{m} {100 * band[m]:.2f}%" for m in too_noisy(band))
+            + f", above the {100 * MAX_BAND:.0f}% ceiling. Between two runs of the SAME package "
+            f"this box moved more than a real candidate does ({where}), so no verdict measured now "
+            "would mean anything. Re-run when the box is quiet.")
+
+
+def too_noisy(band):
+    """The metrics whose A/A band is too wide for any candidate to clear it. Sorted, empty when
+    the box is quiet enough to measure on."""
+    return sorted(m for m, v in band.items() if v > MAX_BAND)
+
+
 def collect(env_by_side, model, lens, gen, reps, rounds, out_dir):
     """Run every side at every length, ABBA across rounds. Returns {side: {L: {...}}}."""
     os.makedirs(out_dir, exist_ok=True)
@@ -183,24 +213,50 @@ def main():
     p.add_argument("--gen", type=_positive, default=128)
     p.add_argument("--reps", type=_positive, default=3)
     p.add_argument("--rounds", type=_positive, default=2)
+    p.add_argument("--aa", action="store_true",
+                   help="this run is the A/A (the release against its own rebuild): its spread is "
+                        "the band, so judge it against the ceiling and mark it for --noise-from")
+    p.add_argument("--noise-from", default=None,
+                   help="an A/A ab.json; each metric's band is its spread, at least "
+                        f"{100 * MIN_BAND:.0f}%%")
     a = ap.parse_args()
     if a.cmd == "run":
         return run_cmd(a)
     path = hipep_env.fresh(os.path.join(a.out, "ab.json"))
     envs = {"a": hipep_env.Env.from_environ(a.base), "b": hipep_env.Env.from_environ(a.cand)}
-    noise = {"ttft": 0.01, "decode": 0.01}
+    noise, noise_source = {"ttft": MIN_BAND, "decode": MIN_BAND}, "default"
+    if a.noise_from:
+        with open(a.noise_from) as f:
+            aa = json.load(f)
+        if not aa.get("is_aa"):
+            raise SystemExit(f"--noise-from {a.noise_from} was not run with --aa, so its spread is "
+                             "a real difference between two packages, not this box's noise; using "
+                             "it as the band would hide exactly what this gate is for")
+        # The band it wrote is the band we use; recomputing is the compat path for an ab.json
+        # written before that field existed.
+        noise, noise_source = aa.get("band") or noise_band(aa["gate"]), "measured"
+        if too_noisy(noise):
+            raise SystemExit(_too_noisy_message(noise, a.noise_from))
     s = collect(envs, a.model, a.lens, a.gen, a.reps, a.rounds, a.out)
     g = gate(s["a"], s["b"], noise, lens=a.lens)
     res = {"model": a.model, "base": hipep_env.pkg_info(envs["a"].pkg), "cand": hipep_env.pkg_info(envs["b"].pkg),
-           "gen": a.gen, "reps": a.reps, "rounds": a.rounds, "gate": g, "samples": s}
+           "gen": a.gen, "reps": a.reps, "rounds": a.rounds, "gate": g, "samples": s,
+           "band": noise_band(g),  # the band these deltas set when this A/B is an A/A
+           "is_aa": bool(a.aa), "noise_source": noise_source}
     for L, r in g["per_len"].items():
         print(f"[ab] L={L}: TTFT {r['ttft_base'] / 1e3:.1f} -> {r['ttft_cand'] / 1e3:.1f} ms "
               f"({100 * r['ttft_gain']:+.2f}%), decode {r['decode_base'] / 1e3:.2f} -> "
               f"{r['decode_cand'] / 1e3:.2f} ms ({100 * r['decode_delta']:+.2f}%)")
-    print(f"[ab] noise band TTFT {100 * noise['ttft']:.2f}%, decode {100 * noise['decode']:.2f}%: "
+    print(f"[ab] noise band ({noise_source}) TTFT {100 * noise['ttft']:.2f}%, "
+          f"decode {100 * noise['decode']:.2f}%: "
           f"{'ACCEPTED (' + ' and '.join(g['won']) + ')' if g['accepted'] else 'REJECTED'}")
+    res["too_noisy"] = too_noisy(res["band"]) if a.aa else []
     hipep_env.write_json(path, res)
     print(f"[bench] wrote {path}")
+    # An A/A IS the band measurement, so judge it here rather than waiting for someone to pass it
+    # back with --noise-from: a box this noisy cannot grade anything, and the lanes cost hours.
+    if res["too_noisy"]:
+        raise SystemExit(_too_noisy_message(res["band"], path))
 
 
 if __name__ == "__main__":
