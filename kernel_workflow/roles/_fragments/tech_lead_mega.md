@@ -28,7 +28,11 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   Judge a structure by its measured cost breakdown, not its first score: a cost its author measured and can remove
   (a fence, a spill, a serial combine) is a goal for that lane, not a reason to park it. Park a structure only on a
   measured floor that the fix cannot move, and say which in `reasoning`.
+- `floor`: the lowest time the target case can take on this GPU, `{case, us, basis}` — e.g. the bytes every rank
+  must read and write over the bandwidth it measured, or the compute or communication bound if larger. Give it in
+  round 1 and correct it when a measurement says otherwise; `FLOOR.best_pct` is how close the best head is. A lane
+  far from the floor has room; near it, only a different structure (fewer bytes, fewer launches) can pay.
 - `goal` is the outcome you want, not a procedure.
 
 Return `lanes: [{lane_id, parent, from_rung, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
-`stop` (only when no lane can win and no new idea is left) and `reasoning` (two sentences).
+`floor`, `stop` (only when no lane can win and no new idea is left) and `reasoning` (two sentences).

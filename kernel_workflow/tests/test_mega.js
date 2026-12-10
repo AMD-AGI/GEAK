@@ -25,7 +25,7 @@ function sandbox(opts = {}) {
   };
   const env = new Function('A', 'agentT', 'opts', `
     const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace', KERNEL_NAME_HINT = 'case';
-    const COMMANDMENT = '/e/COMMANDMENT.md', TASK = 'task', BASELINE_PER_CASE = [], STATE_DIR = '';
+    const COMMANDMENT = '/e/COMMANDMENT.md', TASK = 'task', BASELINE_PER_CASE = opts.base || [], STATE_DIR = '';
     const DEADLINE_EPOCH = opts.deadline || 0;
     const USE_LEARNED_READ = !!A.learned, LEARNED_DIR = '/wf/knowledge/learned', KERNEL_KNOWLEDGE_DIR = A.pk || '';
     const EXPERIENCE_STORE = '/wf/scripts/experience_store.py', warm_start = {}, GFX = 'gfx942';
@@ -40,12 +40,13 @@ function sandbox(opts = {}) {
     const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
     const bench = opts.bench || null, analysis = opts.analysis || null;
     ${block}
-    return { MEGA_STRATEGY, warm_start, deadline: () => megaDeadline, setSeeds: (x) => { megaKbSeeds = x; }, megaGate, megaEditable, megaDelivDiff, megaCalibrated, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
+    return { MEGA_STRATEGY, warm_start, deadline: () => megaDeadline, setSeeds: (x) => { megaKbSeeds = x; }, megaGate, megaEditable, megaDelivDiff, megaCalibrated, megaFloorPct, setFloor: (x) => { megaFloor = x; }, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
   return { ...env(opts.args || { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 } }, agentT,
-    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench, analysis: opts.analysis }), calls, logs };
+    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench, analysis: opts.analysis, base: opts.base }),
+    calls, logs };
 }
 const pairs = (c, base, cand, n = 4) => Array.from({ length: n }, () => ({ case: c, base_ms: base, cand_ms: cand }));
 const good = () => ({ correctness: 'pass', graph_replay: 'pass',
@@ -392,6 +393,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await df.MEGA_STRATEGY.beforeRound(1); await df.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   ok(!df.calls.some((c) => c.label === 'mega:cards') && !/KNOWLEDGE|CARDS/.test(df.calls.find((c) => c.label === 'mega:plan r1').prompt),
     'only this operator\'s stored versions are used (seed lanes); no prose knowledge is passed');
+
+  console.log('# headroom: share of the floor');
+  const hr = sandbox({ base: [{ name: 'm64', latency_ms: 0.16 }] });
+  ok(hr.megaFloorPct(1.4) === null, 'no floor given: no share reported');
+  hr.setFloor({ case: 'm64', us: 73, basis: 'bytes / 4.3 TB/s' });
+  ok(hr.megaFloorPct(1.4) === 64, 'a 1.4x head on a 160 us baseline reaches 64% of a 73 us floor');
+  hr.setFloor({ case: 'm8', us: 73, basis: '' });
+  ok(hr.megaFloorPct(1.4) === null, 'a floor on a case without a baseline time reports nothing');
 
   console.log('# no deadline: the default budget, with a warning');
   const nodl = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:clock': { ok: true, out: '1000\n' } } });
