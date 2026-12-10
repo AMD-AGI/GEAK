@@ -7,7 +7,12 @@ import io
 import json
 import os
 import shlex
+import sys
 import unittest
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import test_freeze_plan_from_kf as base  # noqa: E402  (its sys.path setup; module import: its tests are not re-collected)
 
