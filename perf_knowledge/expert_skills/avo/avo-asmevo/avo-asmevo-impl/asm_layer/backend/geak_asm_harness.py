@@ -1018,7 +1018,14 @@ def _runtime_versions() -> dict[str, str]:
             reported = version([executable, "--version"])
             if not reported.startswith("unavailable"):
                 return reported
-        root = Path(__file__).resolve().parents[1] / "tools" / "kerncap"
+        root = None
+        for parent in Path(__file__).resolve().parents:
+            cand = parent / "perf_knowledge" / "expert_skills" / "kerncap"
+            if (cand / "ensure_kerncap.sh").is_file():
+                root = cand
+                break
+        if root is None:
+            return "unavailable (package metadata, executable, and git commit absent)"
         try:
             cp = subprocess.run(
                 ["git", "-C", str(root), "rev-parse", "HEAD"],

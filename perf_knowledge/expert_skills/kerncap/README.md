@@ -19,10 +19,11 @@ vendored copy.
 
 ```bash
 # System header (Ubuntu/Debian); not a ROCm package
-sudo apt-get install -y nlohmann-json3-dev
+# Ubuntu/Debian: nlohmann-json3-dev; RHEL/Fedora/EPEL: json-devel
+sudo apt-get install -y nlohmann-json3-dev   # or: sudo dnf install -y json-devel
 
-bash tools/kerncap/ensure_kerncap.sh          # private .venv
-bash tools/kerncap/ensure_kerncap.sh --check-only
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh          # private .venv
+bash perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh --check-only
 ```
 
 Requires ROCm 7.0+ (`hipcc`, cmake, HSA headers, rocprofiler-sdk).
@@ -30,6 +31,6 @@ Requires ROCm 7.0+ (`hipcc`, cmake, HSA headers, rocprofiler-sdk).
 ## Lane usage
 
 - IR: `kernel_workflow/ir/scripts/ir_preprocess.sh` → `ensure_kerncap` + capture + pair harness
-- AsmEvo / asm-binary: same `tools/kerncap` via `_geak_env.sh` / `asm_preprocess.sh`
+- AsmEvo / asm-binary: same `perf_knowledge/expert_skills/kerncap` via `_geak_env.sh` / `asm_preprocess.sh`
 
 Design notes for the AVO backends live in `docs/`.

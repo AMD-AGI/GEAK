@@ -4,7 +4,7 @@
 # Usage:
 #   bash asm_preprocess.sh <K0.co|K0.hsaco|kernel.s> <work_dir> [--capture <dir>] [extra args...]
 #
-#   Step 0  <GEAK>/tools/kerncap/ensure_kerncap.sh must print KERNCAP_READY=1
+#   Step 0  <GEAK>/perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh must print KERNCAP_READY=1
 #           (the one kerncap shared with the kernel_workflow binary/asm lane)
 #   Step 1  binary: recover kernel.s from K0 (symbolic CFG, S0 byte-exact round-trip gate)
 #           asm:    assemble kernel.s; it must round-trip to the captured kernel.hsaco

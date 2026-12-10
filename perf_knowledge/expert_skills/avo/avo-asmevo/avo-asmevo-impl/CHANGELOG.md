@@ -7,4 +7,4 @@
 - Orchestration from PerfSkills `avo-workflow` (`multi-level-avo@755bd79`, ASM path)
   with avo-source's GEAK integration deltas; IR/source short-circuited.
 - `asm_layer/`: lane backend (`geak_ir_asm_binary:kernel_workflow/asm`) + PerfSkills
-  build/formal/screening/finalize scripts; kerncap only at `<GEAK>/tools/kerncap`.
+  build/formal/screening/finalize scripts; kerncap only at `<GEAK>/perf_knowledge/expert_skills/kerncap`.

@@ -25,7 +25,7 @@ kerncap; every candidate is replayed on that capture.
 | `scripts/asm_finalize.sh` | emit `optimized.s` + `optimized.co` bound to the accepted formal artifact |
 | `backend/` | co2s (recover/patch/round-trip), regen (rebuild declarations), realcap (capture replay), `geak_asm_harness.py`, `resource_model.py`, `gpu_lock.py` |
 | `knowledge/` | `asm_optimizer_hints.md` (start here), `asm_optimization.md`, `asm_optimization_techniques.md`, `asm_diagnostics.md`, `methodology_and_hazards.md`, `rebuild_asm_skill.md` |
-| `<GEAK>/tools/kerncap` | the one kerncap (shared with the kernel_workflow binary/asm lane) |
+| `<GEAK>/perf_knowledge/expert_skills/kerncap` | the one kerncap (shared with the kernel_workflow binary/asm lane) |
 
 ## Methodology (non-negotiable)
 

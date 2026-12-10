@@ -45,7 +45,7 @@ ROCM_PATH = {env="ROCM_PATH", default="/opt/rocm"}
 version_scheme = "post-release"
 local_scheme = "node-and-date"
 fallback_version = "0.1.0"
-root = ".."
+root = "../../.."
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]

@@ -1,7 +1,7 @@
 """Static / contract tests for the AsmEvo GEAK integration (no GPU, no agent).
 
 They pin: the binary/asm-only gate in every entry point, the screening-vs-formal
-split in the scripts and roles, the single shared kerncap at <GEAK>/tools/kerncap,
+split in the scripts and roles, the single shared kerncap at <GEAK>/perf_knowledge/expert_skills/kerncap,
 GEAK gpu_lock reuse, and that avo-source keeps rejecting low-level targets.
 """
 
@@ -91,19 +91,19 @@ def test_node_shim_gate_rejects_source_and_requires_a_capture(tmp_path):
 
 
 def test_kerncap_is_the_single_shared_copy():
-    ensure = GEAK / "tools" / "kerncap" / "ensure_kerncap.sh"
+    ensure = GEAK / "perf_knowledge" / "expert_skills" / "kerncap" / "ensure_kerncap.sh"
     assert ensure.is_file()
     assert not list(IMPL.rglob("ensure_kerncap.sh"))
     assert not (ASM_LAYER / "tools").exists()
     env = (SCRIPTS / "_geak_env.sh").read_text()
-    assert 'KERNCAP_DIR="$GEAK_ROOT/tools/kerncap"' in env
+    assert 'KERNCAP_DIR="$GEAK_ROOT/perf_knowledge/expert_skills/kerncap"' in env
     assert 'KERNCAP_VENV="${KERNCAP_VENV:-$KERNCAP_DIR/.venv}"' in env
     out = subprocess.run(
         ["bash", "-c", f'source "{SCRIPTS}/_geak_env.sh" && echo "$GEAK_ROOT|$KERNCAP_DIR|$GEAK_GPU_LOCK"'],
         capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "GEAK_ROOT"},
         check=True).stdout.strip().split("|")
     assert Path(out[0]) == GEAK
-    assert Path(out[1]) == GEAK / "tools" / "kerncap"
+    assert Path(out[1]) == GEAK / "perf_knowledge" / "expert_skills" / "kerncap"
     assert Path(out[2]).resolve() == (IMPL / "kernel_base" / "scripts" / "gpu_lock.sh").resolve()
 
 
@@ -113,8 +113,8 @@ def test_kerncap_matches_the_binary_lane_branch_when_available():
     if probe.returncode != 0:
         pytest.skip("geak_ir_asm_binary not available in this clone")
     diff = subprocess.run(["git", "-C", str(GEAK), "diff", "--quiet", "geak_ir_asm_binary",
-                           "--", "tools/kerncap"])
-    assert diff.returncode == 0, "tools/kerncap drifted from the binary lane"
+                           "--", "perf_knowledge/expert_skills/kerncap"])
+    assert diff.returncode == 0, "perf_knowledge/expert_skills/kerncap drifted from the binary lane"
 
 
 def test_asm_scripts_resolve_kerncap_through_geak_env():
@@ -324,8 +324,8 @@ def _formal_retest_with_reports(tmp_path, reports):
     lock = tmp_path / "lock.sh"
     lock.write_text('#!/bin/bash\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
     geak = tmp_path / "geak"
-    (geak / "tools" / "kerncap").mkdir(parents=True)
-    (geak / "tools" / "kerncap" / "ensure_kerncap.sh").write_text("")
+    (geak / "perf_knowledge" / "expert_skills" / "kerncap").mkdir(parents=True)
+    (geak / "perf_knowledge" / "expert_skills" / "kerncap" / "ensure_kerncap.sh").write_text("")
     work = tmp_path / "work"
     work.mkdir()
     env = {**os.environ, "GEAK_ROOT": str(geak), "GEAK_GPU_LOCK": str(lock),

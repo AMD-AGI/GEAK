@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 def _geak_root() -> Path:
-    """The GEAK checkout this backend lives in (the directory holding tools/kerncap).
+    """The GEAK checkout this backend lives in (the directory holding perf_knowledge/expert_skills/kerncap).
 
     AsmEvo ships this file under perf_knowledge/expert_skills/avo/avo-asmevo/
     avo-asmevo-impl/asm_layer/backend, the binary lane under kernel_workflow/asm/backend.
@@ -46,7 +46,7 @@ def _geak_root() -> Path:
         return Path(env).resolve()
     here = Path(__file__).resolve()
     for parent in here.parents:
-        if (parent / "tools" / "kerncap" / "ensure_kerncap.sh").is_file():
+        if (parent / "perf_knowledge" / "expert_skills" / "kerncap" / "ensure_kerncap.sh").is_file():
             return parent
     return here.parents[3]
 

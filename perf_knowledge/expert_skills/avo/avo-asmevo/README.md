@@ -27,7 +27,7 @@ perf_knowledge/expert_skills/avo/          AVO agents (one directory per agent)
       asm_layer/                           minimal ASM language layer (scripts, backend,
                                            knowledge, role addenda, SKILL.md)
       tests/                               deterministic tests (+ tests/gpu manual probes)
-tools/kerncap/                             THE kerncap (shared with the binary/asm lane)
+perf_knowledge/expert_skills/kerncap/                             THE kerncap (shared with the binary/asm lane)
 ```
 
 AsmEvo is standalone: nothing in `kernel_workflow/` or `e2e_workflow/` refers to it,
@@ -38,7 +38,7 @@ and it is not registered in `index.yaml`. Below, `<GEAK>` is the checkout root a
 
 | GEAK asset | How AsmEvo reaches it |
 | --- | --- |
-| `tools/kerncap/` | the **only** kerncap: `asm_layer/scripts/_geak_env.sh` resolves `$GEAK_ROOT/tools/kerncap` (`ensure_kerncap.sh`, private `.venv`). Same path as the `geak_ir_asm_binary` lane; there is no copy under `asm_layer/`. |
+| `perf_knowledge/expert_skills/kerncap/` | the **only** kerncap: `asm_layer/scripts/_geak_env.sh` resolves `$GEAK_ROOT/perf_knowledge/expert_skills/kerncap` (`ensure_kerncap.sh`, private `.venv`). Same path as the `geak_ir_asm_binary` lane; there is no copy under `asm_layer/`. |
 | `perf_knowledge/` | passed to the roles as `KERNEL_KNOWLEDGE_DIR` |
 | `kernel_workflow/scripts/gpu_lock.sh` | `kernel_base/scripts/gpu_lock.sh` forwarder; every GPU command runs under it |
 | ten files in `kernel_workflow/knowledge/` | `kernel_base/knowledge/` holds one relative symlink per file (no `learned/`) |
@@ -191,7 +191,7 @@ champions (`avo-vN` tags, `parent_id` in `avo_state/lineage.json`); the final pa
     memory_regions.json memory/ [validation_policy.json]
 ```
 
-Produce the capture once with kerncap from `<GEAK>/tools/kerncap`, e.g.
+Produce the capture once with kerncap from `<GEAK>/perf_knowledge/expert_skills/kerncap`, e.g.
 `bash <GEAK>/kernel_workflow/scripts/gpu_lock.sh <g> kerncap extract <symbol> --cmd "<driver>" --language hip`.
 Pick a deterministic shape: atomic-accumulating kernels must give identical outputs
 across replays from the captured post-state, or correctness can never pass.
@@ -246,4 +246,4 @@ GPU probes (formal A/A, nop candidate) and the campaign smoke are manual; see
 - Package shell: GEAK `avo-source` (`AsmEvo_geak` base `origin/main`).
 - Orchestration: PerfSkills `avo-workflow` (`multi-level-avo@755bd79`), ASM path.
 - ASM layer: GEAK `geak_ir_asm_binary:kernel_workflow/asm` backend + PerfSkills
-  `asm-workflow` scripts. kerncap: `geak_ir_asm_binary:tools/kerncap` (byte-identical).
+  `asm-workflow` scripts. kerncap: `geak_ir_asm_binary:perf_knowledge/expert_skills/kerncap` (byte-identical).

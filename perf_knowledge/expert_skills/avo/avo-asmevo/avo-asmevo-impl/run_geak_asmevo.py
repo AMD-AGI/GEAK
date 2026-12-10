@@ -24,7 +24,7 @@ AVO_DIR = Path(__file__).resolve().parent
 ROOT = AVO_DIR.parents[4] if len(AVO_DIR.parents) > 4 else AVO_DIR
 KERNEL_BASE = AVO_DIR / "kernel_base"
 ASM_LAYER = AVO_DIR / "asm_layer"
-KERNCAP_DIR = ROOT / "tools" / "kerncap"
+KERNCAP_DIR = ROOT / "perf_knowledge" / "expert_skills" / "kerncap"
 ENSURE_KERNCAP = KERNCAP_DIR / "ensure_kerncap.sh"
 # Read from <GEAK>/kernel_workflow/knowledge through one relative symlink each.
 LINKED_KNOWLEDGE = (
@@ -123,13 +123,13 @@ def check_geak_layout() -> None:
     vendored = [p for p in ASM_LAYER.rglob("ensure_kerncap.sh")]
     if vendored:
         raise HandoffError(
-            "kerncap must live only at <GEAK>/tools/kerncap (shared with the binary "
+            "kerncap must live only at <GEAK>/perf_knowledge/expert_skills/kerncap (shared with the binary "
             f"lane); found a second copy under asm_layer: {vendored[0]}"
         )
 
 
 def kerncap_ready(install: bool = False) -> tuple[bool, str]:
-    """Run <GEAK>/tools/kerncap/ensure_kerncap.sh; READY only on KERNCAP_READY=1."""
+    """Run <GEAK>/perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh; READY only on KERNCAP_READY=1."""
     argv = ["bash", str(ENSURE_KERNCAP)]
     if not install:
         argv.append("--check-only")

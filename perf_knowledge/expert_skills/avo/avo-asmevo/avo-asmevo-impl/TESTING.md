@@ -16,7 +16,7 @@ Needs `pytest` (`GEAK_PYTHON_BIN` to choose the interpreter) and Node.js ≥ 18
 | Suite | What it pins |
 | --- | --- |
 | `tests/test_run_geak_asmevo.py` | handoff gate: only `binary`/`asm` (source → "use avo-source", IR → "no IR mode", empty → required); `ir_mode`/`ir_feedback` refused (also nested); capture missing/incomplete/of another K0; one K0 or `asm_object`; non-ELF binary; kerncap READY probe (`--check-only` on dry-run, install allowed on launch); task/exp paths inside GEAK; result normalization and stale-result isolation |
-| `tests/test_asmevo_integration_contract.py` | hard-wired `ASM_MODE/IR_MODE/LANGUAGE_MODE`; GEAK-relative defaults; Node shim gate + capture check; the single `<GEAK>/tools/kerncap` (and byte-equality with `geak_ir_asm_binary` when that branch exists); `_geak_env.sh` resolution; GEAK `gpu_lock.sh` + shared lock dir `<GEAK>/../.avo_gpu_locks`; COMMANDMENT screening entries vs orchestrator-only formal; `asm_verify.sh --formal` / `asm_formal_retest.sh` refusal guards; no capture → FAIL; finalize bound to an accepted formal report; `asm_preprocess.sh` fail-closed without kerncap; static profile without GPU; knowledge symlinks; not registered anywhere; **avo-source still rejects asm/ir** |
+| `tests/test_asmevo_integration_contract.py` | hard-wired `ASM_MODE/IR_MODE/LANGUAGE_MODE`; GEAK-relative defaults; Node shim gate + capture check; the single `<GEAK>/perf_knowledge/expert_skills/kerncap` (and byte-equality with `geak_ir_asm_binary` when that branch exists); `_geak_env.sh` resolution; GEAK `gpu_lock.sh` + shared lock dir `<GEAK>/../.avo_gpu_locks`; COMMANDMENT screening entries vs orchestrator-only formal; `asm_verify.sh --formal` / `asm_formal_retest.sh` refusal guards; no capture → FAIL; finalize bound to an accepted formal report; `asm_preprocess.sh` fail-closed without kerncap; static profile without GPU; knowledge symlinks; not registered anywhere; **avo-source still rejects asm/ir** |
 | `tests/asmevo_gate.test.mjs` | formal pre-commit cannot be disabled; orchestrator formal entry = `asm_formal_retest.sh`; a screening win (even 2×) never passes the formal commit gate; only `accepted` formal passes; a nop-like CI-straddling result stays out; language guard keeps workers in `kernel.s`/`window.s` |
 | `tests/*.test.mjs` (from PerfSkills) | commit gate, formal artifacts/archive/control/session guard, ASM screening artifacts, resource gate, verify plan, start selection, stop gate, supervisor directives, liveness, worktree seeding/teardown, the real shim (`run_avo_worktree`) |
 | `tests/workflow_phase_smoke.test.mjs` | the full workflow with mocked agents, run as ASM. 25 upstream fixtures that encode source/IR semantics are skipped **by name** (listed at the top of the file) |
@@ -28,7 +28,7 @@ Also run avo-source's suite to confirm no cross-regression:
 
 ## Layer 2 — GPU probes (manual; exclusive GPUs)
 
-Prereqs: `bash <GEAK>/tools/kerncap/ensure_kerncap.sh` → `KERNCAP_READY=1`; a task dir
+Prereqs: `bash <GEAK>/perf_knowledge/expert_skills/kerncap/ensure_kerncap.sh` → `KERNCAP_READY=1`; a task dir
 with K0 + capture **outside** GEAK; GPUs not used by anything else (formal fails
 closed as `infrastructure_unhealthy` on foreign work).
 

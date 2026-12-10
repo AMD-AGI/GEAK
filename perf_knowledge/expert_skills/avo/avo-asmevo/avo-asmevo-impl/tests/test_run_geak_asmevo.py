@@ -81,8 +81,8 @@ def test_binary_task_maps_to_asm_layer_and_shared_kerncap(tmp_path, kerncap_is_r
     assert config["scriptPath"] == str(RUNNER.AVO_DIR / "avo_workflow.js")
     # make_config defaults to a check-only kerncap probe; main() allows install.
     assert kerncap_is_ready == [False]
-    # The one kerncap lives at <GEAK>/tools/kerncap, never under asm_layer.
-    assert RUNNER.ENSURE_KERNCAP == RUNNER.ROOT / "tools" / "kerncap" / "ensure_kerncap.sh"
+    # The one kerncap lives at <GEAK>/perf_knowledge/expert_skills/kerncap, never under asm_layer.
+    assert RUNNER.ENSURE_KERNCAP == RUNNER.ROOT / "perf_knowledge" / "expert_skills" / "kerncap" / "ensure_kerncap.sh"
     assert RUNNER.ENSURE_KERNCAP.is_file()
     assert not list((RUNNER.AVO_DIR / "asm_layer").rglob("ensure_kerncap.sh"))
 
@@ -223,7 +223,7 @@ def test_kerncap_probe_reads_the_ready_line(monkeypatch):
 
 
 def test_task_paths_inside_the_geak_checkout_are_rejected(tmp_path):
-    inside = RUNNER.ROOT / "tools" / "kerncap" / "tests" / "unit" / "fixtures" / "hsaco"
+    inside = RUNNER.ROOT / "perf_knowledge" / "expert_skills" / "kerncap" / "tests" / "unit" / "fixtures" / "hsaco"
     assert inside.is_dir()
     with pytest.raises(RUNNER.HandoffError, match="inside the GEAK checkout"):
         RUNNER.make_config(handoff(tmp_path, inside))

@@ -145,7 +145,7 @@ const EXP_ROOT = String(A.exp_root || `${GEAK_ROOT}-runs/avo-asmevo`).replace(/\
 // knowledge).
 const KERNEL_WORKFLOW_DIR = String(A.kernel_workflow_dir ||
   (WORKFLOW_DIR + '/kernel_base')).replace(/\/+$/, '');
-// Minimal asm-workflow language layer; kerncap itself lives at <GEAK>/tools/kerncap.
+// Minimal asm-workflow language layer; kerncap itself lives at <GEAK>/perf_knowledge/expert_skills/kerncap.
 const ASM_WORKFLOW_DIR = String(A.asm_workflow_dir ||
   (WORKFLOW_DIR + '/asm_layer')).replace(/\/+$/, '');
 // AsmEvo has no IR layer. Kept as an empty string only because the shared prompt
