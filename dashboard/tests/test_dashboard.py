@@ -251,14 +251,15 @@ class BuildTests(unittest.TestCase):
             submitted = build.submitted_prs([{"body": "https://github.com/ROCm/aiter/pull/1"},
                                              {"body": "https://github.com/ROCm/aiter/pull/999"}])
             rows = build.collect(["alice"], stale, submitted)
-            self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged", 2: "draft"})
+            # PR 2 is a draft, so it is not counted yet.
+            self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged"})
             merged = next(r for r in rows if r["number"] == 1)
             self.assertEqual(merged["author"], "Outside")
             self.assertEqual(merged["base_branch"], "release/next")
             self.assertEqual([c["login"] for c in merged["co_authors"]], ["Alice"])
             # The LLM reads the description and the authors' comments, never a reviewer's.
             self.assertEqual([url for url, _ in merged["details"]["sources"]], [PR + "1", COMMENT])
-            self.assertEqual([r["number"] for r in rows], [1, 2])
+            self.assertEqual([r["number"] for r in rows], [1])
             self.assertEqual(merged["e2e_uplift"], 5.0)
             self.assertEqual([e["kind"] for e in merged["reviews"]], ["commented", "approved"])
             cache = {r["url"]: r for r in rows}
@@ -287,7 +288,9 @@ class BuildTests(unittest.TestCase):
                 with self.assertRaises(llm.ExtractionError):
                     build.collect(["alice"], cache)
                 pulls[3]["state"] = "closed"
-                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], cache)], [5.0, None])
+                # PR 2 was first read once it left draft, in `current`.
+                read_before = {r["url"]: r for r in current}
+                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], read_before)], [5.0, None])
 
     def test_author_identity_and_false_positive_mentions(self):
         profile = {"id": 7, "login": "Alice", "name": "Alice Smith", "email": "a@example.com"}
@@ -335,6 +338,87 @@ class BuildTests(unittest.TestCase):
             self.assertNotIn("</script><i>literal", html)
             self.assertEqual(json.loads((root / "data/prs.json").read_text()), snapshot)
 
+
+    def test_private_prs_are_validated_credited_and_read_from_their_description(self):
+        record = {"url": "https://github.com/Inferact/moo/pull/73/files", "title": "Fuse MoE", "author": "Alice",
+                  "co_authors": ["bob", "carol"], "state": "merged", "created_at": "2026-12-01T08:00:00Z",
+                  "merged_at": "2026-12-05T08:00:00Z", "description": "TPUT +10% on DeepSeek-V4"}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private-prs.json"
+            for bad in ({"url": "https://github.com/ROCm/aiter/pull/1"}, {"state": "open"}, {"author": "@alice"},
+                        {"created_at": "2026-12-01"}, {"state": "submitted"}, {"title": " "},
+                        {"state": "draft", "merged_at": None}, {"models": "MiniMax-M4"}, {"models": [""]}):
+                path.write_text(json.dumps([{**record, **bad}]))
+                with self.assertRaises(ValueError):
+                    build.read_private_prs(path)
+            path.write_text(json.dumps([record, {**record, "url": "https://github.com/Inferact/moo/pull/74",
+                                                 "author": "mallory", "co_authors": [], "state": "submitted",
+                                                 "merged_at": None}]))
+            entries = build.read_private_prs(path)
+            path.write_text(json.dumps([{**record, "state": "open", "merged_at": None}]))
+            self.assertEqual(build.read_private_prs(path)[0]["state"], "submitted")
+        self.assertEqual(entries[0]["url"], "https://github.com/Inferact/moo/pull/73")
+        self.assertEqual(entries[0]["repo"], "Inferact/vllm")  # the display name; the link keeps moo
+        self.assertEqual(entries[0]["updated_at"], "2026-12-05T08:00:00Z")
+        details = {"summary": "s", "models": [], "kernels": [], "stages": [], "kernel_gain": [],
+                   "model_gain": [{"uplift": 10.0, "family": "Token throughput"}], "extractor": llm.extractor()}
+        with patch.object(build, "extract", return_value=details) as extract:
+            rows = build.collect_private(entries, ["alice", "Bob"], {})
+            extract.assert_called_once_with("Fuse MoE", [(entries[0]["url"], "TPUT +10% on DeepSeek-V4")])
+            # A cached reading of unchanged text is reused without another LLM call.
+            build.collect_private(entries, ["alice", "Bob"], {rows[0]["url"]: rows[0]})
+            self.assertEqual(extract.call_count, 1)
+        self.assertEqual(len(rows), 1)  # mallory is not registered
+        row = rows[0]
+        self.assertEqual((row["author"], row["co_authors"]), ("alice", [{"login": "Bob", "url": row["url"]}]))
+        self.assertEqual((row["state"], row["private"], row["e2e_uplift"]), ("merged", True, 10.0))
+        # Model names given in the record replace the LLM's reading.
+        with patch.object(build, "extract", return_value={**details, "models": [{"text": "Other", "url": "u"}]}):
+            named = build.collect_private([{**entries[0], "models": ["MiniMax-M4", "MiniMax-M4"]}], ["alice"], {})[0]
+        self.assertEqual(named["details"]["models"], [{"text": "MiniMax-M4", "url": entries[0]["url"]}])
+        self.assertNotIn("models", named)
+        self.assertEqual(rows[0]["details"]["models"], [])  # no names given: the LLM's reading stays
+
+    def test_private_records_submitted_as_issues_need_a_credited_registered_submitter(self):
+        record = {"url": "https://github.com/Inferact/moo/pull/73", "title": "Fuse MoE", "author": "alice",
+                  "co_authors": ["bob"], "state": "submitted", "created_at": "2026-12-01T08:00:00Z"}
+
+        def issue(number, login, body, updated, title="[Dashboard PR] Inferact/moo#73"):
+            return {"number": number, "title": title, "user": {"login": login}, "body": body, "updated_at": updated}
+        issues = [
+            issue(1, "Bob", "```json\n" + json.dumps(record) + "\n```", "2026-12-02T00:00:00Z"),
+            # Later edits win; a registered member who is not credited and an unregistered author cannot submit.
+            issue(2, "alice", json.dumps({**record, "title": "Fuse MoE v2"}), "2026-12-03T00:00:00Z"),
+            issue(3, "carol", json.dumps({**record, "title": "Not credited"}), "2026-12-04T00:00:00Z"),
+            issue(4, "mallory", json.dumps({**record, "author": "mallory", "title": "Unregistered"}), "2026-12-05T00:00:00Z"),
+            issue(5, "alice", "{not json", "2026-12-06T00:00:00Z"),
+            issue(6, "alice", json.dumps({**record, "url": "https://github.com/ROCm/aiter/pull/1"}), "2026-12-07T00:00:00Z"),
+            issue(7, "alice", json.dumps({**record, "title": "No prefix"}), "2026-12-08T00:00:00Z", title="Other"),
+            issue(8, "alice", "https://github.com/ROCm/aiter/pull/2", "2026-12-09T00:00:00Z"),
+        ]
+        records = build.private_submissions(issues, ["alice", "bob", "carol"])
+        self.assertEqual([r["title"] for r in records], ["Fuse MoE v2"])
+        # One issue can carry many records; each is checked on its own.
+        many = [{**record, "url": f"https://github.com/Inferact/moo/pull/{n}", "title": f"PR {n}"} for n in (80, 81)]
+        many.append({**record, "url": "https://github.com/Inferact/moo/pull/82", "author": "mallory", "co_authors": []})
+        many.append({**record, "url": "https://github.com/Inferact/moo/pull/83", "state": "closed"})
+        issues.append(issue(9, "alice", json.dumps(many), "2026-12-10T00:00:00Z", title="[Dashboard PR] 4 private PRs"))
+        records = build.private_submissions(issues, ["alice", "bob", "carol"])
+        self.assertEqual([r["title"] for r in records], ["Fuse MoE v2", "PR 80", "PR 81"])
+        # A maintainer can submit for a registered author, never for an unregistered one.
+        issues.append({**issue(10, "maintainer", json.dumps([
+            {**record, "url": "https://github.com/Inferact/moo/pull/90", "title": "On behalf"},
+            {**record, "url": "https://github.com/Inferact/moo/pull/92", "title": "Unregistered", "author": "mallory",
+             "co_authors": []}]), "2026-12-11T00:00:00Z"), "author_association": "MEMBER"})
+        issues.append({**issue(11, "drive-by", json.dumps([{**record, "url": "https://github.com/Inferact/moo/pull/91",
+                                                           "title": "Not a maintainer"}]), "2026-12-12T00:00:00Z"),
+                       "author_association": "NONE"})
+        records = build.private_submissions(issues, ["alice", "bob", "carol"])
+        self.assertEqual([r["title"] for r in records][-2:], ["On behalf", "Unregistered"])
+        rows = build.collect_private(records, ["alice", "bob", "carol"], {}, read=False)
+        self.assertIn("On behalf", [r["title"] for r in rows])
+        self.assertNotIn("Unregistered", [r["title"] for r in rows])  # mallory is not registered
+        self.assertEqual(build.submission_issues(issues), {("ROCm/aiter", 2)})
 
 if __name__ == "__main__":
     unittest.main()

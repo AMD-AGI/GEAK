@@ -3,12 +3,15 @@
 This public dashboard tracks PR contributions by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, lightseekorg/tokenspeed, ROCm/ATOM, ROCm/aiter,
 ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
-The top of the page shows the overall status, a summary of the last 7 days (new and merged PRs,
-PRs currently in review and the best end-to-end gain), and separate totals for community projects and AKLR.
+The top of the page shows the overall status, a summary of the last 7 days (PRs submitted or merged,
+merged PRs, PRs submitted this week that are still open, and the best end-to-end gain; whole UTC days, so it
+matches the date filter from the week's first day), and separate totals for community projects and AKLR.
 The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role. Repository, author and status filters each accept several values.
-The date filter keeps PRs submitted, merged or updated within a range of UTC days, inclusive.
+The status dropdown matches the status cards and defaults to All PRs. The date range is whole UTC days,
+inclusive: Merged keeps PRs merged in it, Submitted keeps PRs submitted in it, and All PRs keeps
+PRs submitted or merged in it.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
 Registration makes the member's association with this dashboard public. The linked
@@ -82,10 +85,52 @@ submitter. Co-author credits accept GitHub handles, public profile emails and Gi
 noreply addresses. Credits link to the PR description. Add a public PR URL to
 [pr-links.json](pr-links.json) to check its description directly.
 
-GitHub's merge timestamp gives the green Merged state. Open PRs use orange Submitted
-or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes it
-from the next snapshot. Reopening it restores the corresponding open state.
+GitHub's merge timestamp gives the green Merged state. Open PRs that are ready for review
+are orange Submitted. Drafts are not counted: a draft appears once it is marked ready for review.
+Closing an unmerged PR removes it from the next snapshot. Reopening it restores it.
 After a complete scan succeeds, the entire snapshot is replaced.
+
+## Add a private PR
+
+The collector cannot read PRs in private repositories, such as Inferact's. Describe one in a
+record instead: click **Submit PR link**, then **Insert private PR template**, fill it in and
+click **Submit PR**. The template is an array: add more records to it to submit several PRs in
+one issue (up to GitHub's 65,536-character issue body). GitHub opens a prefilled `[Dashboard PR]`
+issue; click **Create**. Records too long to prefill are copied to the clipboard instead, to paste
+as the issue body. Each record is checked on its own. Only a
+registered member who is a record's author or co-author can submit it, from their own account, or a
+maintainer of this repository (GitHub's `OWNER`, `MEMBER` or `COLLABORATOR` association) on the author's
+behalf. The author still has to be registered.
+To update the record, submit it again or edit the issue body; the latest version of each PR URL
+wins. Maintainers can also add records to [private-prs.json](private-prs.json), which override
+submitted ones (it is normally empty):
+
+```json
+[
+  {
+    "url": "https://github.com/Inferact/moo/pull/73",
+    "title": "PR title",
+    "author": "github-login",
+    "co_authors": ["github-login"],
+    "state": "merged",
+    "created_at": "2026-12-01T08:00:00Z",
+    "merged_at": "2026-12-05T08:00:00Z",
+    "updated_at": "2026-12-05T08:00:00Z",
+    "base_branch": "main",
+    "description": "PR description in Markdown, including the benchmark results"
+  }
+]
+```
+
+`state` is `merged` or `submitted` (open and ready for review; GitHub's `open` also works). Drafts are not counted; `merged_at` is only for merged PRs.
+Times are UTC. `co_authors`, `updated_at` and `models` are optional; `models`, e.g. `["MiniMax-M4"]`,
+sets the model names instead of the LLM's reading of the description. `updated_at` defaults to the merge
+or submit time. The usual rules apply: a registered author or co-author, and the LLM reads the
+description for models, kernels and gains. Everything in the record is published on the public
+dashboard, so include only what may be made public. The row links to the PR, which only people
+with access to the repository can open, and names that repository after the PR number.
+Inferact/moo appears as Inferact/vllm and Inferact/amd-kernels-day0 as vllm(amd-kernels)
+(`PRIVATE_REPO_NAMES` in the build script); the links keep the real repository.
 
 Expand a row for UTC dates, the original PR link, benchmark results, the PR description
 and a chronological review timeline. The timeline includes published review decisions,

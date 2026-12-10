@@ -1,7 +1,8 @@
 "use strict";
 const snapshot = JSON.parse(document.getElementById("snapshot").textContent);
 const $ = id => document.getElementById(id);
-const statuses = {all: "All PRs", merged: "Merged", submitted: "Submitted", draft: "Draft"};
+// Drafts are not collected: a PR counts once it is submitted for review.
+const statuses = {all: "All PRs", merged: "Merged", submitted: "Submitted"};
 const fields = {kernels: "Kernel", models: "Model", stages: "Stage", kernel_gain: "Kernel gain", model_gain: "Model gain (E2E)"};
 const params = new URLSearchParams(location.search);
 function listParam(name) {
@@ -13,9 +14,16 @@ const chosen = {repo: new Set(), author: new Set()};
 let page = 0;
 const pageSize = 25;
 const week = 7 * 24 * 3600 * 1000;
-const weekStart = new Date(new Date(snapshot.generated_at) - week);
-const dateFields = {"": "created_at", merged: "merged_at", updated: "updated_at"};
-const dateInputs = ["date", "from", "to"];
+// The week is whole UTC days, like the date filter: from=<weekStart> gives the same PRs.
+const weekStart = new Date(new Date(snapshot.generated_at) - week).toISOString().slice(0, 10);
+const sinceWeekStart = t => Boolean(t) && t.slice(0, 10) >= weekStart;
+// Hand-entered PRs from repositories the dashboard cannot read join the filters, not the Submit PR link form.
+const filterRepositories = [...snapshot.repositories, ...(snapshot.private_repositories || [])];
+// Tracked repositories go by their short name; private ones keep their full display name, e.g. Inferact/vllm.
+const shortRepo = repo => snapshot.repositories.includes(repo) ? repo.split("/")[1] : repo;
+// A private row's number belongs to the real repository in its link, e.g. Inferact/amd-kernels-day0.
+const linkedRepo = pr => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\//i.exec(pr.url)?.[1] || pr.repo;
+const dateInputs = ["from", "to"];
 const sorts = {
   updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
   submitted: (a, b) => b.created_at.localeCompare(a.created_at)
@@ -99,7 +107,7 @@ function uplift(pr) {
   return pr.e2e_uplift == null ? "" : pr.e2e_uplift.toFixed(1).replace("-", "−") + "% E2E";
 }
 
-function label(entry) {
+function gainLabel(entry) {
   return [entry.context, entry.versus && "vs " + entry.versus].filter(Boolean).join(" · ");
 }
 
@@ -117,13 +125,13 @@ function headlines(entries) {
   return picks.length ? picks : ranked(entries.filter(g => g.family !== "Other")).slice(0, 1);
 }
 
-function gainCell(label, entries = [], pick = e => ranked(e).slice(0, 1)) {
-  const cell = labeledCell(label, "gain");
+function gainCell(heading, entries = [], pick = e => ranked(e).slice(0, 1)) {
+  const cell = labeledCell(heading, "gain");
   const shown = pick(entries);
   if (shown.length) {
     for (const entry of shown) {
       cell.append(element("strong", "", entry.text));
-      if (entry.context) cell.append(element("span", "gain-context", [label(entry), entry.benchmark].filter(Boolean).join(" · ")));
+      if (entry.context) cell.append(element("span", "gain-context", [gainLabel(entry), entry.benchmark].filter(Boolean).join(" · ")));
     }
     cell.title = shown.map(e => [e.context, e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
     if (entries.length > shown.length) cell.append(element("span", "gain-count", "of " + entries.length + " measurements"));
@@ -173,7 +181,7 @@ function performancePanel(details) {
     const first = gains[0];
     tile.append(element("span", "metric-label", family));
     tile.append(link(first.text, first.url));
-    for (const note of [label(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
+    for (const note of [gainLabel(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
       if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
     }
     if (gains.length > 1) {
@@ -181,7 +189,7 @@ function performancePanel(details) {
       rest.append(element("summary", "", "All " + gains.length + " measurements"));
       for (const g of gains) {
         const line = element("div");
-        line.append(link(g.text, g.url), element("small", "", [label(g), g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
+        line.append(link(g.text, g.url), element("small", "", [gainLabel(g), g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
         rest.append(line);
       }
       tile.append(rest);
@@ -204,7 +212,7 @@ function evidencePanel(details) {
     group.append(element("dt", "", label));
     for (const entry of entries) {
       const item = element("dd");
-      item.append(link([entry.text, entry.context && label(entry), entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
+      item.append(link([entry.text, entry.context && gainLabel(entry), entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
       if (entry.evidence && entry.evidence !== entry.context) {
         item.append(element("small", "benchmark-cases", entry.evidence));
       }
@@ -303,9 +311,10 @@ function prCard(pr) {
   card.id = "pr-" + pr.repo.toLowerCase().replace("/", "-") + "-" + pr.number;
   const heading = element("summary", "pr-heading");
   const identity = element("span", "identity");
-  const repoName = pr.repo.split("/")[1];
+  const repoName = shortRepo(pr.repo);
   const reference = element("span", "byline");
   reference.append(element("span", "compact-repo", repoName + " "), "#" + pr.number);
+  if (pr.private) reference.append(element("span", "private", " · " + linkedRepo(pr)));
   identity.append(element("span", "title", pr.title), reference);
   const author = labeledCell("Author", "author");
   author.append("@" + pr.author);
@@ -330,7 +339,7 @@ function prCard(pr) {
 
 const searchText = new Map(snapshot.prs.map(pr => {
   const values = Object.keys(fields).flatMap(k => (pr.details[k] || []).map(v => v.text));
-  return [pr.url, [pr.repo, "#" + pr.number, "@" + pr.author, ...coauthors(pr).map(c => "@" + c.login), pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
+  return [pr.url, [pr.repo, linkedRepo(pr), "#" + pr.number, "@" + pr.author, ...coauthors(pr).map(c => "@" + c.login), pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
 }));
 
 function updateUrl() {
@@ -350,10 +359,15 @@ function updateUrl() {
 }
 
 function inRange(pr) {
-  // Whole UTC days, inclusive at both ends. A PR without the chosen date (an unmerged PR) is out of range.
+  // Whole UTC days, inclusive at both ends. Merged ranges by merge time, Submitted by submit time,
+  // and All PRs keeps a PR submitted or merged in the range, like the 7-day summary.
   if (!$("from").value && !$("to").value) return true;
-  const day = (pr[dateFields[$("date").value]] || "").slice(0, 10);
-  return Boolean(day) && (!$("from").value || day >= $("from").value) && (!$("to").value || day <= $("to").value);
+  const fields = states.size === 1 && states.has("merged") ? ["merged_at"] :
+    states.size && !states.has("merged") ? ["created_at"] : ["created_at", "merged_at"];
+  return fields.some(field => {
+    const day = (pr[field] || "").slice(0, 10);
+    return Boolean(day) && (!$("from").value || day >= $("from").value) && (!$("to").value || day <= $("to").value);
+  });
 }
 
 function render() {
@@ -371,6 +385,8 @@ function render() {
     button.querySelector("strong").textContent = count.toLocaleString();
     button.setAttribute("aria-pressed", String(s === "all" ? !states.size : states.has(s)));
   }
+  // The dropdown mirrors the status cards; several toggled cards show as "Several statuses".
+  $("status").value = states.size > 1 ? "several" : [...states][0] || "";
   const matches = filtered.filter(p => !states.size || states.has(p.state));
   // The snapshot arrives ranked by E2E uplift.
   if (sorts[$("sort").value]) matches.sort(sorts[$("sort").value]);
@@ -397,7 +413,8 @@ function render() {
 }
 
 function thisWeek(pr) {
-  return [pr.created_at, pr.merged_at].some(t => t && new Date(t) > weekStart);
+  // Submitted or merged this week, the same rule as All PRs in the date filter.
+  return [pr.created_at, pr.merged_at].some(sinceWeekStart);
 }
 
 function bestUplift(prs) {
@@ -416,20 +433,19 @@ function miniStat(label, value, note, state) {
 
 function renderWeek() {
   const recent = snapshot.prs.filter(thisWeek);
-  const submitted = recent.filter(pr => new Date(pr.created_at) > weekStart);
-  const merged = recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart);
-  $("week-range").textContent = weekStart.toISOString().slice(0, 10) + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
-  $("week-stats").replaceChildren(miniStat("New PRs", submitted.length, "", "all"), miniStat("Merged", merged.length, "", "merged"),
-    // In review is a current state: every open PR that is not a draft, whenever it was submitted.
-    miniStat("In review", snapshot.prs.filter(pr => pr.state === "submitted").length, "open, not draft", "submitted"),
+  const submitted = recent.filter(pr => sinceWeekStart(pr.created_at));
+  const merged = recent.filter(pr => sinceWeekStart(pr.merged_at));
+  $("week-range").textContent = weekStart + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
+  $("week-stats").replaceChildren(miniStat("All PRs", recent.length, "submitted or merged", "all"), miniStat("Merged", merged.length, "", "merged"),
+    miniStat("Submitted", submitted.filter(pr => pr.state === "submitted").length, "this week, still open", "submitted"),
     miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
   const items = recent.map(pr => {
     const item = element("li");
-    const merging = pr.merged_at && new Date(pr.merged_at) > weekStart;
+    const merging = sinceWeekStart(pr.merged_at);
     const event = element("span", "status", merging ? "Merged" : statuses[pr.state]);
     event.dataset.state = merging ? "merged" : pr.state;
     const title = element("span", "week-title");
-    title.append(link(pr.repo.split("/")[1] + " #" + pr.number, pr.url), " " + pr.title);
+    title.append(link(shortRepo(pr.repo) + " #" + pr.number, pr.url), " " + pr.title);
     item.append(event, title, element("span", "week-author", "@" + pr.author));
     if (pr.e2e_uplift != null) item.append(element("b", "week-gain", uplift(pr)));
     return item;
@@ -453,14 +469,13 @@ function renderGroups(shown) {
     const stats = element("div", "mini-stats");
     const count = s => prs.filter(pr => pr.state === s).length;
     stats.append(
-      miniStat("All PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week", "all"),
-      miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week", "merged"),
-      miniStat("Submitted", count("submitted"), "open, not draft", "submitted"),
-      miniStat("Draft", count("draft"), "", "draft"));
+      miniStat("All PRs", prs.length, "+" + recent.length + " this week", "all"),
+      miniStat("Merged", count("merged"), "+" + recent.filter(pr => sinceWeekStart(pr.merged_at)).length + " this week", "merged"),
+      miniStat("Submitted", count("submitted"), "open, in review", "submitted"));
     const repos = element("p", "group-repos");
-    for (const repo of snapshot.repositories.filter(r => member({repo: r}))) {
+    for (const repo of filterRepositories.filter(r => member({repo: r}))) {
       const n = prs.filter(pr => pr.repo === repo).length;
-      repos.append(element("span", n ? "" : "missing", repo.split("/")[1] + " " + n));
+      repos.append(element("span", n ? "" : "missing", shortRepo(repo) + " " + n));
     }
     card.append(head, stats, repos);
     return card;
@@ -468,7 +483,7 @@ function renderGroups(shown) {
 }
 
 renderWeek();
-fillMulti("repo", snapshot.repositories);
+fillMulti("repo", filterRepositories);
 fillMulti("author", snapshot.members);
 document.addEventListener("click", event => {
   for (const menu of document.querySelectorAll(".multi[open]")) {
@@ -476,7 +491,6 @@ document.addEventListener("click", event => {
   }
 });
 if (Object.hasOwn(sorts, params.get("sort"))) $("sort").value = params.get("sort");
-if (Object.hasOwn(dateFields, params.get("date") || "")) $("date").value = params.get("date") || "";
 for (const id of ["from", "to"]) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(params.get(id) || "")) $(id).value = params.get(id);
 }
@@ -499,6 +513,12 @@ for (const [key, label] of Object.entries(statuses)) {
 for (const id of ["search", "sort", ...dateInputs]) {
   $(id).addEventListener(id === "search" ? "input" : "change", () => { page = 0; render(); });
 }
+$("status").addEventListener("change", () => {
+  states.clear();
+  if ($("status").value) states.add($("status").value);
+  page = 0;
+  render();
+});
 $("reset").addEventListener("click", () => {
   for (const id of ["search", "sort", ...dateInputs]) $(id).value = "";
   for (const id of ["repo", "author"]) {
@@ -516,21 +536,124 @@ $("show-submit").addEventListener("click", () => {
   $("show-submit").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) $("pr-url").focus();
 });
+const prUrl = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]{0,17})(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
+const privateTemplate = {
+  url: "https://github.com/Inferact/moo/pull/73", title: "PR title", author: "github-login", co_authors: [],
+  state: "merged", created_at: "2026-12-01T08:00:00Z", merged_at: "2026-12-05T08:00:00Z", base_branch: "main",
+  description: "PR description in Markdown, including the benchmark results, models and kernels"
+};
+// GitHub rejects very long prefilled issue URLs; longer records go through the clipboard instead.
+const maxIssueUrl = 8000;
+const maxIssueBody = 65536;
+
+function checkRecord(record) {
+  // Mirrors private_record in build.py, so mistakes surface before the issue is opened.
+  const match = typeof record?.url === "string" && prUrl.exec(record.url.trim());
+  if (!match) return {error: "needs a GitHub pull request url"};
+  if (snapshot.repositories.some(name => name.toLowerCase() === match[1].toLowerCase()))
+    return {error: match[1] + " is public: submit just the PR URL"};
+  const login = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+  const time = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+  const missing = [
+    !(typeof record.title === "string" && record.title.trim() && record.title !== privateTemplate.title) && "title",
+    !(login.test(record.author) && record.author !== privateTemplate.author) && "author (a GitHub login, without @)",
+    !(record.co_authors ?? []).every?.(c => login.test(c)) && "co_authors (GitHub logins, without @)",
+    !(record.models ?? []).every?.(m => typeof m === "string" && m.trim()) && "models (a list of model names)",
+    !["merged", "submitted", "open"].includes(record.state) && "state (merged or submitted; drafts are not counted)",
+    !time.test(record.created_at) && "created_at (UTC, e.g. 2026-12-01T08:00:00Z)",
+    record.state === "merged" && !time.test(record.merged_at) && "merged_at",
+    record.state !== "merged" && record.merged_at && "no merged_at unless merged"
+  ].filter(Boolean);
+  if (missing.length) return {error: "check " + missing.join(", ")};
+  return {reference: match[1] + "#" + match[2]};
+}
+
+function privateRecords(text) {
+  // One record, or an array of them to add or update several PRs in one issue.
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {error: "The private PR record is not valid JSON."};
+  }
+  const records = Array.isArray(parsed) ? parsed : [parsed];
+  if (!records.length) return {error: "Add at least one private PR record."};
+  const references = [];
+  for (const [index, record] of records.entries()) {
+    const checked = checkRecord(record);
+    const name = records.length > 1 ? "Record " + (index + 1) + (checked.reference ? " (" + checked.reference + ")" : "") : "The record";
+    if (checked.error) return {error: name + ": " + checked.error + "."};
+    if (references.includes(checked.reference.toLowerCase())) return {error: name + " repeats an earlier record."};
+    references.push(checked.reference.toLowerCase());
+  }
+  const body = JSON.stringify(records.length === 1 ? records[0] : records, null, 2);
+  if (body.length > maxIssueBody) return {error: "These records are longer than a GitHub issue allows: split them into several submissions."};
+  const reference = records.length === 1 ? checkRecord(records[0]).reference : records.length + " private PRs";
+  return {body, reference};
+}
+
+function fitField() {
+  const field = $("pr-url");
+  field.rows = field.value.includes("\n") ? Math.min(18, field.value.split("\n").length + 1) : 1;
+}
+
 $("pr-url").addEventListener("input", () => {
   $("pr-url").setCustomValidity("");
+  fitField();
+});
+$("pr-url").addEventListener("keydown", event => {
+  // A URL submits on Enter like the old one-line field; a record needs new lines.
+  if (event.key === "Enter" && !/^[[{]/.test($("pr-url").value.trim())) {
+    event.preventDefault();
+    $("submit-pr").requestSubmit();
+  }
+});
+$("private-template").addEventListener("click", () => {
+  // An array, so further PRs can be added as more records.
+  $("pr-url").value = JSON.stringify([privateTemplate], null, 2);
+  $("pr-url").setCustomValidity("");
+  fitField();
+  $("pr-url").focus();
 });
 $("submit-pr").addEventListener("submit", event => {
   const field = $("pr-url");
-  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]{0,17})(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i.exec(field.value.trim());
+  const text = field.value.trim();
+  const title = $("submit-title");
+  $("submit-note").hidden = true;
+  if (/^[[{]/.test(text)) {
+    const parsed = privateRecords(text);
+    if (parsed.error) {
+      event.preventDefault();
+      field.setCustomValidity(parsed.error);
+      field.reportValidity();
+      return;
+    }
+    title.value = title.dataset.prefix + " " + parsed.reference;
+    field.value = parsed.body;
+    const query = new URLSearchParams({body: field.value, title: title.value});
+    if ($("submit-pr").action.length + query.toString().length > maxIssueUrl) {
+      event.preventDefault();
+      const open = () => { location.href = $("submit-pr").action + "?" + new URLSearchParams({title: title.value}); };
+      navigator.clipboard.writeText(field.value).then(() => {
+        $("submit-note").textContent = "Too long to prefill. The records are on your clipboard: paste them as the issue body.";
+        $("submit-note").hidden = false;
+        setTimeout(open, 1500);
+      }, () => {
+        field.setCustomValidity("Too long to prefill. Open a new issue titled \"" + title.value + "\" and paste the records as its body.");
+        field.reportValidity();
+      });
+    }
+    return;
+  }
+  const match = prUrl.exec(text);
   const repo = match && snapshot.repositories.find(name => name.toLowerCase() === match[1].toLowerCase());
   if (!repo) {
     event.preventDefault();
-    field.setCustomValidity("Enter a GitHub pull request URL from a repository tracked by this dashboard.");
+    field.setCustomValidity("Enter a GitHub pull request URL from a repository tracked by this dashboard, or a private PR record.");
     field.reportValidity();
     return;
   }
   field.value = "https://github.com/" + repo + "/pull/" + match[2];
-  const title = $("submit-title");
   title.value = title.dataset.prefix + " " + repo + "#" + match[2];
 });
 render();
