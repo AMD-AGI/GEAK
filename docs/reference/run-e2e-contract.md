@@ -138,7 +138,7 @@ on without KF. Fast and deep mode skip KF (`status: skipped`).
 | `task` | `GEAK_KF_TASK` | `kf_task` | — | operator constraints appended to every KF prompt |
 | `mega_skill` | `GEAK_KF_MEGA_SKILL` | `kf_mega_skill` | `.../co-optimization/MEGA_SKILL_LINK.md` (placeholder) | file (resolved) or address a lane reads first for an L3 MegaKernel |
 | `mega_mode` | `GEAK_KF_MEGA_MODE` | `kf_mega_mode` | `false` | an L3 MegaKernel lane is `kernel_lane.js` mode=mega on its region UT (`region_ut`) instead of following `mega_skill` |
-| `mega_args` | `GEAK_KF_MEGA_ARGS` | `kf_mega_args` | `{}` | JSON object of mode=mega args (only `mega_*` keys pass, e.g. `mega_candidate_timeout_s`); `mega_time_budget_s` is capped to the AgentX search window minus one A/B |
+| `mega_args` | `GEAK_KF_MEGA_ARGS` | `kf_mega_args` | `{}` | JSON object of mode=mega args (only `mega_*` keys pass, e.g. `mega_directions`); `mega_time_budget_s` is capped to the AgentX search window minus one A/B |
 | `single_speedup_prior` | `GEAK_KF_SINGLE_SPEEDUP_PRIOR` | `kf_single_speedup_prior` | `1.2` | assumed speedup of an unestimated single kernel (Amdahl ceiling of its share), so heads and regions order in one unit |
 
 ### TraceLens prior autodiscovery
