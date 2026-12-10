@@ -398,6 +398,33 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await nodl.MEGA_STRATEGY.beforeRound(1);
   ok(nodl.deadline() === 1000 + 28800 && nodl.logs.some((m) => /WARNING: no deadline_epoch/.test(m)), 'without deadline_epoch mega stops at mega_time_budget_s (8 h)');
 
+  console.log('# region_ut: a caller hands over its fixed UT (KernelFusion, e2e)');
+  const rs = src.indexOf('const REGION_UT'), re = src.indexOf('\n}\n', rs) + 3;
+  const runUt = async (A, reply) => {
+    const seen = [];
+    const fn = new (Object.getPrototypeOf(async () => {}).constructor)('A', 'reply', 'seen', `
+      const MEGA = true, WORKFLOW_DIR = '/wf', STR = {}, STRS = {}, log = () => {};
+      const obj = (p, r) => ({ p, r }), roleAgent = (role, phase, intro, inputs) => ({ role, phase, inputs });
+      const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
+      const agentT = async (p, o) => { seen.push({ p, o }); return reply; };
+      let TASK = A.task || '';
+      const TARGET_GUARDS = argList(A.target_guards), MEGA_FLOORS = { ...(A.regression_floor_by_guard || {}) };
+      ${src.slice(rs, re)}
+      return { TASK, TARGET_GUARDS, MEGA_FLOORS };`);
+    return { ...(await fn(A, reply, seen)), seen };
+  };
+  const ut = await runUt({ region_ut: '/t/ut' }, { task: 'run python3 unittest.py', target_guards: ['c64'],
+    regression_floor_by_guard: { c8192: 0.98 } });
+  ok(ut.seen.length === 1 && ut.seen[0].p.inputs.REGION_UT === '/t/ut' && /mega_region_ut\.md$/.test(ut.seen[0].p.inputs.GUIDE) &&
+    ut.TASK === 'run python3 unittest.py' && ut.TARGET_GUARDS.join() === 'c64' && ut.MEGA_FLOORS.c8192 === 0.98,
+    'a region UT is read once; its task text, target and floors fill what the caller did not pass');
+  const ut2 = await runUt({ region_ut: '/t/ut', target_guards: 'm8', task: 'caller' }, { task: 'ut', target_guards: ['c64'] });
+  ok(ut2.TARGET_GUARDS.join() === 'm8' && ut2.TASK === 'ut\ncaller', 'the caller\'s own target wins; its task text follows the UT\'s');
+  ok((await runUt({}, null)).seen.length === 0, 'without region_ut nothing is read');
+  ok(/const KERNEL_PATH_ORIG = A\.kernel_path \|\| A\.region_ut;/.test(src) && src.indexOf('const REGION_UT') < src.indexOf("phase('Setup')") &&
+    /mega_deliverable: !!finalWinner/.test(src) && fs.existsSync(path.join(WF, 'knowledge', 'mega', 'mega_region_ut.md')),
+    'region_ut is the task dir when kernel_path is not given, is read before Setup, and the result says mega_deliverable');
+
   console.log('# one loop, lane roles, small fragments');
   ok(/const STRATEGY = MEGA \? MEGA_STRATEGY : null;/.test(src), 'mode=mega is a strategy on the shared round loop');
   ok(!/megaAfter\w+|megaFinish|MEGA_SETUP_SCHEMA|MEGA_BENCH_SCHEMA/.test(src), 'no mega-only phase code remains');

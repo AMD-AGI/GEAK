@@ -15,7 +15,9 @@ export const meta = {
 const A = args || {};
 const fail = (m) => { throw new Error(m); };
 const CONFIG_AWARE = ['true', 'on'].includes(String(A.config_aware != null ? A.config_aware : 'false').trim().toLowerCase());
-if (!CONFIG_AWARE && !A.kernel_path) fail('args.kernel_path is required (absolute path to the kernel/op dir)');
+if (!CONFIG_AWARE && !A.kernel_path && !(A.mode === 'mega' && A.region_ut)) {   // mega: region_ut is the task dir
+  fail('args.kernel_path is required (absolute path to the kernel/op dir)');
+}
 const WORKFLOW_DIR = String(A.workflow_dir || '').replace(/\/+$/, '');
 if (!WORKFLOW_DIR) {
   fail('args.workflow_dir is required: absolute path to the directory containing ' +

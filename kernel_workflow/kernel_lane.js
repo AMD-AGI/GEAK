@@ -47,7 +47,7 @@ const EXP_ROOT = String(A.exp_root || (WORKFLOW_DIR.replace(/\/[^/]*$/, '') + '/
 
 let EVO = OPTIMIZER === 'evo' ? createEvolution() : null;
 let EVO_FALLBACK = null;   // set when EVO could not start; the lane then runs as the ordinary lane
-const KERNEL_PATH_ORIG = A.kernel_path;
+const KERNEL_PATH_ORIG = A.kernel_path || A.region_ut;   // region_ut: a caller's UT task dir (mode=mega)
 const EXPECTED_GFX = String(A.expected_gfx || '').trim().toLowerCase();
 const EXPECTED_TARGET = String(A.expected_target || '').trim().toLowerCase();
 const EXPECTED_DEVICE_NAME = String(A.expected_device_name || '').trim();
@@ -253,7 +253,7 @@ applyGpuResource(resolveGpuRequest(A, GPU_LIST));
 // other job, single- or multi-GPU, runs exactly as before. UT_TOTAL_S is its whole-UT time limit (s).
 let UT_MR = false;
 let UT_TOTAL_S = 0;
-const TASK = A.task || '';
+let TASK = A.task || '';   // mode=mega with region_ut: the UT's own description is added
 const EVAL_DIR_OVERRIDE = A.eval_dir || '';
 const APPLY_TO_ORIGINAL = String(A.apply_to_original != null ? A.apply_to_original : 'false');
 const KERNEL_NAME_HINT = KERNEL_PATH_ORIG.replace(/\/+$/, '').split('/').pop();
@@ -2587,7 +2587,7 @@ const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(','))
   .map((s) => String(s).trim()).filter(Boolean);
 const TARGET_GUARDS = argList(A.target_guards);
 const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
-  ? A.regression_floor_by_guard : {};
+  ? { ...A.regression_floor_by_guard } : {};   // region_ut may fill it (below the block)
 // Width: independent full trajectories (one Claude session each on the whole operator), sized to what the 8-GPU
 // measurement can carry; they share a board and may take each other's code. The framework never decomposes the task.
 const MEGA_K = Math.max(1, parseInt(A.mega_directions || 2, 10) || 1);               // lanes per round
@@ -3069,6 +3069,21 @@ const MEGA_STRATEGY = {
     return null;
   },
 };
+// region_ut: a caller (KernelFusion, the e2e kernel track) hands over its fixed UT task dir as it is. One agent reads
+// it once and returns what the caller did not pass: the task text (how to run it, editable files, cases,
+// tolerances) and the target and floor cases. The UT is never changed; Benchmark then proves it on the baseline.
+const REGION_UT = MEGA ? String(A.region_ut || '').trim() : '';
+if (REGION_UT) {
+  const ut = (await agentT(roleAgent('benchmark_engineer', 'region_ut',
+    `Read the region UT at ${REGION_UT} and describe the task it fixes, following GUIDE.`,
+    { REGION_UT, GUIDE: `${WORKFLOW_DIR}/knowledge/mega/mega_region_ut.md`, SKILL_DIR: WORKFLOW_DIR }),
+  { phase: 'Setup', label: 'mega:region_ut', schema: obj({ task: STR, target_guards: STRS,
+    regression_floor_by_guard: { type: 'object', additionalProperties: { type: 'number' } } }, ['task', 'target_guards']) })) || {};
+  if (ut.task) TASK = `${ut.task}${TASK ? `\n${TASK}` : ''}`;
+  if (!TARGET_GUARDS.length) TARGET_GUARDS.push(...argList(ut.target_guards));
+  if (!Object.keys(MEGA_FLOORS).length) Object.assign(MEGA_FLOORS, ut.regression_floor_by_guard || {});
+  log(`Mega: region UT ${REGION_UT}: target ${TARGET_GUARDS.join(',') || '-'}, floors ${JSON.stringify(MEGA_FLOORS)}.`);
+}
 
 // ===========================================================================
 // PHASE: Setup
@@ -4902,6 +4917,9 @@ return {
   budget_total: BUDGET,
   report_path: report ? report.report_path : `${EVAL_DIR}/tech_lead_report.md`,
   final_patch: report ? report.final_patch : `${EVAL_DIR}/final_patch.diff`,
+  // mode=mega: whether code installed a version that held at the final re-measure, and the most fused one beside it.
+  ...(MEGA ? { mega_deliverable: !!finalWinner,
+    ...(megaDelivered.fused ? { final_fused_patch: megaDelivered.fused.patch } : {}) } : {}),
   // null when the step was off, or the run earned nothing worth a card.
   // Which condition actually ended the loop. RECORDED, not inferred: on the previous campaign this
   // existed only in the driver's return value, which the caller sees after ALL its kernels finish —

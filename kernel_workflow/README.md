@@ -213,6 +213,10 @@ the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
   written back, labelled by launch count (`mega-<n>-launch`), and update_experience curates a card (`SCOPE=mega`).
   Prose knowledge (learned and method cards) is not passed: across four cases on two GPUs it showed no measured gain.
   `warm_start=off` gives a cold run.
+- **Region UT.** A caller with a fixed UT task dir (KernelFusion, the e2e kernel track) passes `region_ut` (it is also
+  the `kernel_path` when none is given). One agent reads the UT before Setup and fills the task text, target and
+  floors the caller did not pass (`knowledge/mega/mega_region_ut.md`); the UT itself is never changed. The result
+  carries `mega_deliverable` (a version held at the final re-measure) and `final_fused_patch` when there is one.
 - **Time.** Pass `deadline_epoch`. Without it mega reads the clock at round 1 and stops after
   `mega_time_budget_s` (default 28800, 8 h), with a warning in the log.
 - **State.** With `state_dir` the lane registry is written every round; `mega_resume_state=true` continues it.
