@@ -1,0 +1,87 @@
+name: Upstream PR dashboard
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  issues:
+    types: [opened, edited, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'dashboard/**'
+      - '.github/workflows/upstream-dashboard.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'dashboard/**'
+      - '.github/workflows/upstream-dashboard.yml'
+
+permissions: {}
+
+concurrency:
+  group: >-
+    upstream-dashboard-${{ github.event.pull_request.number ||
+    (github.event.issue && github.event.issue.number != 689 && github.event.label.name != 'dashboard-member' &&
+     !(github.event_name == 'issues' && (startsWith(github.event.issue.title, '[Dashboard PR]') ||
+       startsWith(github.event.changes.title.from, '[Dashboard PR]'))) && 'other-issues') ||
+    'pages' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.ref == 'refs/heads/main' &&
+       (!github.event.issue || (github.repository == 'AMD-AGI/GEAK' &&
+        (github.event.issue.number == 689 || github.event.label.name == 'dashboard-member' ||
+         (github.event_name == 'issues' && (startsWith(github.event.issue.title, '[Dashboard PR]') ||
+          startsWith(github.event.changes.title.from, '[Dashboard PR]')))))))
+    # The LLM gateway is only reachable inside AMD's network, so builds run on the dedicated
+    # self-hosted runner (label geak-dashboard, no default labels). Fork PRs get no secrets and
+    # build on a GitHub-hosted runner with --no-llm.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'geak-dashboard' }}
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run dashboard tests
+        run: python3 -m unittest discover -s dashboard/tests
+      - uses: actions/cache@v4
+        with:
+          path: .dashboard-cache
+          key: upstream-prs-${{ hashFiles('dashboard/scripts/*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            upstream-prs-${{ hashFiles('dashboard/scripts/*.py') }}-
+      - name: Collect PRs and render the dashboard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # An LLM reads each new or changed PR. Unchanged PRs reuse the cached reading.
+          # AMD LLM gateway; the base URL is the repository variable DASHBOARD_LLM_BASE_URL.
+          ANTHROPIC_BASE_URL: ${{ vars.DASHBOARD_LLM_BASE_URL }}
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.AMD_LLM_API_KEY }}
+          ANTHROPIC_CUSTOM_HEADERS: "Ocp-Apim-Subscription-Key: ${{ secrets.AMD_LLM_API_KEY }}"
+          DASHBOARD_LLM_MODEL: ${{ vars.DASHBOARD_LLM_MODEL || 'claude-opus-5.5' }}
+          # Pull requests from forks get no secrets; their preview reuses cached readings only.
+          NO_LLM: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: python3 dashboard/scripts/build.py --cache .dashboard-cache/prs.json $([ "$NO_LLM" = true ] && echo --no-llm)
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dashboard/dist
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
