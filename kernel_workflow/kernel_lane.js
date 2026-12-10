@@ -2580,7 +2580,9 @@ Return ONLY the structured JSON the role file specifies (a StructuredOutput tool
 // for itself: lanes that persist across rounds (a registry + STATE), a shared board, independent measurement,
 // and acceptance gates decided here in code. Phases are the lane's own multi-GPU (UT_MR) path.
 // ===========================================================================
-const STR = { type: 'string' }, NUM_N = { type: ['number', 'null'] }, BOOL = { type: 'boolean' };
+const STR = { type: 'string' };
+const NUM_N = { type: ['number', 'null'] };
+const BOOL = { type: 'boolean' };
 const STRS = { type: 'array', items: STR };
 const ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
 const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(','))
