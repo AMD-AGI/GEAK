@@ -16,6 +16,8 @@ const week = 7 * 24 * 3600 * 1000;
 const weekStart = new Date(new Date(snapshot.generated_at) - week);
 // Hand-entered PRs from repositories the dashboard cannot read join the filters, not the Submit PR link form.
 const filterRepositories = [...snapshot.repositories, ...(snapshot.private_repositories || [])];
+// Tracked repositories go by their short name; private ones keep their full display name, e.g. Inferact/vllm.
+const shortRepo = repo => snapshot.repositories.includes(repo) ? repo.split("/")[1] : repo;
 const dateInputs = ["from", "to"];
 const sorts = {
   updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
@@ -304,7 +306,7 @@ function prCard(pr) {
   card.id = "pr-" + pr.repo.toLowerCase().replace("/", "-") + "-" + pr.number;
   const heading = element("summary", "pr-heading");
   const identity = element("span", "identity");
-  const repoName = pr.repo.split("/")[1];
+  const repoName = shortRepo(pr.repo);
   const reference = element("span", "byline");
   reference.append(element("span", "compact-repo", repoName + " "), "#" + pr.number);
   if (pr.private) reference.append(element("span", "private", " · private"));
@@ -434,7 +436,7 @@ function renderWeek() {
     const event = element("span", "status", merging ? "Merged" : statuses[pr.state]);
     event.dataset.state = merging ? "merged" : pr.state;
     const title = element("span", "week-title");
-    title.append(link(pr.repo.split("/")[1] + " #" + pr.number, pr.url), " " + pr.title);
+    title.append(link(shortRepo(pr.repo) + " #" + pr.number, pr.url), " " + pr.title);
     item.append(event, title, element("span", "week-author", "@" + pr.author));
     if (pr.e2e_uplift != null) item.append(element("b", "week-gain", uplift(pr)));
     return item;
@@ -465,7 +467,7 @@ function renderGroups(shown) {
     const repos = element("p", "group-repos");
     for (const repo of filterRepositories.filter(r => member({repo: r}))) {
       const n = prs.filter(pr => pr.repo === repo).length;
-      repos.append(element("span", n ? "" : "missing", repo.split("/")[1] + " " + n));
+      repos.append(element("span", n ? "" : "missing", shortRepo(repo) + " " + n));
     }
     card.append(head, stats, repos);
     return card;

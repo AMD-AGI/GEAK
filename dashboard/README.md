@@ -124,6 +124,8 @@ or submit time. The usual rules apply: a registered author or co-author, and the
 description for models, kernels and gains. Everything in the record is published on the public
 dashboard, so include only what may be made public. The row links to the PR, which only people
 with access to the repository can open, and is marked private.
+Inferact/moo appears as Inferact/vllm and Inferact/amd-kernels-day0 as vllm(amd-kernels)
+(`PRIVATE_REPO_NAMES` in the build script); the links keep the real repository.
 
 Expand a row for UTC dates, the original PR link, benchmark results, the PR description
 and a chronological review timeline. The timeline includes published review decisions,

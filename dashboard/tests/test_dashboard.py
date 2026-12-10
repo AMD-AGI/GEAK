@@ -354,6 +354,7 @@ class BuildTests(unittest.TestCase):
             path.write_text(json.dumps([{**record, "state": "open", "merged_at": None}]))
             self.assertEqual(build.read_private_prs(path)[0]["state"], "submitted")
         self.assertEqual(entries[0]["url"], "https://github.com/Inferact/moo/pull/73")
+        self.assertEqual(entries[0]["repo"], "Inferact/vllm")  # the display name; the link keeps moo
         self.assertEqual(entries[0]["updated_at"], "2026-12-05T08:00:00Z")
         details = {"summary": "s", "models": [], "kernels": [], "stages": [], "kernel_gain": [],
                    "model_gain": [{"uplift": 10.0, "family": "Token throughput"}], "extractor": llm.extractor()}

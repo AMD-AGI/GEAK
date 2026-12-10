@@ -21,6 +21,8 @@ from llm import ExtractionError, configured, e2e_uplift, extract, extractor
 ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
          "ROCm/aiter", "ROCm/FlyDSL", "Inferact/amd-kernels", "AMD-AGI/AKLR")
+# How private repositories appear on the dashboard; their PR links keep the real repository.
+PRIVATE_REPO_NAMES = {"inferact/moo": "Inferact/vllm", "inferact/amd-kernels-day0": "vllm(amd-kernels)"}
 API = "https://api.github.com"
 REGISTRY_REPO = "AMD-AGI/GEAK"
 REGISTRATION_ISSUE = 689
@@ -331,7 +333,8 @@ def private_record(entry):
     if state != "merged" and entry.get("merged_at"):
         raise ValueError(f"merged_at is only for merged PRs: {url}")
     updated = timestamp(entry.get("updated_at") or merged or created, "updated_at", url)
-    return {"repo": repo, "number": number, "url": f"https://github.com/{repo}/pull/{number}",
+    return {"repo": PRIVATE_REPO_NAMES.get(repo.casefold(), repo), "number": number,
+            "url": f"https://github.com/{repo}/pull/{number}",
             "title": entry["title"].strip(), "author": logins[0], "co_authors": logins[1:], "state": state,
             "created_at": created, "merged_at": merged, "updated_at": updated,
             "base_branch": entry.get("base_branch") or None, "description": entry.get("description", "")}
