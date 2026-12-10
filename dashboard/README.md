@@ -125,7 +125,7 @@ Times are UTC. `co_authors` and `updated_at` are optional, and `updated_at` defa
 or submit time. The usual rules apply: a registered author or co-author, and the LLM reads the
 description for models, kernels and gains. Everything in the record is published on the public
 dashboard, so include only what may be made public. The row links to the PR, which only people
-with access to the repository can open, and is marked private.
+with access to the repository can open, and names that repository after the PR number.
 Inferact/moo appears as Inferact/vllm and Inferact/amd-kernels-day0 as vllm(amd-kernels)
 (`PRIVATE_REPO_NAMES` in the build script); the links keep the real repository.
 

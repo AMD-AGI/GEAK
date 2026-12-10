@@ -21,6 +21,8 @@ const sinceWeekStart = t => Boolean(t) && t.slice(0, 10) >= weekStart;
 const filterRepositories = [...snapshot.repositories, ...(snapshot.private_repositories || [])];
 // Tracked repositories go by their short name; private ones keep their full display name, e.g. Inferact/vllm.
 const shortRepo = repo => snapshot.repositories.includes(repo) ? repo.split("/")[1] : repo;
+// A private row's number belongs to the real repository in its link, e.g. Inferact/amd-kernels-day0.
+const linkedRepo = pr => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\//i.exec(pr.url)?.[1] || pr.repo;
 const dateInputs = ["from", "to"];
 const sorts = {
   updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
@@ -312,7 +314,7 @@ function prCard(pr) {
   const repoName = shortRepo(pr.repo);
   const reference = element("span", "byline");
   reference.append(element("span", "compact-repo", repoName + " "), "#" + pr.number);
-  if (pr.private) reference.append(element("span", "private", " · private"));
+  if (pr.private) reference.append(element("span", "private", " · " + linkedRepo(pr)));
   identity.append(element("span", "title", pr.title), reference);
   const author = labeledCell("Author", "author");
   author.append("@" + pr.author);
@@ -337,7 +339,7 @@ function prCard(pr) {
 
 const searchText = new Map(snapshot.prs.map(pr => {
   const values = Object.keys(fields).flatMap(k => (pr.details[k] || []).map(v => v.text));
-  return [pr.url, [pr.repo, "#" + pr.number, "@" + pr.author, ...coauthors(pr).map(c => "@" + c.login), pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
+  return [pr.url, [pr.repo, linkedRepo(pr), "#" + pr.number, "@" + pr.author, ...coauthors(pr).map(c => "@" + c.login), pr.title, pr.details.summary, ...values].join(" ").toLowerCase()];
 }));
 
 function updateUrl() {
