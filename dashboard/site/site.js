@@ -13,7 +13,9 @@ const chosen = {repo: new Set(), author: new Set()};
 let page = 0;
 const pageSize = 25;
 const week = 7 * 24 * 3600 * 1000;
-const weekStart = new Date(new Date(snapshot.generated_at) - week);
+// The week is whole UTC days, like the date filter: from=<weekStart> gives the same PRs.
+const weekStart = new Date(new Date(snapshot.generated_at) - week).toISOString().slice(0, 10);
+const sinceWeekStart = t => Boolean(t) && t.slice(0, 10) >= weekStart;
 // Hand-entered PRs from repositories the dashboard cannot read join the filters, not the Submit PR link form.
 const filterRepositories = [...snapshot.repositories, ...(snapshot.private_repositories || [])];
 // Tracked repositories go by their short name; private ones keep their full display name, e.g. Inferact/vllm.
@@ -408,7 +410,8 @@ function render() {
 }
 
 function thisWeek(pr) {
-  return [pr.created_at, pr.merged_at].some(t => t && new Date(t) > weekStart);
+  // Submitted or merged this week, the same rule as All PRs in the date filter.
+  return [pr.created_at, pr.merged_at].some(sinceWeekStart);
 }
 
 function bestUplift(prs) {
@@ -427,15 +430,15 @@ function miniStat(label, value, note, state) {
 
 function renderWeek() {
   const recent = snapshot.prs.filter(thisWeek);
-  const submitted = recent.filter(pr => new Date(pr.created_at) > weekStart);
-  const merged = recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart);
-  $("week-range").textContent = weekStart.toISOString().slice(0, 10) + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
-  $("week-stats").replaceChildren(miniStat("New PRs", submitted.length, "", "all"), miniStat("Merged", merged.length, "", "merged"),
+  const submitted = recent.filter(pr => sinceWeekStart(pr.created_at));
+  const merged = recent.filter(pr => sinceWeekStart(pr.merged_at));
+  $("week-range").textContent = weekStart + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
+  $("week-stats").replaceChildren(miniStat("All PRs", recent.length, "submitted or merged", "all"), miniStat("Merged", merged.length, "", "merged"),
     miniStat("Submitted", submitted.filter(pr => pr.state === "submitted").length, "this week, still open", "submitted"),
     miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
   const items = recent.map(pr => {
     const item = element("li");
-    const merging = pr.merged_at && new Date(pr.merged_at) > weekStart;
+    const merging = sinceWeekStart(pr.merged_at);
     const event = element("span", "status", merging ? "Merged" : statuses[pr.state]);
     event.dataset.state = merging ? "merged" : pr.state;
     const title = element("span", "week-title");
@@ -463,8 +466,8 @@ function renderGroups(shown) {
     const stats = element("div", "mini-stats");
     const count = s => prs.filter(pr => pr.state === s).length;
     stats.append(
-      miniStat("All PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week", "all"),
-      miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week", "merged"),
+      miniStat("All PRs", prs.length, "+" + recent.length + " this week", "all"),
+      miniStat("Merged", count("merged"), "+" + recent.filter(pr => sinceWeekStart(pr.merged_at)).length + " this week", "merged"),
       miniStat("Submitted", count("submitted"), "open, in review", "submitted"),
       miniStat("Draft", count("draft"), "", "draft"));
     const repos = element("p", "group-repos");

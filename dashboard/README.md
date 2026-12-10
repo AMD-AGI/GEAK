@@ -3,8 +3,9 @@
 This public dashboard tracks PR contributions by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, lightseekorg/tokenspeed, ROCm/ATOM, ROCm/aiter,
 ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
-The top of the page shows the overall status, a summary of the last 7 days (new and merged PRs,
-PRs submitted this week that are still open, and the best end-to-end gain), and separate totals for community projects and AKLR.
+The top of the page shows the overall status, a summary of the last 7 days (PRs submitted or merged,
+merged PRs, PRs submitted this week that are still open, and the best end-to-end gain; whole UTC days, so it
+matches the date filter from the week's first day), and separate totals for community projects and AKLR.
 The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role. Repository, author and status filters each accept several values.
