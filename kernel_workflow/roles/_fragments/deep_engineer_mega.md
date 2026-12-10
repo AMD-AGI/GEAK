@@ -21,6 +21,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
   a measured number with its setup, a dead end and why, a bound, a bug. Entries start with `## <lane id> <title>`.
 - Precision is judged per output: when the UT prints each output's error, a head whose error exceeds the
   baseline's by more than `mega_error_ratio` (default 1.25x) or 5% of the tolerance fails, whatever its speed.
+- Know where the time goes: per stage of your head, its measured time against the bytes it must move, and the time
+  stages wait on each other or on syncs; put the split in `note` (a slow stage, a serial chain or the syncs).
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says what makes a
   number survive it.
 
