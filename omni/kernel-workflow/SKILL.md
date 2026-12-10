@@ -14,4 +14,4 @@ git -C "$V4_ROOT" rev-parse HEAD
 
 Pass the absolute task directory as `args.kernel_path` and `$V4_ROOT/kernel_workflow` as `args.workflow_dir`. Invoke `kernel_workflow.js` in that directory with the Workflow tool, or use `$V4_ROOT/interface/runtime/engine/run_workflow.mjs` for the Codex CLI. Supply the caller's GPU set, optimization budget and output paths. [Supported arguments and outputs](https://github.com/AMD-AGI/GEAK/blob/v4.3.0/kernel_workflow/README.md#invocation) · [CLI invocation](https://github.com/AMD-AGI/GEAK/tree/v4.3.0#running-geak-on-the-codex-cli)
 
-Return the candidate source, measured result, validation status and evidence paths to the caller. The upstream `budget` counts optimization directions. A GEAK-X campaign accounts for elapsed search time in its own worker.
+Return the candidate source, measured result, validation status and evidence paths to the caller. The upstream `budget` counts optimization directions. A GEAK V5 campaign accounts for elapsed search time in its own worker.

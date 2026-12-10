@@ -1,6 +1,6 @@
 ---
 name: geak-kernel-workflow
-description: Hand a qualified GEAK-X kernel task to the external Kernel Workflow skill and return its candidate for native verification.
+description: Hand a qualified GEAK V5 kernel task to the external Kernel Workflow skill and return its candidate for native verification.
 ---
 
 # Kernel Workflow adapter

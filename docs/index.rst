@@ -1,7 +1,7 @@
 GEAK V5 documentation
 =====================
 
-GEAK-X helps an agent improve a serving workload on AMD GPUs. Its Brain chooses
+GEAK V5 helps an agent improve a serving workload on AMD GPUs. Its Brain chooses
 an experiment, assigns a module and uses the module's evidence to decide the
 next step. Independent tasks can run in parallel. The objective and acceptance
 criteria stay with the workload.

@@ -7,7 +7,7 @@ git clone --branch geak-x-preview https://github.com/AMD-AGI/GEAK.git
 cd GEAK
 ```
 
-Start at `geakx/SKILL.md`. Supply the workload's benchmark command or CI job, a run directory, the allowed resources, your time budget and the metrics to improve. A GPU experiment uses the ROCm and serving environment required by that workload.
+Start at `geakx/SKILL.md`. Describe the workload or share its CI job URL. Tell the agent where to save results, which resources it can use, how much time it has and which metrics to improve. A GPU experiment uses the ROCm and serving environment required by that workload.
 
 The sequential driver and manifest check can be inspected on CPU with Python 3.
 

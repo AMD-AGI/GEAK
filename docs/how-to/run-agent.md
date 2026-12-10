@@ -15,4 +15,4 @@ The agent entry point uses the dynamic loop. The Python driver follows the expli
 
 ## Select an independent skill
 
-A standalone expert task can start at `omni/<skill>/SKILL.md`. Selecting Kernel Workflow in a GEAK-X plan uses the same Omni instructions, including the upstream version and checkout setup. [Kernel Workflow](https://github.com/AMD-AGI/GEAK/blob/geak-x-preview/omni/kernel-workflow/SKILL.md) · [Runner contract](https://github.com/AMD-AGI/GEAK/blob/geak-x-preview/geakx/runners/CONTRACT.md)
+A standalone expert task can start at `omni/<skill>/SKILL.md`. Selecting Kernel Workflow in a GEAK V5 plan uses the same Omni instructions, including the upstream version and checkout setup. [Kernel Workflow](https://github.com/AMD-AGI/GEAK/blob/geak-x-preview/omni/kernel-workflow/SKILL.md) · [Runner contract](https://github.com/AMD-AGI/GEAK/blob/geak-x-preview/geakx/runners/CONTRACT.md)
