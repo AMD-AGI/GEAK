@@ -103,9 +103,16 @@ function singleGpu(name, phase = 'extract') {
   // sha256 of the sorted args.* names main's e2e_workflow.js reads.
   const MAIN_ARGS_SHA256 = '8bb90bb6f82a13e020fd4bdf651360ed262dbd57fa76cfba95653f5f1d921809';
   if (process.env.PRINT_DIGESTS && MAIN) console.log(`    main args: ${sha(argsRead(MAIN.src))}`);
-  ok(sha(argsRead(src)) === MAIN_ARGS_SHA256 && (!MAIN || sha(argsRead(MAIN.src)) === MAIN_ARGS_SHA256),
-     'e2e reads exactly main\'s args.* set', MAIN && [argsRead(src).filter((k) => !argsRead(MAIN.src).includes(k)),
-       argsRead(MAIN.src).filter((k) => !argsRead(src).includes(k))].map((d) => d.join(',')).join(' / '));
+  // Arguments added after main, each by a feature that never reaches the AgentX extractor: `mode` selects the
+  // mode=layer pass-through (DESIGN_nested_layer.md §2.3), which returns before any extractor code runs.
+  const ADDED_SINCE_MAIN = ['mode'];
+  const argsNow = argsRead(src);
+  ok(ADDED_SINCE_MAIN.every((k) => argsNow.includes(k)) && (!MAIN || ADDED_SINCE_MAIN.every((k) => !argsRead(MAIN.src).includes(k))),
+     'the arguments added since main are read (and main did not read them)', ADDED_SINCE_MAIN);
+  const argsMainSet = argsNow.filter((k) => !ADDED_SINCE_MAIN.includes(k));
+  ok(sha(argsMainSet) === MAIN_ARGS_SHA256 && (!MAIN || sha(argsRead(MAIN.src)) === MAIN_ARGS_SHA256),
+     'e2e reads exactly main\'s args.* set (plus the named additions)', MAIN && [argsMainSet.filter((k) => !argsRead(MAIN.src).includes(k)),
+       argsRead(MAIN.src).filter((k) => !argsMainSet.includes(k))].map((d) => d.join(',')).join(' / '));
   // The pieces each rendering runs, cut from one source the same way.
   function renderers(text) {
     const cut = (a, b) => between(a, b, 0, text);

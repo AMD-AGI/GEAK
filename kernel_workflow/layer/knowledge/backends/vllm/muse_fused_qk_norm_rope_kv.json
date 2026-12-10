@@ -1,0 +1,372 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "muse_fused_qk_norm_rope_kv",
+  "identify": {
+    "layers": [
+      "vllm.models.muse_spark.amd.model.MuseSpark1xAttention"
+    ],
+    "attribute": "attn_module.fused_qk_norm_rope_kv_insert is True (computed in __init__: weightless qk-norm, no attention temperature tuning, head_dim 64 / 128 / 256, bf16 / fp16 model, and supports_fused_kv_insert(self.attn))",
+    "calls": [
+      "MuseSpark1xAttention.forward -> _qk_norm_rope_kv_insert -> rocm_fused_qk_norm_rope_kv_insert -> fused_qk_norm_rope_kv_insert -> ops.fused_muse_spark_qknorm_rope_kv_insert (one HIP launch: weightless per-head q / k RMSNorm, GPT-J rope or none, K / V insert into the paged cache); then self.attn(q, None, None): the attention call does not write the cache again"
+    ],
+    "note": "keyed on the attention module's fused-insert flag and the attention backend's kv_cache_update bypass (ROCM_AITER_FA without the shuffle KV layout), not on a model: any attention module that calls this op runs these numerics. The rope_kv stage's cut is the fused op (q / k / v from the qkv row in, rotated q / k and the cache write out). Source facts only: no checkpoint of the model that uses it was available (no capture); the scale op and the clamp were probed bit-exact against the real op on gfx942 with synthetic data (rope_kv provenance verified_on.v4_real_op). The fact statuses stay source_read."
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-18"
+  },
+  "ops": {
+    "rope_kv": {
+      "template": "rope_kv",
+      "native_sources": [
+        {
+          "file": "vllm/models/muse_spark/amd/model.py",
+          "symbol": "MuseSpark1xAttention.__init__ / _qk_norm_rope_kv_insert / forward",
+          "role": "when the fused op runs, the qk-norm (weightless, eps), the rope (GPT-J, whole head, fp32 table, NoPE when theta <= 0), the row split and the attention call without k / v"
+        },
+        {
+          "file": "vllm/models/muse_spark/common/ops/fused_qk_norm_rope_kv.py",
+          "symbol": "supports_fused_kv_insert, fused_qk_norm_rope_kv_insert",
+          "role": "the backend conditions, the cache / slot mapping / per-tensor scales passed in"
+        },
+        {
+          "file": "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu",
+          "symbol": "storeCache, fusedMuseSparkQKNormRopeKVInsertKernel, fused_muse_spark_qknorm_rope_kv_insert",
+          "role": "the numerics: fp32 norm + rotation, one bf16 rounding, the fp8 write x * (1.0f / scale), the cache addressing"
+        },
+        {
+          "file": "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh",
+          "symbol": "scaled_vec_conversion<uint8_t, float>, scaled_convert, DISPATCH_BY_KV_CACHE_DTYPE",
+          "role": "the ROCm fp8 convert (fnuz on gfx942, saturating)"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32 (the qkv row's dtype; the kernel takes bf16 / fp16 only)"
+        },
+        "fused_insert": {
+          "how": "the attention module's fused_qk_norm_rope_kv_insert attribute after __init__ (amd/model.py:568-577), i.e. True when the layer's qk-norm is weightless, no temperature tuning, head_dim in (64, 128, 256), bf16 / fp16 model, and supports_fused_kv_insert(attn): backend forward_includes_kv_cache_update False and supports_kv_cache_update_bypass (ROCM_AITER_FA without VLLM_ROCM_SHUFFLE_KV_CACHE_LAYOUT), no DCP, no KV sharing, kv_cache_dtype in auto / bfloat16 / float16 / fp8 / fp8_e4m3 / fp8_e5m2"
+        },
+        "kv_cache_dtype": {
+          "how": "the attention layer's kv_cache_dtype string (cache_config.cache_dtype: auto / bfloat16 / float16 / fp8 / fp8_e4m3 / fp8_e5m2)"
+        },
+        "head_dim": {
+          "how": "the attention module's head_dim (config.head_dim)"
+        },
+        "rotary_dim": {
+          "how": "rotary_emb.rotary_dim when the layer uses rope (the whole head_dim), 0 for a NoPE layer (use_rope False: layer_rope_theta[layer] <= 0; the op then gets cos_sin_cache None)"
+        },
+        "cos_sin_dtype": {
+          "how": "rotary_emb.cos_sin_cache.dtype as fp32 / bf16 for a rope layer (fp32 for the shared target rope: get_rope(..., dtype=torch.float), asserted in _qk_norm_rope_kv_insert); '' for a NoPE layer",
+          "default": "''"
+        },
+        "qk_norm_eps": {
+          "how": "the attention module's rms_norm_eps (config.rms_norm_eps), passed to the op as eps"
+        },
+        "block_size": {
+          "how": "the layer's kv_cache.shape[2] (the op's block_size argument)"
+        },
+        "kv_cache_stride": {
+          "how": "the layer's 4-D kv_cache [num_blocks, num_kv_heads, block_size, 2 * head_dim] .stride() in elements (what get_attention_context(layer_name) hands the op; LBHNC: [nkv * bs * 2hd, bs * 2hd, 2hd, 1], LHBNC: [bs * 2hd, nb * bs * 2hd, 2hd, 1])"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype not in ['auto', 'bfloat16', 'float16']",
+        "kv_e4m3": "kv_cache_dtype in ['fp8', 'fp8_e4m3']"
+      },
+      "op_params": {
+        "rotary_dim": {
+          "expr": "rotary_dim",
+          "facts": ["gptj_whole_head", "nope_layer"]
+        },
+        "rope_style": {
+          "expr": "'gptj'",
+          "facts": ["gptj_whole_head", "fused_numerics"]
+        },
+        "cos_sin_fmt": {
+          "expr": "cos_sin_dtype",
+          "facts": ["gptj_whole_head"]
+        },
+        "rope_math": {
+          "expr": "'fp32'",
+          "facts": ["fused_numerics"]
+        },
+        "kv_write": {
+          "expr": "'paged'",
+          "facts": ["fused_dispatch", "no_second_write"]
+        },
+        "v_mul": {
+          "expr": "1.0",
+          "facts": ["v_passthrough"]
+        },
+        "qkv_layout": {
+          "expr": "'q|k|v'",
+          "facts": ["row_layout"]
+        },
+        "pre_norm": {
+          "expr": "'rms_per_head'",
+          "facts": ["fused_dispatch", "fused_numerics"]
+        },
+        "pre_norm_eps": {
+          "expr": "qk_norm_eps",
+          "facts": ["fused_numerics"]
+        },
+        "pre_norm_weight": {
+          "expr": "''",
+          "facts": ["fused_dispatch"]
+        },
+        "pre_norm_fmt": {
+          "expr": "''",
+          "facts": ["fused_numerics"]
+        },
+        "pre_norm_round": {
+          "expr": "''",
+          "facts": ["fused_numerics"]
+        },
+        "k_round": {
+          "expr": "model_dtype",
+          "facts": ["k_rounded_before_quant"]
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": ["fp8_flavour", "cache_layout"]
+        },
+        "kv_scale": {
+          "expr": "'mul_recip' if kv_fp8 else ''",
+          "facts": ["cache_write_mul_recip", "recip_precision", "per_tensor_scale"]
+        },
+        "kv_sat": {
+          "expr": "'satfinite' if kv_fp8 else ''",
+          "facts": ["satfinite"]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": ["cache_layout"]
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'head': kv_cache_stride[1], 'pos': kv_cache_stride[2], 'v_offset': head_dim * kv_cache_stride[3]}",
+          "facts": ["cache_layout", "padded_slots"]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "not fused_insert",
+          "why": "the layer runs the unfused path (the qk_norm module, rotary_emb.forward_cuda, and the attention backend's own cache write): other numerics and another stage cut, not this table's (a torch / C rope table, e.g. ROCM_ATTN's rope_kv op, describes it)"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs only"
+        },
+        {
+          "when": "kv_cache_dtype == 'fp8_e5m2'",
+          "why": "the ROCm DISPATCH_BY_KV_CACHE_DTYPE has no kFp8E5M2 branch (the launch fails), and the template writes e4m3 only"
+        },
+        {
+          "when": "kv_fp8 and not kv_e4m3",
+          "why": "an fp8 cache dtype string the kernel's get_fp8_kv_cache_data_type does not map to e4m3"
+        },
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for"
+        },
+        {
+          "when": "kv_cache_stride[3] != 1",
+          "why": "the op requires a contiguous content dim (STD_TORCH_CHECK kv_cache.stride(3) == 1)"
+        },
+        {
+          "when": "rotary_dim != 0 and rotary_dim != head_dim",
+          "why": "the module rotates the whole head (rotary_dim = head_dim); a partial rotation is not this module's rope"
+        },
+        {
+          "when": "rotary_dim != 0 and cos_sin_dtype not in ['fp32', model_dtype]",
+          "why": "the kernel reads an fp32 or a model-dtype cos / sin table only"
+        }
+      ],
+      "facts": [
+        {
+          "id": "fused_dispatch",
+          "claim": "MuseSpark1xAttention runs the fused op when its qk-norm is weightless (has_weight=False), there is no attention temperature tuning, head_dim is 64 / 128 / 256, the default dtype is bf16 / fp16, and supports_fused_kv_insert(attn) (no DCP, backend forward_includes_kv_cache_update False and supports_kv_cache_update_bypass, no KV sharing, a supported kv_cache_dtype); then kv_cache_update_bypass is set and the op normalises q and k per head (weightless), rotates them and inserts K / V",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:427-438",
+            "vllm/models/muse_spark/amd/model.py:567-577",
+            "vllm/models/muse_spark/amd/model.py:598-633",
+            "vllm/models/muse_spark/common/ops/fused_qk_norm_rope_kv.py:17-38",
+            "vllm/models/muse_spark/amd/ops/fused_qk_norm_rope_kv.py:18-52"
+          ],
+          "status": "source_read",
+          "checked": "read; not verified on a real checkpoint (none available)"
+        },
+        {
+          "id": "no_second_write",
+          "claim": "with the fused op the attention call gets k = v = None, and ROCM_AITER_FA (forward_includes_kv_cache_update False, supports_kv_cache_update_bypass without the shuffle layout) does not write the cache again: the rope stage owns the write (kv_write 'paged')",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:663-667",
+            "vllm/v1/attention/backends/rocm_aiter_fa.py:919-923",
+            "vllm/v1/attention/backends/rocm_aiter_fa.py:497-501"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "fused_numerics",
+          "claim": "per (token, q / k head): x loaded from the model-dtype row to fp32, sumsq over head_dim in fp32 (group shuffle reduction), x *= rsqrtf(sumsq / HEAD_DIM + eps) (no weight), GPT-J rotation of pairs (2i, 2i+1) in fp32 (x0 c - x1 s, x0 s + x1 c) for lanes below rotary_dim, then ONE rounding to the model dtype at the store (pre_norm_fmt '', pre_norm_round '', rope_math fp32)",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:1-25",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:343-394"
+          ],
+          "status": "source_read",
+          "checked": "read; the reduction order (shuffle tree) differs from the template's (within the PG-5 tol, as for the v3 fused-norm shape)"
+        },
+        {
+          "id": "gptj_whole_head",
+          "claim": "the module's rope is GPT-J (is_neox_style False) over the whole head (rotary_dim = head_dim), its cos | sin table fp32 for the shared target rope (get_rope(..., dtype=torch.float), asserted fp32 before the fused op) and a per-layer base (layer_rope_theta[layer]); the kernel reads the table at positions[token] as [max_pos, rotary_dim] cos | sin halves, fp32 or the model dtype",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:505-528",
+            "vllm/models/muse_spark/amd/model.py:609-612",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:314-324",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:674-693"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "nope_layer",
+          "claim": "a layer with rope_theta <= 0 has use_rope False: the op gets cos_sin_cache None and rotary_dim 0, and launches without the rotation (kDoRope false); the norm and the insert still run",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:401-404",
+            "vllm/models/muse_spark/amd/model.py:602-607",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:563-569",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:674-675"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "k_rounded_before_quant",
+          "claim": "the fp8 K write quantises the value already rounded to the model dtype (packElems, the same rounded vector the in-place k store gets): k_round = model dtype",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:176-190",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:383-394",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:397-407"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "v_passthrough",
+          "claim": "V slots are neither normalised nor multiplied: the raw loaded vector goes to storeCache (v_mul 1.0)",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:343-352",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:397-407"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "row_layout",
+          "claim": "the row is [q | k | v | o_gate] with each head contiguous; q, k, v are the first (nq + 2 nkv) * head_dim columns (the o_gate tail is skipped by the row stride). The rope_kv stage's packed input must be exactly the q|k|v part (a port holding the o_gate tail too is refused by the template's column count)",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:625-631",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:297-301",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:665-666"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_write_mul_recip",
+          "claim": "an fp8 cache element is fp8(float(rounded x) * inv_scale) with inv_scale = 1.0f / *scale taken once per thread; on ROCm the per-element convert is fp8::scaled_convert(v, 1.0f) = __hip_cvt_float_to_fp8(v / 1.0f, ...), whose divide by 1.0f is exact: kv_scale 'mul_recip' (not the Triton write's x / scale)",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:192-231",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:330-341",
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:358-363",
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:387-396"
+          ],
+          "status": "source_read",
+          "checked": "read; not verified on a real checkpoint (none available). Real-op probe on gfx942 with synthetic data (<dev>/op_tpl_dev_v3/B3/probe/probe_real_op.py, probe.log, 2026-11-18): the container's fused_muse_spark_qknorm_rope_kv_insert wrote cache bytes bit-identical to fp8(sat(x * fp32(1 / scale))) for K (x = the op's own rounded k) and V over 95744 codes in 3 configurations; the x / scale model differed in 121-12159 codes per configuration. Status kept source_read as the task book asks for MuseSpark facts"
+        },
+        {
+          "id": "recip_precision",
+          "claim": "1.0f / *k_scale is an fp32 division compiled without fast-math (the kernel is in VLLM_STABLE_EXT_SRC with no --use_fast_math / -ffast-math), which HIP clang emits correctly rounded by default: rcp = fp32(1 / scale)",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:330-341",
+            "CMakeLists.txt:446-470",
+            "CMakeLists.txt:1160-1185"
+          ],
+          "status": "source_read",
+          "checked": "read the build file; the generated ISA was not inspected; consistent with the real-op probe (B3/probe/probe.log: bit-exact against x * fp32(1 / scale) with torch's correctly rounded fp32 reciprocal)"
+        },
+        {
+          "id": "per_tensor_scale",
+          "claim": "k_scale / v_scale are the attention layer's _k_scale / _v_scale, single fp32 values (checked numel == 1, Float), passed only for an fp8 cache",
+          "source": [
+            "vllm/models/muse_spark/common/ops/fused_qk_norm_rope_kv.py:85-95",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:727-733"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "satfinite",
+          "claim": "the ROCm convert saturates: fp8_type::__default_saturation is __HIP_SATFINITE, and the fast-path cast clamps finite values to +-240 (FNUZ) / +-448 (OCP) with fmed3 before the RNE cvt_pk_fp8_f32 (NaN / Inf are not clamped)",
+          "source": [
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:62-68",
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:358-363"
+          ],
+          "external": [
+            "rocm-sdk 7.15 (container):include/hip/amd_detail/amd_hip_fp8.h:527-580",
+            "rocm-sdk 7.15 (container):include/hip/amd_detail/amd_hip_fp8.h:707-712",
+            "rocm-sdk 7.15 (container):include/hip/amd_detail/amd_hip_fp8.h:1258-1263"
+          ],
+          "status": "source_read",
+          "checked": "read the container's HIP header; real-op probe on gfx942 (B3/probe/probe.log): 964 and 12700 saturated codes at 240 bit-identical to the clamp model, the model without the clamp differed in 772 / 11814 codes"
+        },
+        {
+          "id": "fp8_flavour",
+          "claim": "on gfx942 device code HIP_FP8_TYPE_FNUZ is 1 and OCP 0, so fp8_type is __hip_fp8_e4m3_fnuz (kv_fmt fp8_e4m3fnuz); gfx950 compiles OCP e4m3; the kernel dispatches kFp8E4M3 only on ROCm (fp8 / fp8_e4m3), fp8_e5m2 has no branch",
+          "source": [
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:62-68",
+            "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:402-429",
+            "csrc/core/vec_dtypes/dtype_fp8.cuh:21-36"
+          ],
+          "external": [
+            "rocm-sdk 7.15 (container):include/hip/amd_detail/amd_hip_fp8.h:15-34"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_layout",
+          "claim": "the op writes a [num_blocks, num_kv_heads, block_size, 2 * head_dim] cache addressed by its own strides (block, head, token) with a contiguous content dim, K at content 0 and V at content head_dim; block_size = kv_cache.shape[2] (ROCM_AITER_FA: a multiple of 16); the layer view is LBHNC or LHBNC (a transposed view): the four kv_strides are the tensor's strides",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:397-407",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:701-738",
+            "vllm/models/muse_spark/common/ops/fused_qk_norm_rope_kv.py:82-95",
+            "vllm/v1/attention/backends/rocm_aiter_fa.py:911-913",
+            "vllm/v1/attention/backends/rocm_aiter_fa.py:954-955",
+            "vllm/v1/attention/backends/rocm_aiter_fa.py:971-984",
+            "vllm/v1/kv_cache_layout.py:15-37"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "padded_slots",
+          "claim": "a token whose slot_mapping entry is negative (padding) is normalised and rotated but not written",
+          "source": [
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:326-336",
+            "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:397-398"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

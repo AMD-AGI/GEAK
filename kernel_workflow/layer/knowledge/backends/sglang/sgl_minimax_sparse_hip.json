@@ -1,0 +1,190 @@
+{
+  "schema": 1,
+  "framework": "sglang",
+  "backend": "sgl_minimax_sparse_hip",
+  "identify": {
+    "impl": "sglang.srt.layers.attention.minimax_sparse_backend.MiniMaxSparseAttnBackend (inside MiniMaxHybridAttnBackend for the sparse layer ids) -> minimax_sparse_ops.minimax_sparse.minimax_sparse_decode on HIP (Triton main attention, use_msa False)",
+    "log": "'[MiniMaxSparse] Backend initialized (score_type=..., main_attn=..., ...)' (MiniMaxSparseAttnBackend.__init__): contract_aliases.parse_backends maps main_attn='triton' to this table",
+    "note": "block-max indexer (flash_decode_with_topk_idx) + block-sparse GQA decode (flash_decode_with_gqa_share_sparse) over SGLang's token pool. No SGLang Freeze of such a layer exists: every fact is source_read. On the default HIP page size 1 both ops read token slots through req_to_token, which neither template's page table reads, so the table resolves out of scope there"
+  },
+  "source": {
+    "repo": "sglang",
+    "commit": "22e1cb6d98",
+    "read_on": "2026-11-17",
+    "image": "lmsysorg/sglang-rocm:v0.5.23-rocm720-mi30x-20261115 (/sgl-workspace/sglang/python)",
+    "notes": "<dev>/indexer_dev_v2/notes/i1_sglang_minimax.md"
+  },
+  "ops": {
+    "sparse_indexer": {
+      "template": "sparse_indexer",
+      "native_sources": [
+        {
+          "file": "sglang/srt/layers/attention/minimax_sparse_ops/minimax_sparse.py",
+          "symbol": "minimax_sparse_decode (step 1: flash_decode_with_topk_idx)",
+          "role": "the indexer call (block 128, topk 16, init 0 / local 1 from the config) and its output [kv_heads, B, topk]"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/minimax_sparse/decode/flash_with_topk_idx.py",
+          "symbol": "_decode_score_kernel, select_decode_topk",
+          "role": "block-max scores (fp32 MFMA dot * sm_scale * log2(e), fp32 max), the 1e29 / 1e30 forced sentinels, the JIT top-k"
+        },
+        {
+          "file": "sglang/kernels/jit/csrc/minimax/minimax_decode_topk.cuh",
+          "symbol": "rocm_hist_select",
+          "role": "exact top-k, lower block id wins ties, ascending output with -1 tail"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch, e.g. gfx942"},
+        "main_attn": {"how": "main_attn in the '[MiniMaxSparse] Backend initialized' log line ('triton' or 'MSA')"},
+        "index_cache_dtype": {"how": "kv_pool.index_k_pool dtype: the model dtype (bf16) on gfx942, float8_e4m3fn on gfx95 with SGLANG_OPT_MINIMAX_M3_FP8_INDEX_CACHE"},
+        "page_size": {"how": "kv_pool.page_size (server_args.page_size; 1 by default on HIP)", "default": "1"},
+        "sparse_block_size": {"how": "config sparse_attention_config.sparse_block_size"},
+        "topk_blocks": {"how": "config sparse_attention_config.sparse_topk_blocks"},
+        "init_blocks": {"how": "config sparse_attention_config.sparse_init_block", "default": "0"},
+        "local_blocks": {"how": "config sparse_attention_config.sparse_local_block", "default": "0"},
+        "score_type": {"how": "config sparse_attention_config.sparse_score_type", "default": "'max'"},
+        "index_cache_stride": {"how": "the index pool's k_buffer[layer] stride() ([slots, 1, head_dim], elements)"},
+        "block_table_stride": {"how": "req_to_token.stride(0)"},
+        "max_len": {"how": "the max_seqlen the score buffer is sized for (max_context_len under a CUDA graph)"},
+        "k_write_in_stage": {"how": "the stage cut, stated by the recipe / Contract", "default": "False"},
+        "indexer_cp": {"how": "env SGLANG_MINIMAX_M3_INDEXER_CP", "default": "False"},
+        "max_query_len": {"how": "query tokens per request in the decode step", "default": "1"}
+      },
+      "derived": {},
+      "op_params": {
+        "granularity": {"expr": "'block'", "facts": ["scoring"]},
+        "block_size": {"expr": "sparse_block_size", "facts": ["scoring"]},
+        "score": {"expr": "'block_max' if score_type == 'max' else score_type", "facts": ["scoring"]},
+        "topk": {"expr": "topk_blocks", "facts": ["topk"]},
+        "force_first": {"expr": "init_blocks", "facts": ["scoring"]},
+        "force_local": {"expr": "local_blocks", "facts": ["scoring"]},
+        "q_fmt": {"expr": "'bf16'", "facts": ["scoring"]},
+        "k_fmt": {"expr": "'bf16'", "facts": ["index_cache"]},
+        "k_scale": {"expr": "''", "facts": ["index_cache"]},
+        "k_layout": {"expr": "'rows'", "facts": ["index_cache"]},
+        "cache_block": {"expr": "page_size", "facts": ["index_cache"]},
+        "bt_stride": {"expr": "block_table_stride", "facts": ["index_cache"]},
+        "k_strides": {"expr": "{'page': index_cache_stride[0] * page_size, 'pos': index_cache_stride[0]}", "facts": ["index_cache"]},
+        "max_len": {"expr": "max_len", "facts": ["topk"]},
+        "kv_write": {"expr": "'fold' if k_write_in_stage else 'none'", "facts": ["index_cache"]},
+        "k_quant": {"expr": "'cast' if k_write_in_stage else ''", "facts": ["index_cache"]},
+        "fp8_max": {"expr": "0.0", "facts": ["index_cache"]}
+      },
+      "out_of_scope": [
+        {"when": "main_attn != 'triton'", "why": "the MSA path is CUDA SM100 only"},
+        {"when": "index_cache_dtype != 'bf16'", "why": "the fp8 (OCP e4m3fn) index cache of gfx95 is widened to bf16 in the scorer: an fp8 rows cache without a scale is not in the template"},
+        {"when": "page_size < 16", "why": "the index cache is read token by token through req_to_token (one slot per position, rows by req_pool_indices); the template reads 16-token groups of whole cache pages through a page table"},
+        {"when": "score_type != 'max'", "why": "only the block-max score is in the template"},
+        {"when": "indexer_cp", "why": "the context-parallel indexer shards the block axis across ranks"},
+        {"when": "max_query_len > 1", "why": "a target-verify step runs verify_topk_idx"}
+      ],
+      "facts": [
+        {
+          "id": "scoring",
+          "claim": "Per row, index head and logical block j < ceil(L / 128): score = max over the block's tokens t < L of (q . k_t) * sm_scale * log2(e) (sm_scale = head_dim^-0.5, bf16 MFMA dot with fp32 accumulate, fp32 max, fp32 score buffer, no bf16 rounding); local blocks (the last local_blocks) score 1e29, init blocks 1e30; init / local come from sparse_attention_config",
+          "source": ["sglang/kernels/ops/attention/minimax_sparse/decode/flash_with_topk_idx.py:89-264", "sglang/kernels/ops/attention/minimax_sparse/decode/flash_with_topk_idx.py:1127-1171", "sglang/srt/layers/attention/minimax_sparse_ops/minimax_sparse.py:440-466"],
+          "status": "source_read",
+          "checked": "read; the positive scale does not change the ranking except for ties its rounding creates (inside the template's score band)"
+        },
+        {
+          "id": "topk",
+          "claim": "The JIT top-k (default, max_seqblock <= 16384, topk <= 32) is exact: keys (monotone fp32 << 32) | (0xFFFFFFFF - id), lower block id wins ties; the output is int32 logical block ids [kv_heads, B, topk], ascending with a -1 tail; rows with <= topk visible blocks are 0..n-1",
+          "source": ["sglang/kernels/ops/attention/minimax_sparse/decode/flash_with_topk_idx.py:973-1013", "sglang/kernels/jit/csrc/minimax/minimax_decode_topk.cuh:83-93", "sglang/kernels/jit/csrc/minimax/minimax_decode_topk.cuh:589-646"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "index_cache",
+          "claim": "The index-K pool is per sparse layer [slots + page_size, 1, 128] in the model dtype on gfx942 (float8_e4m3fn on gfx95 with the FP8 index-cache option), no scale; it shares the main KV slot (out_cache_loc) and req_to_token; the current token's index key is stored before scoring (fused producer or set_fused_kv_index_buffer)",
+          "source": ["sglang/srt/mem_cache/memory_pool.py:6095-6108", "sglang/srt/mem_cache/memory_pool.py:6018-6031", "sglang/srt/layers/attention/minimax_sparse_backend.py:1746-1761"],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    },
+    "decode_attention": {
+      "template": "decode_attention",
+      "native_sources": [
+        {
+          "file": "sglang/srt/layers/attention/minimax_sparse_ops/minimax_sparse.py",
+          "symbol": "minimax_sparse_decode (step 3: flash_decode_with_gqa_share_sparse)",
+          "role": "the block-sparse GQA decode call (k_scale = v_scale = 1.0, no sink)"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py",
+          "symbol": "flash_decode_with_gqa_share_sparse, the split kernel and _merge_topk_attn_out_kernel",
+          "role": "logical block -> token slots through req_to_token, natural-exp online softmax, bf16 P, bf16 normalised partials + fp32 LSE, the LSE merge"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch, e.g. gfx942"},
+        "model_dtype": {"how": "model_config.dtype as bf16"},
+        "kv_cache_dtype": {"how": "the main pool dtype (bf16 for auto)"},
+        "main_attn": {"how": "main_attn in the '[MiniMaxSparse] Backend initialized' log line"},
+        "page_size": {"how": "kv_pool.page_size", "default": "1"},
+        "sparse_block_size": {"how": "config sparse_attention_config.sparse_block_size"},
+        "topk_blocks": {"how": "config sparse_attention_config.sparse_topk_blocks"},
+        "softmax_scale": {"how": "head_dim^-0.5 (the kernel default for sm_scale None)"},
+        "kv_cache_stride": {"how": "the main pool's k_buffer[layer] stride() ([slots, kv_heads, head_dim]); V in its own buffer"},
+        "v_cache_stride": {"how": "the main pool's v_buffer[layer] stride()"},
+        "head_size": {"how": "q / k / v head dim"},
+        "block_table_stride": {"how": "req_to_token.stride(0)"},
+        "width": {"how": "decode rows per step"},
+        "num_kv_heads": {"how": "kv heads on this rank"},
+        "max_query_len": {"how": "query tokens per request in the decode step", "default": "1"}
+      },
+      "derived": {
+        "chunk_target": "max(1, min(topk_blocks, 256 // max(1, width * num_kv_heads)))",
+        "topk_chunks": "256 if chunk_target >= 256 else (128 if chunk_target >= 128 else (64 if chunk_target >= 64 else (32 if chunk_target >= 32 else (16 if chunk_target >= 16 else (8 if chunk_target >= 8 else (4 if chunk_target >= 4 else (2 if chunk_target >= 2 else 1)))))))"
+      },
+      "op_params": {
+        "kv_select": {"expr": "'block_list'", "facts": ["selection"]},
+        "select_block": {"expr": "sparse_block_size", "facts": ["selection"]},
+        "kv_fmt": {"expr": "model_dtype", "facts": ["numerics"]},
+        "block_size": {"expr": "page_size", "facts": ["selection"]},
+        "bt_stride": {"expr": "block_table_stride", "facts": ["selection"]},
+        "kv_strides": {"expr": "{'page': kv_cache_stride[0] * page_size, 'head': kv_cache_stride[1], 'pos': kv_cache_stride[0], 'v_offset': 0, 'v_page': v_cache_stride[0] * page_size, 'v_head': v_cache_stride[1], 'v_pos': v_cache_stride[0]}", "facts": ["selection"]},
+        "scale": {"expr": "softmax_scale", "facts": ["numerics"]},
+        "tile": {"expr": "sparse_block_size", "facts": ["splits"]},
+        "segments": {"expr": "topk_chunks", "facts": ["splits"]},
+        "partial_fmt": {"expr": "model_dtype", "facts": ["splits"]},
+        "window": {"expr": "0", "facts": ["selection"]},
+        "q_fmt": {"expr": "''", "facts": ["numerics"]},
+        "p_fmt": {"expr": "model_dtype", "facts": ["numerics"]},
+        "sinks": {"expr": "False", "facts": ["numerics"]},
+        "kv_write": {"expr": "'none'", "facts": ["selection"]},
+        "o_gate": {"expr": "''", "facts": ["numerics"]}
+      },
+      "out_of_scope": [
+        {"when": "main_attn != 'triton'", "why": "the MSA main attention is CUDA SM100 only"},
+        {"when": "page_size < sparse_block_size", "why": "below a 128-token page the kernel gathers token slots from req_to_token (rows by req_pool_indices): a token-addressed table is not read with a block selection by the template"},
+        {"when": "kv_cache_dtype not in ['bf16', 'bfloat16', 'auto']", "why": "an fp8 main pool dequantises on load: not described here"},
+        {"when": "max_query_len > 1", "why": "a target-verify step attends several query positions per request"}
+      ],
+      "facts": [
+        {
+          "id": "selection",
+          "claim": "Each kv head attends its selected logical blocks (shared by its query heads): token t = 128 * blk + i maps to slot req_to_token[req_pool_indices[b], t]; -1 entries (tail) are skipped, tokens >= seq_len masked; K / V live in separate [slots, 1, head_dim] buffers; the current token was stored before the call",
+          "source": ["sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:116-122", "sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:173-226", "sglang/srt/layers/attention/minimax_sparse_backend.py:1746-1761"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "numerics",
+          "claim": "sm_scale = head_dim^-0.5 (x unit q_scale), qk = dot(q, k) * sm_scale * k_scale in fp32, natural tl.exp online softmax, P cast to bf16 before tl.dot(P, V) with fp32 accumulate; no sink",
+          "source": ["sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:263-279", "sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:467-472"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "splits",
+          "claim": "Split-K over the top-k list: NUM_TOPK_CHUNKS = prev_pow2(max(1, min(max_topk, 256 // (B * nkv)))) with max_topk = topk_idx.shape[2] = topk_blocks (16 at batch <= 16, one kv head, topk 16); each chunk stores acc * exp(m - lse) in bf16 and lse in fp32, merged by exp(lse - max) / sum",
+          "source": ["sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:280-312", "sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:465-465", "sglang/kernels/ops/attention/minimax_sparse/decode/topk_sparse.py:477-499"],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

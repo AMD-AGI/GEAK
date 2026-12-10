@@ -1,0 +1,183 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "tp_all_reduce",
+  "identify": {
+    "method": "vllm.distributed.device_communicators.cuda_communicator.CudaCommunicator.all_reduce of the 'tp' group (tensor_model_parallel_all_reduce)",
+    "log": "Using [...] all-reduce backends (in dispatch order) for group 'tp:...' (server.log); the first entry whose size test admits the message runs",
+    "backends_rocm": ["QUICK_REDUCE", "AITER_CUSTOM", "CUSTOM", "PYNCCL"]
+  },
+  "source": {"repo": "vllm", "commit": "f09d5e30c", "read_on": "2026-11-13",
+             "external": "amd-aiter 0.1.26 (aiter/dist/device_communicators/custom_all_reduce.py, csrc/include/custom_all_reduce.cuh, csrc/include/opus/opus.hpp, jit/optCompilerConfig.json), as installed in the container",
+             "installed": "the container's vLLM is 0.32.1rc1.dev602+g5d35ce393; the measurements ran the installed aiter 0.1.26 and vLLM's compiled custom all-reduce"},
+  "ops": {
+    "all_reduce": {
+      "template": null,
+      "realised_by": "the skeleton's in-kernel all-reduce (mk_runtime.device.allreduce_sum / skeleton_layer) after a partial_only stage; ar_round goes on the TP stage as stages.json \"allreduce\": {\"round\": ...}",
+      "native_sources": [
+        {"file": "vllm/distributed/device_communicators/cuda_communicator.py", "symbol": "CudaCommunicator.__init__, all_reduce", "role": "which backends exist and their dispatch order"},
+        {"file": "vllm/distributed/device_communicators/quick_all_reduce.py", "symbol": "QuickAllReduce.init_quick_all_reduce, should_quick_allreduce", "role": "QuickReduce gate"},
+        {"file": "vllm/distributed/device_communicators/aiter_custom_all_reduce.py", "symbol": "AiterCustomAllreduce", "role": "aiter custom all-reduce wrapper"},
+        {"file": "vllm/distributed/device_communicators/custom_all_reduce.py", "symbol": "CustomAllreduce.should_custom_ar", "role": "vLLM custom all-reduce gate"},
+        {"file": "csrc/custom_all_reduce.cuh", "symbol": "cross_device_reduce_1stage / _2stage, CustomAllreduce::allreduce", "role": "vLLM kernel choice and numerics"},
+        {"external": "aiter 0.1.26:csrc/include/custom_all_reduce.cuh", "symbol": "CustomAllreduce::allreduce, ar_ll_gfx9, ar_ll128_unroll2, cross_device_reduce_1stage / _2stage", "role": "aiter kernel choice and numerics"}
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch"},
+        "world_size": {"how": "tensor_parallel_size"},
+        "fully_connected": {"how": "all TP GPUs on one xGMI / NVLink mesh (current_platform.is_fully_connected); MI300X nodes are", "default": "True"},
+        "dtype": {"how": "the all-reduced tensor's dtype (the partial's output dtype)", "default": "'bf16'"},
+        "numel": {"how": "rows * hidden of the all-reduced tensor"},
+        "use_aiter": {"how": "VLLM_ROCM_USE_AITER of the golden's process (meta.regime.env)", "default": "False"},
+        "use_aiter_custom_ar": {"how": "VLLM_ROCM_USE_AITER_CUSTOM_AR", "default": "True"},
+        "disable_custom_all_reduce": {"how": "ParallelConfig.disable_custom_all_reduce (--disable-custom-all-reduce)", "default": "False"},
+        "batch_invariant": {"how": "VLLM_BATCH_INVARIANT", "default": "False"},
+        "qr_quant": {"how": "VLLM_ROCM_QUICK_REDUCE_QUANTIZATION", "default": "'NONE'"},
+        "qr_min_bytes": {"how": "VLLM_ROCM_QUICK_REDUCE_MIN_SIZE_BYTES_MB * MiB, else QuickAllReduce._QR_MIN_SIZE[(dtype or fp16 when cast, world)][level]; needed only when qr_quant is not 'NONE'", "default": "None"},
+        "car_max_bytes": {"how": "AITER_CUSTOM_AR_MAX_SIZE", "default": "67108864"},
+        "car_min_bytes": {"how": "AITER_CUSTOM_AR_MIN_SIZE", "default": "0"},
+        "custom_algo": {"how": "VLLM_CUSTOM_ALLREDUCE_ALGO (vLLM kernel only)", "default": "''"}
+      },
+      "derived": {
+        "bytes": "numel * {'bf16': 2, 'fp16': 2, 'fp32': 4}[dtype]",
+        "custom_ok": "gfx[:4] == 'gfx9' and gfx[:5] in ('gfx94', 'gfx95') and not disable_custom_all_reduce and (world_size == 2 or fully_connected) and bytes % 16 == 0",
+        "aiter_on": "custom_ok and use_aiter and use_aiter_custom_ar and not batch_invariant",
+        "qr_taken": "custom_ok and not batch_invariant and qr_quant != 'NONE' and world_size in (2, 4, 8) and dtype in ('bf16', 'fp16') and qr_min_bytes is not None and qr_min_bytes <= bytes",
+        "backend": "'quick_reduce' if qr_taken else ('aiter_custom' if aiter_on and car_min_bytes < bytes <= car_max_bytes else ('vllm_custom' if custom_ok and not aiter_on and bytes < 8388608 else 'rccl'))",
+        "aiter_kernel": "('ll' if numel <= 32768 else 'll128' if numel <= 458752 else '1stage') if world_size == 2 else ('ll' if numel <= 28672 else 'll128' if numel <= 32768 else '1stage' if bytes < 160 * 1024 else '2stage') if world_size == 4 else ('ll' if numel <= 32768 else '1stage' if bytes < 80 * 1024 else '2stage')",
+        "vllm_kernel": "custom_algo or ('1stage' if world_size == 2 or (world_size <= 4 and bytes < 512 * 1024) or (world_size <= 8 and bytes < 256 * 1024) else '2stage')"
+      },
+      "op_params": {
+        "backend": {"expr": "backend", "facts": ["dispatch_order", "size_gates", "quick_reduce_off"]},
+        "partial_fmt": {"expr": "dtype", "facts": ["partial_rounding"]},
+        "ar_acc": {"expr": "'fp32'", "facts": ["vllm_custom_numerics", "aiter_numerics"]},
+        "ar_round": {"expr": "'trunc' if backend == 'aiter_custom' and gfx[:5] == 'gfx94' else 'rne'", "facts": ["aiter_truncates", "vllm_custom_numerics", "rccl_tp2"]},
+        "ar_order": {"expr": "{'ll': 'self_first', 'll128': 'self_first', '1stage': 'rank_asc', '2stage': 'owner_first'}[aiter_kernel] if backend == 'aiter_custom' else ({'1stage': 'rank_asc', '2stage': 'owner_first'}[vllm_kernel] if backend == 'vllm_custom' else 'rccl')", "facts": ["vllm_custom_numerics", "aiter_numerics"]},
+        "bias_rank": {"expr": "0", "facts": ["row_parallel_bias"]}
+      },
+      "out_of_scope": [
+        {"when": "backend == 'quick_reduce'", "why": "QuickReduce quantises the message (INT8 / INT6 / INT4 / INT3 / FP codecs, optional bf16 -> fp16 cast); not modelled. Off by default (qr_quant 'NONE'), and its minimum size (>= 1 MiB) is above decode messages unless VLLM_ROCM_QUICK_REDUCE_MIN_SIZE_BYTES_MB lowers it"},
+        {"when": "batch_invariant", "why": "ROCm floats go to all_reduce_batch_invariant, another kernel"},
+        {"when": "backend == 'rccl' and world_size > 2", "why": "RCCL's reduction order / per-hop rounding for more than two ranks has not been read or measured"},
+        {"when": "dtype != 'bf16'", "why": "only bf16 partials have been checked"}
+      ],
+      "facts": [
+        {"id": "dispatch_order",
+         "claim": "all_reduce tries, in order: NCCL symmetric memory (VLLM_USE_NCCL_SYMM_MEM, default off), QuickReduce, FlashInfer PCIe-IPC / FlashInfer (CUDA only; flashinfer is not installed on ROCm), aiter custom, vLLM custom, the batch-invariant path, torch symm-mem (CUDA only), then PyNccl (RCCL). aiter custom and vLLM custom are exclusive: ca_comm is built only when aiter_ar_comm is None",
+         "source": ["vllm/distributed/device_communicators/cuda_communicator.py:56-88", "vllm/distributed/device_communicators/cuda_communicator.py:150-197", "vllm/distributed/device_communicators/cuda_communicator.py:362-446", "vllm/envs.py:1982-1994", "vllm/envs.py:2115-2117"],
+         "status": "source_read", "checked": "read"},
+        {"id": "custom_enable",
+         "claim": "the custom kernels exist only for the 'tp' group on gfx94x / gfx95x without --disable-custom-all-reduce; aiter's replaces vLLM's when VLLM_ROCM_USE_AITER (default False) and VLLM_ROCM_USE_AITER_CUSTOM_AR (default True) and not batch-invariant",
+         "source": ["vllm/platforms/rocm.py:1271-1273", "vllm/config/parallel.py:1167-1168", "vllm/_aiter_ops.py:2201-2204", "vllm/envs.py:1271-1278"],
+         "status": "source_read", "checked": "read"},
+        {"id": "quick_reduce_off",
+         "claim": "QuickReduce is disabled unless VLLM_ROCM_QUICK_REDUCE_QUANTIZATION != 'NONE' (default 'NONE'); when on, it takes only messages >= its per-(dtype, world, codec) minimum, 1 MiB to 2 GiB",
+         "source": ["vllm/distributed/device_communicators/quick_all_reduce.py:46-63", "vllm/distributed/device_communicators/quick_all_reduce.py:186-192", "vllm/distributed/device_communicators/quick_all_reduce.py:349-367", "vllm/envs.py:1412-1416"],
+         "status": "source_read", "checked": "read"},
+        {"id": "size_gates",
+         "claim": "aiter custom takes 0 < bytes <= 64 MiB (AITER_CUSTOM_AR_MIN/MAX_SIZE), bytes % 16 == 0, weak-contiguous, world 2 or fully connected; vLLM custom takes bytes < 8 MiB under the same conditions; otherwise RCCL",
+         "source": ["vllm/distributed/device_communicators/custom_all_reduce.py:133-138", "vllm/distributed/device_communicators/custom_all_reduce.py:496-511"],
+         "external": ["aiter 0.1.26:aiter/dist/device_communicators/custom_all_reduce.py:170-186", "aiter 0.1.26:aiter/dist/device_communicators/custom_all_reduce.py:1607-1637"],
+         "status": "source_read", "checked": "read"},
+        {"id": "aiter_numerics",
+         "claim": "aiter (use_new, the path vLLM calls): bf16 messages up to the LL / LL128 thresholds run ar_ll_gfx9 / ar_ll128_unroll2, which accumulate in fp32 starting from the rank's own partial and then (rank + 1) % n, (rank + 2) % n, ... (self_first: the order differs per rank, so for n > 2 ranks need not agree bit for bit); larger ones run cross_device_reduce_1stage (fp32, rank order 0..n-1) or _2stage (fp32, starting from the owning rank of each 1/n slice: owner_first). One cast to the output dtype at the end",
+         "external": ["aiter 0.1.26:csrc/include/custom_all_reduce.cuh:4514-4711", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:3509-3614", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:3803-3935", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:376-481", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:483-581"],
+         "status": "source_read", "checked": "order read; with 2 ranks the order cannot matter (one fp32 add). sim_order_tp4.py (CPU, exact fp32 arithmetic): with 4 or 8 bf16 partials whose exponents differ by up to 2^8 the bf16 output is identical in every order (trunc and RNE); only at 2^12..2^20 spreads do 0.003-0.15% of elements change. So ar_order is recorded but does not need to be matched"},
+        {"id": "aiter_truncates",
+         "claim": "aiter's casts go through opus::cast, whose fp32 -> bf16 default (OPUS_FP32_to_BF16_DEFAULT 2) truncates on gfx94x; module_custom_all_reduce is built without overriding it (its flags_extra_hip is empty; module_rmsnorm* set 5 = RNE explicitly). On gfx950 / gfx12 opus uses the hardware conversion (RNE). So on gfx942 the all-reduce output is trunc_bf16(fp32 sum)",
+         "external": ["aiter 0.1.26:csrc/include/opus/opus.hpp:40-42", "aiter 0.1.26:csrc/include/opus/opus.hpp:1218-1229", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:75-90", "aiter 0.1.26:jit/optCompilerConfig.json:142-154"],
+         "status": "one_model",
+         "checked": "measured, not on a model: probe_ar_rounding.py, tp2 gfx942, bf16 [1|8|16|64|128, 4096] (LL, LL128 and 1-stage): aiter output == trunc_bf16(fp32 sum) bit for bit, matches RNE on only 73%"},
+        {"id": "vllm_custom_numerics",
+         "claim": "vLLM's kernel: packed_reduce upcasts to fp32, adds in pointer order and rounds once with __float2bfloat16 (RNE). 1-stage uses ptrs 0..n-1 for every rank (rank_asc); 2-stage reduces slice r on rank r with ptrs (r + i) % n (owner_first). world 2 always 1-stage; fully connected: 1-stage below 512 KiB (n <= 4) / 256 KiB (n <= 8)",
+         "source": ["csrc/custom_all_reduce.cuh:7-23", "csrc/custom_all_reduce.cuh:30-80", "csrc/custom_all_reduce.cuh:288-310", "csrc/custom_collective_common.cuh:112-115", "csrc/custom_collective_common.cuh:292-298"],
+         "status": "one_model",
+         "checked": "measured, not on a model: probe_ar_rounding.py, tp2 gfx942: == rne_bf16(fp32 sum) bit for bit on all five sizes"},
+        {"id": "rccl_tp2",
+         "claim": "RCCL (PyNccl ncclAllReduce, sum) with two ranks gives rne_bf16(fp32 sum)",
+         "source": ["vllm/distributed/device_communicators/pynccl.py:273-300"],
+         "status": "one_model", "checked": "measured, not on a model: probe_ar_rounding.py, tp2 gfx942, bit for bit; n > 2 not measured"},
+        {"id": "partial_rounding",
+         "claim": "the all-reduce input is each rank's layer output already cast to the layer dtype (bf16): the row-parallel GEMM finishes and rounds per rank, then tensor_model_parallel_all_reduce sums those",
+         "source": ["vllm/model_executor/layers/linear.py:1810-1820"],
+         "status": "source_read", "checked": "selftest_linear_ar.py models it and matches its own allreduce_sum bit for bit"},
+        {"id": "row_parallel_bias",
+         "claim": "RowParallelLinear adds the bias on rank 0 only, before the all-reduce",
+         "source": ["vllm/model_executor/layers/linear.py:1814"],
+         "status": "source_read", "checked": "selftest_linear_ar.py control_bias_every_rank fails at 5.5x / 6.7x tol"}
+      ]
+    },
+    "fused_allreduce_rmsnorm": {
+      "template": null,
+      "note": "In a compiled aiter deployment the all-reduce usually is not a separate op: the compile pass fuses it with the following (add +) RMSNorm. An eager capture (--enforce-eager, compilation mode NONE) runs no pass, so its golden has them unfused; the Contract matches the golden (knowledge/contract_reference_notes.md, \"TP all-reduce\"). Recorded so the gap is known.",
+      "native_sources": [
+        {"file": "vllm/config/vllm.py", "symbol": "enable_allreduce_rms_fusion, OPTIMIZATION_LEVEL_02 / _03", "role": "when the pass is on"},
+        {"file": "vllm/compilation/passes/fusion/allreduce_rms_fusion.py", "symbol": "RocmAiterAllReduceFusionPass, Aiter*RMSNorm*Pattern", "role": "which subgraphs are replaced"},
+        {"file": "vllm/_aiter_ops.py", "symbol": "_rocm_aiter_fused_allreduce_rmsnorm_impl", "role": "1-stage vs 2-stage vs QuickReduce-fused"},
+        {"external": "aiter 0.1.26:csrc/include/custom_all_reduce.cuh", "symbol": "allreduce_fusion_kernel_1stage, allreduce_fusion_kernel_2stage, ar_fusion_epilogue_rms_norm", "role": "numerics"}
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch"},
+        "world_size": {"how": "tensor_parallel_size"},
+        "fully_connected": {"how": "all TP GPUs on one xGMI / NVLink mesh (current_platform.is_fully_connected); MI300X nodes are", "default": "True"},
+        "use_aiter": {"how": "VLLM_ROCM_USE_AITER of the golden's process (meta.regime.env)", "default": "False"},
+        "use_aiter_custom_ar": {"how": "VLLM_ROCM_USE_AITER_CUSTOM_AR", "default": "True"},
+        "disable_custom_all_reduce": {"how": "ParallelConfig.disable_custom_all_reduce (--disable-custom-all-reduce)", "default": "False"},
+        "batch_invariant": {"how": "VLLM_BATCH_INVARIANT", "default": "False"},
+        "qr_quant": {"how": "VLLM_ROCM_QUICK_REDUCE_QUANTIZATION", "default": "'NONE'"},
+        "qr_min_bytes": {"how": "as in all_reduce; needed only when qr_quant is not 'NONE'", "default": "None"},
+        "car_max_bytes": {"how": "AITER_CUSTOM_AR_MAX_SIZE", "default": "67108864"},
+        "optimization_level": {"how": "-O level; --enforce-eager means compilation mode NONE (no passes): give 0", "default": "2"},
+        "fuse_allreduce_rms": {"how": "compilation_config.pass_config.fuse_allreduce_rms if set, else the level's default", "default": "None"},
+        "tokens": {"how": "rows of the all-reduced tensor"},
+        "hidden": {"how": "model hidden size"},
+        "eps": {"how": "the RMSNorm eps"},
+        "max_num_batched_tokens": {"how": "scheduler_config.max_num_batched_tokens"}
+      },
+      "derived": {
+        "bytes": "tokens * hidden * 2",
+        "custom_ok": "gfx[:4] == 'gfx9' and gfx[:5] in ('gfx94', 'gfx95') and not disable_custom_all_reduce and (world_size == 2 or fully_connected) and bytes % 16 == 0",
+        "aiter_on": "custom_ok and use_aiter and use_aiter_custom_ar and not batch_invariant",
+        "qr_taken": "custom_ok and not batch_invariant and qr_quant != 'NONE' and world_size in (2, 4, 8) and qr_min_bytes is not None and qr_min_bytes <= bytes",
+        "fused": "(fuse_allreduce_rms if fuse_allreduce_rms is not None else optimization_level >= 2 and use_aiter and world_size > 1 and not batch_invariant) and aiter_on and eps in (1e-5, 1e-6) and tokens <= min(car_max_bytes // 2 // (hidden * 2), max_num_batched_tokens)",
+        "fused_kernel": "'none' if not fused else ('1stage' if tokens <= 80 and hidden % 8 == 0 and hidden // 8 <= 1024 and (world_size == 2 or (fully_connected and bytes < (256 * 1024 if world_size <= 4 else 128 * 1024))) else ('qr_fused' if qr_taken else '2stage'))"
+      },
+      "op_params": {
+        "fused": {"expr": "fused", "facts": ["fusion_default_on"]},
+        "fused_kernel": {"expr": "fused_kernel", "facts": ["fused_kernel_choice"]},
+        "ar_round": {"expr": "'trunc' if gfx[:5] == 'gfx94' else 'rne'", "facts": ["aiter_truncates", "fused_1stage_numerics"]},
+        "sum_then": {"expr": "'round_ar_then_add_fp32' if fused_kernel == '1stage' else 'round_ar_then_add_bf16'", "facts": ["fused_1stage_numerics", "fused_2stage_numerics"]},
+        "norm_input": {"expr": "'fp32_sum' if fused_kernel == '1stage' else 'bf16_residual'", "facts": ["fused_1stage_numerics", "fused_2stage_numerics"]},
+        "norm_round": {"expr": "'once'", "facts": ["fused_1stage_numerics"]}
+      },
+      "out_of_scope": [
+        {"when": "not fused", "why": "the all-reduce and the RMSNorm run as separate ops: use this table's all_reduce and the norm's own backend table (ir_rms_norm)"},
+        {"when": "fused_kernel == 'qr_fused'", "why": "QuickReduce codecs, not modelled"},
+        {"when": "fused_kernel == '2stage'", "why": "read, not measured; prefill-sized"}
+      ],
+      "facts": [
+        {"id": "fusion_default_on",
+         "claim": "-O2 is the default; at O2 / O3 fuse_allreduce_rms defaults to enable_allreduce_rms_fusion, which on ROCm is 'aiter enabled and TP > 1' (not batch-invariant). The ROCm pass needs the aiter custom all-reduce and fuses all_reduce -> rms_norm, all_reduce -> fused_add_rms_norm (and the Gemma (1 + w) and per-group-fp8-quant forms) for eps 1e-5 / 1e-6, for compile ranges up to max_token_num",
+         "source": ["vllm/config/vllm.py:179-203", "vllm/config/vllm.py:297-323", "vllm/config/vllm.py:435-438", "vllm/compilation/passes/pass_manager.py:167-171", "vllm/compilation/passes/fusion/allreduce_rms_fusion.py:1151-1260", "vllm/compilation/passes/fusion/allreduce_rms_fusion.py:1570-1721"],
+         "status": "source_read", "checked": "read; whether a given model's graph matched is in server.log (RocmAiterAllReduceFusionPass 'Replaced N patterns', debug level). A run with --enforce-eager has compilation mode NONE, so no pass runs and the all-reduce stays unfused even when the deployed (compiled) regime fuses it"},
+        {"id": "fused_kernel_choice",
+         "claim": "the 1-stage fused kernel runs for <= 80 tokens, hidden / 8 <= 1024, and (tp 2, or fully connected and < 256 KiB for tp <= 4 / < 128 KiB for tp <= 8); otherwise QuickReduce-fused if QuickReduce takes it, else the 2-stage fused kernel",
+         "source": ["vllm/distributed/device_communicators/aiter_custom_all_reduce.py:90-122", "vllm/_aiter_ops.py:1191-1268"],
+         "status": "source_read", "checked": "read"},
+        {"id": "aiter_truncates",
+         "claim": "aiter's fp32 -> bf16 casts (opus::cast default) truncate on gfx94x; module_custom_all_reduce, which holds the fused kernels, is built without overriding it",
+         "external": ["aiter 0.1.26:csrc/include/opus/opus.hpp:40-42", "aiter 0.1.26:csrc/include/opus/opus.hpp:1218-1229", "aiter 0.1.26:jit/optCompilerConfig.json:142-154"],
+         "status": "one_model", "checked": "measured, not on a model: see all_reduce.aiter_truncates and fused_1stage_numerics"},
+        {"id": "fused_1stage_numerics",
+         "claim": "1-stage: s = fp32 sum in rank order 0..n-1; a = fp32(cast_bf16(s)) + residual in fp32; residual_out = cast_bf16(a); the norm runs on the unrounded fp32 a: out = cast_bf16(a * rsqrtf(mean(a^2) + eps) * w) with one rounding (w + 1 for Gemma). cast = truncation on gfx942. This differs from the unfused all_reduce -> fused_add_rms_norm in three places (rounding mode, norm on fp32 a instead of the bf16 residual, one rounding instead of two)",
+         "external": ["aiter 0.1.26:csrc/include/custom_all_reduce.cuh:1973-2090", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:1660-1686", "aiter 0.1.26:csrc/include/custom_all_reduce.cuh:1829-1848"],
+         "status": "one_model",
+         "checked": "measured, not on a model: probe_fused_ar_rms.py, tp2 gfx942, bf16 [1|8|32, 4096], eps 1e-6: residual_out and out == this model bit for bit; an unfused RNE model matches 60% / 45% (*_eq_frac; the probe's *_max_ulp column for unfused_rne is an artefact of subtracting int16 bit patterns)"},
+        {"id": "fused_2stage_numerics",
+         "claim": "2-stage: reduce-scatter in fp32 (rank order 0..n-1 within each pack), cast to bf16, all-gather; then residual added in bf16 arithmetic, residual_out stored and the norm run on that bf16 residual",
+         "external": ["aiter 0.1.26:csrc/include/custom_all_reduce.cuh:2836-2894"],
+         "status": "source_read", "checked": "read"}
+      ]
+    }
+  }
+}

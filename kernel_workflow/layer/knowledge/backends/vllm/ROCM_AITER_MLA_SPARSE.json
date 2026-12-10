@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "ROCM_AITER_MLA_SPARSE",
+  "identify": {
+    "get_name": "ROCM_AITER_MLA_SPARSE",
+    "backend": "vllm.v1.attention.backends.mla.rocm_aiter_mla_sparse.ROCMAiterMLASparseBackend",
+    "impl": "vllm.v1.attention.backends.mla.rocm_aiter_mla_sparse.ROCMAiterMLASparseImpl",
+    "layer": "vllm.models.deepseek_v32.amd.rocm.DeepseekV32MLAAttention passes attn_backend=ROCMAiterMLASparseBackend to its base constructor",
+    "note": "the backend prints no selection line: the layer hard-wires it. contract_draft identifies it from the model source (the attention class's attn_backend= keyword, contract_aliases.SPARSE_ATTN_BACKEND_CLASSES) or from regime attn_backend"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-17",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout)",
+    "external": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter)",
+    "notes": "<dev>/indexer_dev_v2/notes/i1_vllm_glm.md (section F)"
+  },
+  "ops": {
+    "mla_decode": {
+      "template": "mla_decode",
+      "native_sources": [
+        {
+          "file": "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py",
+          "symbol": "ROCMAiterMLASparseImpl.forward_mqa, _forward_mla, triton_convert_req_index_to_global_index, generate_sparse_seqlen_kernel, _sparse_decode_max_split",
+          "role": "which positions a decode token attends (the indexer's top-k logical positions -> block table -> page-size-1 rows, the first min(seq_len, topk) entries), the split cap and the aiter mla_decode_fwd call"
+        },
+        {
+          "file": "vllm/models/deepseek_v32/amd/rocm.py",
+          "symbol": "DeepseekV32MLAAttention._compute_ql_nope, _compute_uv_out, forward",
+          "role": "the W_UK_T absorb bmm before and the W_UV bmm after the decode"
+        },
+        {
+          "file": "vllm/models/deepseek_v32/common/kernels.py",
+          "symbol": "_fused_norm_rope_kernel (pid 1)",
+          "role": "the current token's latent row (kv_a RMSNorm | interleaved RoPE k_pe) written into the MLA cache before the attention"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "_rocm_aiter_mla_decode_fwd_impl",
+          "role": "the cache viewed as page size 1 for aiter.mla.mla_decode_fwd"
+        },
+        {
+          "external": "aiter 0.1.26:mla.py:956-1300",
+          "symbol": "aiter.mla.mla_decode_fwd, mla_decode_stage1_asm_fwd, mla_reduce_v1",
+          "role": "the persistent asm stage-1 kernel (binary: tile, numerator rounding and split boundaries are not readable) and the fp32 partial + LSE reduce"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch, e.g. gfx942"},
+        "model_dtype": {"how": "model_config.dtype as bf16 / fp16 / fp32"},
+        "kv_cache_dtype": {"how": "cache_config.cache_dtype: auto / bfloat16 / fp8 / fp8_e4m3"},
+        "kv_lora_rank": {"how": "layer.kv_lora_rank (config kv_lora_rank)"},
+        "kv_cache_stride": {"how": "the MLA cache's stride() as the stage sees it (logical [blocks, block_size, kv_lora_rank + rope], cache elements; the captured shape, contiguous)"},
+        "block_size": {"how": "the MLA cache's kv_cache.size(1)"},
+        "block_table_stride": {"how": "attn_metadata.block_table.stride(0), int32 elements"},
+        "softmax_scale": {"how": "layer.impl.scale = (qk_nope + qk_rope)^-0.5, times mscale^2 only for deepseek_yarn RoPE"},
+        "w_uk_t_stride": {"how": "layer.W_UK_T.stride() after process_weights_after_loading"},
+        "w_uv_stride": {"how": "layer.W_UV.stride() after process_weights_after_loading"},
+        "cu_count": {"how": "the device's compute-unit count (ROCMAiterMLASparseMetadataBuilder._num_compute_units)"},
+        "asm_tile": {"how": "MEASURED, no default: the KV tile of the asm stage-1 kernel (aiter.mla_decode_stage1_asm_fwd is a binary; the GLM capture's server log loads mla_a16w16_qh16_m16x4_n16x1_coex0_mask1_ps). Fit it on the deployment arch by running aiter.mla.mla_decode_fwd and the template's float64 reference on a captured step"},
+        "asm_p_fmt": {"how": "MEASURED, no default: whether the asm kernel rounds the softmax numerator before its P @ V MFMA ('bf16' for a bf16 MFMA, '' if it keeps fp32); fit as asm_tile"},
+        "max_query_len": {"how": "query tokens per request in the decode step (num_speculative_tokens + 1)", "default": "1"},
+        "dcp_world_size": {"how": "decode context parallel size", "default": "1"},
+        "aiter_bmm": {"how": "rocm_aiter_ops.is_fp8bmm_enabled() or is_fp4bmm_enabled()", "default": "False"},
+        "use_aiter_triton_sparse_mla": {"how": "env VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA", "default": "False"}
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3', 'fp8_e5m2']"
+      },
+      "op_params": {
+        "kv_select": {"expr": "'index_list'", "facts": ["selection", "per_token_count"]},
+        "kv_write": {"expr": "'fold'", "facts": ["cache_write_in_layer"]},
+        "kv_fmt": {"expr": "arch_fp8 if kv_fp8 else model_dtype", "facts": ["cache_dtypes"]},
+        "kv_scale": {"expr": "'div' if kv_fp8 else ''", "facts": ["cache_write_in_layer"]},
+        "kv_read_fmt": {"expr": "model_dtype", "facts": ["cache_dtypes"]},
+        "block_size": {"expr": "block_size", "facts": ["selection"]},
+        "bt_stride": {"expr": "block_table_stride", "facts": ["selection"]},
+        "kv_strides": {"expr": "{'page': kv_cache_stride[0], 'pos': kv_cache_stride[1], 'rope_offset': kv_lora_rank * kv_cache_stride[2]}", "facts": ["selection"]},
+        "scale": {"expr": "softmax_scale", "facts": ["softmax_scale"]},
+        "tile": {"expr": "asm_tile", "facts": ["asm_opaque"]},
+        "splits_max": {"expr": "cu_count", "facts": ["split_rule", "asm_opaque"]},
+        "split_work": {"expr": "128", "facts": ["split_rule", "asm_opaque"]},
+        "q_lat_fmt": {"expr": "model_dtype", "facts": ["absorb_bmm"]},
+        "q_fmt": {"expr": "arch_fp8 if kv_fp8 else ''", "facts": ["cache_dtypes"]},
+        "p_fmt": {"expr": "asm_p_fmt", "facts": ["asm_opaque"]},
+        "o_lat_fmt": {"expr": "model_dtype", "facts": ["latent_out_dtype"]},
+        "w_fmt": {"expr": "model_dtype", "facts": ["absorb_bmm"]},
+        "w_uk_strides": {"expr": "{'head': w_uk_t_stride[0], 'nope': w_uk_t_stride[1], 'lat': w_uk_t_stride[2]}", "facts": ["absorb_bmm"]},
+        "w_uv_strides": {"expr": "{'head': w_uv_stride[0], 'lat': w_uv_stride[1], 'v': w_uv_stride[2]}", "facts": ["absorb_bmm"]}
+      },
+      "out_of_scope": [
+        {"when": "arch_fp8 == ''", "why": "not a ROCm arch the template has an fp8 convert for"},
+        {"when": "model_dtype != 'bf16'", "why": "the template loads and stores bf16 hand-offs and reads bf16 W_UK_T / W_UV"},
+        {"when": "kv_fp8", "why": "with an fp8 cache fused_q packs the MLA query to fp8 (q / q_scale) and aiter runs fp8 x fp8: an fp8-query attention the template does not have"},
+        {"when": "use_aiter_triton_sparse_mla and gfx == 'gfx950'", "why": "VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA on gfx950 runs aiter's Triton sparse MLA (triton_sparse_mla_fwd), another kernel"},
+        {"when": "max_query_len > 1", "why": "a speculative verify block attends several query tokens per request"},
+        {"when": "dcp_world_size > 1", "why": "decode context parallel merges partial outputs by LSE across ranks"},
+        {"when": "aiter_bmm", "why": "the AITER fp8 / fp4 batched GEMMs re-quantise W_UK / W_UV online"}
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "On ROCm the DSA attention class DeepseekV32MLAAttention hard-wires attn_backend=ROCMAiterMLASparseBackend (get_name ROCM_AITER_MLA_SPARSE); the decode is ROCMAiterMLASparseImpl.forward_mqa -> _forward_mla -> rocm_aiter_ops.mla_decode_fwd unless use_aiter_sparse_mla (VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA on a supported config); the rope-free Triton sparse path needs head_size == kv_lora_rank and does not apply to a rope'd latent",
+          "source": ["vllm/models/deepseek_v32/amd/rocm.py:39-49", "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:51-71", "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:350-370", "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:845-858"],
+          "status": "one_model",
+          "checked": "read; the GLM-5.1-FP8-5layer TP4 capture (gfx942) records metadata_cls ROCMAiterMLASparseMetadata for the 'self_attn.attn' cache and its server log loads the asm kernel mla_a16w16_qh16_m16x4_n16x1_coex0_mask1_ps"
+        },
+        {
+          "id": "selection",
+          "claim": "A decode token attends the positions of its indexer row (logical positions, int32, -1 padded): triton_convert_req_index_to_global_index maps position p to cache row block_table[req, p // block_size] * (kv_cache.stride(0) // row) + p % block_size (an invalid entry maps to row 0); the cache is viewed as page size 1 ([rows, 1, 1, kv_lora_rank + rope])",
+          "source": ["vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:165-292", "vllm/_aiter_ops.py:717-783"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "per_token_count",
+          "claim": "paged_kv_indptr is the cumulative sum of min(seq_len, topk) per decode token (generate_sparse_seqlen_kernel), so only the first min(seq_len, topk) entries of a top-k row are attended",
+          "source": ["vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:295-347", "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:630-638"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_write_in_layer",
+          "claim": "The current token's latent row (kv_a RMSNorm in fp32 | interleaved RoPE k_pe in fp32, cast to the cache dtype; fp8: divided by k_scale) is written by _fused_norm_rope_kernel at the layer's slot_mapping before the attention, inside the same layer forward; padding slots write nothing",
+          "source": ["vllm/models/deepseek_v32/common/kernels.py:243-250", "vllm/models/deepseek_v32/common/kernels.py:252-408"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_dtypes",
+          "claim": "The backend accepts auto / float16 / bfloat16 / fp8 / fp8_e4m3 caches; with auto (the ROCm default for this model family) the MLA cache is bf16 [blocks, block_size, kv_lora_rank + rope] and the bf16 query and cache are read as stored",
+          "source": ["vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:350-370", "vllm/model_executor/models/config.py:89-101"],
+          "status": "one_model",
+          "checked": "read; the GLM-5.1-FP8-5layer capture records the MLA cache as bf16 [blocks, 16, 576] (cache_dtype_str auto)"
+        },
+        {
+          "id": "softmax_scale",
+          "claim": "The attention scale is qk_head_dim^-0.5 with qk_head_dim = qk_nope + qk_rope (0.0625 for 192 + 64), multiplied by mscale^2 only when the RoPE is deepseek_yarn; the impl passes self.scale to mla_decode_fwd",
+          "source": ["vllm/models/deepseek_v32/attention.py:149-164", "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:1050-1078"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_rule",
+          "claim": "The persistent work metadata caps the splits per batch at min(next_pow2(max(1, min(max_seq_len, topk) // 128)), CU count) (_sparse_decode_max_split), i.e. one split per 128 selected entries rounded to a power of two, at most the CU count; partial outputs are fp32 with an fp32 LSE, merged by aiter's mla_reduce_v1",
+          "source": ["vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:572-585"],
+          "external": ["aiter 0.1.26:mla.py:1531-1545", "aiter 0.1.26:mla.py:1697-1707"],
+          "status": "source_read",
+          "checked": "read; measured-only part: where get_mla_metadata_v1 (aiter C++, kv_granularity 16) puts the split boundaries is not readable"
+        },
+        {
+          "id": "asm_opaque",
+          "claim": "The stage-1 decode is aiter's prebuilt asm kernel (mla_decode_stage1_asm_fwd, persistent, nhead 16 native): its KV tile, whether it rounds P before the PV MFMA and its split boundaries cannot be read from source; this table takes the tile and the numerator rounding as measured deployment inputs (no default) and the split cap from the vLLM rule",
+          "external": ["aiter 0.1.26:mla.py:1426-1427", "aiter 0.1.26:mla.py:1660-1680"],
+          "status": "source_read",
+          "checked": "read; not run (the asm kernel was not fitted against the template's reference)"
+        },
+        {
+          "id": "absorb_bmm",
+          "claim": "The absorbed query is bmm(q_nope [heads, T, nope], W_UK_T [heads, nope, kv_lora]) in bf16 and the output is bmm(o_lat [heads, T, kv_lora], W_UV [heads, kv_lora, v]) in bf16, with W_UK_T / W_UV the bf16 dequantised kv_b_proj split (AITER fp8 / fp4 bmm off by default)",
+          "source": ["vllm/models/deepseek_v32/amd/rocm.py:96-112", "vllm/models/deepseek_v32/amd/rocm.py:136-163", "vllm/model_executor/layers/attention/mla_attention.py:1278-1349"],
+          "status": "one_model",
+          "checked": "read; the GLM capture's weight index holds self_attn.W_UK_T bf16 [16, 192, 512] stride [229376, 512, 1] and self_attn.W_UV bf16 [16, 512, 256] stride [229376, 1, 512] per rank"
+        },
+        {
+          "id": "latent_out_dtype",
+          "claim": "The decode output is allocated in attn_metadata.attn_out_dtype = the model dtype (bf16) [T, heads, kv_lora_rank] before the W_UV bmm; no LSE is returned (no sinks, no DCP)",
+          "source": ["vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:1028-1032", "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py:735"],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

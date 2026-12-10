@@ -1,0 +1,544 @@
+{
+  "schema": 1,
+  "framework": "sglang",
+  "backend": "sgl_dsa",
+  "identify": {
+    "server_args": "--attention-backend dsa (the default for a DSA model: is_deepseek_dsa; 'nsa' is a deprecated alias), dsa decode backend 'triton' on HIP",
+    "impl": "sglang.srt.layers.attention.dsa_backend.DeepseekSparseAttnBackend (decode: _forward_triton_decode -> triton_sparse_mla_decode_splitk); indexer sglang.srt.layers.attention.dsa.dsa_indexer.Indexer.forward_cuda (HIP falls back to it)",
+    "note": "the DSA backend for an MLA layer with a lightning indexer. Not served end to end in this round: the image's source has a gfx942 implementation of every decode kernel (notes/i1_sglang_glm.md H: servable from the source's point of view; tilelang, fast_hadamard_transform and aiter are runtime dependencies; the full FP8 model's fit on TP4 MI300X is unverified), but no SGLang Freeze of such a layer exists, so every fact here is source_read. Both ops are out of the templates' scope by default: the fused top-k emits physical token slots, and the decode reads them through a token-level table with bf16 split partials"
+  },
+  "source": {
+    "repo": "sglang",
+    "commit": "22e1cb6d98",
+    "read_on": "2026-11-17",
+    "image": "lmsysorg/sglang-rocm:v0.5.23-rocm720-mi30x-20261115 (/sgl-workspace/sglang/python)",
+    "external": "aiter (the image's install)",
+    "notes": "<dev>/indexer_dev_v2/notes/i1_sglang_glm.md"
+  },
+  "ops": {
+    "sparse_indexer": {
+      "template": "sparse_indexer",
+      "native_sources": [
+        {
+          "file": "sglang/srt/layers/attention/dsa/dsa_indexer.py",
+          "symbol": "Indexer.forward_cuda, _get_q_k_bf16, _quantize_query, _store_index_k_cache, _get_logits_head_gate_fp32, _get_topk_paged",
+          "role": "index q / k (q from the q_a-normed q_lora, k LayerNorm + interleaved rope + a 128-d Hadamard), ue8m0 fp8 quant, the index-K store, the fp32 head gate, the aiter paged-MQA logits and the top-k"
+        },
+        {
+          "file": "sglang/kernels/ops/quantization/act_quant_tilelang.py",
+          "symbol": "act_quant (ue8m0)",
+          "role": "per (token, head) power-of-two scale and the clamped fp8 cast of the index query"
+        },
+        {
+          "file": "sglang/kernels/ops/kvcache/dsa_index_k_cache.py",
+          "symbol": "_set_k_and_s_triton_kernel",
+          "role": "the index-K page layout: page_size x 128 fp8 bytes (preshuffled in 16x16 tiles) then page_size fp32 scales"
+        },
+        {
+          "file": "sglang/srt/layers/attention/dsa/dsa_topk_backend.py",
+          "symbol": "DSATopKBackend.topk_transform",
+          "role": "fast_topk_transform_fused (physical slots through page_table_1) or the plain top-k"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "sglang_use_aiter": {
+          "how": "env SGLANG_USE_AITER (the paged-MQA logits are aiter on HIP either way; the index-K writer and the 64-token preshuffled page need it)"
+        },
+        "fuse_topk": {
+          "how": "env SGLANG_DSA_FUSE_TOPK",
+          "default": "True"
+        },
+        "index_topk": {
+          "how": "config index_topk"
+        },
+        "index_page_size": {
+          "how": "the index-K pool's index_page_size (64 with aiter preshuffle, 1 on the legacy path)"
+        },
+        "index_cache_stride": {
+          "how": "bytes between index-K pages (the pool buffer [pages, page_size * (head_dim + 4)] uint8)"
+        },
+        "index_page_table_stride": {
+          "how": "the row stride of the indexer's real_page_table (page ids, int32)"
+        },
+        "max_len": {
+          "how": "the logits width: real_page_table.shape[1] * page_size (the context length under a CUDA graph)"
+        },
+        "k_write_in_stage": {
+          "how": "the stage cut, stated by the recipe / Contract: True when the indexer stage quantises and writes the current token's index key",
+          "default": "False"
+        },
+        "max_query_len": {
+          "how": "query tokens per request in the decode step",
+          "default": "1"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "fp8_max_arch": "{'gfx942': 224.0, 'gfx950': 448.0}.get(gfx, 0.0)"
+      },
+      "op_params": {
+        "granularity": {
+          "expr": "'token'",
+          "facts": [
+            "logits"
+          ]
+        },
+        "block_size": {
+          "expr": "1",
+          "facts": [
+            "logits"
+          ]
+        },
+        "score": {
+          "expr": "'relu_weighted_sum'",
+          "facts": [
+            "logits",
+            "head_gate"
+          ]
+        },
+        "topk": {
+          "expr": "index_topk",
+          "facts": [
+            "topk"
+          ]
+        },
+        "force_first": {
+          "expr": "0",
+          "facts": [
+            "topk"
+          ]
+        },
+        "force_local": {
+          "expr": "0",
+          "facts": [
+            "topk"
+          ]
+        },
+        "q_fmt": {
+          "expr": "arch_fp8",
+          "facts": [
+            "index_q"
+          ]
+        },
+        "k_fmt": {
+          "expr": "arch_fp8",
+          "facts": [
+            "index_k_cache"
+          ]
+        },
+        "k_scale": {
+          "expr": "'fp32_per_token'",
+          "facts": [
+            "index_k_cache"
+          ]
+        },
+        "k_layout": {
+          "expr": "'shuffle16'",
+          "facts": [
+            "index_k_cache"
+          ]
+        },
+        "cache_block": {
+          "expr": "index_page_size",
+          "facts": [
+            "index_k_cache"
+          ]
+        },
+        "bt_stride": {
+          "expr": "index_page_table_stride",
+          "facts": [
+            "index_k_cache"
+          ]
+        },
+        "k_strides": {
+          "expr": "{'page': index_cache_stride}",
+          "facts": [
+            "index_k_cache"
+          ]
+        },
+        "max_len": {
+          "expr": "max_len",
+          "facts": [
+            "logits"
+          ]
+        },
+        "kv_write": {
+          "expr": "'fold' if k_write_in_stage else 'none'",
+          "facts": [
+            "index_k_write"
+          ]
+        },
+        "k_quant": {
+          "expr": "'ue8m0' if k_write_in_stage else ''",
+          "facts": [
+            "index_k_write"
+          ]
+        },
+        "fp8_max": {
+          "expr": "fp8_max_arch if k_write_in_stage else 0.0",
+          "facts": [
+            "index_k_write"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 MFMA for"
+        },
+        {
+          "when": "fuse_topk",
+          "why": "the fused top-k (fast_topk_transform_fused, the default) maps the selected positions through page_table_1 and emits physical token slots, not logical positions"
+        },
+        {
+          "when": "index_page_size % 16 != 0",
+          "why": "the legacy page size 1 index cache (no aiter preshuffle) is not a 16-token packed layout"
+        },
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify block scores several query rows per request"
+        }
+      ],
+      "facts": [
+        {
+          "id": "index_q",
+          "claim": "The index query is wq_b(q_lora) [T, heads, 128] with interleaved RoPE on its first 64 dims and a 128-d Hadamard (scale 128^-0.5), quantised by the tilelang act_quant with a ue8m0 per (token, head) scale (fnuz with fp8_max 224 on gfx94x), clamped to +-fp8_max; the scale is folded into the head gate",
+          "source": [
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:1039-1089",
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:281-293",
+            "sglang/kernels/ops/quantization/act_quant_tilelang.py:44-122"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "head_gate",
+          "claim": "The fp32 head weight is (w_raw * n_heads^-0.5) * q_scale * head_dim^-0.5 (torch.compile'd; whether the bf16 rounding of w_raw * n_heads^-0.5 survives compilation is not settled by the source)",
+          "source": [
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:665-696"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "index_k_cache",
+          "claim": "The index-K pool stores per page page_size x 128 fp8 bytes (preshuffled 16 x 16 tiles: byte of (o, c) = (o//16)*16*128 + (c//16)*256 + (o%16)*16 + c%16) followed by page_size fp32 scales; index_page_size is 64 with aiter preshuffle; the indexer's page table is page_table_1[:, ::page] // page",
+          "source": [
+            "sglang/kernels/ops/kvcache/dsa_index_k_cache.py:221-283",
+            "sglang/srt/mem_cache/index_key_cache.py:21-44",
+            "sglang/srt/mem_cache/memory_pool.py:5506-5543",
+            "sglang/srt/arg_groups/model_overrides/deepseek_v2.py:157-184"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "index_k_write",
+          "claim": "The current token's key (wk -> LayerNorm with bias -> interleaved rope -> Hadamard) is quantised and stored before the logits (aiter indexer_k_quant_and_cache with SGLANG_USE_AITER, else tilelang act_quant + the Triton store), at the main KV write's out_cache_loc",
+          "source": [
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:2107-2215",
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:2444-2451"
+          ],
+          "status": "source_read",
+          "checked": "read; the aiter writer's C++ rounding is not in the source"
+        },
+        {
+          "id": "logits",
+          "claim": "Logits on HIP are always aiter's paged-MQA logits: fp32 sum_h w_h relu(k_scale_t q_h . k_t), -inf past the context length; the width is the page table's columns x page size",
+          "source": [
+            "sglang/kernels/ops/attention/dsa/paged_mqa_logits.py:95-126",
+            "sglang/srt/layers/attention/dsa/paged_mqa_logits_backend.py:24-31",
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:1421-1423"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "topk",
+          "claim": "Top-k (2048) on HIP is sgl_kernel fast_topk_transform_fused by default (SGLANG_DSA_FUSE_TOPK): an exact top-k on fp32 logits over [0, len) whose output is mapped through page_table_1 to physical token slots, -1 fill, rows of len <= k = 0..len-1; ties by arrival order; no forced positions for a config without index_init_tokens / index_local_tokens",
+          "source": [
+            "sglang/srt/layers/attention/dsa/dsa_indexer_metadata.py:141-182",
+            "sglang/srt/layers/attention/dsa/dsa_topk_backend.py:93-208",
+            "sglang/kernels/aot/include/hip/dsa_topk_coop.cuh:294-311",
+            "sglang/srt/layers/attention/dsa/dsa_indexer.py:471-474"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    },
+    "mla_decode": {
+      "template": "mla_decode",
+      "native_sources": [
+        {
+          "file": "sglang/srt/layers/attention/dsa_backend.py",
+          "symbol": "DeepseekSparseAttnBackend.forward_decode, _forward_triton_decode, _get_fused_topk_page_table",
+          "role": "the latent cache write (store_mla), the selected slots (page_table_1) and the Triton split-K sparse MLA decode"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/dsa/triton_sparse_mla_decode.py",
+          "symbol": "triton_sparse_mla_decode_splitk",
+          "role": "kv_splits (32 at batch 1-19 on MI300X), qk_scale = scale * log2(e)"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/dsa/triton_sparse_mla.py",
+          "symbol": "_sparse_mla_split_kernel, _sparse_mla_reduce_kernel",
+          "role": "per-split online softmax, bf16 P, bf16 normalised partials + fp32 LSE, the log-space reduce"
+        },
+        {
+          "file": "sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py",
+          "symbol": "rocm_absorb_q_bmm, rocm_absorb_v_bmm",
+          "role": "the W_UK absorb (bf16 bmm eager, aiter a8w8 batched GEMM under CUDA-graph capture on gfx942) and the bf16 W_UV bmm"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16"
+        },
+        "kv_cache_dtype": {
+          "how": "the resolved KV cache dtype (bf16 on gfx942 by default; fp8_e4m3 on gfx95 with aiter)"
+        },
+        "kv_lora_rank": {
+          "how": "config kv_lora_rank"
+        },
+        "softmax_scale": {
+          "how": "layer.scaling = (qk_nope + qk_rope)^-0.5 (no yarn mscale with rope_type default)"
+        },
+        "kv_cache_stride": {
+          "how": "the latent pool buffer's stride() ([slots, 1, kv_lora + rope])"
+        },
+        "block_table_stride": {
+          "how": "req_to_token.stride(0)"
+        },
+        "w_uk_t_stride": {
+          "how": "self_attn.w_kc.stride()"
+        },
+        "w_uv_stride": {
+          "how": "self_attn.w_vc.stride()"
+        },
+        "kv_splits": {
+          "how": "triton_sparse_mla_decode_splitk's kv_splits: prev_pow2(min(target_wg // bs, 32)), target_wg = 2 x CUs for bs <= 19"
+        },
+        "fuse_topk": {
+          "how": "env SGLANG_DSA_FUSE_TOPK",
+          "default": "True"
+        },
+        "cuda_graph": {
+          "how": "the decode runs under a captured CUDA graph (not --disable-cuda-graph)",
+          "default": "True"
+        },
+        "dcp_size": {
+          "how": "attention decode-context-parallel size",
+          "default": "1"
+        },
+        "split_partial_fmt": {
+          "how": "the format the split-K kernel stores its normalised partials in (triton_sparse_mla.py: bf16 for a bf16 query; the fused single-split kernel at kv_splits 1 stores O directly)",
+          "default": "'bf16'"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3', 'fp8_e5m2']"
+      },
+      "op_params": {
+        "kv_select": {
+          "expr": "'index_list'",
+          "facts": [
+            "selection"
+          ]
+        },
+        "kv_write": {
+          "expr": "'fold'",
+          "facts": [
+            "cache_write"
+          ]
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": [
+            "cache_write"
+          ]
+        },
+        "kv_scale": {
+          "expr": "''",
+          "facts": [
+            "cache_write"
+          ]
+        },
+        "kv_read_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "block_size": {
+          "expr": "1",
+          "facts": [
+            "selection"
+          ]
+        },
+        "bt_stride": {
+          "expr": "block_table_stride",
+          "facts": [
+            "selection"
+          ]
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'pos': kv_cache_stride[0], 'rope_offset': kv_lora_rank * kv_cache_stride[2]}",
+          "facts": [
+            "selection"
+          ]
+        },
+        "scale": {
+          "expr": "softmax_scale",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "tile": {
+          "expr": "32",
+          "facts": [
+            "splits"
+          ]
+        },
+        "splits_max": {
+          "expr": "kv_splits",
+          "facts": [
+            "splits"
+          ]
+        },
+        "split_work": {
+          "expr": "0",
+          "facts": [
+            "splits"
+          ]
+        },
+        "q_lat_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "absorb"
+          ]
+        },
+        "q_fmt": {
+          "expr": "''",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "p_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "o_lat_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "w_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "absorb"
+          ]
+        },
+        "w_uk_strides": {
+          "expr": "{'head': w_uk_t_stride[0], 'nope': w_uk_t_stride[1], 'lat': w_uk_t_stride[2]}",
+          "facts": [
+            "absorb"
+          ]
+        },
+        "w_uv_strides": {
+          "expr": "{'head': w_uv_stride[0], 'lat': w_uv_stride[1], 'v': w_uv_stride[2]}",
+          "facts": [
+            "absorb"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "fuse_topk",
+          "why": "with the fused top-k the index list holds physical token slots (page_table_1 = topk_indices), read without a table; the template maps logical positions through a page table"
+        },
+        {
+          "when": "not fuse_topk",
+          "why": "the token-level req_to_token table (one slot per position, rows by req_pool_indices) is not a page table mla_decode reads"
+        },
+        {
+          "when": "split_partial_fmt == 'bf16' and kv_splits > 1",
+          "why": "the split partials are normalised and stored in bf16 (acc / l -> bf16, fp32 LSE) before the log-space reduce; mla_decode keeps fp32 partials"
+        },
+        {
+          "when": "cuda_graph and gfx == 'gfx942'",
+          "why": "under CUDA-graph capture on gfx942 the W_UK absorb is aiter's a8w8 batched GEMM (per-token-group fp8 q, per-tensor requantised w_kc), not a bf16 bmm"
+        },
+        {
+          "when": "kv_fp8",
+          "why": "an fp8 latent cache is another kernel variant"
+        },
+        {
+          "when": "dcp_size > 1",
+          "why": "decode context parallel takes _forward_triton_dcp"
+        }
+      ],
+      "facts": [
+        {
+          "id": "selection",
+          "claim": "The decode reads page_table_1 rows: with the fused top-k they are the indexer's physical token slots (-1 = skipped), otherwise logical positions transformed through the token-level page table (page size 1); the kernel uses each index as a KV row id, valid when >= 0",
+          "source": [
+            "sglang/srt/layers/attention/dsa_backend.py:3040-3056",
+            "sglang/kernels/ops/attention/dsa/triton_sparse_mla.py:946-954"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_write",
+          "claim": "forward_decode stores the current token's latent row (kv_a-normed k_nope | rope k_pe) with store_mla at out_cache_loc before attending; the latent pool is [slots, 1, kv_lora + rope] bf16 by default on gfx942",
+          "source": [
+            "sglang/srt/layers/attention/dsa_backend.py:3008-3018"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "numerics",
+          "claim": "Per split: S = q_nope . kv[:kv_lora] + q_rope . kv[kv_lora:] (bf16 dots, fp32 accumulate) * scale * log2(e), base-2 online softmax, P cast to bf16 before P . V (V = the latent), partial acc / l stored bf16 with an fp32 LSE; the reduce weights the splits by exp2(lse) in fp32 and stores bf16",
+          "source": [
+            "sglang/kernels/ops/attention/dsa/triton_sparse_mla.py:946-1044",
+            "sglang/kernels/ops/attention/dsa/triton_sparse_mla.py:1046-1110"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "splits",
+          "claim": "BLOCK_K 32 on a 64 KiB LDS device, kv_splits = prev_pow2(min(target_wg // bs, 32)) with target_wg = 2 x CUs for bs <= 19 (32 splits at batch 1-4 on MI300X), computed on the host from topk",
+          "source": [
+            "sglang/kernels/ops/attention/dsa/triton_sparse_mla.py:203-262",
+            "sglang/kernels/ops/attention/dsa/triton_sparse_mla_decode.py:126-176"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "absorb",
+          "claim": "W_UK absorb: eager bf16 bmm with w_kc dequantised to bf16; under CUDA-graph capture on gfx942 aiter's batched a8w8 GEMM (q_nope per (token, 128-group) fp8, w_kc per-tensor requantised); W_UV: bf16 bmm on gfx942",
+          "source": [
+            "sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py:239-297",
+            "sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py:327-386"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

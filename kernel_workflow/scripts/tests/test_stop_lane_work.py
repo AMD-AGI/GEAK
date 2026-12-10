@@ -77,8 +77,14 @@ def test_block_writes_stop_file_and_gpu_lock_refuses_under_it(tmp_path):
     assert "benchmark_engineer" in (lane / ".geak_stop").read_text()
 
     ran = lane / "workspace" / "ran"
+    # Should the stop check ever regress, the wrapper must still not reach the team's shared lock
+    # dir (/tmp/team_gpu_locks) or a caller's multinode lease dir.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GEAK_MN_STATE", "GEAK_MN_HOP", "GEAK_MN_LEASE_DIR", "GEAK_GPU_LEASE_ACTIVE")}
+    env.update(KERNEL_EXTRACT_LOCK_DIR=str(tmp_path / "gpu_locks"), GEAK_GPU_REQUIRE_IDLE="0",
+               KERNEL_ENV_SKIP_ENUM_REAP="1", KERNEL_ENV_KEEP_ARCH="1")
     out = subprocess.run(["bash", str(GPU_LOCK), "0", "touch", str(ran)], cwd=lane / "workspace",
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, env=env)
     assert out.returncode == 87
     assert "GEAK_LANE_STOPPED" in out.stderr
     assert not ran.exists()

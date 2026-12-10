@@ -1,0 +1,253 @@
+{
+  "schema": "freeze_docker.signatures/1",
+  "notes": [
+    "Failure signatures of a layer freeze, matched in 'priority' order (lowest first): first against the failed step's",
+    "own evidence (its freeze_status detail and <step>_<kind>.out of this attempt), and only when nothing matches there",
+    "against the failing phase's log, the step outputs written during the attempt and the failed steps' details.",
+    "The first match is the primary signature (its action runs); every match is recorded.",
+    "owner: config (fixed by other init / from-kf parameters), harness (a code defect: overlay patch),",
+    "environment (the machine: retried or reported, never patched).",
+    "action.type: raise_synth_ref_timeout | infer_prefix | determinism_ladder | reduce_memory | retry | code_repair | give_up.",
+    "Framework-specific knobs: a ladder rung with 'frameworks' applies to those only (spec.framework.name, else --framework,",
+    "else vllm); reduce_memory takes its flags from 'knobs' of the framework and gives up for a framework it has none for.",
+    "max_attempts: repairs of this signature before it escalates ('escalate', default give_up).",
+    "Each evidence entry is a Python regex (re.M); the new interface tokens (SYNTH_REF_TIMEOUT:, LAYER_PREFIX_UNRESOLVED:,",
+    "BASELINE_NOISE_HINT:, FREEZE_PREFLIGHT:) and the messages of harnesses without them are both listed."
+  ],
+  "signatures": [
+    {
+      "id": "harness_capability",
+      "owner": "harness",
+      "priority": 3,
+      "evidence": ["FREEZE_DOCKER_UNSUPPORTED:"],
+      "action": {"type": "code_repair", "hint": "the harness lacks an option the repair needs (GUIDE A1-A4 not merged?)"},
+      "max_attempts": 1,
+      "description": "the harness in use cannot express the configuration (an init / from-kf option it does not have)"
+    },
+    {
+      "id": "docker_error",
+      "owner": "environment",
+      "priority": 5,
+      "evidence": [
+        "docker: Error response from daemon",
+        "Unable to find image \\S+ locally",
+        "Cannot connect to the Docker daemon",
+        "docker: invalid reference format"
+      ],
+      "action": {"type": "give_up", "hint": "fix the docker setup (image, socket, mounts) and rerun freeze_docker"},
+      "max_attempts": 0,
+      "description": "the sibling container did not start"
+    },
+    {
+      "id": "disk_full",
+      "owner": "environment",
+      "priority": 6,
+      "evidence": [
+        "No space left on device",
+        "inline_container\\.cc.*unexpected pos"
+      ],
+      "action": {"type": "give_up", "hint": "free disk (task dir refs, prune cache) and rerun"},
+      "max_attempts": 0,
+      "description": "a full disk (the smoke native refs are GBs per rank)"
+    },
+    {
+      "id": "synth_ref_timeout",
+      "owner": "config",
+      "priority": 10,
+      "evidence": [
+        "SYNTH_REF_TIMEOUT:",
+        "pool synth_ref: .* exceeded \\d+s"
+      ],
+      "action": {"type": "raise_synth_ref_timeout", "factors": [2, 4, 4], "default_timeout": 3600, "from_step": "capture"},
+      "max_attempts": 3,
+      "escalate": "code_repair",
+      "description": "the live reference build (synth_ref) ran out of its time limit"
+    },
+    {
+      "id": "layer_prefix",
+      "owner": "config",
+      "priority": 20,
+      "evidence": [
+        "LAYER_PREFIX_UNRESOLVED:",
+        "layer weights do not match",
+        "(?:missing|KeyError|[Nn]ot found|[Nn]o such|unexpected)\\W.*weight_scale_inv",
+        "FREEZE_PREFLIGHT:.*\"check\"\\s*:\\s*\"weights\""
+      ],
+      "action": {"type": "infer_prefix", "from_step": "scaffold"},
+      "max_attempts": 2,
+      "escalate": "code_repair",
+      "description": "the layer was built under the wrong module prefix (modules_to_not_convert mismatch) or none was resolved"
+    },
+    {
+      "id": "oom_kv",
+      "owner": "config",
+      "priority": 30,
+      "evidence": [
+        "out of memory",
+        "OutOfMemoryError",
+        "hipErrorOutOfMemory",
+        "larger than the maximum number of tokens that can be stored in KV cache",
+        "larger than the available KV cache memory",
+        "No available memory for the cache blocks",
+        "KV cache is too small",
+        "max[-_]model[-_]len\\b.*\\b(too large|larger than|exceeds|greater than)"
+      ],
+      "action": {"type": "reduce_memory", "margin": 8192, "gpu_memory_utilization_step": 0.05,
+                 "gpu_memory_utilization_floor": 0.6, "from_step": "capture",
+                 "knobs": {
+                   "vllm": {"max_len": "--max-model-len", "mem_fraction": "--gpu-memory-utilization",
+                            "mem_fraction_default": 0.9},
+                   "sglang": {"max_len": "--context-length", "mem_fraction": "--mem-fraction-static",
+                              "mem_fraction_default": 0.88}
+                 }},
+      "max_attempts": 3,
+      "escalate": "give_up",
+      "description": "the engine does not fit (KV cache / max-model-len too large, device OOM)"
+    },
+    {
+      "id": "baseline_noise",
+      "owner": "config",
+      "priority": 40,
+      "evidence": [
+        "BASELINE_NOISE_HINT:",
+        "BASELINE_NOISE max_rel_err \\S+ is not well below tol",
+        "BASELINE_NOISE not finite",
+        "native run-to-run noise \\S+ > ",
+        "UT_HARNESS_INCOMPLETE",
+        "FREEZE_PREFLIGHT:.*\"check\"\\s*:\\s*\"determinism\""
+      ],
+      "action": {
+        "type": "determinism_ladder",
+        "from_step": "scaffold",
+        "rungs": [
+          {"id": "aiter_moe_off", "env": {"VLLM_ROCM_USE_AITER_MOE": "0"}, "frameworks": ["vllm"]},
+          {"id": "aiter_linear_off", "env": {"VLLM_ROCM_USE_AITER_LINEAR": "0"}, "frameworks": ["vllm"]},
+          {"id": "no_prefix_caching", "serve_flag": "--no-enable-prefix-caching", "frameworks": ["vllm"]},
+          {"id": "no_radix_cache", "serve_flag": "--disable-radix-cache", "frameworks": ["sglang"]},
+          {"id": "sorted_moe_topk", "env": {"MK_SORTED_MOE_TOPK": "1"}, "when": "moe", "frameworks": ["vllm"]}
+        ]
+      },
+      "max_attempts": 4,
+      "escalate": "code_repair",
+      "description": "the native layer is not run-to-run deterministic (or does not reproduce its own reference)"
+    },
+    {
+      "id": "timing_contended",
+      "owner": "environment",
+      "priority": 50,
+      "evidence": [
+        "timing contended",
+        "timing=contended",
+        "noisy GPU\\? rerun --from smoke"
+      ],
+      "action": {"type": "retry", "backoff_s": 120},
+      "max_attempts": 2,
+      "escalate": "give_up",
+      "description": "the stub timing left the 0.90-1.10 band (interference on the GPUs)"
+    },
+    {
+      "id": "gpu_lock_timeout",
+      "owner": "environment",
+      "priority": 51,
+      "evidence": [
+        "ERROR: Failed to acquire GPU \\S+ lock after",
+        "ERROR: no free\\+idle GPU in pool",
+        "ERROR: GPU \\S+ still shows foreign work after",
+        "GPU_GROUP: FAIL GPU \\d+ of TP group"
+      ],
+      "action": {"type": "retry", "backoff_s": 300},
+      "max_attempts": 2,
+      "escalate": "give_up",
+      "description": "the GPU lease was not granted (another job holds the group)"
+    },
+    {
+      "id": "leg_timeout",
+      "owner": "environment",
+      "priority": 52,
+      "evidence": [
+        "leg\\(\\w+\\) under .* exceeded \\d+s",
+        "pool \\S+: .* exceeded \\d+s"
+      ],
+      "action": {"type": "retry", "backoff_s": 60},
+      "max_attempts": 1,
+      "escalate": "code_repair",
+      "description": "a harness leg / rank pool other than synth_ref timed out"
+    },
+    {
+      "id": "hip_fault",
+      "owner": "harness",
+      "priority": 60,
+      "evidence": [
+        "Memory access fault",
+        "hipErrorIllegalAddress",
+        "illegal memory access",
+        "HSA_STATUS_ERROR",
+        "GPU core dump"
+      ],
+      "action": {"type": "code_repair"},
+      "max_attempts": 2,
+      "description": "a GPU fault in a rank process"
+    },
+    {
+      "id": "unknown_interface",
+      "owner": "harness",
+      "priority": 61,
+      "evidence": ["UNKNOWN_INTERFACE \\S+"],
+      "action": {"type": "code_repair", "hint": "framework drift: see docs/framework_port.md"},
+      "max_attempts": 2,
+      "description": "a shim met an interface variant it does not know"
+    },
+    {
+      "id": "import_error",
+      "owner": "harness",
+      "priority": 62,
+      "evidence": ["\\bImportError\\b", "\\bModuleNotFoundError\\b"],
+      "action": {"type": "code_repair"},
+      "max_attempts": 2,
+      "description": "an import failed in harness code"
+    },
+    {
+      "id": "argparse_error",
+      "owner": "harness",
+      "priority": 63,
+      "evidence": ["error: unrecognized arguments", "error: argument \\S+"],
+      "action": {"type": "code_repair", "hint": "the harness lacks an option the driver needs (an interface not merged yet?)"},
+      "max_attempts": 1,
+      "description": "a harness CLI refused the arguments"
+    },
+    {
+      "id": "rank_crash",
+      "owner": "harness",
+      "priority": 64,
+      "evidence": ["rank \\d+ exited -?\\d+", "pool \\S+: .*; rank \\d+ exited"],
+      "action": {"type": "code_repair"},
+      "max_attempts": 2,
+      "description": "a rank process of the harness died"
+    },
+    {
+      "id": "verify_fail",
+      "owner": "harness",
+      "priority": 70,
+      "evidence": ["FREEZE_VERIFY: FAIL"],
+      "action": {"type": "code_repair"},
+      "max_attempts": 2,
+      "description": "the independent verification failed (its ERROR lines are the evidence)"
+    },
+    {
+      "id": "harness_traceback",
+      "owner": "harness",
+      "priority": 80,
+      "evidence": ["Traceback \\(most recent call last\\)"],
+      "action": {"type": "code_repair"},
+      "max_attempts": 2,
+      "description": "an uncaught exception in harness code"
+    }
+  ],
+  "fallback": {
+    "id": "unclassified",
+    "owner": "harness",
+    "action": {"type": "code_repair"},
+    "max_attempts": 1,
+    "description": "a failed phase whose evidence matches no signature"
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "template": "sparse_latent_attn",
+  "version": 1,
+  "written": "2026-11-30",
+  "changes": [
+    {
+      "version": 1,
+      "date": "2026-11-30",
+      "item": "K2",
+      "what": "First version, written with the K2 header (fuse_gate.KS_LOCATE: kernel_src is this file's own dir when it holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src; _kernel_src = _KS).",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header)"
+    },
+    {
+      "version": 1,
+      "date": "2026-11-30",
+      "item": "initial",
+      "what": "New template (not a decode_attention variant: ports ln1_out -> attn_out, the q / kv projections, a single latent K = V row in packed fp8 records, the compressor state machine, the indexer and the grouped low-rank output projection are inside the stage; five caches). Variants select window / all / indexer.",
+      "tests": "tests/test_params.py; synthetic bench op_model.py (scripts in /mkattn/scripts/op_model_check.py of the development run); the real csa_moe attn stage gate (see verified_on)"
+    },
+    {
+      "version": 1,
+      "date": "2026-11-30",
+      "item": "perf",
+      "what": "(same day, before any release; the K2 entry stays the newest per the K2 convention) Performance rework (real csa_moe attn stage: 0.370x -> ~1.3x of native): flag barrier with one L2 write-back per block and a block-0 relay of a go flag (was: every wave released / acquired, every block polled every flag); attention tile and indexer scores on the MFMA (bf16 16x16x16, fp8 16x16x32 on the raw e4m3fnuz key bytes); top-k as an LDS-staged one-block radix select for n_ent <= 11264 and a grid-wide one (first-digit histogram from the scores phase, per-block chunks, per-block counts) above; per-wave / per-split-block parallel combine; splits over the concatenated key list (SPLITS = ceil((window + selection) / tile) <= 64, a tuning rule: the split structure is below tol); balanced GEMV row spaces, weight prefetch before barriers; mk_stage ws sizing fixed (index-key table width x IK_EPB, was CMP_EPB: a KEYS overrun on shapes with different page sizes).",
+      "tests": "tests/test_params.py (24, + the split rule and the MFMA refusals); synthetic bench on 4 shapes (template / hollow / blocks 1 / 7, SEL and cache bytes vs native); the real csa_moe attn stage gate (verified_on)"
+    }
+  ],
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "installed in the vllm-openai-rocm nightly image (mk-dsv4-attn container, 2026-11-30)",
+    "note": "Used: flydsl.compiler (kernel, jit), flydsl.expr (thread_idx, block_idx, SharedAllocator, rocdl.cvt_pk_fp8_f32 / cvt_f32_fp8 / ds_bpermute / readlane), flydsl._mlir.dialects {arith, llvm, math, scf}, flydsl.expr.typing; mk_runtime.device (fences, store_coherent, wait_until, realtime) and mk_runtime.scratch (StandaloneCtx, SITE_SCRATCH); all imported in the container before use.",
+    "recheck_on_upgrade": [
+      "flydsl",
+      "vllm (deepseek_v4 attention / compressor / indexer, rocm_aiter_mla_sparse)",
+      "aiter (gemm_a8w8_blockscale_bpreshuffle, group quant)"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "route=direct WIP of this workflow on DeepSeek-V4-Flash csa_moe (the direct author's /mkrun/eval/direct/csa_moe/workspace/kernel_src/stage_attn.py + mk_ops.py, read 2026-11-30; not gate-passed at the time)",
+      "files": [
+        "stage_attn.py",
+        "mk_ops.py",
+        "mk_adapter.py"
+      ],
+      "took": [
+        "the phase decomposition (projections -> norms / records / state rows -> group-end entries + wq_b -> q heads -> indexer scores -> radix top-k -> split attention -> combine -> o_a -> o_b) and the grid-stride work split of every phase",
+        "the IR helper idioms (raw i64 addressing, ds_bpermute butterflies, fp8 byte encode / decode through the fnuz hardware converts, OCP e4m3 as the fnuz code of v / 2)",
+        "the fp8 block GEMV in the aiter order (exact 128-wide block sums, then fma(block sum, a_scale * w_scale)) and the B-preshuffle (16 x 16) addressing",
+        "the per-step numerics of the Contract's reference (qr / z fp8 requant, bf16 stores, UE8M0 records, indexer key read as e4m3fnuz with a maxNum relu, P rounded to bf16)"
+      ],
+      "did_not_take": [
+        "every model size as a constant: all sizes, formats, strides and paths are parameters derived from op_spec + backend facts",
+        "the layer kernel's sync() / allreduce() hooks: a standalone stage with flag barriers in its own scratch (epoch = ctx.seq) and the launcher's all-reduce (linear template convention)",
+        "the fused main + indexer compressor buffer (_fused_compressor_weight): the two compressor weights are read separately (same fp32 GEMM per column)"
+      ]
+    },
+    {
+      "source": "this workflow's templates (decode_attention, sparse_indexer, linear; read 2026-11-30)",
+      "files": [
+        "stage_decode_attention.py",
+        "stage_sparse_indexer.py",
+        "linear/mk_stage.py",
+        "params.py",
+        "op_model.py"
+      ],
+      "took": [
+        "the file structure / interface (parameter block, render / fill, launcher cache keyed by width and blocks, StandaloneCtx + ctl block, scratch flags carrying the launch epoch)",
+        "the standalone all-reduce of the ranks' bf16 partials (linear/mk_stage.py: PeerGroup + selftest_kernels.build_allreduce)",
+        "the split-K decode with the sink only in the combine (decode_attention / the native partial + reduce kernels)",
+        "the performance rework: the MFMA operand layouts and the 16-byte-piece key order of mla_decode / sparse_indexer (bf16 16x16x16 with V^T assembled by v_perm_b32; fp8 16x16x32 logits summed across a 16-lane row)"
+      ],
+      "did_not_take": []
+    },
+    {
+      "source": "vLLM 0.34.1rc1.dev173 ROCm (installed in the image) + aiter 0.1.29.post1",
+      "files": [
+        "vllm/models/deepseek_v4/attention.py",
+        "vllm/models/deepseek_v4/amd/rocm.py",
+        "vllm/models/deepseek_v4/compressor.py",
+        "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py",
+        "vllm/models/deepseek_v4/common/ops/save_partial_states.py",
+        "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py",
+        "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+        "vllm/v1/attention/backends/mla/sparse_swa.py"
+      ],
+      "took": [
+        "the split heuristic (_decode_num_splits: waves * (1 / s + 0.04) over 1..16, snapped down to equal waves and tile iterations) on the ragged buffer widths (window, index_topk or every entry)",
+        "the record layouts (fp8_ds_mla page: data then scales; index-key page: fp8 rows then fp32 scales), the writers' fp8 flavours (SWA e4m3fnuz / 224 on gfx942, compressed OCP e4m3 / 448), the state rows (fp32 kv | score + ape)",
+        "the pooling (overlap for ratio 4: the previous group's rows read the first half), rope at the group's first position, the index q (bf16, UE8M0 fnuz 224, scales folded into the head weights)"
+      ],
+      "did_not_take": [
+        "the backend's separate kernels and their exact fp32 summation orders (judged against float64)",
+        "writing the indexer's selection into the parent-supplied topk_indices_buffer (the stage keeps it in its scratch; see known_limits)",
+        "the performance rework: the backend's split count (_decode_num_splits) -- the template splits so that every split holds one tile at the longest key list; the counter-check splits_1 shows the split structure is below tol"
+      ]
+    }
+  ],
+  "verified_on": [
+    {
+      "what": "real stage gate: stage_gate.py check on a copy of /mkrun/eval/stage_tasks/csa_moe/attn (DeepSeek-V4-Flash csa_moe, TP4, MI300X gfx942, GPUs 0-3), kernel_src from stage_templates.py fill (template sha f1e333b4927e, SPLITS 20)",
+      "date": "2026-11-30",
+      "result": "STAGE_GATE PASS: run PASS (max err/tol 0.175 over 96 cases, BASELINE_NOISE 0.184), hollow FAIL, blocks 1 / 7 PASS",
+      "speedup": {
+        "geomean": 1.35,
+        "rank_median": 1.369,
+        "cases_ms": {
+          "w1_ctx1024": [
+            0.2056,
+            0.1316
+          ],
+          "w1_ctx20480": [
+            0.22,
+            0.1732
+          ],
+          "w1_ctx131072": [
+            0.2344,
+            0.1891
+          ]
+        },
+        "note": "[native, template] ms per call incl. the launcher's all-reduce; version 1 was 0.370"
+      },
+      "resources": {
+        "vgpr": 339,
+        "agpr_in_vgpr_count": true,
+        "sgpr_spill": 229,
+        "lds_bytes": 54080,
+        "scratch_bytes": 0
+      }
+    },
+    {
+      "what": "synthetic bench op_model.py on 4 shapes (dsv4_flash_tp4_indexer from the test model; window_ocp_h32_g4_pfp32, all_r8_noovl_fnuz_g1, indexer_h32_k256_w256 foreign), GPU 3, TP 1",
+      "date": "2026-11-30",
+      "result": "template err/tol <= 0.149 on every case; hollow >= 2.4; blocks 1 / 7 identical to 304; indexer selection = reference (SEL symmetric difference 0); written cache bytes = native's, no stray writes; repeat bit-equal",
+      "counter_checks": "swa_fmt_flip 1.6-9.0, cmp_fmt_flip 2.1-18.5, qkv / o_b layout flips 4.8-10.1, nan_keys_zero_flip inf; p_fmt_flip 0.06-0.14 and splits_1 0-0.14 below tol (the o_b fp8 crossing term dominates the tol)"
+    }
+  ],
+  "known_limits": [
+    "decode width 1 only; head_dim 512 with rope 64 (2 dims per thread, one 64-dim rope group); index_dim 128; index_heads and key_entries_per_page multiples of 16; key_read_fmt e4m3fnuz (the scores' fp8 MFMA); QUANT_BLOCK 64; q_lora_rank, hidden, o_b K multiples of 512; n_heads a multiple of 16; gfx942 only (fnuz hardware converts)",
+    "up to 9 flag barriers (indexer path at long contexts), 4 at short ones; the blocks must be co-resident; the per-split-block combine needs n_blocks >= SPLITS x head groups (else the last arrival merges the group)",
+    "VGPR ~310-340 (the attention MFMA tile's decode / operands), LDS 54080 B: one block per CU, one wave per SIMD",
+    "the indexer's top-k set is kept in the stage scratch; the parent-supplied topk_indices_buffer is not written (a layer that reads it elsewhere needs it)",
+    "the caches' block tables come from the step's KV handle (kv.tables by registry name); slot_args returns the weights only (Fuse must hand the caches / tables / scratch as skeleton arguments)"
+  ]
+}

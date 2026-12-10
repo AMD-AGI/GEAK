@@ -1,0 +1,2072 @@
+{
+  "model_path": "/nfs/data/DeepSeek-V4-Flash",
+  "tp": 4,
+  "tp_groups": "0+1+2+3",
+  "widths": [
+    1
+  ],
+  "context_buckets": [
+    1024,
+    20480,
+    131072
+  ],
+  "layer_kind": "csa_moe",
+  "layer_indices": [
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32,
+    34,
+    36,
+    38,
+    40,
+    42
+  ],
+  "representative_index": 4,
+  "target_callable": "vllm.models.deepseek_v4.amd.model:DeepseekV4DecoderLayer.forward",
+  "candidate_bind": {
+    "kind": "rebind",
+    "target": "vllm.models.deepseek_v4.amd.model:DeepseekV4DecoderLayer",
+    "impl_module": "mk_adapter",
+    "impl_attr": "MkDeepseekV4DecoderLayer",
+    "file": "kernel_src/mk_adapter.py"
+  },
+  "regime": {
+    "framework": "vllm",
+    "cuda_graph": true,
+    "enforce_eager": false,
+    "kv_cache_dtype": "fp8",
+    "env": {
+      "VLLM_ROCM_USE_AITER": "1"
+    },
+    "serve_flags": [
+      "--tensor-parallel-size",
+      "4",
+      "--trust-remote-code",
+      "--kv-cache-dtype",
+      "fp8",
+      "--block-size",
+      "256",
+      "--distributed-executor-backend",
+      "mp",
+      "--gpu-memory-utilization",
+      "0.85",
+      "--max-num-seqs",
+      "512",
+      "--max-num-batched-tokens",
+      "8192",
+      "--compilation-config",
+      "{\"mode\": 3, \"cudagraph_mode\": \"FULL_DECODE_ONLY\"}"
+    ],
+    "deployed_engine": {
+      "trust_remote_code": true,
+      "kv_cache_dtype": "fp8",
+      "distributed_executor_backend": "mp",
+      "tensor_parallel_size": 4,
+      "block_size": 256,
+      "gpu_memory_utilization": 0.85,
+      "max_num_batched_tokens": 8192,
+      "max_num_seqs": 512
+    },
+    "cuda_graph_mode": "see serve_flags --compilation-config {\"mode\": 3, \"cudagraph_mode\": \"FULL_DECODE_ONLY\"}",
+    "engine": {
+      "trust_remote_code": true,
+      "kv_cache_dtype": "fp8",
+      "max_model_len": 131336,
+      "distributed_executor_backend": "mp",
+      "tensor_parallel_size": 4,
+      "block_size": 256,
+      "gpu_memory_utilization": 0.85,
+      "max_num_batched_tokens": 8192,
+      "max_num_seqs": 512,
+      "enforce_eager": true
+    }
+  },
+  "random_draws": 8,
+  "tol": 0.373752,
+  "framework": {
+    "name": "vllm",
+    "commit": "5d35ce393",
+    "src_commit": "f09d5e30c35862c19a17dd1706147d29d1f7c4f4",
+    "image_digest": "sha256:0c030ba9e2e5fd2f45f2a048a1c8bb239d9674b63297166b79e258b4ce65c6cc",
+    "version": "0.32.1rc1.dev602+g5d35ce393.rocm100"
+  },
+  "gfx": "gfx942",
+  "leg_timeout_s": 1800,
+  "capture_settle_s": 0.3,
+  "loaded_formats": {
+    "params": {
+      "hc_attn_fn": [
+        [
+          24,
+          16384
+        ],
+        "float32",
+        [
+          16384,
+          1
+        ]
+      ],
+      "hc_ffn_fn": [
+        [
+          24,
+          16384
+        ],
+        "float32",
+        [
+          16384,
+          1
+        ]
+      ],
+      "hc_attn_base": [
+        [
+          24
+        ],
+        "float32",
+        [
+          1
+        ]
+      ],
+      "hc_ffn_base": [
+        [
+          24
+        ],
+        "float32",
+        [
+          1
+        ]
+      ],
+      "hc_attn_scale": [
+        [
+          3
+        ],
+        "float32",
+        [
+          1
+        ]
+      ],
+      "hc_ffn_scale": [
+        [
+          3
+        ],
+        "float32",
+        [
+          1
+        ]
+      ],
+      "attn.attn_sink": [
+        [
+          16
+        ],
+        "float32",
+        [
+          1
+        ]
+      ],
+      "attn._wqa_wkv_scale": [
+        [
+          12,
+          32
+        ],
+        "float32",
+        [
+          32,
+          1
+        ]
+      ],
+      "attn._wo_b_scale": [
+        [
+          32,
+          16
+        ],
+        "float32",
+        [
+          16,
+          1
+        ]
+      ],
+      "attn.fused_wqa_wkv.weight": [
+        [
+          1536,
+          4096
+        ],
+        "float8_e4m3fnuz",
+        [
+          4096,
+          1
+        ]
+      ],
+      "attn.q_norm.weight": [
+        [
+          1024
+        ],
+        "bfloat16",
+        [
+          1
+        ]
+      ],
+      "attn.wq_b.weight": [
+        [
+          8192,
+          1024
+        ],
+        "float8_e4m3fnuz",
+        [
+          1280,
+          1
+        ]
+      ],
+      "attn.wq_b.weight_scale_inv": [
+        [
+          64,
+          8
+        ],
+        "float32",
+        [
+          8,
+          1
+        ]
+      ],
+      "attn.kv_norm.weight": [
+        [
+          512
+        ],
+        "bfloat16",
+        [
+          1
+        ]
+      ],
+      "attn.wo_a.weight": [
+        [
+          2048,
+          4096
+        ],
+        "float8_e4m3fnuz",
+        [
+          4352,
+          1
+        ]
+      ],
+      "attn.wo_a.weight_scale_inv": [
+        [
+          16,
+          32
+        ],
+        "float32",
+        [
+          32,
+          1
+        ]
+      ],
+      "attn.wo_b.weight": [
+        [
+          4096,
+          2048
+        ],
+        "float8_e4m3fnuz",
+        [
+          2048,
+          1
+        ]
+      ],
+      "attn.indexer.wq_b.weight": [
+        [
+          8192,
+          1024
+        ],
+        "float8_e4m3fnuz",
+        [
+          1280,
+          1
+        ]
+      ],
+      "attn.indexer.wq_b.weight_scale_inv": [
+        [
+          64,
+          8
+        ],
+        "float32",
+        [
+          8,
+          1
+        ]
+      ],
+      "attn.indexer.weights_proj.weight": [
+        [
+          64,
+          4096
+        ],
+        "bfloat16",
+        [
+          4096,
+          1
+        ]
+      ],
+      "attn.indexer.compressor.ape": [
+        [
+          4,
+          256
+        ],
+        "float32",
+        [
+          256,
+          1
+        ]
+      ],
+      "attn.indexer.compressor.fused_wkv_wgate.weight": [
+        [
+          512,
+          4096
+        ],
+        "bfloat16",
+        [
+          4096,
+          1
+        ]
+      ],
+      "attn.indexer.compressor.norm.weight": [
+        [
+          128
+        ],
+        "bfloat16",
+        [
+          1
+        ]
+      ],
+      "attn.compressor.ape": [
+        [
+          4,
+          1024
+        ],
+        "float32",
+        [
+          1024,
+          1
+        ]
+      ],
+      "attn.compressor.fused_wkv_wgate.weight": [
+        [
+          2048,
+          4096
+        ],
+        "bfloat16",
+        [
+          4096,
+          1
+        ]
+      ],
+      "attn.compressor.norm.weight": [
+        [
+          512
+        ],
+        "bfloat16",
+        [
+          1
+        ]
+      ],
+      "ffn.gate.weight": [
+        [
+          256,
+          4096
+        ],
+        "bfloat16",
+        [
+          4096,
+          1
+        ]
+      ],
+      "ffn.gate.e_score_correction_bias": [
+        [
+          256
+        ],
+        "float32",
+        [
+          1
+        ]
+      ],
+      "ffn.shared_experts._gateup_scale": [
+        [
+          8,
+          32
+        ],
+        "float32",
+        [
+          32,
+          1
+        ]
+      ],
+      "ffn.shared_experts.gate_up_proj.weight": [
+        [
+          1024,
+          4096
+        ],
+        "float8_e4m3fnuz",
+        [
+          4096,
+          1
+        ]
+      ],
+      "ffn.shared_experts.down_proj.weight": [
+        [
+          4096,
+          512
+        ],
+        "float8_e4m3fnuz",
+        [
+          768,
+          1
+        ]
+      ],
+      "ffn.shared_experts.down_proj.weight_scale_inv": [
+        [
+          32,
+          4
+        ],
+        "float32",
+        [
+          4,
+          1
+        ]
+      ],
+      "attn_norm.weight": [
+        [
+          4096
+        ],
+        "bfloat16",
+        [
+          1
+        ]
+      ],
+      "ffn_norm.weight": [
+        [
+          4096
+        ],
+        "bfloat16",
+        [
+          1
+        ]
+      ]
+    },
+    "buffers": {
+      "attn._fused_compressor_weight": [
+        [
+          2560,
+          4096
+        ],
+        "bfloat16",
+        [
+          4096,
+          1
+        ]
+      ],
+      "attn.rotary_emb.cos_sin_cache": [
+        [
+          1048576,
+          64
+        ],
+        "float32",
+        [
+          64,
+          1
+        ]
+      ]
+    },
+    "deep": {
+      "ffn.experts.routed_experts|quant_method.moe_quant_config._w1.scale.b_mx_scale.storage.data": [
+        [
+          256,
+          128,
+          1024
+        ],
+        "uint8",
+        [
+          131072,
+          1024,
+          1
+        ]
+      ],
+      "ffn.experts.routed_experts|quant_method.moe_quant_config._w2.scale.b_mx_scale.storage.data": [
+        [
+          256,
+          16,
+          4096
+        ],
+        "uint8",
+        [
+          65536,
+          4096,
+          1
+        ]
+      ],
+      "ffn.experts.routed_experts|w13_weight.storage.data": [
+        [
+          256,
+          2048,
+          1024
+        ],
+        "uint8",
+        [
+          2097152,
+          1,
+          2048
+        ]
+      ],
+      "ffn.experts.routed_experts|w2_weight.storage.data": [
+        [
+          256,
+          256,
+          4096
+        ],
+        "uint8",
+        [
+          1048576,
+          1,
+          256
+        ]
+      ]
+    }
+  },
+  "stage_boundaries_captured": [
+    "attn",
+    "ffn",
+    "attn_norm",
+    "ffn_norm",
+    "mhc_pre",
+    "mhc_post",
+    "mhc_fused_post_pre"
+  ],
+  "ut_mode": "lite",
+  "input_source": "prefix",
+  "index_sets": {
+    "topk_indices_buffer": {
+      "rule": "sorted_rows_negative_last",
+      "writers": [
+        "attn.indexer.indexer_op"
+      ],
+      "width": 512
+    }
+  },
+  "io": {
+    "args": [
+      {
+        "name": "x",
+        "index": 0,
+        "role": "carried",
+        "out": 0,
+        "draw": {
+          "kind": "gauss"
+        }
+      },
+      {
+        "name": "positions",
+        "index": 1,
+        "role": "context",
+        "sub": "positions"
+      },
+      {
+        "name": "input_ids",
+        "index": 2,
+        "role": "context",
+        "sub": "ids"
+      },
+      {
+        "name": "post_mix",
+        "index": 3,
+        "role": "carried",
+        "out": 2,
+        "draw": {
+          "kind": "resample",
+          "sigma": 0.1
+        }
+      },
+      {
+        "name": "res_mix",
+        "index": 4,
+        "role": "carried",
+        "out": 3,
+        "draw": {
+          "kind": "resample",
+          "sigma": 0.1,
+          "sum_dim": -2
+        }
+      },
+      {
+        "name": "residual",
+        "index": 5,
+        "role": "carried",
+        "out": 1,
+        "draw": {
+          "kind": "gauss"
+        }
+      }
+    ],
+    "outputs": [
+      {
+        "arg": 0
+      },
+      {
+        "arg": 5
+      },
+      {
+        "arg": 3
+      },
+      {
+        "arg": 4
+      }
+    ]
+  },
+  "compare": {
+    "form": "carried",
+    "outputs": [
+      {
+        "arg": 0,
+        "name": "x",
+        "rule": "own",
+        "unit": 0.00390625,
+        "ratio": 1.435,
+        "ratio_max": 1.6549
+      },
+      {
+        "arg": 5,
+        "name": "residual",
+        "rule": "increment",
+        "unit": 0.00390625,
+        "ratio": 0.224,
+        "ratio_max": 0.3055,
+        "base": {
+          "module": "mhc_fused_post_pre",
+          "call": 0,
+          "out": 0
+        }
+      },
+      {
+        "arg": 3,
+        "name": "post_mix",
+        "rule": "own",
+        "unit": 5.960464477539063e-08,
+        "ratio": 0.3887,
+        "ratio_max": 1.0947
+      },
+      {
+        "arg": 4,
+        "name": "res_mix",
+        "rule": "own",
+        "unit": 5.960464477539063e-08,
+        "ratio": 0.092,
+        "ratio_max": 0.3818
+      }
+    ],
+    "branch": 0,
+    "router": {
+      "module": "ffn.gate",
+      "input_boundary": "ffn",
+      "topk": 6,
+      "bias": "ffn.gate.e_score_correction_bias",
+      "scoring": "sqrtsoftplus",
+      "n_group": 0,
+      "topk_group": 0,
+      "tie_rel": 0.0007833202626915744,
+      "tie_from": "2 x p99.9 over 200 draws per captured step of |gap change| under one unit of noise on the router input"
+    }
+  },
+  "integrity": {
+    "harness_lib.py": "aa0e8c40389f45948d840a6a2f6851976cddacfd4b7d12c32adf51702d402eee",
+    "leg_runner.py": "eb310be2c3161c9b60ddddc7a86d09c68faaee53c3828418466cbe3941c2a28d",
+    "overlay_setup.py": "97a3fd7f885abaa95ff51957d1b50bab6164f283b8ab28340f87fe82f914886b",
+    "mp_harness.py": "cd7c34554f2fb1298ec4682b435d89599b1a9efdb3810f97f45654b08fbd749c",
+    "tp_group_lock.py": "986935c27716d137dceb08118d757cbc40669cccaf8a159f6fe994912f9cd1a3",
+    "layer_capture.py": "6f5825792861dd4269e422e87193bc56b22adab8918edaebe5cdbb2230c4dfac",
+    "cases_vllm.py": "5732d1c5eec9c326694312e4e1f0b8158c6acb0b63ac8cc94caccd6021334a31",
+    "layer_compare.py": "1fd3d24180c3de195e1495c29c8b3291367590d2ce75879f4a3cf8255f8f290c",
+    "synth_ref.py": "3b7ae9a75798c3bbce563b8d2a1de0afbe99e7abae440f366bf948af946452c7",
+    "prefix_live.py": "169d993a2bbbf0b6f3972a448a4b7a136645d02d908c2f6f855dfe83da3b5823",
+    "prune_checkpoint.py": "8086cc3d5ef1910626f120a33bfc933a5266e332cd2a7bac8cc8fd958721c649",
+    "unittest.py": "bc3b61ec364dbd5f4fe245379fa876a70aa4d53166ad5396bc31af20fe8cc91e",
+    "cases.py": "e1573a04369d9214af0cfb7d3eba902557429647636d7d51ee81a03440658b2d",
+    "reference_io": "15944fdc0432bb7ff7b278b18e0ed1cd07e9b4b7979e2416d96cc15a19092189",
+    "layer_weights": "8da545ab0e37973543638fb8f7f3add2f24e4123704755d578b62d5a159b23d2",
+    "ut_manifest.json": "d0d885ce28ad1f097a073d5da2eefaf4f42fa7ef188c3c80a738abc5db556b2a",
+    "facts": "07b7583788a84aa041e00785a35701c9a14ca922e564bf1c0ad500c001d4df64"
+  },
+  "numerics": {
+    "baseline_noise": {
+      "max_rel_err": 0.0,
+      "cases": 96,
+      "tol": 0.02
+    },
+    "negative_controls": {
+      "drop_attention_sink": {
+        "min_failing_err": 0.60647,
+        "checks": [
+          "random",
+          "sequence"
+        ],
+        "bug": "attn.attn_sink zeroed during forward, the sink term drops out of the softmax",
+        "case_errors": {
+          "eager": {
+            "w1_ctx1024": 0.0912,
+            "w1_ctx20480": 0.06125,
+            "w1_ctx131072": 0.0802
+          },
+          "random": {
+            "random[0]:w1_ctx1024": 0.08827,
+            "random[1]:w1_ctx1024": 0.09448,
+            "random[2]:w1_ctx1024": 0.09965,
+            "random[3]:w1_ctx1024": 0.67671,
+            "random[4]:w1_ctx1024": 0.79421,
+            "random[5]:w1_ctx1024": 0.08697,
+            "random[6]:w1_ctx1024": 0.07632,
+            "random[7]:w1_ctx1024": 0.09952,
+            "random[0]:w1_ctx20480": 0.07621,
+            "random[1]:w1_ctx20480": 0.07641,
+            "random[2]:w1_ctx20480": 0.08064,
+            "random[3]:w1_ctx20480": 0.09542,
+            "random[4]:w1_ctx20480": 0.09024,
+            "random[5]:w1_ctx20480": 0.08604,
+            "random[6]:w1_ctx20480": 0.09535,
+            "random[7]:w1_ctx20480": 0.08586,
+            "random[0]:w1_ctx131072": 0.06925,
+            "random[1]:w1_ctx131072": 0.10385,
+            "random[2]:w1_ctx131072": 0.06468,
+            "random[3]:w1_ctx131072": 0.07847,
+            "random[4]:w1_ctx131072": 0.08614,
+            "random[5]:w1_ctx131072": 0.08694,
+            "random[6]:w1_ctx131072": 0.0823,
+            "random[7]:w1_ctx131072": 0.08226
+          },
+          "graph_replay": {
+            "w1_ctx131072": 0.1213
+          },
+          "sequence": {
+            "seq[0]:": 0.08308,
+            "seq[1]:": 0.0912,
+            "seq[2]:": 0.08663,
+            "seq[3]:": 0.07461,
+            "seq[4]:": 0.07666,
+            "seq[5]:fresh1": 2.43763,
+            "seq[6]:fresh2": 1.49201,
+            "seq[7]:fresh3": 0.77478,
+            "seq[8]:fresh4": 0.65403,
+            "seq[9]:fresh5": 0.4564,
+            "seq[10]:fresh6": 0.80738,
+            "seq[11]:fresh7": 0.50131,
+            "seq[12]:fresh8": 0.38381,
+            "seq[13]:fresh9": 0.21211,
+            "seq[14]:fresh10": 0.60647,
+            "seq[15]:fresh11": 0.29532,
+            "seq[16]:fresh12": 0.22341,
+            "seq[17]:fresh13": 0.29317,
+            "seq[18]:fresh14": 0.65469,
+            "seq[19]:fresh15": 0.86523,
+            "seq[20]:fresh16": 0.34799,
+            "seq[21]:fresh17": 0.17272,
+            "seq[22]:fresh18": 0.14893,
+            "seq[23]:fresh19": 0.15542,
+            "seq[24]:fresh20": 0.51345,
+            "seq[25]:fresh21": 0.19465,
+            "seq[26]:fresh22": 0.248,
+            "seq[27]:fresh23": 0.18226,
+            "seq[28]:fresh24": 0.17714,
+            "seq[29]:fresh25": 0.2196,
+            "seq[30]:fresh26": 0.12989,
+            "seq[31]:fresh27": 0.14421,
+            "seq[32]:fresh28": 0.74271,
+            "seq[33]:fresh29": 0.52457,
+            "seq[34]:fresh30": 0.12233,
+            "seq[35]:fresh31": 0.14478,
+            "seq[36]:fresh32": 0.1232,
+            "seq[37]:fresh33": 0.13641,
+            "seq[38]:fresh34": 0.16421,
+            "seq[39]:fresh35": 0.76007,
+            "seq[40]:fresh36": 0.14931,
+            "seq[41]:fresh37": 0.11604,
+            "seq[42]:fresh38": 0.92139,
+            "seq[43]:fresh39": 0.13562,
+            "seq[44]:fresh40": 0.96816,
+            "seq[45]:fresh41": 0.14357,
+            "seq[46]:fresh42": 0.1399,
+            "seq[47]:fresh43": 0.1281,
+            "seq[48]:fresh44": 0.12513,
+            "seq[49]:fresh45": 0.14427,
+            "seq[50]:fresh46": 0.13762,
+            "seq[51]:fresh47": 0.43663,
+            "seq[52]:fresh48": 0.1021,
+            "seq[53]:fresh49": 0.11933,
+            "seq[54]:fresh50": 0.13254,
+            "seq[55]:fresh51": 0.10301,
+            "seq[56]:fresh52": 0.12424,
+            "seq[57]:fresh53": 0.11397,
+            "seq[58]:fresh54": 0.12124,
+            "seq[59]:fresh55": 0.73647,
+            "seq[60]:fresh56": 0.11559,
+            "seq[61]:fresh57": 0.12942,
+            "seq[62]:fresh58": 0.08999,
+            "seq[63]:fresh59": 0.11017,
+            "seq[64]:fresh60": 0.57721,
+            "seq[65]:fresh61": 0.09057,
+            "seq[66]:fresh62": 0.1081,
+            "seq[67]:fresh63": 0.11563,
+            "seq[68]:fresh64": 0.10936,
+            "seq[69]:fresh65": 0.13024,
+            "seq[70]:fresh66": 0.12365,
+            "seq[71]:fresh67": 0.104,
+            "seq[72]:fresh68": 0.11508,
+            "seq[73]:fresh69": 0.10557,
+            "seq[74]:fresh70": 0.08637,
+            "seq[75]:fresh71": 0.10304,
+            "seq[76]:fresh72": 0.11853,
+            "seq[77]:fresh73": 0.10292,
+            "seq[78]:fresh74": 0.12225,
+            "seq[79]:fresh75": 0.1063,
+            "seq[80]:fresh76": 1.00008,
+            "seq[81]:fresh77": 0.13318,
+            "seq[82]:fresh78": 0.12313,
+            "seq[83]:fresh79": 0.12657,
+            "seq[84]:fresh80": 0.10625,
+            "seq[85]:fresh81": 0.14849,
+            "seq[86]:fresh82": 0.10185,
+            "seq[87]:fresh83": 0.11213,
+            "seq[88]:fresh84": 0.10044,
+            "seq[89]:fresh85": 0.10174,
+            "seq[90]:fresh86": 0.11244,
+            "seq[91]:fresh87": 0.09997,
+            "seq[92]:fresh88": 0.09263,
+            "seq[93]:fresh89": 0.12088,
+            "seq[94]:fresh90": 0.0997,
+            "seq[95]:fresh91": 0.0981,
+            "seq[96]:fresh92": 0.12803,
+            "seq[97]:fresh93": 0.10576,
+            "seq[98]:fresh94": 0.10633,
+            "seq[99]:fresh95": 0.10308,
+            "seq[100]:fresh96": 0.09802,
+            "seq[101]:fresh97": 0.12634,
+            "seq[102]:fresh98": 0.11048,
+            "seq[103]:fresh99": 0.1013,
+            "seq[104]:fresh100": 0.10558,
+            "seq[105]:fresh101": 0.11503,
+            "seq[106]:fresh102": 0.09774,
+            "seq[107]:fresh103": 0.08807,
+            "seq[108]:fresh104": 0.12054,
+            "seq[109]:fresh105": 0.10966,
+            "seq[110]:fresh106": 0.09322,
+            "seq[111]:fresh107": 0.091,
+            "seq[112]:fresh108": 0.10642,
+            "seq[113]:fresh109": 0.10795,
+            "seq[114]:fresh110": 0.13126,
+            "seq[115]:fresh111": 0.09042,
+            "seq[116]:fresh112": 0.0995,
+            "seq[117]:fresh113": 0.11794,
+            "seq[118]:fresh114": 0.10737,
+            "seq[119]:fresh115": 0.09525,
+            "seq[120]:fresh116": 0.103,
+            "seq[121]:fresh117": 0.09302,
+            "seq[122]:fresh118": 0.11218,
+            "seq[123]:fresh119": 0.08818,
+            "seq[124]:fresh120": 0.13092,
+            "seq[125]:fresh121": 0.14101,
+            "seq[126]:fresh122": 0.09328,
+            "seq[127]:fresh123": 0.10418,
+            "seq[128]:fresh124": 0.10804,
+            "seq[129]:fresh125": 0.6765,
+            "seq[130]:fresh126": 0.10788,
+            "seq[131]:fresh127": 0.10084
+          }
+        },
+        "nonfinite_cases": {}
+      },
+      "scale_attn_norm": {
+        "min_failing_err": 0.60126,
+        "checks": [
+          "graph_replay",
+          "random",
+          "sequence"
+        ],
+        "bug": "attn_norm.weight scaled by 1.5 during forward",
+        "case_errors": {
+          "eager": {
+            "w1_ctx1024": 0.11573,
+            "w1_ctx20480": 0.11001,
+            "w1_ctx131072": 0.1113
+          },
+          "random": {
+            "random[0]:w1_ctx1024": 0.13293,
+            "random[1]:w1_ctx1024": 0.13582,
+            "random[2]:w1_ctx1024": 0.15225,
+            "random[3]:w1_ctx1024": 0.73448,
+            "random[4]:w1_ctx1024": 0.72969,
+            "random[5]:w1_ctx1024": 0.12141,
+            "random[6]:w1_ctx1024": 0.13795,
+            "random[7]:w1_ctx1024": 0.15013,
+            "random[0]:w1_ctx20480": 0.16424,
+            "random[1]:w1_ctx20480": 0.23446,
+            "random[2]:w1_ctx20480": 0.15592,
+            "random[3]:w1_ctx20480": 0.20811,
+            "random[4]:w1_ctx20480": 0.17871,
+            "random[5]:w1_ctx20480": 0.17597,
+            "random[6]:w1_ctx20480": 0.20373,
+            "random[7]:w1_ctx20480": 0.80858,
+            "random[0]:w1_ctx131072": 0.60126,
+            "random[1]:w1_ctx131072": 0.25887,
+            "random[2]:w1_ctx131072": 0.17889,
+            "random[3]:w1_ctx131072": 0.14488,
+            "random[4]:w1_ctx131072": 1.1226,
+            "random[5]:w1_ctx131072": 0.89938,
+            "random[6]:w1_ctx131072": 0.20168,
+            "random[7]:w1_ctx131072": 0.22443
+          },
+          "graph_replay": {
+            "w1_ctx131072": 0.8507
+          },
+          "sequence": {
+            "seq[0]:": 0.11573,
+            "seq[1]:": 0.11303,
+            "seq[2]:": 0.11032,
+            "seq[3]:": 0.13993,
+            "seq[4]:": 0.10559,
+            "seq[5]:fresh1": 0.17551,
+            "seq[6]:fresh2": 0.16207,
+            "seq[7]:fresh3": 0.12422,
+            "seq[8]:fresh4": 1.23617,
+            "seq[9]:fresh5": 0.10578,
+            "seq[10]:fresh6": 0.09772,
+            "seq[11]:fresh7": 0.13091,
+            "seq[12]:fresh8": 0.5737,
+            "seq[13]:fresh9": 0.14192,
+            "seq[14]:fresh10": 0.12295,
+            "seq[15]:fresh11": 0.1158,
+            "seq[16]:fresh12": 0.83849,
+            "seq[17]:fresh13": 0.4861,
+            "seq[18]:fresh14": 0.11248,
+            "seq[19]:fresh15": 0.1399,
+            "seq[20]:fresh16": 0.88747,
+            "seq[21]:fresh17": 0.1471,
+            "seq[22]:fresh18": 0.10982,
+            "seq[23]:fresh19": 0.12831,
+            "seq[24]:fresh20": 0.60183,
+            "seq[25]:fresh21": 0.12084,
+            "seq[26]:fresh22": 0.13887,
+            "seq[27]:fresh23": 0.5804,
+            "seq[28]:fresh24": 0.96291,
+            "seq[29]:fresh25": 0.13768,
+            "seq[30]:fresh26": 0.51361,
+            "seq[31]:fresh27": 0.10895,
+            "seq[32]:fresh28": 0.32964,
+            "seq[33]:fresh29": 0.52689,
+            "seq[34]:fresh30": 0.12455,
+            "seq[35]:fresh31": 0.12742,
+            "seq[36]:fresh32": 1.19067,
+            "seq[37]:fresh33": 0.11886,
+            "seq[38]:fresh34": 0.21072,
+            "seq[39]:fresh35": 0.15765,
+            "seq[40]:fresh36": 0.74594,
+            "seq[41]:fresh37": 0.11977,
+            "seq[42]:fresh38": 0.12737,
+            "seq[43]:fresh39": 0.12054,
+            "seq[44]:fresh40": 0.16839,
+            "seq[45]:fresh41": 0.12296,
+            "seq[46]:fresh42": 0.12509,
+            "seq[47]:fresh43": 0.11094,
+            "seq[48]:fresh44": 0.15508,
+            "seq[49]:fresh45": 0.12641,
+            "seq[50]:fresh46": 0.10655,
+            "seq[51]:fresh47": 0.42066,
+            "seq[52]:fresh48": 0.1582,
+            "seq[53]:fresh49": 0.13105,
+            "seq[54]:fresh50": 0.14991,
+            "seq[55]:fresh51": 0.14564,
+            "seq[56]:fresh52": 0.57753,
+            "seq[57]:fresh53": 0.10641,
+            "seq[58]:fresh54": 0.13799,
+            "seq[59]:fresh55": 0.17382,
+            "seq[60]:fresh56": 0.13288,
+            "seq[61]:fresh57": 0.72732,
+            "seq[62]:fresh58": 0.12157,
+            "seq[63]:fresh59": 0.1384,
+            "seq[64]:fresh60": 0.57721,
+            "seq[65]:fresh61": 0.10412,
+            "seq[66]:fresh62": 0.1202,
+            "seq[67]:fresh63": 0.10946,
+            "seq[68]:fresh64": 0.57681,
+            "seq[69]:fresh65": 0.14045,
+            "seq[70]:fresh66": 0.12276,
+            "seq[71]:fresh67": 0.15996,
+            "seq[72]:fresh68": 0.1677,
+            "seq[73]:fresh69": 0.15975,
+            "seq[74]:fresh70": 0.13577,
+            "seq[75]:fresh71": 0.13666,
+            "seq[76]:fresh72": 0.15936,
+            "seq[77]:fresh73": 0.14474,
+            "seq[78]:fresh74": 0.14585,
+            "seq[79]:fresh75": 0.13953,
+            "seq[80]:fresh76": 0.18078,
+            "seq[81]:fresh77": 0.11102,
+            "seq[82]:fresh78": 0.18082,
+            "seq[83]:fresh79": 0.20785,
+            "seq[84]:fresh80": 0.23196,
+            "seq[85]:fresh81": 0.14719,
+            "seq[86]:fresh82": 0.15225,
+            "seq[87]:fresh83": 0.11425,
+            "seq[88]:fresh84": 0.1239,
+            "seq[89]:fresh85": 0.14638,
+            "seq[90]:fresh86": 0.14233,
+            "seq[91]:fresh87": 0.11575,
+            "seq[92]:fresh88": 0.20847,
+            "seq[93]:fresh89": 0.12097,
+            "seq[94]:fresh90": 0.12881,
+            "seq[95]:fresh91": 0.1231,
+            "seq[96]:fresh92": 0.11727,
+            "seq[97]:fresh93": 0.11778,
+            "seq[98]:fresh94": 0.11808,
+            "seq[99]:fresh95": 0.09242,
+            "seq[100]:fresh96": 0.13287,
+            "seq[101]:fresh97": 0.1805,
+            "seq[102]:fresh98": 0.13345,
+            "seq[103]:fresh99": 0.11508,
+            "seq[104]:fresh100": 0.16731,
+            "seq[105]:fresh101": 0.1573,
+            "seq[106]:fresh102": 0.11346,
+            "seq[107]:fresh103": 0.13111,
+            "seq[108]:fresh104": 0.1585,
+            "seq[109]:fresh105": 0.11491,
+            "seq[110]:fresh106": 0.12259,
+            "seq[111]:fresh107": 0.12152,
+            "seq[112]:fresh108": 0.75755,
+            "seq[113]:fresh109": 0.10558,
+            "seq[114]:fresh110": 0.12522,
+            "seq[115]:fresh111": 0.13312,
+            "seq[116]:fresh112": 0.14288,
+            "seq[117]:fresh113": 0.15302,
+            "seq[118]:fresh114": 0.14964,
+            "seq[119]:fresh115": 0.15484,
+            "seq[120]:fresh116": 0.17972,
+            "seq[121]:fresh117": 0.12537,
+            "seq[122]:fresh118": 0.14322,
+            "seq[123]:fresh119": 0.09355,
+            "seq[124]:fresh120": 0.13439,
+            "seq[125]:fresh121": 0.1264,
+            "seq[126]:fresh122": 0.12591,
+            "seq[127]:fresh123": 0.18446,
+            "seq[128]:fresh124": 0.13324,
+            "seq[129]:fresh125": 0.10081,
+            "seq[130]:fresh126": 0.16942,
+            "seq[131]:fresh127": 0.12843
+          }
+        },
+        "nonfinite_cases": {
+          "sequence": [
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[0]:fresh1",
+            "kv_write:model.layers.4.attn.swa_cache[0]:fresh1",
+            "kv_write:model.layers.4.attn.compressor.state_cache[0]:fresh1",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[1]:fresh2",
+            "kv_write:model.layers.4.attn.swa_cache[1]:fresh2",
+            "kv_write:model.layers.4.attn.compressor.state_cache[1]:fresh2",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[2]:fresh3",
+            "kv_write:model.layers.4.attn.swa_cache[2]:fresh3",
+            "kv_write:model.layers.4.attn.compressor.state_cache[2]:fresh3",
+            "kv_write:model.layers.4.attn[3]:fresh4",
+            "kv_write:model.layers.4.attn.indexer.k_cache[3]:fresh4",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[3]:fresh4",
+            "kv_write:model.layers.4.attn.swa_cache[3]:fresh4",
+            "kv_write:model.layers.4.attn.compressor.state_cache[3]:fresh4",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[4]:fresh5",
+            "kv_write:model.layers.4.attn.swa_cache[4]:fresh5",
+            "kv_write:model.layers.4.attn.compressor.state_cache[4]:fresh5",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[5]:fresh6",
+            "kv_write:model.layers.4.attn.swa_cache[5]:fresh6",
+            "kv_write:model.layers.4.attn.compressor.state_cache[5]:fresh6",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[6]:fresh7",
+            "kv_write:model.layers.4.attn.swa_cache[6]:fresh7",
+            "kv_write:model.layers.4.attn.compressor.state_cache[6]:fresh7",
+            "kv_write:model.layers.4.attn[7]:fresh8",
+            "kv_write:model.layers.4.attn.indexer.k_cache[7]:fresh8",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[7]:fresh8",
+            "kv_write:model.layers.4.attn.swa_cache[7]:fresh8",
+            "kv_write:model.layers.4.attn.compressor.state_cache[7]:fresh8",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[8]:fresh9",
+            "kv_write:model.layers.4.attn.swa_cache[8]:fresh9",
+            "kv_write:model.layers.4.attn.compressor.state_cache[8]:fresh9",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[9]:fresh10",
+            "kv_write:model.layers.4.attn.swa_cache[9]:fresh10",
+            "kv_write:model.layers.4.attn.compressor.state_cache[9]:fresh10",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[10]:fresh11",
+            "kv_write:model.layers.4.attn.swa_cache[10]:fresh11",
+            "kv_write:model.layers.4.attn.compressor.state_cache[10]:fresh11",
+            "kv_write:model.layers.4.attn[11]:fresh12",
+            "kv_write:model.layers.4.attn.indexer.k_cache[11]:fresh12",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[11]:fresh12",
+            "kv_write:model.layers.4.attn.swa_cache[11]:fresh12",
+            "kv_write:model.layers.4.attn.compressor.state_cache[11]:fresh12",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[12]:fresh13",
+            "kv_write:model.layers.4.attn.swa_cache[12]:fresh13",
+            "kv_write:model.layers.4.attn.compressor.state_cache[12]:fresh13",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[13]:fresh14",
+            "kv_write:model.layers.4.attn.swa_cache[13]:fresh14",
+            "kv_write:model.layers.4.attn.compressor.state_cache[13]:fresh14",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[14]:fresh15",
+            "kv_write:model.layers.4.attn.swa_cache[14]:fresh15",
+            "kv_write:model.layers.4.attn.compressor.state_cache[14]:fresh15",
+            "kv_write:model.layers.4.attn[15]:fresh16",
+            "kv_write:model.layers.4.attn.indexer.k_cache[15]:fresh16",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[15]:fresh16",
+            "kv_write:model.layers.4.attn.swa_cache[15]:fresh16",
+            "kv_write:model.layers.4.attn.compressor.state_cache[15]:fresh16",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[16]:fresh17",
+            "kv_write:model.layers.4.attn.swa_cache[16]:fresh17",
+            "kv_write:model.layers.4.attn.compressor.state_cache[16]:fresh17",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[17]:fresh18",
+            "kv_write:model.layers.4.attn.swa_cache[17]:fresh18",
+            "kv_write:model.layers.4.attn.compressor.state_cache[17]:fresh18",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[18]:fresh19",
+            "kv_write:model.layers.4.attn.swa_cache[18]:fresh19",
+            "kv_write:model.layers.4.attn.compressor.state_cache[18]:fresh19",
+            "kv_write:model.layers.4.attn[19]:fresh20",
+            "kv_write:model.layers.4.attn.indexer.k_cache[19]:fresh20",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[19]:fresh20",
+            "kv_write:model.layers.4.attn.swa_cache[19]:fresh20",
+            "kv_write:model.layers.4.attn.compressor.state_cache[19]:fresh20",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[20]:fresh21",
+            "kv_write:model.layers.4.attn.swa_cache[20]:fresh21",
+            "kv_write:model.layers.4.attn.compressor.state_cache[20]:fresh21",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[21]:fresh22",
+            "kv_write:model.layers.4.attn.swa_cache[21]:fresh22",
+            "kv_write:model.layers.4.attn.compressor.state_cache[21]:fresh22",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[22]:fresh23",
+            "kv_write:model.layers.4.attn.swa_cache[22]:fresh23",
+            "kv_write:model.layers.4.attn.compressor.state_cache[22]:fresh23",
+            "kv_write:model.layers.4.attn[23]:fresh24",
+            "kv_write:model.layers.4.attn.indexer.k_cache[23]:fresh24",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[23]:fresh24",
+            "kv_write:model.layers.4.attn.swa_cache[23]:fresh24",
+            "kv_write:model.layers.4.attn.compressor.state_cache[23]:fresh24",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[24]:fresh25",
+            "kv_write:model.layers.4.attn.swa_cache[24]:fresh25",
+            "kv_write:model.layers.4.attn.compressor.state_cache[24]:fresh25",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[25]:fresh26",
+            "kv_write:model.layers.4.attn.swa_cache[25]:fresh26",
+            "kv_write:model.layers.4.attn.compressor.state_cache[25]:fresh26",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[26]:fresh27",
+            "kv_write:model.layers.4.attn.swa_cache[26]:fresh27",
+            "kv_write:model.layers.4.attn.compressor.state_cache[26]:fresh27",
+            "kv_write:model.layers.4.attn[27]:fresh28",
+            "kv_write:model.layers.4.attn.indexer.k_cache[27]:fresh28",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[27]:fresh28",
+            "kv_write:model.layers.4.attn.swa_cache[27]:fresh28",
+            "kv_write:model.layers.4.attn.compressor.state_cache[27]:fresh28",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[28]:fresh29",
+            "kv_write:model.layers.4.attn.swa_cache[28]:fresh29",
+            "kv_write:model.layers.4.attn.compressor.state_cache[28]:fresh29",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[29]:fresh30",
+            "kv_write:model.layers.4.attn.swa_cache[29]:fresh30",
+            "kv_write:model.layers.4.attn.compressor.state_cache[29]:fresh30",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[30]:fresh31",
+            "kv_write:model.layers.4.attn.swa_cache[30]:fresh31",
+            "kv_write:model.layers.4.attn.compressor.state_cache[30]:fresh31",
+            "kv_write:model.layers.4.attn[31]:fresh32",
+            "kv_write:model.layers.4.attn.indexer.k_cache[31]:fresh32",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[31]:fresh32",
+            "kv_write:model.layers.4.attn.swa_cache[31]:fresh32",
+            "kv_write:model.layers.4.attn.compressor.state_cache[31]:fresh32",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[32]:fresh33",
+            "kv_write:model.layers.4.attn.swa_cache[32]:fresh33",
+            "kv_write:model.layers.4.attn.compressor.state_cache[32]:fresh33",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[33]:fresh34",
+            "kv_write:model.layers.4.attn.swa_cache[33]:fresh34",
+            "kv_write:model.layers.4.attn.compressor.state_cache[33]:fresh34",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[34]:fresh35",
+            "kv_write:model.layers.4.attn.swa_cache[34]:fresh35",
+            "kv_write:model.layers.4.attn.compressor.state_cache[34]:fresh35",
+            "kv_write:model.layers.4.attn[35]:fresh36",
+            "kv_write:model.layers.4.attn.indexer.k_cache[35]:fresh36",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[35]:fresh36",
+            "kv_write:model.layers.4.attn.swa_cache[35]:fresh36",
+            "kv_write:model.layers.4.attn.compressor.state_cache[35]:fresh36",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[36]:fresh37",
+            "kv_write:model.layers.4.attn.swa_cache[36]:fresh37",
+            "kv_write:model.layers.4.attn.compressor.state_cache[36]:fresh37",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[37]:fresh38",
+            "kv_write:model.layers.4.attn.swa_cache[37]:fresh38",
+            "kv_write:model.layers.4.attn.compressor.state_cache[37]:fresh38",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[38]:fresh39",
+            "kv_write:model.layers.4.attn.swa_cache[38]:fresh39",
+            "kv_write:model.layers.4.attn.compressor.state_cache[38]:fresh39",
+            "kv_write:model.layers.4.attn[39]:fresh40",
+            "kv_write:model.layers.4.attn.indexer.k_cache[39]:fresh40",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[39]:fresh40",
+            "kv_write:model.layers.4.attn.swa_cache[39]:fresh40",
+            "kv_write:model.layers.4.attn.compressor.state_cache[39]:fresh40",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[40]:fresh41",
+            "kv_write:model.layers.4.attn.swa_cache[40]:fresh41",
+            "kv_write:model.layers.4.attn.compressor.state_cache[40]:fresh41",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[41]:fresh42",
+            "kv_write:model.layers.4.attn.swa_cache[41]:fresh42",
+            "kv_write:model.layers.4.attn.compressor.state_cache[41]:fresh42",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[42]:fresh43",
+            "kv_write:model.layers.4.attn.swa_cache[42]:fresh43",
+            "kv_write:model.layers.4.attn.compressor.state_cache[42]:fresh43",
+            "kv_write:model.layers.4.attn[43]:fresh44",
+            "kv_write:model.layers.4.attn.indexer.k_cache[43]:fresh44",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[43]:fresh44",
+            "kv_write:model.layers.4.attn.swa_cache[43]:fresh44",
+            "kv_write:model.layers.4.attn.compressor.state_cache[43]:fresh44",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[44]:fresh45",
+            "kv_write:model.layers.4.attn.swa_cache[44]:fresh45",
+            "kv_write:model.layers.4.attn.compressor.state_cache[44]:fresh45",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[45]:fresh46",
+            "kv_write:model.layers.4.attn.swa_cache[45]:fresh46",
+            "kv_write:model.layers.4.attn.compressor.state_cache[45]:fresh46",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[46]:fresh47",
+            "kv_write:model.layers.4.attn.swa_cache[46]:fresh47",
+            "kv_write:model.layers.4.attn.compressor.state_cache[46]:fresh47",
+            "kv_write:model.layers.4.attn[47]:fresh48",
+            "kv_write:model.layers.4.attn.indexer.k_cache[47]:fresh48",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[47]:fresh48",
+            "kv_write:model.layers.4.attn.swa_cache[47]:fresh48",
+            "kv_write:model.layers.4.attn.compressor.state_cache[47]:fresh48",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[48]:fresh49",
+            "kv_write:model.layers.4.attn.swa_cache[48]:fresh49",
+            "kv_write:model.layers.4.attn.compressor.state_cache[48]:fresh49",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[49]:fresh50",
+            "kv_write:model.layers.4.attn.swa_cache[49]:fresh50",
+            "kv_write:model.layers.4.attn.compressor.state_cache[49]:fresh50",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[50]:fresh51",
+            "kv_write:model.layers.4.attn.swa_cache[50]:fresh51",
+            "kv_write:model.layers.4.attn.compressor.state_cache[50]:fresh51",
+            "kv_write:model.layers.4.attn[51]:fresh52",
+            "kv_write:model.layers.4.attn.indexer.k_cache[51]:fresh52",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[51]:fresh52",
+            "kv_write:model.layers.4.attn.swa_cache[51]:fresh52",
+            "kv_write:model.layers.4.attn.compressor.state_cache[51]:fresh52",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[52]:fresh53",
+            "kv_write:model.layers.4.attn.swa_cache[52]:fresh53",
+            "kv_write:model.layers.4.attn.compressor.state_cache[52]:fresh53",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[53]:fresh54",
+            "kv_write:model.layers.4.attn.swa_cache[53]:fresh54",
+            "kv_write:model.layers.4.attn.compressor.state_cache[53]:fresh54",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[54]:fresh55",
+            "kv_write:model.layers.4.attn.swa_cache[54]:fresh55",
+            "kv_write:model.layers.4.attn.compressor.state_cache[54]:fresh55",
+            "kv_write:model.layers.4.attn[55]:fresh56",
+            "kv_write:model.layers.4.attn.indexer.k_cache[55]:fresh56",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[55]:fresh56",
+            "kv_write:model.layers.4.attn.swa_cache[55]:fresh56",
+            "kv_write:model.layers.4.attn.compressor.state_cache[55]:fresh56",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[56]:fresh57",
+            "kv_write:model.layers.4.attn.swa_cache[56]:fresh57",
+            "kv_write:model.layers.4.attn.compressor.state_cache[56]:fresh57",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[57]:fresh58",
+            "kv_write:model.layers.4.attn.swa_cache[57]:fresh58",
+            "kv_write:model.layers.4.attn.compressor.state_cache[57]:fresh58",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[58]:fresh59",
+            "kv_write:model.layers.4.attn.swa_cache[58]:fresh59",
+            "kv_write:model.layers.4.attn.compressor.state_cache[58]:fresh59",
+            "kv_write:model.layers.4.attn[59]:fresh60",
+            "kv_write:model.layers.4.attn.indexer.k_cache[59]:fresh60",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[59]:fresh60",
+            "kv_write:model.layers.4.attn.swa_cache[59]:fresh60",
+            "kv_write:model.layers.4.attn.compressor.state_cache[59]:fresh60",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[60]:fresh61",
+            "kv_write:model.layers.4.attn.swa_cache[60]:fresh61",
+            "kv_write:model.layers.4.attn.compressor.state_cache[60]:fresh61",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[61]:fresh62",
+            "kv_write:model.layers.4.attn.swa_cache[61]:fresh62",
+            "kv_write:model.layers.4.attn.compressor.state_cache[61]:fresh62",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[62]:fresh63",
+            "kv_write:model.layers.4.attn.swa_cache[62]:fresh63",
+            "kv_write:model.layers.4.attn.compressor.state_cache[62]:fresh63",
+            "kv_write:model.layers.4.attn[63]:fresh64",
+            "kv_write:model.layers.4.attn.indexer.k_cache[63]:fresh64",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[63]:fresh64",
+            "kv_write:model.layers.4.attn.swa_cache[63]:fresh64",
+            "kv_write:model.layers.4.attn.compressor.state_cache[63]:fresh64",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[64]:fresh65",
+            "kv_write:model.layers.4.attn.swa_cache[64]:fresh65",
+            "kv_write:model.layers.4.attn.compressor.state_cache[64]:fresh65",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[65]:fresh66",
+            "kv_write:model.layers.4.attn.swa_cache[65]:fresh66",
+            "kv_write:model.layers.4.attn.compressor.state_cache[65]:fresh66",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[66]:fresh67",
+            "kv_write:model.layers.4.attn.swa_cache[66]:fresh67",
+            "kv_write:model.layers.4.attn.compressor.state_cache[66]:fresh67",
+            "kv_write:model.layers.4.attn[67]:fresh68",
+            "kv_write:model.layers.4.attn.indexer.k_cache[67]:fresh68",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[67]:fresh68",
+            "kv_write:model.layers.4.attn.swa_cache[67]:fresh68",
+            "kv_write:model.layers.4.attn.compressor.state_cache[67]:fresh68",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[68]:fresh69",
+            "kv_write:model.layers.4.attn.swa_cache[68]:fresh69",
+            "kv_write:model.layers.4.attn.compressor.state_cache[68]:fresh69",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[69]:fresh70",
+            "kv_write:model.layers.4.attn.swa_cache[69]:fresh70",
+            "kv_write:model.layers.4.attn.compressor.state_cache[69]:fresh70",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[70]:fresh71",
+            "kv_write:model.layers.4.attn.swa_cache[70]:fresh71",
+            "kv_write:model.layers.4.attn.compressor.state_cache[70]:fresh71",
+            "kv_write:model.layers.4.attn[71]:fresh72",
+            "kv_write:model.layers.4.attn.indexer.k_cache[71]:fresh72",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[71]:fresh72",
+            "kv_write:model.layers.4.attn.swa_cache[71]:fresh72",
+            "kv_write:model.layers.4.attn.compressor.state_cache[71]:fresh72",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[72]:fresh73",
+            "kv_write:model.layers.4.attn.swa_cache[72]:fresh73",
+            "kv_write:model.layers.4.attn.compressor.state_cache[72]:fresh73",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[73]:fresh74",
+            "kv_write:model.layers.4.attn.swa_cache[73]:fresh74",
+            "kv_write:model.layers.4.attn.compressor.state_cache[73]:fresh74",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[74]:fresh75",
+            "kv_write:model.layers.4.attn.swa_cache[74]:fresh75",
+            "kv_write:model.layers.4.attn.compressor.state_cache[74]:fresh75",
+            "kv_write:model.layers.4.attn[75]:fresh76",
+            "kv_write:model.layers.4.attn.indexer.k_cache[75]:fresh76",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[75]:fresh76",
+            "kv_write:model.layers.4.attn.swa_cache[75]:fresh76",
+            "kv_write:model.layers.4.attn.compressor.state_cache[75]:fresh76",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[76]:fresh77",
+            "kv_write:model.layers.4.attn.swa_cache[76]:fresh77",
+            "kv_write:model.layers.4.attn.compressor.state_cache[76]:fresh77",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[77]:fresh78",
+            "kv_write:model.layers.4.attn.swa_cache[77]:fresh78",
+            "kv_write:model.layers.4.attn.compressor.state_cache[77]:fresh78",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[78]:fresh79",
+            "kv_write:model.layers.4.attn.swa_cache[78]:fresh79",
+            "kv_write:model.layers.4.attn.compressor.state_cache[78]:fresh79",
+            "kv_write:model.layers.4.attn[79]:fresh80",
+            "kv_write:model.layers.4.attn.indexer.k_cache[79]:fresh80",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[79]:fresh80",
+            "kv_write:model.layers.4.attn.swa_cache[79]:fresh80",
+            "kv_write:model.layers.4.attn.compressor.state_cache[79]:fresh80",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[80]:fresh81",
+            "kv_write:model.layers.4.attn.swa_cache[80]:fresh81",
+            "kv_write:model.layers.4.attn.compressor.state_cache[80]:fresh81",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[81]:fresh82",
+            "kv_write:model.layers.4.attn.swa_cache[81]:fresh82",
+            "kv_write:model.layers.4.attn.compressor.state_cache[81]:fresh82",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[82]:fresh83",
+            "kv_write:model.layers.4.attn.swa_cache[82]:fresh83",
+            "kv_write:model.layers.4.attn.compressor.state_cache[82]:fresh83",
+            "kv_write:model.layers.4.attn[83]:fresh84",
+            "kv_write:model.layers.4.attn.indexer.k_cache[83]:fresh84",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[83]:fresh84",
+            "kv_write:model.layers.4.attn.swa_cache[83]:fresh84",
+            "kv_write:model.layers.4.attn.compressor.state_cache[83]:fresh84",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[84]:fresh85",
+            "kv_write:model.layers.4.attn.swa_cache[84]:fresh85",
+            "kv_write:model.layers.4.attn.compressor.state_cache[84]:fresh85",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[85]:fresh86",
+            "kv_write:model.layers.4.attn.swa_cache[85]:fresh86",
+            "kv_write:model.layers.4.attn.compressor.state_cache[85]:fresh86",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[86]:fresh87",
+            "kv_write:model.layers.4.attn.swa_cache[86]:fresh87",
+            "kv_write:model.layers.4.attn.compressor.state_cache[86]:fresh87",
+            "kv_write:model.layers.4.attn[87]:fresh88",
+            "kv_write:model.layers.4.attn.indexer.k_cache[87]:fresh88",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[87]:fresh88",
+            "kv_write:model.layers.4.attn.swa_cache[87]:fresh88",
+            "kv_write:model.layers.4.attn.compressor.state_cache[87]:fresh88",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[88]:fresh89",
+            "kv_write:model.layers.4.attn.swa_cache[88]:fresh89",
+            "kv_write:model.layers.4.attn.compressor.state_cache[88]:fresh89",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[89]:fresh90",
+            "kv_write:model.layers.4.attn.swa_cache[89]:fresh90",
+            "kv_write:model.layers.4.attn.compressor.state_cache[89]:fresh90",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[90]:fresh91",
+            "kv_write:model.layers.4.attn.swa_cache[90]:fresh91",
+            "kv_write:model.layers.4.attn.compressor.state_cache[90]:fresh91",
+            "kv_write:model.layers.4.attn[91]:fresh92",
+            "kv_write:model.layers.4.attn.indexer.k_cache[91]:fresh92",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[91]:fresh92",
+            "kv_write:model.layers.4.attn.swa_cache[91]:fresh92",
+            "kv_write:model.layers.4.attn.compressor.state_cache[91]:fresh92",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[92]:fresh93",
+            "kv_write:model.layers.4.attn.swa_cache[92]:fresh93",
+            "kv_write:model.layers.4.attn.compressor.state_cache[92]:fresh93",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[93]:fresh94",
+            "kv_write:model.layers.4.attn.swa_cache[93]:fresh94",
+            "kv_write:model.layers.4.attn.compressor.state_cache[93]:fresh94",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[94]:fresh95",
+            "kv_write:model.layers.4.attn.swa_cache[94]:fresh95",
+            "kv_write:model.layers.4.attn.compressor.state_cache[94]:fresh95",
+            "kv_write:model.layers.4.attn[95]:fresh96",
+            "kv_write:model.layers.4.attn.indexer.k_cache[95]:fresh96",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[95]:fresh96",
+            "kv_write:model.layers.4.attn.swa_cache[95]:fresh96",
+            "kv_write:model.layers.4.attn.compressor.state_cache[95]:fresh96",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[96]:fresh97",
+            "kv_write:model.layers.4.attn.swa_cache[96]:fresh97",
+            "kv_write:model.layers.4.attn.compressor.state_cache[96]:fresh97",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[97]:fresh98",
+            "kv_write:model.layers.4.attn.swa_cache[97]:fresh98",
+            "kv_write:model.layers.4.attn.compressor.state_cache[97]:fresh98",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[98]:fresh99",
+            "kv_write:model.layers.4.attn.swa_cache[98]:fresh99",
+            "kv_write:model.layers.4.attn.compressor.state_cache[98]:fresh99",
+            "kv_write:model.layers.4.attn[99]:fresh100",
+            "kv_write:model.layers.4.attn.indexer.k_cache[99]:fresh100",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[99]:fresh100",
+            "kv_write:model.layers.4.attn.swa_cache[99]:fresh100",
+            "kv_write:model.layers.4.attn.compressor.state_cache[99]:fresh100",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[100]:fresh101",
+            "kv_write:model.layers.4.attn.swa_cache[100]:fresh101",
+            "kv_write:model.layers.4.attn.compressor.state_cache[100]:fresh101",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[101]:fresh102",
+            "kv_write:model.layers.4.attn.swa_cache[101]:fresh102",
+            "kv_write:model.layers.4.attn.compressor.state_cache[101]:fresh102",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[102]:fresh103",
+            "kv_write:model.layers.4.attn.swa_cache[102]:fresh103",
+            "kv_write:model.layers.4.attn.compressor.state_cache[102]:fresh103",
+            "kv_write:model.layers.4.attn[103]:fresh104",
+            "kv_write:model.layers.4.attn.indexer.k_cache[103]:fresh104",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[103]:fresh104",
+            "kv_write:model.layers.4.attn.swa_cache[103]:fresh104",
+            "kv_write:model.layers.4.attn.compressor.state_cache[103]:fresh104",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[104]:fresh105",
+            "kv_write:model.layers.4.attn.swa_cache[104]:fresh105",
+            "kv_write:model.layers.4.attn.compressor.state_cache[104]:fresh105",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[105]:fresh106",
+            "kv_write:model.layers.4.attn.swa_cache[105]:fresh106",
+            "kv_write:model.layers.4.attn.compressor.state_cache[105]:fresh106",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[106]:fresh107",
+            "kv_write:model.layers.4.attn.swa_cache[106]:fresh107",
+            "kv_write:model.layers.4.attn.compressor.state_cache[106]:fresh107",
+            "kv_write:model.layers.4.attn[107]:fresh108",
+            "kv_write:model.layers.4.attn.indexer.k_cache[107]:fresh108",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[107]:fresh108",
+            "kv_write:model.layers.4.attn.swa_cache[107]:fresh108",
+            "kv_write:model.layers.4.attn.compressor.state_cache[107]:fresh108",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[108]:fresh109",
+            "kv_write:model.layers.4.attn.swa_cache[108]:fresh109",
+            "kv_write:model.layers.4.attn.compressor.state_cache[108]:fresh109",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[109]:fresh110",
+            "kv_write:model.layers.4.attn.swa_cache[109]:fresh110",
+            "kv_write:model.layers.4.attn.compressor.state_cache[109]:fresh110",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[110]:fresh111",
+            "kv_write:model.layers.4.attn.swa_cache[110]:fresh111",
+            "kv_write:model.layers.4.attn.compressor.state_cache[110]:fresh111",
+            "kv_write:model.layers.4.attn[111]:fresh112",
+            "kv_write:model.layers.4.attn.indexer.k_cache[111]:fresh112",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[111]:fresh112",
+            "kv_write:model.layers.4.attn.swa_cache[111]:fresh112",
+            "kv_write:model.layers.4.attn.compressor.state_cache[111]:fresh112",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[112]:fresh113",
+            "kv_write:model.layers.4.attn.swa_cache[112]:fresh113",
+            "kv_write:model.layers.4.attn.compressor.state_cache[112]:fresh113",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[113]:fresh114",
+            "kv_write:model.layers.4.attn.swa_cache[113]:fresh114",
+            "kv_write:model.layers.4.attn.compressor.state_cache[113]:fresh114",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[114]:fresh115",
+            "kv_write:model.layers.4.attn.swa_cache[114]:fresh115",
+            "kv_write:model.layers.4.attn.compressor.state_cache[114]:fresh115",
+            "kv_write:model.layers.4.attn[115]:fresh116",
+            "kv_write:model.layers.4.attn.indexer.k_cache[115]:fresh116",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[115]:fresh116",
+            "kv_write:model.layers.4.attn.swa_cache[115]:fresh116",
+            "kv_write:model.layers.4.attn.compressor.state_cache[115]:fresh116",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[116]:fresh117",
+            "kv_write:model.layers.4.attn.swa_cache[116]:fresh117",
+            "kv_write:model.layers.4.attn.compressor.state_cache[116]:fresh117",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[117]:fresh118",
+            "kv_write:model.layers.4.attn.swa_cache[117]:fresh118",
+            "kv_write:model.layers.4.attn.compressor.state_cache[117]:fresh118",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[118]:fresh119",
+            "kv_write:model.layers.4.attn.swa_cache[118]:fresh119",
+            "kv_write:model.layers.4.attn.compressor.state_cache[118]:fresh119",
+            "kv_write:model.layers.4.attn[119]:fresh120",
+            "kv_write:model.layers.4.attn.indexer.k_cache[119]:fresh120",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[119]:fresh120",
+            "kv_write:model.layers.4.attn.swa_cache[119]:fresh120",
+            "kv_write:model.layers.4.attn.compressor.state_cache[119]:fresh120",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[120]:fresh121",
+            "kv_write:model.layers.4.attn.swa_cache[120]:fresh121",
+            "kv_write:model.layers.4.attn.compressor.state_cache[120]:fresh121",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[121]:fresh122",
+            "kv_write:model.layers.4.attn.swa_cache[121]:fresh122",
+            "kv_write:model.layers.4.attn.compressor.state_cache[121]:fresh122",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[122]:fresh123",
+            "kv_write:model.layers.4.attn.swa_cache[122]:fresh123",
+            "kv_write:model.layers.4.attn.compressor.state_cache[122]:fresh123",
+            "kv_write:model.layers.4.attn[123]:fresh124",
+            "kv_write:model.layers.4.attn.indexer.k_cache[123]:fresh124",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[123]:fresh124",
+            "kv_write:model.layers.4.attn.swa_cache[123]:fresh124",
+            "kv_write:model.layers.4.attn.compressor.state_cache[123]:fresh124",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[124]:fresh125",
+            "kv_write:model.layers.4.attn.swa_cache[124]:fresh125",
+            "kv_write:model.layers.4.attn.compressor.state_cache[124]:fresh125",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[125]:fresh126",
+            "kv_write:model.layers.4.attn.swa_cache[125]:fresh126",
+            "kv_write:model.layers.4.attn.compressor.state_cache[125]:fresh126",
+            "kv_write:model.layers.4.attn.indexer.compressor.state_cache[126]:fresh127",
+            "kv_write:model.layers.4.attn.swa_cache[126]:fresh127",
+            "kv_write:model.layers.4.attn.compressor.state_cache[126]:fresh127"
+          ]
+        }
+      },
+      "scale_ffn_norm": {
+        "min_failing_err": 1.10112,
+        "checks": [
+          "eager",
+          "graph_replay",
+          "random",
+          "sequence"
+        ],
+        "bug": "ffn_norm.weight scaled by 1.5 during forward",
+        "case_errors": {
+          "eager": {
+            "w1_ctx1024": 2.19836,
+            "w1_ctx20480": 1.57704,
+            "w1_ctx131072": 1.4139
+          },
+          "random": {
+            "random[0]:w1_ctx1024": 1.42727,
+            "random[1]:w1_ctx1024": 1.47447,
+            "random[2]:w1_ctx1024": 1.35985,
+            "random[3]:w1_ctx1024": 1.41546,
+            "random[4]:w1_ctx1024": 1.2946,
+            "random[5]:w1_ctx1024": 1.43227,
+            "random[6]:w1_ctx1024": 1.4123,
+            "random[7]:w1_ctx1024": 1.48661,
+            "random[0]:w1_ctx20480": 1.3625,
+            "random[1]:w1_ctx20480": 1.2693,
+            "random[2]:w1_ctx20480": 1.84992,
+            "random[3]:w1_ctx20480": 1.36808,
+            "random[4]:w1_ctx20480": 1.16965,
+            "random[5]:w1_ctx20480": 1.23289,
+            "random[6]:w1_ctx20480": 1.25429,
+            "random[7]:w1_ctx20480": 1.37931,
+            "random[0]:w1_ctx131072": 1.18556,
+            "random[1]:w1_ctx131072": 1.20897,
+            "random[2]:w1_ctx131072": 1.15248,
+            "random[3]:w1_ctx131072": 1.21703,
+            "random[4]:w1_ctx131072": 1.17211,
+            "random[5]:w1_ctx131072": 1.39222,
+            "random[6]:w1_ctx131072": 1.28103,
+            "random[7]:w1_ctx131072": 1.17689
+          },
+          "graph_replay": {
+            "w1_ctx131072": 1.26987
+          },
+          "sequence": {
+            "seq[0]:": 1.43489,
+            "seq[1]:": 2.19836,
+            "seq[2]:": 1.77837,
+            "seq[3]:": 1.77117,
+            "seq[4]:": 1.4346,
+            "seq[5]:fresh1": 1.35625,
+            "seq[6]:fresh2": 1.19964,
+            "seq[7]:fresh3": 1.27315,
+            "seq[8]:fresh4": 1.18681,
+            "seq[9]:fresh5": 1.10112,
+            "seq[10]:fresh6": 1.2133,
+            "seq[11]:fresh7": 1.21525,
+            "seq[12]:fresh8": 1.71231,
+            "seq[13]:fresh9": 1.23045,
+            "seq[14]:fresh10": 1.1589,
+            "seq[15]:fresh11": 1.30629,
+            "seq[16]:fresh12": 1.21535,
+            "seq[17]:fresh13": 1.22539,
+            "seq[18]:fresh14": 1.29363,
+            "seq[19]:fresh15": 1.28716,
+            "seq[20]:fresh16": 1.2739,
+            "seq[21]:fresh17": 1.22168,
+            "seq[22]:fresh18": 1.27333,
+            "seq[23]:fresh19": 1.31366,
+            "seq[24]:fresh20": 1.18059,
+            "seq[25]:fresh21": 1.32447,
+            "seq[26]:fresh22": 1.22595,
+            "seq[27]:fresh23": 1.26188,
+            "seq[28]:fresh24": 2.15979,
+            "seq[29]:fresh25": 1.21633,
+            "seq[30]:fresh26": 1.17422,
+            "seq[31]:fresh27": 1.22956,
+            "seq[32]:fresh28": 1.24408,
+            "seq[33]:fresh29": 1.19369,
+            "seq[34]:fresh30": 1.26682,
+            "seq[35]:fresh31": 1.24765,
+            "seq[36]:fresh32": 2.78146,
+            "seq[37]:fresh33": 1.34956,
+            "seq[38]:fresh34": 1.262,
+            "seq[39]:fresh35": 1.31373,
+            "seq[40]:fresh36": 1.57965,
+            "seq[41]:fresh37": 1.10191,
+            "seq[42]:fresh38": 1.19266,
+            "seq[43]:fresh39": 1.3254,
+            "seq[44]:fresh40": 1.22716,
+            "seq[45]:fresh41": 1.25275,
+            "seq[46]:fresh42": 1.23653,
+            "seq[47]:fresh43": 1.25905,
+            "seq[48]:fresh44": 1.85729,
+            "seq[49]:fresh45": 1.21939,
+            "seq[50]:fresh46": 1.12605,
+            "seq[51]:fresh47": 1.26396,
+            "seq[52]:fresh48": 1.28428,
+            "seq[53]:fresh49": 1.19957,
+            "seq[54]:fresh50": 1.2527,
+            "seq[55]:fresh51": 1.61459,
+            "seq[56]:fresh52": 1.2615,
+            "seq[57]:fresh53": 1.22013,
+            "seq[58]:fresh54": 1.31113,
+            "seq[59]:fresh55": 2.41978,
+            "seq[60]:fresh56": 1.18739,
+            "seq[61]:fresh57": 1.22378,
+            "seq[62]:fresh58": 1.21679,
+            "seq[63]:fresh59": 1.25572,
+            "seq[64]:fresh60": 1.15722,
+            "seq[65]:fresh61": 1.299,
+            "seq[66]:fresh62": 1.18583,
+            "seq[67]:fresh63": 1.17962,
+            "seq[68]:fresh64": 1.27951,
+            "seq[69]:fresh65": 1.19311,
+            "seq[70]:fresh66": 1.19351,
+            "seq[71]:fresh67": 1.23883,
+            "seq[72]:fresh68": 1.24689,
+            "seq[73]:fresh69": 1.22115,
+            "seq[74]:fresh70": 1.30034,
+            "seq[75]:fresh71": 1.24199,
+            "seq[76]:fresh72": 1.29207,
+            "seq[77]:fresh73": 1.17854,
+            "seq[78]:fresh74": 1.1279,
+            "seq[79]:fresh75": 1.2023,
+            "seq[80]:fresh76": 1.26222,
+            "seq[81]:fresh77": 1.71377,
+            "seq[82]:fresh78": 1.22011,
+            "seq[83]:fresh79": 1.85985,
+            "seq[84]:fresh80": 1.2743,
+            "seq[85]:fresh81": 1.2374,
+            "seq[86]:fresh82": 1.20023,
+            "seq[87]:fresh83": 1.26163,
+            "seq[88]:fresh84": 1.33441,
+            "seq[89]:fresh85": 1.25703,
+            "seq[90]:fresh86": 1.15147,
+            "seq[91]:fresh87": 1.60317,
+            "seq[92]:fresh88": 1.14446,
+            "seq[93]:fresh89": 1.25094,
+            "seq[94]:fresh90": 1.29348,
+            "seq[95]:fresh91": 1.24534,
+            "seq[96]:fresh92": 1.78996,
+            "seq[97]:fresh93": 1.20934,
+            "seq[98]:fresh94": 1.20268,
+            "seq[99]:fresh95": 1.31455,
+            "seq[100]:fresh96": 1.27068,
+            "seq[101]:fresh97": 1.16584,
+            "seq[102]:fresh98": 1.24793,
+            "seq[103]:fresh99": 1.15265,
+            "seq[104]:fresh100": 2.38814,
+            "seq[105]:fresh101": 1.18995,
+            "seq[106]:fresh102": 1.15793,
+            "seq[107]:fresh103": 1.5116,
+            "seq[108]:fresh104": 1.15923,
+            "seq[109]:fresh105": 1.26362,
+            "seq[110]:fresh106": 1.20327,
+            "seq[111]:fresh107": 1.22836,
+            "seq[112]:fresh108": 1.19525,
+            "seq[113]:fresh109": 1.30354,
+            "seq[114]:fresh110": 1.20939,
+            "seq[115]:fresh111": 1.18381,
+            "seq[116]:fresh112": 1.30387,
+            "seq[117]:fresh113": 1.15472,
+            "seq[118]:fresh114": 1.23004,
+            "seq[119]:fresh115": 1.24901,
+            "seq[120]:fresh116": 1.27448,
+            "seq[121]:fresh117": 1.22343,
+            "seq[122]:fresh118": 1.22937,
+            "seq[123]:fresh119": 1.33248,
+            "seq[124]:fresh120": 1.28507,
+            "seq[125]:fresh121": 1.2941,
+            "seq[126]:fresh122": 1.17079,
+            "seq[127]:fresh123": 1.18512,
+            "seq[128]:fresh124": 1.26688,
+            "seq[129]:fresh125": 1.26731,
+            "seq[130]:fresh126": 2.20581,
+            "seq[131]:fresh127": 1.90855
+          }
+        },
+        "nonfinite_cases": {}
+      },
+      "skip_all_reduce": {
+        "min_failing_err": 1.49704,
+        "checks": [
+          "eager",
+          "graph_replay",
+          "random",
+          "sequence"
+        ],
+        "bug": "tensor-parallel all-reduce replaced by identity, each rank keeps its partial sum",
+        "case_errors": {
+          "eager": {
+            "w1_ctx1024": 1.82256,
+            "w1_ctx20480": 2.24072,
+            "w1_ctx131072": 2.17733
+          },
+          "random": {
+            "random[0]:w1_ctx1024": 1.95356,
+            "random[1]:w1_ctx1024": 2.29645,
+            "random[2]:w1_ctx1024": 2.01143,
+            "random[3]:w1_ctx1024": 1.86675,
+            "random[4]:w1_ctx1024": 1.9632,
+            "random[5]:w1_ctx1024": 1.91742,
+            "random[6]:w1_ctx1024": 2.08377,
+            "random[7]:w1_ctx1024": 2.85135,
+            "random[0]:w1_ctx20480": 2.03025,
+            "random[1]:w1_ctx20480": 1.91029,
+            "random[2]:w1_ctx20480": 1.78291,
+            "random[3]:w1_ctx20480": 1.80083,
+            "random[4]:w1_ctx20480": 2.32286,
+            "random[5]:w1_ctx20480": 1.87721,
+            "random[6]:w1_ctx20480": 2.13467,
+            "random[7]:w1_ctx20480": 2.88202,
+            "random[0]:w1_ctx131072": 2.34711,
+            "random[1]:w1_ctx131072": 2.05858,
+            "random[2]:w1_ctx131072": 1.89611,
+            "random[3]:w1_ctx131072": 1.90221,
+            "random[4]:w1_ctx131072": 2.08389,
+            "random[5]:w1_ctx131072": 1.92417,
+            "random[6]:w1_ctx131072": 1.87189,
+            "random[7]:w1_ctx131072": 1.692
+          },
+          "graph_replay": {
+            "w1_ctx131072": 2.86374
+          },
+          "sequence": {
+            "seq[0]:": 1.76734,
+            "seq[1]:": 1.82256,
+            "seq[2]:": 2.52585,
+            "seq[3]:": 1.85405,
+            "seq[4]:": 1.76512,
+            "seq[5]:fresh1": 1.76414,
+            "seq[6]:fresh2": 1.82828,
+            "seq[7]:fresh3": 2.1412,
+            "seq[8]:fresh4": 1.69401,
+            "seq[9]:fresh5": 1.60346,
+            "seq[10]:fresh6": 1.60099,
+            "seq[11]:fresh7": 1.51053,
+            "seq[12]:fresh8": 1.50729,
+            "seq[13]:fresh9": 1.89522,
+            "seq[14]:fresh10": 1.88241,
+            "seq[15]:fresh11": 1.9471,
+            "seq[16]:fresh12": 1.5908,
+            "seq[17]:fresh13": 1.51206,
+            "seq[18]:fresh14": 1.62869,
+            "seq[19]:fresh15": 1.84478,
+            "seq[20]:fresh16": 1.74114,
+            "seq[21]:fresh17": 2.51333,
+            "seq[22]:fresh18": 1.83103,
+            "seq[23]:fresh19": 1.67817,
+            "seq[24]:fresh20": 2.4139,
+            "seq[25]:fresh21": 1.59215,
+            "seq[26]:fresh22": 2.14966,
+            "seq[27]:fresh23": 2.11028,
+            "seq[28]:fresh24": 1.84398,
+            "seq[29]:fresh25": 1.75832,
+            "seq[30]:fresh26": 1.9193,
+            "seq[31]:fresh27": 1.84572,
+            "seq[32]:fresh28": 1.64195,
+            "seq[33]:fresh29": 2.22557,
+            "seq[34]:fresh30": 2.49279,
+            "seq[35]:fresh31": 2.33377,
+            "seq[36]:fresh32": 1.91358,
+            "seq[37]:fresh33": 1.86702,
+            "seq[38]:fresh34": 1.86004,
+            "seq[39]:fresh35": 2.20758,
+            "seq[40]:fresh36": 2.02021,
+            "seq[41]:fresh37": 2.12109,
+            "seq[42]:fresh38": 2.26149,
+            "seq[43]:fresh39": 2.02733,
+            "seq[44]:fresh40": 1.9789,
+            "seq[45]:fresh41": 1.98524,
+            "seq[46]:fresh42": 2.08253,
+            "seq[47]:fresh43": 1.77538,
+            "seq[48]:fresh44": 2.10516,
+            "seq[49]:fresh45": 1.70083,
+            "seq[50]:fresh46": 1.93039,
+            "seq[51]:fresh47": 1.56946,
+            "seq[52]:fresh48": 2.10728,
+            "seq[53]:fresh49": 1.65521,
+            "seq[54]:fresh50": 2.42643,
+            "seq[55]:fresh51": 2.3002,
+            "seq[56]:fresh52": 1.51184,
+            "seq[57]:fresh53": 1.80816,
+            "seq[58]:fresh54": 2.00406,
+            "seq[59]:fresh55": 1.91972,
+            "seq[60]:fresh56": 2.08866,
+            "seq[61]:fresh57": 1.6546,
+            "seq[62]:fresh58": 1.76405,
+            "seq[63]:fresh59": 2.23071,
+            "seq[64]:fresh60": 1.93077,
+            "seq[65]:fresh61": 1.9253,
+            "seq[66]:fresh62": 2.25305,
+            "seq[67]:fresh63": 1.49704,
+            "seq[68]:fresh64": 2.25644,
+            "seq[69]:fresh65": 1.95348,
+            "seq[70]:fresh66": 2.77562,
+            "seq[71]:fresh67": 1.55381,
+            "seq[72]:fresh68": 1.68205,
+            "seq[73]:fresh69": 2.25708,
+            "seq[74]:fresh70": 1.91084,
+            "seq[75]:fresh71": 2.06238,
+            "seq[76]:fresh72": 2.46344,
+            "seq[77]:fresh73": 2.54113,
+            "seq[78]:fresh74": 2.3677,
+            "seq[79]:fresh75": 1.75298,
+            "seq[80]:fresh76": 1.95613,
+            "seq[81]:fresh77": 2.01146,
+            "seq[82]:fresh78": 2.11206,
+            "seq[83]:fresh79": 2.17437,
+            "seq[84]:fresh80": 1.89131,
+            "seq[85]:fresh81": 1.8139,
+            "seq[86]:fresh82": 2.1247,
+            "seq[87]:fresh83": 2.35542,
+            "seq[88]:fresh84": 1.99877,
+            "seq[89]:fresh85": 2.12381,
+            "seq[90]:fresh86": 2.03613,
+            "seq[91]:fresh87": 2.31427,
+            "seq[92]:fresh88": 1.85363,
+            "seq[93]:fresh89": 2.02434,
+            "seq[94]:fresh90": 1.94195,
+            "seq[95]:fresh91": 1.95445,
+            "seq[96]:fresh92": 2.24744,
+            "seq[97]:fresh93": 1.94188,
+            "seq[98]:fresh94": 1.72109,
+            "seq[99]:fresh95": 1.97956,
+            "seq[100]:fresh96": 2.05717,
+            "seq[101]:fresh97": 2.13835,
+            "seq[102]:fresh98": 2.54317,
+            "seq[103]:fresh99": 1.85014,
+            "seq[104]:fresh100": 2.28946,
+            "seq[105]:fresh101": 2.0436,
+            "seq[106]:fresh102": 1.86762,
+            "seq[107]:fresh103": 2.10499,
+            "seq[108]:fresh104": 1.83378,
+            "seq[109]:fresh105": 2.17691,
+            "seq[110]:fresh106": 2.04623,
+            "seq[111]:fresh107": 1.72805,
+            "seq[112]:fresh108": 1.87608,
+            "seq[113]:fresh109": 2.00638,
+            "seq[114]:fresh110": 3.17421,
+            "seq[115]:fresh111": 2.03538,
+            "seq[116]:fresh112": 1.96101,
+            "seq[117]:fresh113": 2.17879,
+            "seq[118]:fresh114": 2.16493,
+            "seq[119]:fresh115": 1.90513,
+            "seq[120]:fresh116": 2.62048,
+            "seq[121]:fresh117": 1.72306,
+            "seq[122]:fresh118": 1.73762,
+            "seq[123]:fresh119": 2.07066,
+            "seq[124]:fresh120": 2.01427,
+            "seq[125]:fresh121": 1.67449,
+            "seq[126]:fresh122": 2.54843,
+            "seq[127]:fresh123": 2.39624,
+            "seq[128]:fresh124": 1.55013,
+            "seq[129]:fresh125": 2.58607,
+            "seq[130]:fresh126": 2.4616,
+            "seq[131]:fresh127": 2.60635
+          }
+        },
+        "nonfinite_cases": {}
+      },
+      "wrong_experts": {
+        "min_failing_err": 1.10235,
+        "checks": [
+          "eager",
+          "graph_replay",
+          "random",
+          "sequence"
+        ],
+        "bug": "ffn.gate.weight rows rolled by one, each token routed to a shifted expert set",
+        "case_errors": {
+          "eager": {
+            "w1_ctx1024": 2.49742,
+            "w1_ctx20480": 2.1828,
+            "w1_ctx131072": 1.96284
+          },
+          "random": {
+            "random[0]:w1_ctx1024": 1.82537,
+            "random[1]:w1_ctx1024": 1.78684,
+            "random[2]:w1_ctx1024": 1.49584,
+            "random[3]:w1_ctx1024": 2.26252,
+            "random[4]:w1_ctx1024": 1.93651,
+            "random[5]:w1_ctx1024": 1.985,
+            "random[6]:w1_ctx1024": 1.72592,
+            "random[7]:w1_ctx1024": 1.82386,
+            "random[0]:w1_ctx20480": 1.79349,
+            "random[1]:w1_ctx20480": 2.26414,
+            "random[2]:w1_ctx20480": 2.31572,
+            "random[3]:w1_ctx20480": 2.19576,
+            "random[4]:w1_ctx20480": 2.38217,
+            "random[5]:w1_ctx20480": 1.91015,
+            "random[6]:w1_ctx20480": 2.53461,
+            "random[7]:w1_ctx20480": 2.12781,
+            "random[0]:w1_ctx131072": 1.98746,
+            "random[1]:w1_ctx131072": 2.16816,
+            "random[2]:w1_ctx131072": 1.9818,
+            "random[3]:w1_ctx131072": 2.13094,
+            "random[4]:w1_ctx131072": 2.41887,
+            "random[5]:w1_ctx131072": 2.98518,
+            "random[6]:w1_ctx131072": 2.21486,
+            "random[7]:w1_ctx131072": 1.81937
+          },
+          "graph_replay": {
+            "w1_ctx131072": 2.05688
+          },
+          "sequence": {
+            "seq[0]:": 2.49742,
+            "seq[1]:": 2.02173,
+            "seq[2]:": 1.86772,
+            "seq[3]:": 2.15804,
+            "seq[4]:": 2.34155,
+            "seq[5]:fresh1": 2.15193,
+            "seq[6]:fresh2": 1.98862,
+            "seq[7]:fresh3": 1.2591,
+            "seq[8]:fresh4": 1.64757,
+            "seq[9]:fresh5": 1.10235,
+            "seq[10]:fresh6": 1.2161,
+            "seq[11]:fresh7": 1.23474,
+            "seq[12]:fresh8": 1.48412,
+            "seq[13]:fresh9": 1.82191,
+            "seq[14]:fresh10": 1.48363,
+            "seq[15]:fresh11": 1.43108,
+            "seq[16]:fresh12": 1.57239,
+            "seq[17]:fresh13": 2.01213,
+            "seq[18]:fresh14": 2.41959,
+            "seq[19]:fresh15": 1.42954,
+            "seq[20]:fresh16": 2.00873,
+            "seq[21]:fresh17": 1.84416,
+            "seq[22]:fresh18": 2.39721,
+            "seq[23]:fresh19": 1.38906,
+            "seq[24]:fresh20": 1.6053,
+            "seq[25]:fresh21": 1.84408,
+            "seq[26]:fresh22": 2.15737,
+            "seq[27]:fresh23": 2.11417,
+            "seq[28]:fresh24": 2.03705,
+            "seq[29]:fresh25": 1.86781,
+            "seq[30]:fresh26": 1.88829,
+            "seq[31]:fresh27": 2.23375,
+            "seq[32]:fresh28": 2.22693,
+            "seq[33]:fresh29": 2.12537,
+            "seq[34]:fresh30": 1.9774,
+            "seq[35]:fresh31": 2.28634,
+            "seq[36]:fresh32": 1.88575,
+            "seq[37]:fresh33": 2.49369,
+            "seq[38]:fresh34": 1.6769,
+            "seq[39]:fresh35": 1.7664,
+            "seq[40]:fresh36": 3.00434,
+            "seq[41]:fresh37": 3.01491,
+            "seq[42]:fresh38": 2.06907,
+            "seq[43]:fresh39": 1.89283,
+            "seq[44]:fresh40": 1.4732,
+            "seq[45]:fresh41": 1.78124,
+            "seq[46]:fresh42": 2.54352,
+            "seq[47]:fresh43": 2.67108,
+            "seq[48]:fresh44": 2.0741,
+            "seq[49]:fresh45": 2.13912,
+            "seq[50]:fresh46": 1.94562,
+            "seq[51]:fresh47": 1.58501,
+            "seq[52]:fresh48": 2.28383,
+            "seq[53]:fresh49": 1.72547,
+            "seq[54]:fresh50": 1.65196,
+            "seq[55]:fresh51": 1.55099,
+            "seq[56]:fresh52": 2.48458,
+            "seq[57]:fresh53": 1.5426,
+            "seq[58]:fresh54": 2.47989,
+            "seq[59]:fresh55": 2.17756,
+            "seq[60]:fresh56": 1.98172,
+            "seq[61]:fresh57": 1.74914,
+            "seq[62]:fresh58": 1.60006,
+            "seq[63]:fresh59": 2.32042,
+            "seq[64]:fresh60": 1.68907,
+            "seq[65]:fresh61": 1.52283,
+            "seq[66]:fresh62": 1.64149,
+            "seq[67]:fresh63": 2.4525,
+            "seq[68]:fresh64": 1.87619,
+            "seq[69]:fresh65": 1.90368,
+            "seq[70]:fresh66": 2.56575,
+            "seq[71]:fresh67": 1.52908,
+            "seq[72]:fresh68": 2.10871,
+            "seq[73]:fresh69": 1.6726,
+            "seq[74]:fresh70": 2.16545,
+            "seq[75]:fresh71": 1.89165,
+            "seq[76]:fresh72": 1.66485,
+            "seq[77]:fresh73": 2.20345,
+            "seq[78]:fresh74": 2.16013,
+            "seq[79]:fresh75": 2.28357,
+            "seq[80]:fresh76": 1.8512,
+            "seq[81]:fresh77": 2.67641,
+            "seq[82]:fresh78": 2.4917,
+            "seq[83]:fresh79": 2.01289,
+            "seq[84]:fresh80": 2.65122,
+            "seq[85]:fresh81": 2.2269,
+            "seq[86]:fresh82": 1.84966,
+            "seq[87]:fresh83": 1.51998,
+            "seq[88]:fresh84": 1.97816,
+            "seq[89]:fresh85": 1.65326,
+            "seq[90]:fresh86": 2.30636,
+            "seq[91]:fresh87": 2.40154,
+            "seq[92]:fresh88": 2.09549,
+            "seq[93]:fresh89": 1.70517,
+            "seq[94]:fresh90": 1.90519,
+            "seq[95]:fresh91": 2.01307,
+            "seq[96]:fresh92": 1.63526,
+            "seq[97]:fresh93": 1.77158,
+            "seq[98]:fresh94": 2.11645,
+            "seq[99]:fresh95": 1.8847,
+            "seq[100]:fresh96": 2.26515,
+            "seq[101]:fresh97": 2.54988,
+            "seq[102]:fresh98": 1.70899,
+            "seq[103]:fresh99": 2.99233,
+            "seq[104]:fresh100": 2.25376,
+            "seq[105]:fresh101": 2.43992,
+            "seq[106]:fresh102": 2.00877,
+            "seq[107]:fresh103": 1.58807,
+            "seq[108]:fresh104": 2.36267,
+            "seq[109]:fresh105": 1.72664,
+            "seq[110]:fresh106": 2.09385,
+            "seq[111]:fresh107": 1.71837,
+            "seq[112]:fresh108": 2.04492,
+            "seq[113]:fresh109": 1.73689,
+            "seq[114]:fresh110": 1.77719,
+            "seq[115]:fresh111": 2.70537,
+            "seq[116]:fresh112": 2.0963,
+            "seq[117]:fresh113": 2.24504,
+            "seq[118]:fresh114": 2.13076,
+            "seq[119]:fresh115": 1.87679,
+            "seq[120]:fresh116": 2.33892,
+            "seq[121]:fresh117": 1.63115,
+            "seq[122]:fresh118": 2.2346,
+            "seq[123]:fresh119": 1.98893,
+            "seq[124]:fresh120": 1.6767,
+            "seq[125]:fresh121": 1.90441,
+            "seq[126]:fresh122": 1.60602,
+            "seq[127]:fresh123": 2.14811,
+            "seq[128]:fresh124": 1.61228,
+            "seq[129]:fresh125": 2.08135,
+            "seq[130]:fresh126": 1.99587,
+            "seq[131]:fresh127": 1.98427
+          }
+        },
+        "nonfinite_cases": {}
+      }
+    },
+    "layer_tol": 0.373752,
+    "layer_tol_derivation": {
+      "derived": 0.5905577788708704,
+      "measured": 0.0934379804106457,
+      "noise": 0.0,
+      "rule": "min(derived, max(4*measured, 4*noise)); every control still fails at least one check at 3*layer_tol",
+      "noise_from": "meta.numerics.baseline_noise"
+    }
+  },
+  "capabilities": {
+    "multi_rank": {
+      "world_size": 4
+    }
+  }
+}

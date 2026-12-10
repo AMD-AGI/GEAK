@@ -1,0 +1,303 @@
+{
+  "template": "linear",
+  "version": 10,
+  "written": "2026-11-13; v2 (multi-output, epilogue activation) 2026-11-14; v4 (V14: situ_mul, act_max) 2026-11-14; v5 (U1: tp > 1 shapes in the template gate) 2026-11-14; v7 (OT A1: B-preshuffled weight geometry, silu_mul_clamp, w_scale_attr) 2026-11-18; v8 (OT B2: row map of the output ports, out_rows) 2026-11-18; v9 (W8: @allreduce.order) 2026-11-27; v10 (K2) 2026-11-29",
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in the development container. The FlyDSL source tree read below is 0.5.0 (third_party/FlyDSL @ 9b70d46). The template uses only flydsl.compiler, flydsl.expr (thread_idx / block_idx, rocdl.ds_bpermute, rocdl.cvt_f32_fp8, rocdl.cvt_pk_fp8_f32), flydsl._mlir.dialects {arith (incl. RemUIOp), llvm, math (incl. Exp2Op), scf} and flydsl.expr.typing, as decode_attention / moe_experts do, and was gated against 0.4.0. An upgrade of either has to re-run template_gate.",
+    "recheck_on_upgrade": [
+      "flydsl"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "OT B2 (2026-11-18): vLLM f09d5e30c source read (MuseSpark model code and the generic linear / Quark code it calls; Qwen3-Next for the per-head gate layout); no GPU run of a real op, no checkpoint (none available locally)",
+      "files": [
+        "vllm/models/muse_spark/common/layers.py:339-400 (MuseSpark1xQKVOGateParallelLinear: output_size 2 (nh + nkv) hd, bias False, weight_loader shard offsets q 0 / k q_size / v q_size + kv_size / o_gate q_size + 2 kv_size, head-group TP narrowing, no KV-head padding)",
+        "vllm/models/muse_spark/amd/model.py:407 (use_o_gate), 451-453 (fuse_o_norm_gate), 478-496 (qkv_proj construction), 598-645 (_qk_norm_rope_kv_insert: fused op on the packed qkv in place, then qkv.split([q, kv, kv, q])), 653-695 (forward: og.reshape(-1, nh, hd), rms_norm_gated / og.sigmoid() * attn: per-channel gate), 998-1001 (Quark W8A8 FP8 or OCP-MXFP4 W4A4 only), 1153-1177 (load_weights: q / k rows re-interleaved per head before TP slicing)",
+        "vllm/models/muse_spark/amd/ops/fused_qk_norm_rope_kv.py:18-99 and common/ops/fused_qk_norm_rope_kv.py:41-110 (the consumer of the packed qkv; read for the port cut, nothing taken)",
+        "vllm/models/muse_spark/common/dspark.py:174-178 (reads qkv_proj.weight[q_size : q_size + 2 kv_size]: consistent with the row order)",
+        "vllm/transformers_utils/configs/muse_spark.py:90-94, 169-183 (config defaults: hidden 5120, 40 heads, 8 kv heads, head_dim 128: the bench's MuseSpark-like dims)",
+        "vllm/model_executor/models/qwen3_next.py:310-324 (QKVParallelLinear with total_num_heads * (1 + attn_output_gate)), 400-445 (q_gate.view(.., heads, -1), torch.chunk(2, -1))",
+        "vllm/model_executor/layers/linear.py:166-176, 232-242 (UnquantizedLinearMethod.apply), 616-635 (ColumnParallelLinear.forward, gather_output False)",
+        "vllm/model_executor/layers/utils.py:331-428 (rocm_unquantized_gemm_impl dispatch), 679-683 (dispatch_unquantized_gemm)",
+        "vllm/model_executor/layers/quantization/quark/schemes/quark_w8a8_fp8.py:50-140 (per-tensor / per-channel: weight transposed after load), 216-320 (per-block)",
+        "this workflow: <dev>/template_dev_v2/V11/REPORT_V11.md (o-gate: 'MuseSpark's og should be handed off as linear's 4th output'), REPORT.md section 5 / 6, knowledge/contract_recipes/README.md 'Gated attention output' (the hand-written qkv + og cut), knowledge/backends/vllm/muse_fused_qk_norm_rope_kv.json (B3: the rope stage reads exactly the q|k|v part), scripts/contract_draft.py:1170-1200 (collect_facts nh / nkv / hd / qkv_out) and 1742-1900 (deploy_value sources), read for the shared request only",
+        "no FlyDSL / gfx950 monokernel product of any model and no T5b / T6 agent product was read"
+      ],
+      "took": [
+        "the row layouts as offsets and per-head runs: [q | k | v | o_gate] -> q {q, 0, q, q}, k {kv, q}, v {kv, q + kv}, o_gate {q, q + 2 kv}; [q_h | gate_h] ... | k | v -> q {q, 0, run hd, stride 2 hd}, gate {q, hd, hd, 2 hd}, k {kv, 2 q}, v {kv, 2 q + kv} (op_params out_rows, per output port in op_spec order)",
+        "the reference's split exactly as the models write it (split / view / chunk), so the bench's float64 side does not share the offsets the native and the kernel read"
+      ],
+      "did_not_take": [
+        "the fused qk-norm / rope / KV-insert that consumes the packed qkv in place (rope_kv's job, B3), the o-gate multiply (decode_attention V11)",
+        "Quark per-tensor / per-channel fp8 and OCP-MXFP4 linears (another weight format: refused by the table, open issue)",
+        "a port that is a strided view into another port's buffer (the real model's qkv.split views): the skeleton allocates one buffer per port, so the cut is the set of ports"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm, the development model's deployed framework)",
+      "files": [
+        "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+        "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+        "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+        "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+        "vllm/model_executor/layers/utils.py",
+        "csrc/rocm/skinny_gemms.cu",
+        "vllm/model_executor/layers/activation.py",
+        "vllm/model_executor/layers/linear.py",
+        "vllm/model_executor/custom_op.py",
+        "vllm/config/vllm.py",
+        "csrc/activation_kernels.cu",
+        "vllm/distributed/communication_op.py",
+        "csrc/custom_all_reduce.cuh"
+      ],
+      "took": [
+        "the dynamic per-group activation quant (fp8_utils._per_token_group_quant_fp8): absmax = max(max|y|, eps), scale = absmax * (1.0 / fp8_max) -- multiply by the reciprocal, in fp32 --, optionally exp2(ceil(log2(scale))) (ue8m0), q = clamp(y / scale, -fp8_max, fp8_max) -- the act_fmt / act_scale / act_eps parameters",
+        "the div / mul_recip split of the three quant kernels (aiter HIP: div / div; vLLM C op: div / mul_recip; Triton: mul_recip / div) from the main window's backend table knowledge/backends/vllm/fp8_block_linear.json (facts act_quant_aiter / act_quant_c / act_quant_triton) -- the act_scale_op / act_q_op parameters; the Triton one re-read here",
+        "the block-scaled GEMM numerics (w8a8_triton_block_scaled_mm): per K block, acc += dot(a_q, w_q) * a_s * w_s in fp32, the output rounded to the output dtype once -- the per-block epilogue of this template",
+        "the bias conventions: the fp8 block-scaled apply adds the bias to the already-rounded output (bias_fmt 'bf16'); the ROCm skinny bf16 GEMV (wvSplitK) adds it in fp32 before the one rounding (bias_fmt '')",
+        "the ROCm fp8 weight layout facts: e4m3fn checkpoints are normalised to e4m3fnuz at load time on gfx942, and fp8 weight rows may be padded (so the row stride is a parameter, not K)",
+        "the scale layout: weight_scale_inv is [ceil(N / bn), ceil(K / bk)] fp32, row-major or column-major depending on the kernel -- hence scale_strides",
+        "v2 the merged gate | up layout: MergedColumnParallelLinear concatenates the output_sizes along the output dim, the gate rows then the up rows on every rank (vllm/model_executor/layers/linear.py:686-691, 834-839)",
+        "v2 the act-and-mul layers' semantics: SiluAndMul / GeluAndMul read gate = x[..., :d], up = x[..., d:] (activation.py:116-150, 411-457; csrc/activation_kernels.cu:106-118); SwigluOAIAndMul reads gate = x[..., ::2], up = x[..., 1::2] and computes (clamp(u, -limit, limit) + 1) * g' * sigmoid(alpha g'), g' = min(g, limit), defaults alpha 1.702, limit 7.0 (activation.py:477-500; csrc/activation_kernels.cu:408-475) -- the EPILOGUE / GATE_UP / EPI_ALPHA / EPI_LIMIT parameters; the swigluoai definition is the one ref_stage_lib._gated_act and the moe_experts template use",
+        "v2 the rounding points of the C++ act ops: silu_and_mul / gelu_tanh_and_mul round the activated gate to the input dtype before the fp32 multiply by up (compute / packed_compute and silu_kernel / gelu_tanh_kernel return scalar_t / packed_t: csrc/activation_kernels.cu:28-101, 164-235); swigluoai_and_mul rounds once (408-417) -- EPI_ACT_FMT",
+        "v2 the CustomOp dispatch: a disabled act op's forward_native is traced by Inductor; vLLM adds custom_ops 'none' under Inductor, 'all' otherwise (custom_op.py:172-205, 266-306; config/vllm.py:1841-1848); on ROCm GeluAndMul.forward_native falls back to the erf GELU (activation.py:440-454) -- the act_custom_op table input and its out_of_scope rules",
+        "v2 the projection is its own op and its bf16 output is what the act op reads (BlockScaledMMLinearKernel.py:131-140; activation.py:146-150) -- EPI_IN_FMT 'bf16'",
+        "v5 (U1) the tp > 1 baseline of the bench (op_model.native / _all_reduce): RowParallelLinear computes this rank's K shard with the bias on rank 0 only, rounds it to the layer dtype and passes it to tensor_model_parallel_all_reduce (vllm/model_executor/layers/linear.py:1813-1820; vllm/distributed/communication_op.py:12-14); the custom all-reduce upcasts the bf16 partials to fp32, adds them and casts once -- __float2bfloat16 RNE in vLLM's kernel (csrc/custom_all_reduce.cuh:7-23 and the backend table's vllm_custom_numerics), truncation in aiter's on gfx942 (tp_all_reduce.json facts aiter_numerics / aiter_truncates, measured) -- so the bench sums the bf16 partials in fp32 over torch.distributed and casts by allreduce.round (rne | trunc); the float64 reference sums the shard references and rounds the same way (template_cases.allreduce_ref)"
+      ],
+      "did_not_take": [
+        "the CK GEMM's code: scaled_mm/aiter.py sets use_triton = not is_fp8_fnuz() and ..., so on gfx942 the GEMM is aiter's compiled CK gemm_a8w8_blockscale; its accumulation is assumed to be the Triton GEMM's (the backend table: consistent with one model's measured error, not read). The aiter HIP quant is modelled from aiter's torch reference, not its kernel.",
+        "the bpreshuffle paths (gfx1250 Triton preshuffle, aiter bpreshuffle GEMMs): a preshuffled weight has no row / column strides and is refused (w_preshuffle)",
+        "per-tensor / per-channel fp8 schemes and static activation scales",
+        "(superseded in v4 -- see the V14 entry: SiTU is implemented) v2 SituAndMul (activation.py:163-205, csrc/activation_kernels.cu:480-516): read for its formula only; the SiTU model's own Python code (the task allowed vllm/models/kimi_k3/common/ only, which holds mtp.py and mm_preprocess.py and no activation) does not show where or with which beta / linear_beta it is used, and its C++ kernel forms the sigmoid as (1 + tanh(g/2)) / 2 while the native uses torch.sigmoid, so situ_mul is refused rather than modelled. No kernel under vllm/models/kimi_k3/amd/ was read.",
+        "v2 the act ops' vectorised loads and their per-token grid: the epilogue here runs on the GEMV's own lane 0 per output column"
+      ]
+    },
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL @ 9b70d46, v0.5.0)",
+      "files": [
+        "kernels/gemm/fp8_gemm_4wave.py",
+        "kernels/gemm/fp8_gemm_8wave.py",
+        "kernels/gemm/fp8_gemm_utils.py",
+        "kernels/attention/fused_rope_cache_kernel.py"
+      ],
+      "took": [
+        "the epilogue of fp8_gemm_utils: (acc_f32 * (a_scale * b_scale)).to(bf16), the scale product applied to the fp32 accumulator and one rounding -- here applied per K block, because the scales are per block",
+        "the fp8 rounding idiom of fused_rope_cache_kernel: rocdl.cvt_pk_fp8_f32 into a packed i32 (the arch's fp8: FNUZ on gfx942); the GEMMs themselves feed fp8 to MFMA and never decode it to f32, so the decode (rocdl.cvt_f32_fp8) is this template's own"
+      ],
+      "did_not_take": [
+        "the MFMA tiling and LDS pipelining: they need large M to pay off; at decode widths a GEMV streams the weight with FMAs",
+        "per-row / per-column scales (these kernels are not block-scaled)",
+        "their one-tile-per-block grid: a stage takes threads and block count from the skeleton, must be correct for any n_blocks >= 1, and publishes its output in the port's tiles"
+      ]
+    },
+    {
+      "source": "this workflow's own stage kernel for the development model's QKV projection (a Fuse-phase workspace, <dev>/fuse_l1_fix/workspace/kernel_src/stage_qkv_proj.py)",
+      "files": [
+        "stage_qkv_proj.py"
+      ],
+      "why_recorded": "Read for the io contract of a projection stage (wait_all on the hand-off input, sc1 stores, a publish per 16-column tile) and for the padded fp8 row stride of the loaded weight. The development model is not an evaluation target, so this is kept; if it becomes one, results on it are not evidence of this template's generality.",
+      "took": [
+        "the io sequence: io.wait_all on the hand-off input, the tile-stride loop over 16-column output tiles, io.publish once per tile",
+        "the observation that the loaded fp8 weight's rows are padded (row stride > K)"
+      ],
+      "did_not_take": [
+        "its numerics: it multiplies the bf16 activation by the fp8 weight and skips the backend's per-group activation quant, which on this bench is ~15x the stage tolerance away from the backend",
+        "its shapes, port names, fused QKV split and weight paths: all are parameters here, and the placeholder block holds none of the development model's values"
+      ]
+    },
+    {
+      "source": "this repository's moe_experts template (knowledge/op_templates/moe_experts/stage_moe_experts.py)",
+      "files": [
+        "stage_moe_experts.py"
+      ],
+      "took": [
+        "the exp2-based sigmoid of its _act (g / (1 + exp2(-log2(e) alpha g))) and its swigluoai clamp order, so both templates compute the activation the same way"
+      ],
+      "did_not_take": [
+        "its mxfp4 GEMMs and its fused down projection"
+      ]
+    },
+    {
+      "source": "vLLM act ops run in the development container (installed vLLM 0.32.1rc1.dev602+g5d35ce393, not the read commit f09d5e30c; gfx942, GPU 4)",
+      "files": [
+        "<dev>/template_dev_v2/V3V4/probe_act_ops.py",
+        "<dev>/template_dev_v2/logs/v3v4_probe.log"
+      ],
+      "took": [
+        "on 64 x 2 x 4096 bf16 inputs: _C.silu_and_mul and _C.gelu_tanh_and_mul equal bf16(bf16(act(g)) * u) on all 262144 outputs and differ from bf16(act(g) * u) on 27% of them; _C.swigluoai_and_mul (interleaved) equals bf16((u'+1) g' sigmoid(1.702 g')) on all; torch.compile of the native SiluAndMul / GeluAndMul(tanh) forward equals the one-rounding form on all (eager bf16 torch differs on 27%) -- the evidence for epi_act_fmt and the table facts act_kernel_rounding / act_inductor_fused (status one_model)"
+      ],
+      "did_not_take": [
+        "the installed build's own source: the facts cite the read commit; the run only confirms the rounding points"
+      ]
+    },
+    {
+      "source": "V14 (2026-11-14): vLLM f09d5e30c source read + the installed vLLM 0.32.1rc1.dev602 / aiter 0.1.26 ops run on gfx942 (GPU 4, via $SCR/bin/gate_slot.sh)",
+      "files": [
+        "vllm/model_executor/layers/activation.py:162-206 (SituAndMul: __init__, forward_native, forward_cuda)",
+        "csrc/activation_kernels.cu:477-516 (situ_activation, situ_and_mul_kernel), 1041-1060 (the op)",
+        "vllm/models/kimi_k3/nvidia/model.py:277-281, 429-434 (the model's MLP builds SituAndMul(beta=activation_situ_beta or 1.0, linear_beta=activation_situ_linear_beta) when hidden_act == 'situ'; Python model code only, nothing under kimi_k3/amd/ was read)",
+        "vllm/transformers_utils/configs/kimi_linear.py:52-54, 111-113 (activation_situ_beta / activation_situ_linear_beta config fields)",
+        "vllm/model_executor/layers/quantization/utils/quant_utils.py:99-107 (get_fp8_min_max: +-224 on FNUZ)",
+        "vllm/model_executor/layers/quantization/utils/fp8_utils.py:672, 703-760 (per_token_group_quant_fp8 passes those to the C op and the Triton kernels)",
+        "csrc/quantization/utils.cuh:31-39 (quant_type_max<Float8_e4m3fnuz> = 0x7E = 224)",
+        "aiter 0.1.26 ops/quant.py:55-61, 447-500; aiter_meta csrc/kernels/quant_kernels.cu:226-231, 340-416; csrc/include/aiter_opus_plus.h:596-640 (the HIP per-group quant: scale = amax * (1 / finfo max), x * (1 / scale))",
+        "<dev>/template_dev_v2/V14/probe_real_ops.py + probe_real_ops.json; probe_situ_err.py + probe_situ_err.json"
+      ],
+      "took": [
+        "SiTU's formula and constants: gate' = beta tanh(g / beta) sigmoid(g), up' = linear_beta tanh(u / linear_beta) or u (None / <= 0 = unset), out = gate' * up' rounded once -- EPILOGUE situ_mul, EPI_BETA, EPI_LBETA (op_params epi_beta / epi_linear_beta, no default: the tables take situ_beta / situ_linear_beta from the deployment or refuse)",
+        "SiTU's rounding points, run: SituAndMul.forward_native (eager) equals the one-rounding fp32 model on 262144 of 262144 outputs for 8 (scale, beta, linear_beta) cases; torch.compile of it differs on 2 - 22 (fp32-level); rounding the activated gate or the clipped up to bf16 first differs on 13 - 33%. So epi_act_fmt '' on both dispatch paths (no act_custom_op needed for situ)",
+        "the C++ situ_and_mul forms sigmoid as (1 + tanh(g / 2)) / 2: at |g| ~ 3 it differs from the one-rounding model on 18 - 41 of 262144 outputs, at |g| ~ 12 on ~37000 (the cancelling tail g << 0, where the gate output is below 1e-4 of the row's scale); probe_situ_err.json gives that difference in the stage metric. The template follows forward_native (an accurate sigmoid), as the bench's native does",
+        "act_max: vLLM's C op and Triton per-token-group quant use 224 on FNUZ (bit-exact with a 224 emulation in the probe: C op scale div / q mul_recip, Triton scale mul_recip), aiter's HIP per_1x128 quant uses 240 (bit-exact with a 240 emulation, scale mul_recip / q mul_recip) -- ACT_MAX (op_params act_max, required with act_fmt) and the fp8_block_linear.json rule per quant path and arch",
+        "the probe also corrected the table's aiter HIP act_scale_op / act_q_op: div / div (from aiter's torch reference) -> mul_recip / mul_recip (the kernel); the from-test-model bench shape keeps div / div as a bench axis"
+      ],
+      "did_not_take": [
+        "the C++ situ_and_mul's tanh-form sigmoid (its far-negative tail): the template and the bench native use the accurate 1 / (1 + exp(-g)) of forward_native; the two are inside the stage metric's noise (probe_situ_err.json), not bit-equal",
+        "situ_and_mul_quant (the fused SiTU + fp8 quant for a Humming / DeepGEMM w2 path) and the Kimi-K3 constants baked into that kernel (beta 4, linear_beta 25): not a linear epilogue",
+        "aiter's Situv2 MoE kernels: a moe_experts matter, out of scope there (MXFP4 FlyDSL)"
+      ]
+    },
+    {
+      "source": "OT A1 (2026-11-18): vLLM f09d5e30c source read, aiter 0.1.26 source read, this workflow's Freeze products of DeepSeek-V4-Flash read (no GPU run of the real ops)",
+      "files": [
+        "vllm/models/deepseek_v4/amd/model.py:97-193 (DeepseekV4MLP: act_fn SiluAndMulWithClamp(swiglu_limit) / SiluAndMul 136-139; prepare_gateup_preshuffle 146-177; forward 179-193), 608, 703-711 (swiglu_limit = config.swiglu_limit passed to the shared expert), 1594-1601 (process_weights_after_loading)",
+        "vllm/models/deepseek_v4/amd/rocm.py:1068-1109 (prepare_attn_preshuffle), 1236-1258, 1352-1394 (the other preshuffled call sites)",
+        "vllm/model_executor/layers/quantization/utils/fp8_utils.py:53-65 (get_fp8_block_weight_scale), 1157-1166 (_upcast_e8m0_to_fp32)",
+        "vllm/model_executor/utils.py:71-98 (replace_parameter carries is_shuffled onto the Parameter)",
+        "vllm/model_executor/layers/activation.py:208-260 (SiluAndMulWithClamp; forward_hip uses the _C op for alpha 1 / beta 0 only)",
+        "vllm/model_executor/custom_op.py:172-197, 269-306 (CustomOp dispatch / enabled)",
+        "csrc/activation_kernels.cu:28-58 (compute<>, HAS_CLAMP), 60-105 (packed_compute<>), 110-160 (act_and_mul_kernel), 163-168 (silu_kernel), 306-315 (silu_and_mul_clamp)",
+        "vllm/_aiter_ops.py:1072-1082 (gemm_a8w8_blockscale_bpreshuffle impl), 1623-1634 (group_fp8_quant impl), 4366-4374",
+        "vllm/model_executor/kernels/linear/scaled_mm/aiter.py:383-510 (AiterFp8BlockScaledMMKernel: B-preshuffle (16, 16) on gfx1250, keeps weight_scale_inv; QuantFP8 column-major scales)",
+        "aiter 0.1.26 ops/shuffle.py:149-211 (shuffle_weight), ops/quant.py:447-510, aiter_meta csrc/kernels/quant_kernels.cu:222-236, 288, 355-416",
+        "monokernel_workflow scripts/ref_stage_lib.py:807-850 (_gated_act), 1249-1275 (shuffle_bpreshuffle / unshuffle_bpreshuffle); scripts/layer_capture.py:1174-1206 (layer_tensors: one name per tensor id); scripts/contract_draft.py:655-720, 1331-1494, 1597-1775 (freeze-side facts and deploy rules, read for the shared request)",
+        "the DeepSeek-V4-Flash frozen layer tasks of $O2/gold/fixtures.json (layer_weights/rank0.json index, meta.json; read through $SCR/A1/fx symlink copies) and the O2 gold contract drafts ($O2/gold/gate_og_dsv4/*/contract/stages.json, draft_report.json): read for the real stage's ports, weights and numerics only; nothing of the T5b / T6 agent products or the architect refs was copied",
+        "knowledge/backends/vllm/fp8_bpreshuffle_linear.json (the O2-era knowledge table: facts which_weights, layout, fnuz_weights, act_quant, gemm, call_sites, gated_epilogue) -- turned into this template's rule table"
+      ],
+      "took": [
+        "the B-preshuffle layout as element strides: aiter shuffle_weight(layout=(IN, IK)) on e-byte elements views W [rows, K] as [rows / IN, IN, K / 2IK, 2IK / kp, kp] (kp = 16 / e) and permutes (0, 2, 3, 1, 4); the K / 2IK and 2IK / kp levels collapse, so W[n, k] sits at (n // IN) * IN K + (k // kp) * IN kp + (n % IN) * kp + k % kp -- op_params w_preshuffle {n, k, n_tile, k_tile, n_in, k_in} (W_TILE). The device code reads 8-byte words of one contiguous K run; derive refuses runs that do not hold whole words, a strided run, tiles that do not divide the weight, a padded storage row and strides that are not one dense permutation",
+        "the clamped SwiGLU of the element-type C kernel (silu_and_mul_with_clamp, act_first, HAS_CLAMP): g' = min(g, L), u' = clamp(u, -L, L), silu(g') rounded to the element type before the fp32 product, the product rounded once -- EPILOGUE silu_mul_clamp with EPI_LIMIT (op_params epi_limit, required; a limit off the bf16 grid refused: the scalar and packed paths round the clamped up differently then)",
+        "the block scale of a post-load repack is the module's own tensor (self._gateup_scale): op_params w_scale_attr names its attribute, so the stage's weights list may carry it (SCALE_PATH = its path)",
+        "the activation quant of this call: aiter per_1x128 HIP quant, fp32 scale amax * (1 / 240), x * (1 / scale), amax floor 1e-10 (the existing act_* keys; act_max 240)"
+      ],
+      "did_not_take": [
+        "aiter's gemm_a8w8_blockscale_bpreshuffle kernels themselves (ck / cktile / asm / triton, binary or tuned): the template keeps its FMA GEMV and only reads the preshuffled bytes in place; their in-block accumulation order is not modelled (fp32 accumulation, one bf16 rounding)",
+        "aiter's is_guinterleave shuffle (MoE w13 / w2 for a16w4) and the int4 / fp4 element sizes: not a dense linear weight in this template",
+        "SiluAndMulWithClamp with alpha != 1 or beta != 0 (forward_native on ROCm) and an unclamped Inductor-traced forward_native: the table puts them out of scope"
+      ]
+    }
+  ],
+  "verified_on": {
+    "shapes_b2": "OT B2 adds 4 foreign shapes (27 shape entries): bf16_rows_qkv_og_h10kv2d128_k5120_w2 (a MuseSpark-like [q | k | v | o_gate] bf16 projection, 10 / 2 heads of 128 per rank = tp 4 of the config defaults, K 5120, cut as qkv [w, 1792] + og [w, 1280], width 2), bf16_rows_qgate_bias_split2_vec16_k4096_n1536_w2 (fix round, replaces the in-order bf16_rows_qkv_og_bias_split2 shape: a per-head [q_h | gate_h] | k | v bf16 projection at 4 / 2 heads of 128 cut as qkv [w, 1024] + gate [w, 512], a bias, vec 16 + split-K 2: the last arrival adds the mapped row's bias, and 1408 of the 1536 columns read another weight row than their own; layer input), fp8blk_rows_qgate_interleave_h4kv1d256_k2048 (a Qwen3-Next-like per-head [q_h | gate_h] fp8 block-scaled projection, 4 / 1 heads of 256, C quant 224: qkv as 3 segments with q in runs of 256 / stride 512, gate as a [w, 4, 256] layer-output head port; the scale row follows the mapped row), bf16_rows_4port_qgate_hd80_bias_k1792_w3 (the per-head layout cut into four head ports q, gate, k, v of dim 80, bias, padded rows, K tail, width 3)",
+    "counterproof_b2": "CPU L1 ($SCR/B2/check_op_model.py, logs/check_op_model*.log): wrong maps 451-1579 x tol (pre-B2 contiguous cut on the per-head shapes 514-965; q / gate runs swapped 490-653; q_gate read as [q | gate] 451-514; [q|k|v|o_gate] read as [o_gate | q | k | v] or per-head 1456-1579; k / v swapped 523-561); the pre-B2 cut equals the right map on the [q|k|v|o_gate] shape (0.38 tol). Fix round: the bias taken by output column instead of by mapped row (weight rows still mapped) 368.8 x tol on the 4-port bias shape and 464.7 x tol on the split-K 2 per-head bias shape (check_op_model bias_by_column). GPU ($SCR/B2/neg/negatives.json, stage_gate on copies of passing workspaces, each negative with its own gate_work and run log): wrong OUT_ROWS maps and two source mutants that change only the bias row (split-K finish brow = [col]; non-split bias load by column) rejected on the run leg. derive refuses 4 malformed maps per shape (check_op_model) and every refusal has a unit test (tests/test_params.py OutRowsTest; the same tests fail against the v7 params: $SCR/B2/logs/tests_before_change.txt)",
+    "record_b2": "<dev>/op_tpl_dev_v3/B2/logs/tg_final.json (gate root B2/tg_final): the full template gate over all 27 shapes; the debug run of the 4 B2 shapes alone: B2/logs/tg_dbg.json TEMPLATE_GATE PASS (run PASS, hollow FAIL, blocks 1 / 7 / 304 PASS, io PASS on each)",
+    "caveat_b2": "The row layouts are read in the model code only; no MuseSpark (or Qwen3-Next) checkpoint was available, so nothing here is verified on a real checkpoint or against a capture: the bench's reference is its model of the backend (the models' split / view / chunk), and the table's facts are source_read. The MuseSpark-like shape's bf16 weight is a stand-in (the projection's real quant is unknown).",
+    "shapes_a1": "OT A1 adds 5 shapes (19 configurations, 21 shape entries incl. perf; 3 new foreign + 1 new foreign perf): fp8bpre16_silu_clamp10_modscale_i512_k4096 (from_test_model: the DeepSeek-V4 shared expert's gate | up -- K 4096, 2 x 512 rows, (16, 16) preshuffle, fp32 block scale on the module, aiter HIP quant 240 mul_recip / mul_recip, silu_mul_clamp L 10 with bf16 gate_up in and silu stored bf16), fp8bpre16_c224_colscale_k2048_n768_w2 (foreign: preshuffled fp8, no epilogue, weight_scale_inv kept, column-major scales, C quant 224, width 2, layer input), bf16bpre16x8_silu_clamp7_i384_k1536_w3 (foreign: bf16 weight preshuffled into 16 x 8 tiles, silu_mul_clamp L 7, width 3, layer output), fp8bpre32_silu_cop_i256_k3072 (foreign: (32, 16) preshuffle -> 32-row tiles, unclamped silu_mul with the C kernel's rounding, C quant, scale under its own name), fp8bpre16_c224_vec16_split2_k4096_n512 (foreign perf: vec 16 + split-K 2 over a preshuffled weight)",
+    "counterproof_a1": "CPU L1 ($SCR/A1/check_op_model.py, logs/check_op_model.log): reading the stored tensor row-major instead of through the geometry 119-616 x tol on all four preshuffled shapes; a (32, 16) / (16, 16) geometry swap 112-562 x tol; bf16 read with 16-element runs 134 x tol; silu_mul_clamp -> silu_mul (no limit) 392-434 x tol; limit 10 -> 7 6.8 x tol, 7 -> 10 11.6 x tol; silu_mul -> clamp(1) 14 x tol; (u + 1) instead of u 5348 x tol; concat -> interleaved 267 x tol; act_max 240 -> 224 3.5 x tol. Not separable (tol unchanged, known_limits): epi_act_fmt (0.07 tol), epi_in_fmt (0.13 tol), act_q_op (0.15 tol)",
+    "record_a1": "<dev>/op_tpl_dev_v3/A1/tg/template_gate.json (copy: A1/template_gate_final.json): TEMPLATE_GATE PASS on all 23 shapes (21 foreign), every shape run PASS / hollow FAIL / blocks 1, 7, 304 PASS / io PASS, tp 2 and tp 4 under their TP-group leases on GPUs 4-7; the only warning is the known tp 4 native-vs-native timing noise of the smoke (not enforced)",
+    "caveat_a1": "The preshuffle geometry and the clamped epilogue are verified against this bench's model of the backend (ref_stage_lib's shuffle / unshuffle and _gated_act with inner rounding; the native reads through the stride description) and against the frozen DeepSeek-V4 index (shapes, strides, scale name) by stage_templates.match ($SCR/A1/match_check.json: derive ok on all 8 gold fixtures). No real aiter bpreshuffle GEMM or _C clamp kernel was run here; the stage-level check against the captured layer is the A6 integration's.",
+    "shapes": "op_model.SHAPES (10 configurations, 9 of them not the development model's): the 5 of v1 (fp8 block-scaled with row-major and column-major scales, padded and unpadded weight rows, fp32 and ue8m0 activation scales, all three quant kernels' div / mul_recip combinations, W8A16, a bf16 weight with an fp32 bias, an fp8 weight with a bias on the rounded output, K with and without a 512 tail, widths 1 to 4, hand-off and layer ports), plus v2: three [rows, heads, dim] outputs (fp8, a port boundary and head dims off the 16-column grid, a layer-output port among hand-off ones, width 2), two [rows, n] outputs (bf16, width 2), and the silu (concat, fp8, Inductor rounding), gelu_tanh (interleaved, bf16, C++-op rounding, width 3) and swigluoai (interleaved, bf16 + bias, exact integer grid, width 2) epilogues",
+    "caveat": "The baseline and the float64 reference of every shape are this bench's model of vLLM's block-scaled path (the three activation quants, the Triton GEMM's accumulation), the skinny bf16 GEMV (read from source, not run) and the act-and-mul ops (their rounding points confirmed on the installed build's real ops, not on a captured layer). Passing shows the kernel matches those models; it does not show agreement with the compiled gfx942 aiter kernels. bias_fmt, act_q_op and epi_act_fmt are below the stage tolerance on the bench's distributions, so the gate cannot tell a wrong value of them from a right one; epi_in_fmt is visible only on the exact-grid shape. That needs a check-refs run against a capture from the real backend.",
+    "how": "scripts/template_gate.py check --template linear",
+    "record": "the run's template_gate.json (v2: <dev>/template_dev_v2/gate/linear_v3v4/template_gate.json; v4: <dev>/template_dev_v2/gate/linear_v14final/template_gate.json; v5: <dev>/template_dev_v2/gate/linear_u1final/template_gate.json)",
+    "shapes_v5": "U1 (template_gate multi-rank mode) adds two row-parallel tp > 1 shapes, both foreign: bf16_ar_tp2_trunc_exactgrid_k1536_n2048_w2 (bf16, TP group of 2, aiter's truncating all-reduce, integer grid so the output is held to bit equality, padded rows, width 2, hand-off in and out) and fp8blk_ar_tp4_rne_colscale_k1024_n2560 (fp8 block-scaled with aiter's HIP quant mul_recip / mul_recip max 240, TP group of 4, rne all-reduce, column-major scales, width 1, layer output; tol 0.0234) -- 14 configurations, 13 not the development model's. Each rank's shard comes from (shape, rank) seeds; the gate leases the whole TP group (GPUs 4-7: tp 2 groups 4+5 / 6+7, tp 4 group 4+5+6+7)",
+    "counterproof_v5": "on the GPU through the shapes' unittest under the TP lease (<dev>/template_dev_v2/U1/counterproof_tp2.json, counterproof_tp4.json): own partial (no all-reduce), all ranks but the last, rank 0 counted twice -> FAIL on both shapes; a torch all_gather + full sum control -> PASS; AR_ROUND flipped in the real IPC all-reduce -> FAIL on the tp 2 exact shape, PASS on the tp 4 shape (CPU: 0.27 tol; U1/check_tp_cpu.log). CPU L1: native vs reference bit-exact on the tp 2 shape (also through a 2-rank gloo torch.distributed run), worst 0.456 tol raw / 0.12 tol less one output ulp on the tp 4 shape",
+    "shapes_v4": "V14 adds fp8blk_cop224_padded_k5120_n1536_w4 (vLLM's C quant with its 224 max: scale div, q mul_recip, padded rows, width 4, layer output) and fp8blk_situ_cop224_concat_i512_k7168_w2 (fp8 C-quant merged gate | up + SituAndMul beta 4 / linear_beta 25, concat, bf16 gate_up in, one rounding, up rows 8x larger, width 2, x a layer input) -- 12 configurations, 11 not the development model's",
+    "real_op_v4": "V14/probe_real_ops.json: the 224 / 240 maxes and the aiter HIP mul_recip / mul_recip are bit-exact on gfx942 (status one_model in fp8_block_linear.json); SiTU's one rounding (forward_native eager bit-equal to the model; the C op within its tanh-sigmoid tail)",
+    "caveat_v4": "act_max and situ_mul are verified against this bench's model of the backend (the quant emulation that the probe found bit-exact on 3 inputs; SituAndMul's native formula). The SiTU shape uses config-typical constants of a latent-MoE model (beta 4, linear_beta 25 -- the constants vLLM's fused situ quant kernel bakes in), not a captured layer; the gfx950 448 rule is read, not run."
+  },
+  "known_limits": [
+    "v8 (B2) the row map (out_rows) of a packed projection is not verified on a real checkpoint: the [q | k | v | o_gate] (MuseSpark1x) and per-head [q_h | gate_h] (Qwen3-Next) layouts are source_read; the MuseSpark-like bench shape uses a bf16 weight as a stand-in (the projection's quant is unknown; Quark per-tensor / per-channel fp8 and OCP-MXFP4 linears are outside the template, Quark per-block fp8 has no out_rows table rule yet).",
+    "v8 out_rows is optional: absent, several ports are the weight rows in port order (the pre-v8 cut). A packed projection whose ports a Contract lists out of row order, resolved through a table without out_rows, computes the wrong rows; only qkv_gate_linear.json states the map today.",
+    "v8 a port cannot be a strided view into another port's buffer (one buffer per port); the cut of a packed output is its set of ports.",
+    "v8 'a row no port reads' is not a separate refusal: the ports' columns add up to the weight's rows, so a gap always shows as a row read twice or past the weight (both refused, tested); params._out_rows states it as an assert (invariant). Follow-up: require out_rows whenever there is more than one output port once the other linear tables can be edited (today absent = rows in port order, a documented default kept for byte-identity).",
+    "bf16 activations and outputs; a bf16 weight or an fp8 weight in the arch's format with an fp32 block scale.",
+    "K and N multiples of 16; with fp8, K a multiple of block k and block k a multiple of 8; the activation group equal to block k.",
+    "row-major W[N, K] (padded rows allowed) or, since v7, a B-preshuffled weight described by its tile geometry (w_preshuffle: tiles of n rows by a contiguous K run of k elements holding whole 8-byte words, dense in an unpadded [rows, K] tensor); no transposed weight, no strided K run, no int4 / fp4 or gate|up-interleaved MoE shuffle.",
+    "v7 the preshuffled weight is read in place by the FMA GEMV (one 8-byte word per load, the tile arithmetic per word); it does not use the MFMA tile order the preshuffle was made for, so it is a correctness path at decode widths, not the aiter kernel's speed.",
+    "v7 silu_mul_clamp: the limit must be a bf16 value (the C kernel's scalar path stores the clamped gate / up in bf16, its packed path keeps the clamped up in fp32: equal only on the bf16 grid); alpha / beta of SiluAndMulWithClamp other than 1 / 0 are not modelled (forward_native on ROCm). epi_act_fmt (silu stored bf16 before the product: 0.07 tol), epi_in_fmt (0.13 tol) and act_q_op (0.15 tol) are not separable on the clamp shapes (as on the older epilogue shapes); the real-layer measurement in the backend table's gated_epilogue fact (0.0034 vs 0.047 on t5b_csa_moe) is the evidence for epi_act_fmt bf16.",
+    "v7 silu_mul_clamp on NaN: the C kernel's fminf / fmaxf clamps (vllm csrc/activation_kernels.cu:37-40, 72-76) turn a NaN gate into L and a NaN up into +-L; the device code (arith.minimumf / maximumf), op_model.native and ref_stage_lib._gated_act (torch.clamp) propagate the NaN. Only non-finite inputs or weights reach it; finite values are unaffected. swigluoai's clamp (v2) behaves the same.",
+    "v7 silu_mul_clamp: the gate's one-sided clamp (fminf(g, L) only, activation_kernels.cu:37-38) is not separable from a two-sided one at the shapes' limits: the difference is bounded by |silu(-L)| * L (4.5e-3 at L 10, 4.5e-2 at L 7), measured 0.042 / 0.049 tol; visible at limit 2 (4.7x / 5.0x, reference and native both at 2). The up clamp's lower bound is visible (one-sided up: 133-156x). Tol unchanged ($SCR/A1/logs/check_op_model.log).",
+    "v7 w_scale_attr names a block scale held under another attribute (a post-load repack's module tensor); without it only weight_scale_inv / weight_scale are scales. The scale tensor must still be fp32 [ceil(rows / bn), K / bk] with the given strides (mk_stage checks it at run time).",
+    "FMA GEMV: no MFMA, so it is meant for decode widths; no split-K, so a small N leaves most blocks idle.",
+    "tp > 1: the standalone tp > 1 launcher (AR) is in the template gate since v5 (U1, multi-rank mode): the tp 2 bf16 exact-grid shape and the tp 4 fp8 shape pass every leg (run, hollow FAIL, blocks 1 / 7 / 304, ISA budget, io) under one lease of the TP group (<dev>/template_dev_v2/gate/linear_u1final/template_gate.json), and a launcher without the all-reduce, with a rank missing or a rank counted twice fails on both; it was first checked by the real stage gate of a tp=4 stage (v2 L5). The partial_only (all-reduce slot) path, where the skeleton sums, still has the two-rank self-test (<dev>/template_dev/tp_allreduce/selftest_linear_ar.py) and the fuse gate only; the bias on rank 0 only follows vLLM RowParallelLinear and is refused by derive at tp > 1.",
+    "v5 AR_ROUND (rne vs trunc) is gate-visible only on the exact-grid tp 2 shape (bit-equality numerics: the flip changes >= 993 of 4096 elements). On a shape with a relative tolerance both roundings lie within the one bf16 ulp the tolerance must hold (fp32 and float64 sums can round to neighbouring values), so a flipped rounding passes (0.27 tol on the fp8 tp 4 shape); the tolerance was neither widened nor narrowed (as V8 did).",
+    "v5 template_gate's multi-rank mode does not model a stage that writes a KV cache or a recurrent state at tp > 1 (refused by template_gate / template_cases.check_tp), and only bf16 all-reduced outputs.",
+    "the gfx942 aiter CK blockscale GEMM's accumulation is assumed, not read (see the vLLM entry).",
+    "v2 several output ports: at most 4, contiguous along N in op_spec order; a [rows, n] port must be a multiple of 16 columns; a [rows, heads, dim] port gives one task per head, so a QKV cut into head ports runs on (heads) blocks, far fewer than the 16-column tiles of the same GEMV as one port.",
+    "v2 epilogue: silu_mul, gelu_tanh_mul, swigluoai (v4: and situ_mul) on one [rows, I] output of a merged [2I, K] gate | up weight; the erf GELU and relu2 are not implemented, and an epilogue is not combined with several output ports.",
+    "v4 situ_mul follows SituAndMul.forward_native (accurate sigmoid); vLLM's C++ situ_and_mul uses (1 + tanh(g / 2)) / 2, which differs in the far-negative gate tail (tiny outputs) -- not bit-equal, but inside the stage metric: against a float64 SiTU of the same bf16 gate_up the C op, forward_native and the template's formula all have max_rel_err 0.0023 - 0.0034 (= the bf16 output rounding; 9 cases, |g| up to ~40; V14/probe_situ_err.json). situ_beta / situ_linear_beta must be recorded by the deployment (tables refuse otherwise).",
+    "v4 act_max: verified on gfx942 (224 vLLM C / Triton, 240 aiter HIP); the gfx950 value (448 on every path) is read, not run. ref_stage_lib.act_quant_fp8 has no max argument, so op_model._act_quant64 repeats its fp32 steps with act_max (shared-script request filed).",
+    "v4 the from-test-model shape fp8blk_n3392_k4096_padded keeps act_scale_op / act_q_op div / div (regress: its derived parameters must not change), which V14's probe showed is NOT what aiter's HIP quant does (mul_recip / mul_recip, now in fp8_block_linear.json); it remains a bench axis, the deployed combination is resolved from the table.",
+    "v2 separate gate_proj / up_proj weights (an unmerged MLP, recipe dense_mlp_split) are refused: two weight / scale pairs would need their own arguments, strides and a foreign shape; cut the stage as two linears and an activation, or merge the weights.",
+    "v2 epi_act_fmt (the bf16 rounding of the activated gate) is gate-invisible by construction: it reaches the output unamplified, the size of the output's own rounding.",
+    "v2 the L1 criterion 'native vs ref64 <= tol/4' is not met by shapes whose error is the bf16 output rounding itself (err/tol 0.32-0.41, v1 shapes included): the tolerance is 2 x (u_out + ...), so one output rounding alone is up to tol/2; the tolerance was not widened. After subtracting that one storage rounding (the criterion rope_kv's V1 uses) every shape is <= tol/4."
+  ],
+  "changes": [
+    {
+      "version": 10,
+      "date": "2026-11-29",
+      "item": "K2",
+      "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+    },
+    {
+      "version": 9,
+      "date": "2026-11-27",
+      "item": "W8 (U3): @allreduce.order",
+      "what": "W8 / U3 @allreduce.order (additive; absent / exact = today): params.py AR_ORDER_KEY / AR_ORDERS, CANDIDATES '@allreduce.order', derive resolves op_spec.allreduce.order per build width (ar_order_of, the reference's resolve_order rules) into p['AR_ORDER'], rendered only when the stated order resolves to rank_asc / self_first / owner_first; refused (reasons): unknown / malformed, a stated order at tp 1, owner_first with non-whole 16-byte packs. mk_stage.py passes order= to selftest_kernels.build_allreduce only when AR_ORDER != rank_asc (getattr default rank_asc, so a vendored pre-W8 mk_runtime still builds every old stage). stage file unchanged. The template sha changes (params.py / mk_stage.py): a stage task of this op filled before W8 must be re-filled (fill / check: 'template changed since the task was built').",
+      "tests": "Default byte identity: absent and exact give today's derive params and filled source byte for byte on the tp > 1 bench shapes (tests/test_fit_allreduce_order.py TemplateDeriveTest); mk_runtime allreduce_sum default / rank_asc IR md5-equal to robust2 30faf420 (n 4096 and 5003, <robust2>/tmp/w8ar/ir_*.mlir). New tests: layer/tests/test_fit_allreduce_order.py (derive / render / refusals / launcher pass-through / reference emulation / fit), runtime/tests/test_device_gpu.py::MultiGpuTest::test_allreduce_orders_match_the_cpu_emulation (GPU, not yet run). Existing template tests unchanged and passing. template_gate: PENDING (GPU busy during W8; no op_model bench shape states an order yet, so a gate run re-checks the unchanged default path only)."
+    },
+    {
+      "version": 8,
+      "date": "2026-11-18",
+      "by": "OT B2 (op template expansion, MuseSpark gap: four-way packed output [q | k | v | o_gate])",
+      "what": "New optional op_params key out_rows: per output port (op_spec order) 1 to 4 weight-row segments {cols, off, run, stride} (column j of a segment = weight row off + (j // run) * stride + j % run). derive checks it (one list per port, int segments, columns covered, whole runs, stride >= run, off >= 0, one permutation of the N weight rows: no row twice, none past the weight, none unread; refused with an epilogue; tp > 1 refused by the existing ports rule) and adds OUT_ROWS, rendered only when present (OPTIONAL_ORDER; stage_linear sets OUT_ROWS = [] after the block); with a map even one port takes the OUTPUTS form. Device code: _mapped_row (select over the port's segments) used by _weight_rows(col, out_j) in _chunk and in the split-K finish (bias row); block scale row and bias follow the mapped row. No change to mk_stage.py. Four foreign shapes (MuseSpark-like [q|k|v|o_gate] bf16; the same with bias + vec 16 + split 2; Qwen3-Next-like per-head [q_h|gate_h] fp8 block; four head ports of dim 80). op_model: SHAPES heads / row_order / port_parts, out_rows_of (the table's rule), the reference splits like the models (_model_parts), the native through the offsets (_split_rows). New table knowledge/backends/vllm/qkv_gate_linear.json (unquantized packed projection: out_rows from row_layout, per-rank heads and the Contract's out_cut; the unquantized ROCm dispatch rules). Every pre-existing shape derives identically (regress_params compare IDENTICAL against OT-0 and the A1 snapshot).",
+      "why": "task book OT B2: MuseSpark's packed qkv + o_gate projection. Finding: the v2 multi-output cut already covered MuseSpark's [q|k|v|o_gate] when the Contract lists the ports in row order, but only by an implicit 'ports = next rows' assumption; a per-head [q_h | gate_h] layout (q not a column range), ports in another order and multi-range ports were not expressible. The row map states the layout as offsets / strides.",
+      "fix_round": "2026-11-18 B2 fix round (review findings): the split-K perf shape now uses a permuting per-head map with a bias (bf16_rows_qgate_bias_split2_vec16_k4096_n1536_w2 replaces bf16_rows_qkv_og_bias_split2_vec16_k4096_n1536_w2, whose in-order map made the mapped row equal the column), so the split-finish bias row is evidenced: CPU bias-by-column counter-proof (464.7 x tol) and a GPU source mutant that changes only that bias load; new unit test test_a_k_split_with_a_permuting_map_and_a_bias; the unreachable 'row no port reads' reason became an assert (invariant), documented in template.md and known_limits; GPU negatives keep one gate_work / run.log per case with max_rel_err."
+    },
+    {
+      "version": 7,
+      "date": "2026-11-18",
+      "by": "OT A1 (op template expansion, DeepSeek-V4 shared_gate_up)",
+      "what": "w_preshuffle accepts a tile geometry {n, k, n_tile, k_tile, n_in, k_in} (a bare True stays refused): derive checks it (contiguous K run of whole 8-byte words, tiles dividing [rows, K], unpadded storage, one dense permutation) and adds W_TILE, rendered only when present (params.OPTIONAL_ORDER; stage_linear sets W_TILE = {} after the block), so every pre-existing shape's params and parameter block are byte-identical (regress_params compare IDENTICAL). The device code addresses the weight by tile row / row-in-tile and K run / offset per 8-byte word. New epilogue silu_mul_clamp (CONDITIONAL_REQUIRED: gate_up_layout, epi_in_fmt, epi_act_fmt, epi_limit; EPI_LIMIT reused; limit positive and on the bf16 grid). New optional op_params key w_scale_attr (the block scale's attribute name when it is not weight_scale_inv / weight_scale). Five shapes (one from the test model, four foreign incl. a perf one). knowledge/backends/vllm/fp8_bpreshuffle_linear.json turned into the rule table of this template (inputs, derived, op_params, out_of_scope, new facts preshuffle_detect, scale_alias, clamp_kernel_rounding, act_class_choice, act_custom_op_dispatch)",
+      "why": "task book OT A1: the DeepSeek-V4 shared_gate_up stage (B-preshuffled fp8 block weight with its scale on the module, clamped SwiGLU) had no template (draft: missing weight_scale_inv)",
+      "fix_round": "2026-11-18 A1 fix round (review findings): docs only, no template code change. Recorded the NaN behaviour of the silu_mul_clamp clamps vs the C kernel's fminf / fmaxf and the gate-clamp-sidedness separability (known_limits); check_op_model gained the up-one-sided / gate-two-sided refutations; the backend table reads SiluAndMulWithClamp's alpha / beta from the module (default 'not_recorded', out of scope when the epilogue clamps and they are not read) and states that its deploy rules cover only the shared gate_up (identify.rules_scope)."
+    },
+    {
+      "version": 6,
+      "date": "2026-11-15",
+      "by": "perf_dev_v2 P2 (docs/perf_tools.md)",
+      "what": "performance parameters from the skeleton slot / op_spec perf (not op_params): vec 16 (VEC16: 16 K elements per lane per step, two 8-byte fp8 loads or four bf16 words, half the K steps) and split_k 2 / 4 / 8 (SPLIT_K, KSEG: K segments of whole quant groups / scale blocks, fp32 partials in the stage scratch ws handed to the slot by slot_args, per-tile agent-scope arrival counter, the last arrival adds the segments in segment order, then bias / epilogue / store / publish gated on the verdict; counters reset by the last arrival). Rendered at off values without perf (VEC16 False, SPLIT_K 0, KSEG 0; publish block byte-identical); regress_params compare: every older shape unchanged. params: perf_menu(params), estimate.pred_kernel_us (least-squares model of 32 rocprofv3 measurements, median error 11.8 %, max 42 %), vgpr + 16 per column-row with vec 16, + 4 with a split, tasks x split. op_model: SHAPES may carry perf (op_spec perf); four foreign perf shapes. tests: PerfTest +6; the estimate / ports assertions take perf into account (older shapes keep the old formulas).",
+      "why": "P0/P2 measurements: the GEMV is latency-bound per K step (one dependent memory round trip per loop trip); vec 16 cuts the development model's fp8 GEMVs 13.0 -> 10.1 us (qkv), 13.1 -> 10.8 (down), 15.4 -> 13.0 (gate|up + silu); a K split pays when tiles << CUs and K is long (K 7168 N 2048 w2: 27.1 -> 21.6 us)"
+    },
+    {
+      "version": 5,
+      "date": "2026-11-14",
+      "by": "U1 (template_gate multi-rank mode, user decision 2026-11-14 09:49 UTC)",
+      "what": "op_model: SHAPES may carry tp and allreduce.round; op_spec / stage_spec carry tp and allreduce (round, partial_fmt bf16, ref_partial_fmt -- bf16 on the exact shape only), ports rank 'per-rank shard' / 'all (reduced)'; Layer / _weights / make_inputs take rank (rank 0 = the tp = 1 draw, so every older shape is unchanged); native all-reduces the rank's bf16 partial (fp32 torch.distributed sum, then rne / trunc); tol of a tp > 1 shape (_tol_ar: exact -> bit equality; else K-shard dot + dequant + allreduce_bound partials + one ulp of the rounded sum). Two foreign tp > 1 shapes (tp 2 bf16 trunc exact grid; tp 4 fp8 rne). No change to params.py, stage_linear.py or mk_stage.py: the AR path of v3 passes the gate as written. tests/test_params.py: AllReduceTest +5 tests; the quant-op coverage set gains mul_recip / mul_recip (the tp 4 shape).",
+      "why": "BLOCKERS 'L5 linear AR / 2026-11-14 08:00': the AR / AR_ROUND path was covered only by derive tests and the L5 real stage; the user decided to give template_gate a multi-rank mode (task book section 6, M6 / U1)"
+    },
+    {
+      "version": 4,
+      "date": "2026-11-14",
+      "by": "V14 (situ_mul, act_max)",
+      "what": "EPILOGUES situ_mul accepted (EPILOGUE_REFUSED emptied): EPI_BETA / EPI_LBETA from op_params epi_beta / epi_linear_beta (CONDITIONAL_REQUIRED['epilogue']['situ_mul']), the kernel's _activated / _epilogue gain the SiTU branch (exp2-based tanh, sigmoid, optional up clip). act_max: REQUIRED_ACT gains act_max, ACT_MAX (0.0 without an activation quant) replaces the stage's fixed FP8_MAX table; OFF_VALUES ACT_MAX [240, 448] (the pre-V14 behaviour). Two foreign shapes (c_op 224 plain; c_op 224 + situ_mul). Tables: fp8_block_linear.json act_max per quant path and arch, the aiter HIP act_scale_op / act_q_op corrected to mul_recip / mul_recip (real-op probe), situ_beta / situ_linear_beta inputs and epi_beta / epi_linear_beta rules in both linear tables, situ needs no act_custom_op. Every pre-existing shape derives identically (regress_params compare OK, and against the V14-start snapshot)",
+      "why": "task book V14 (SiTU for latent-MoE models' MLPs / shared experts) and the V5 finding that vLLM's own fp8 group quant uses 224 on FNUZ"
+    },
+    {
+      "version": 3,
+      "date": "2026-11-14",
+      "by": "v2 integrator (L5 finding)",
+      "what": "tp > 1 stages: params.derive sets AR / AR_ROUND from op_spec tp and allreduce.round (stages.json; the tp_all_reduce table's ar_round); the standalone launcher (mk_stage.py) writes this rank's bf16 partial and sums the TP group's partials with mk_runtime.host.PeerGroup + mk_runtime.selftest_kernels.build_allreduce (fp32 sum, rounding AR_ROUND), as the development run's authors did by hand. One plain [rows, N] output, no epilogue, no bias (vLLM adds a row-parallel bias on rank 0 only).",
+      "why": "the v2 L5 run of a real tp=4 o_proj stage failed with err/tol ~38: the filled template returned the rank partial only"
+    }
+  ]
+}

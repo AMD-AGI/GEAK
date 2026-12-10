@@ -1,0 +1,314 @@
+{
+  "template": "decode_attention",
+  "version": 9,
+  "written": "2026-11-13",
+  "changed": [
+    {
+      "version": 2,
+      "date": "2026-11-14",
+      "what": "kv_write 'fold' (the current token's K / V written by one owner task per kv head and attended from registers, rounded as stored; kv_scale 'div' like rope_kv; padding rows); flattened [rows, heads * v_dim] output in 16-column tiles; port names from op_spec (fill renames port_*); kv_strides with the x-packed extension (x, x_stride, v_pos, v_dim); three foreign fold shapes; backend tables ROCM_ATTN and ROCM_AITER_UNIFIED_ATTN, kv_write / kv_scale rules in TRITON_ATTN_DIFFKV. Version-1 shapes derive to the same parameters (new keys at their off values)."
+    },
+    {
+      "version": 3,
+      "date": "2026-11-14",
+      "what": "o_gate 'sigmoid' (the model's output gate after the attention call, in the stage): the attention output rounded to bf16, optionally the weightless per-head RMS norm (o_norm 'rms', o_norm_eps), times sigmoid(gate) rounded to o_gate_fmt ('bf16' eager / '' compiled or fused); the gate as a separate [rows, heads, v] / [rows, heads * v] port or the gate half of a q_gate [rows, heads, qk + v] port (G_PORT / G_ROW / G_HEAD / G_OFF / G_FLAT); inputs the template does not read are rejected; three foreign gated shapes; o_gate / o_gate_fmt / o_norm / o_norm_eps rules in TRITON_ATTN_DIFFKV, ROCM_ATTN and ROCM_AITER_UNIFIED_ATTN from the deploy inputs o_gate_in_stage, gate_compiled, inductor_emulate_casts, o_norm_eps. Version-2 shapes derive to the same parameters (new keys at their off values)."
+    },
+    {
+      "version": 4,
+      "date": "2026-11-14",
+      "what": "sinks at the stage's listed path and in their own format (defect found by the L5 real-stage test on the development model's swa attention stage: its op_spec lists the sink weight self_attn.<x>_sink_bias, bf16, and v3's mk_stage looked only for fp32 'sinks' / 'attn_sinks' and raised). sink_fmt 'fp32' | 'bf16' (CONDITIONAL_REQUIRED with sinks; OFF_VALUES SINK_FMT 'fp32'), SINK_PATH from op_spec.weights (the one entry whose last component holds 'sink'; two refused; a listed sink with sinks off refused; none listed keeps the attribute lookup); the kernel loads a bf16 sink as 2 bytes and widens it exactly (stage_decode_attention.py:476-484), mk_stage checks dtype / contiguity / N_Q_HEADS and converts nothing (mk_stage.py:101-131); the foreign shape sinkbf16_swa_fold_fp8_w2 (bf16 sinks at self_attn.swa_sink_bias, window 64 + fold, fp8 cache + query + numerator, 4 segments, GQA 8:1, qk 192 / v 128, width 2, flat out); tables: input sink_dtype (no default), op_param sink_fmt, out_of_scope for other dtypes, fact sink_dtype_load in TRITON_ATTN_DIFFKV, ROCM_ATTN, ROCM_AITER_UNIFIED_ATTN; deploy_map sink_dtype from the stage's sink weight in the Freeze weight index. Second defect from the same L5 run (once the sink was found): the kernel addressed a tile's masked tail past seq_len - 1 through the block table and read one entry past the harness's compact table (GPU memory fault); the addressed position is now clamped into [first, seq_len - 1] (stage_decode_attention.py:440-462), and the bench poisons every block-table entry past a row's own blocks (op_model.py:527, 558-562) so an unclamped kernel faults on every bench shape. Version-3 shapes derive to the same parameters (SINK_FMT 'fp32' / '', SINK_PATH '')."
+    },
+    {
+      "version": 5,
+      "date": "2026-11-14",
+      "what": "performance refactor (U2, user decision 2026-11-14 13:25 UTC). Measured first (<dev>/template_dev_v2/U2/bench.py on the development model's swa attention shape, CUDA graph): v4's time was proportional to the window (window 64 / 128 / 256 / 1024 -> 64 / 122 / 239 / 937 us, ~0.46 us per position per pass, two passes), flat in the context (1k / 20k / 131k), and unchanged by SEGMENTS 1 vs 16 (< 2%) or THREADS 64 vs 256: the per-position serial latency chain on one wave, not empty split segments (an empty segment's tile loop runs zero times). Six changes, gated step by step: (1) lane = position, one cross-lane reduction per tile; (3) K read once per tile, the scores kept in registers; (5) the block-table entry read once per page per wave chunk (ds_bpermute) -- step A, gate/decode_attention_u2stepA; (2) GQA sharing: one task = one kv head's query heads (up to 16, larger groups cut into tasks of the largest divisor <= 16), K / V read once for all of them, port tile units unchanged, the task publishes all its heads' tiles; skeleton_ports.tasks and the estimate follow -- step B, gate/decode_attention_u2stepB; (4) all THREADS / 64 waves take tiles (rounds of NW * TPW tiles, the tile maxima through LDS, each tile normalised by its segment's running max through it, the waves' sums combined in LDS in wave order) -- step C, gate/decode_attention_u2stepC; (6) MFMA: S^T = K . Q^T per 16-position block (fp8 16x16x32 when Q_FMT = KV_FMT is fp8, else bf16 16x16x16 on exactly widened values) and O^T = V^T . P^T per tile (fp8 when P_FMT = KV_FMT is fp8 and a tile spans two blocks, else bf16; P_FMT '' splits the fp32 probability exactly into three bf16 parts), the probabilities already in the operand lanes (no LDS transpose) -- the final gate. Only fp32 summation order changes (dot, denominator, accumulator, the rescale between segment frames); every MFMA product is exact. Also fixed: v4 returned NaN for a window without sinks over split-K segments once the window started past segment 0 (its sequential segment combine formed exp(-inf - -inf)); foreign shape swa_nosink_split_t128_w2 reproduces it (v4 NaN at ctx 3000, U2/v4_nosink_repro.json) and covers 128-position tiles (two positions per lane) and a 6-head task. New derive refusal: a tile that is not a power of two >= 16 (every Triton TILE_SIZE is). The estimate now has LDS (1 - 33 KB) and a VGPR model calibrated on the ISA (154 - 329 VGPRs at 256 threads); mk_stage launches one block per task and checks the cache base is 16-byte aligned. Version-4 shapes derive to the same parameter block (the block's keys and values are unchanged; the estimate and skeleton_ports.tasks changed). Above 256 threads per block (a 256-VGPR wave: the development model's swa_moe skeleton draft runs 512) the kernel takes 32 positions per wave per round and loads V after the scores; the end-of-row combine uses min(waves, 4) LDS slots in a fixed order (8 waves x 16 heads x V 128 would not fit 64 KB); the first round's block-table entries are read right after seq_lens and every next round's one round ahead. The estimate gives vgpr_by_threads {256, 512}."
+    },
+    {
+      "version": 6,
+      "date": "2026-11-15",
+      "what": "split-K over tasks (template speed task T1, <dev>/tpl_speed_v1): a kv head's SEGMENTS (the backend's NUM_SEGMENTS_PER_SEQ) are dealt to SPLIT tasks (SPT = SEGMENTS / SPLIT whole segments each, on absolute positions, exactly the backend's segment layout), each task runs the v5 round loop over its own tiles in its own frame and -- unless it is the owner -- writes per (row, query head) its unnormalised accumulator, frame maximum and denominator (fp32) into the stage scratch (T3a: skeleton-allocated `scratch:<sid>.split`, standalone mk_stage allocates the same) and posts an epoch-tagged flag; the owner (the last split = the highest task index of its (kv head, chunk), so it only waits for lower indices and any n_blocks >= 1 is deadlock free) waits for the flags and merges like vLLM's reduce_segments (om = max of the frames, every part times exp(m_i - om), split-ascending sum, one true division), then gates / stores / publishes its heads' output tiles once. Fold: only the (kv head's first chunk) task whose tiles hold position seq_len - 1 writes the cache and takes that position from the registers; the other tasks clamp their addresses into their own tiles. Sinks: only split 0 starts its frame at the sink with the denominator's 1. QGROUP (query heads per task) is a second performance parameter. SPLIT / QGROUP come from op_spec.perf or params.default_split (full context, SEGMENTS > 1, < 64 tasks without a split: SPLIT = SEGMENTS up to 256 tasks; a window or a skeleton slot without the scratch: 1 = v5) and params.default_qgroup (a split stage still below 64 tasks: the largest divisor >= 2 of the group reaching 64 tasks; measured: 16 -> 64 tasks on the development model's full attention is 1.26 - 1.35x faster at every context, bench/sweep*.json). Numerics: every probability is on the backend's P_FMT grid exactly as in v5 (same per-segment running maxima); only the fp32 order of the per-task combine / merge differs, which the existing dot term of the tolerance covers -- tol unchanged.",
+      "tests": "tests/test_split.py (CPU): derive rules and perf refusals, the per-task plan (params.split_tiles, mirrored line by line by the kernel) against vLLM's segment layout incl. windows / short contexts / the single holder of the current token, and a CPU emulation of the split + merge against op_model's backend algorithm (parity < 1e-5) and ref64 (< tol / 4) with counter-proofs: merge without the frame rescale and a dropped split > tol, a segment boundary one tile off breaks parity (inside the stage tol: visible at the layer L1), the merge order reversed is fp32-order only. New bench shapes: mimo_full_fold_fp8_long (from_test_model, ctx 1024 / 20480 / 131072, 512 threads) and gqa4_bf16_sinks_long_w2 (foreign: 8 kv heads, bf16, sinks, ctx 32768, width 2). mha_bf16_w4 pinned to split 1 (op_spec perf) to keep the v5 full-context path under test."
+    },
+    {
+      "version": 7,
+      "date": "2026-11-16",
+      "what": "SGLang's token-addressed KV (task book sglang_dev_v1 GUIDE D4; notes/templates.md 2.7 A/B, 2.8). New op_params, every one defaulting to the version-6 behaviour (a build-time Python branch: with them off the generated kernel is the v6 one): kv_strides may carry v_page / v_head / v_pos (with v_offset 0) -- V in its own allocation, read and fold-written through its own base pointer v_cache with its own strides (rendered KV_SPLIT, KV_V_PAGE_STRIDE, KV_V_HEAD_STRIDE; KV_V_POS_STRIDE reused), pos / v_pos may be 0 at block_size 1; bt_rows '' | 'req_pool' (rendered BT_ROWS): the block table is SGLang's req_to_token (int32, one cache row per token, block_size 1 required) and decode row r reads table row req_pool_indices[r] (int64 stage argument bt_rows, loaded once per row next to seq_lens), the entry's byte offset formed in 64 bits (SGLang's [4097, 140004] int32 table is past 2^31 bytes; the vLLM path keeps its i32 offset); split_merge '' | 'lse' (rendered SPLIT_MERGE): SGLang's stage 2 merges normalised splits by log-sum-exp -- with the same partition (SGLang at width 1: num_kv_splits splits of cdiv(cdiv(L, S), 32) * 32 positions = segments 16 of tile 32, tests/test_split.py) that is the (m, l, acc) merge's sum up to fp32 rounding, so the kernel keeps its merge and the tolerance is unchanged; sink_at (optional) '' accepted, 'combine' (SGLang's sink only in the merged denominator) refused. mk_stage: with BT_ROWS the K buffer k_cache, req_to_token (int32), req_pool_indices (int64), seq_lens_i32 (int32) and, with fold, slots come off the KV handle itself (cases_sglang.DecodeKV; its md is not read), with KV_SPLIT the V buffer v_cache; element size, 16-byte alignment and the row strides are checked against the rendered ones; slot_args returns v_cache / bt_rows only when on. The standalone launcher takes two more pointer arguments (v_cache, bt_rows; 0 when off). Bench: layout TOK_K|V (separate K / V token-row buffers, req_to_token rows from the top, descending pool rows, poisoned past each row, SGLang padding rows req_pool_indices 0 / seq_len 1 / slot 0), the handle op_model.SGLKV (cases_sglang.DecodeKV's attributes), kv_readback = K buffer then V buffer flattened, and the native merging like SGLang's stage 2 for split_merge 'lse'. New shapes: sgl_mimo_full_fold_fp8_tok (from_test_model: the development model's full attention as SGLang's triton backend runs it at TP4 -- the sgl_triton_decode table's op_params key for key, ctx 1024 / 20480 / 131072, 512 threads, fp8, fold with the k_scale / v_scale divide, every table offset past 2^31 bytes) and sgl_tok_gqa4_bf16_pad_w3 (foreign: 2 kv heads with K head 128 / V head 64, bf16, 4 splits of 16-position tiles, width 3 with an SGLang padding row). Every version-6 shape derives to the same parameter values (the new keys at their off values) and its outputs and written cache are bit-identical to version 6 on the GPU (<dev>/sglang_dev_v1/d4/decode_attention/bitid/bitid.json).",
+      "tests": "tests/test_params.py SGLangKVTest (new keys and their refusals, the bench handle, the table resolution = the bench shape, the 64-bit offset and the separate V base in the kernel source, mk_stage's SGLang attributes vs cases_sglang.DecodeKV); test_bench_poisons_the_block_table_past_each_row reads req_to_token rows for TOK_K|V shapes; tests/test_split.py: SGLang's split layout = the segments at width 1 (every L to 700 and the long contexts), the lse merge = the kernel's (m, l, acc) merge at fp32 parity on both SGLang shapes."
+    },
+    {
+      "version": 8,
+      "date": "2026-11-17",
+      "what": "Block-sparse selection (indexer track I3b, notes/design_I2_I3.md 2.2). New optional op_params, each defaulting to the version-7 behaviour (build-time Python branches: with them off the generated kernel is the v7 one, plus one unused launcher pointer): kv_select 'contiguous' | 'block_list' (with block_list select_block is required: CONDITIONAL_REQUIRED), partial_fmt '' | 'bf16'. block_list: an int32 selection port [rows, NB] or [rows, kv_heads, NB] (logical block ids, canonical order, -1 padding; rendered SEL_PORT / SEL_N / SEL_PER_HEAD / SEL_BLOCK), entry j = tile j (TILE == select_block >= 64), entries 0 .. min(NB, cdiv(L, B)) - 1 attended, -1 / past-the-end entries neutral, the last block masked by L, segments of cdiv(NB, segments) entries; partial_fmt 'bf16': one task per segment, its normalised part rounded to bf16 with lse = m + log(l), the owner (its lanes polling the other splits' flags in parallel) merging by exp(lse_i - max) / sum. Two shapes: minimax_m3_sparse_fold_bf16_long, blocklist_gqa8_fp8_perhead_pad_w2. Every earlier shape derives to the same params and gives bit-identical outputs / caches (regress/decode_attention_params_before.json, regress/da_before_gpu vs regress/da_after_gpu)."
+    },
+    {
+      "version": 9,
+      "date": "2026-11-29",
+      "item": "K2",
+      "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+    }
+  ],
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in the development container. The source tree the upstream references below were read from is 0.5.0 (third_party/FlyDSL @ 9b70d46): 51 of the 107 common .py files differ. The template only uses flydsl.compiler, flydsl.expr.{arith,rocdl}, flydsl._mlir.dialects and flydsl.expr.typing (rocdl.cvt_pk_fp8_f32 / cvt_f32_fp8 / ds_bpermute checked to exist in 0.4.0), and it was gated against 0.4.0. An upgrade of either has to re-run template_gate. Version 5 also uses rocdl.mfma_f32_16x16x32_fp8_fp8 / mfma_f32_16x16x16bf16_1k, readlane-free ds_bpermute exchanges and fx.SharedAllocator LDS (all present in 0.4.0; MFMA lane layouts checked on gfx942 by <dev>/template_dev_v2/U2/mfma_probe.py: exact for fp8, 1e-6 for bf16 = fp32 order).",
+    "recheck_on_upgrade": [
+      "flydsl"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "this workflow's own stage kernel for the development model's attention stage (a Fuse-phase workspace, <dev>/fuse_l1_fix/workspace/kernel_src/stage_attn.py)",
+      "files": [
+        "stage_attn.py"
+      ],
+      "why_recorded": "The device function was seeded from it, so the template's lineage includes a kernel written for one model. The development model is not an evaluation target, so the seed is kept; if it becomes one, results on it are not evidence of this template's generality.",
+      "took": [
+        "the wave-cooperative structure: wave 0 computes, qk / v dims striped across its 64 lanes, the score reduced with a ds_bpermute XOR butterfly, no LDS",
+        "the fp8 / bf16 cache loads (cvt_f32_fp8, the i16 bitcast) and the sc1 hand-off loads and stores through io",
+        "the online-softmax recurrence with a finite-max guard"
+      ],
+      "did_not_take": [
+        "its shapes: head counts, head dims, block size, scale and the cache layout are parameters here, and the placeholder block holds none of the development model's values",
+        "its cache layout: it hard-coded [blocks, kv_heads, block, qk + v]; this template addresses through strides",
+        "its task mapping (one task per (row, head)), which cannot publish a [rows, heads, dim] port's tile exactly once"
+      ]
+    },
+    {
+      "source": "this workflow's own rope_kv template (knowledge/op_templates/rope_kv, version 1) and the development model's stage contracts (<dev>/template_dev_v2/dry/mimo/stage_tasks/*/attn/op_spec.json)",
+      "files": [
+        "rope_kv/stage_rope_kv.py",
+        "rope_kv/op_model.py",
+        "*/attn/op_spec.json"
+      ],
+      "why_recorded": "Version 2's fold write reuses rope_kv's cache-element code and bench mechanism, and the port forms it accepts were read off the development model's real attention contracts (q_rot / k_rot / v in, a flattened [w, heads * v] output).",
+      "took": [
+        "rope_kv's cache write: KV_SCALE 'div' (fp32 divide by the fp32 k_scale / v_scale tensors) then cvt_pk_fp8_f32 / a bf16 truncation, stored with io.store, a negative slot skipped, slot_mapping as an int64 stage argument",
+        "rope_kv's kv_write bench mechanism: stage_spec kv_write, kv_reset before every call, kv_readback of the whole cache, ref64 returning the expected cache after the output",
+        "the contract port forms: q_rot [w, Hq, Dqk], k_rot [w, Hkv, Dqk], v [w, Hkv, Dv], output [w, Hq, Dv] or [w, Hq * Dv]"
+      ],
+      "did_not_take": [
+        "rope_kv's synchronisation (the writer publishes before the readers wait): here no task waits for the owner's write -- the last position is attended from the registers -- so the stage needs no cross-CTA ordering on the cache",
+        "the contracts' numbers: they appear only in op_model.SHAPES whys and here, never in the template body"
+      ]
+    },
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL @ 9b70d46, v0.5.0)",
+      "files": [
+        "kernels/attention/pa_decode_tile.py",
+        "kernels/attention/pa_decode_fp8.py",
+        "kernels/attention/pa_decode_swa.py",
+        "kernels/attention/pa_common.py"
+      ],
+      "took": [
+        "the parameterisation itself: head_dim / v_head_dim / query_group_size / block_size / kv_dtype as compile-time constants of one kernel rather than one kernel per shape",
+        "the paged addressing: position -> (block_table[row, pos // block_size], pos % block_size) with the kv head inside the page",
+        "keeping the online-softmax max / sum and the accumulation in f32 while the operands are fp8 or bf16"
+      ],
+      "did_not_take": [
+        "the MFMA tiling's LDS round-trip that transposes P between the two matrix multiplies: version 5 uses the same gfx942 MFMA instructions (mfma_f32_16x16x32_fp8_fp8 / 16x16x16bf16_1k) but computes the scores transposed (S^T = K . Q^T), so the probabilities come out already in the B-operand lanes of O^T = V^T . P^T and never go through LDS; the instructions and their lane layouts were taken from the ISA, not from these files (not re-read for version 5)",
+        "its own grid and launch configuration: a stage takes threads and block count from the skeleton and must be correct for any n_blocks >= 1.",
+        "pa_decode_tile's block_size restriction. It asserts block_size in (16, 64); the template indexes pages arithmetically instead."
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c): the Triton DiffKV backend (the development model's)",
+      "files": [
+        "vllm/v1/attention/ops/triton_unified_attention_diffkv.py",
+        "vllm/v1/attention/ops/triton_attention_helpers.py",
+        "vllm/v1/attention/backends/triton_attn_diffkv.py",
+        "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py",
+        "vllm/model_executor/layers/attention/attention.py",
+        "vllm/v1/worker/gpu_model_runner.py",
+        "vllm/v1/worker/block_table.py"
+      ],
+      "took": [
+        "the three numerics switches a decode-attention op signature does not show, as parameters (Q_FMT, P_FMT, TILE, SEGMENTS): an fp8 query with q_descale folded into the scale; acc += dot(P.to(V.dtype), V), which rounds the softmax NUMERATOR to the V format per tile while the denominator keeps the unrounded fp32 probabilities; and a split-K over NUM_SEGMENTS_PER_SEQ segments that each run their own running max.",
+        "the sink convention: init_softmax_M seeds segment 0's running max with the sink and starts every segment's L at 1.0.",
+        "the window convention: compute_tile_loop_bounds prunes tiles by ABSOLUTE key position, so a sliding window masks positions out and never moves the tile boundaries.",
+        "where the KV write happens (attention.py:544-583, 719-751; triton_attn_diffkv.py:128-150): Attention.forward writes the current token right before the attention call (forward_includes_kv_cache_update False), so a stage cut at the attention call folds the write -> kv_write 'fold'.",
+        "the slot: slot_mapping (int64, block_table[pos // B] * B + pos % B, block_table.py:85-87), -1 for CUDA-graph padding rows whose seq_len is 0 (gpu_model_runner.py:2143-2152, 3864-3872); the write skips a negative slot (triton_reshape_and_cache_flash.py:508-512).",
+        "the fold write's numerics: bf16 copied, fp8 = cast(x / k_scale) (triton_reshape_and_cache_flash.py:528-559)."
+      ],
+      "did_not_take": [
+        "anything model-specific: head counts, head dims, scales and the segment count are parameters, and params.py refuses to default any of them.",
+        "the backend's cache layout ([num_blocks, num_kv_heads, block_size, qk + v]) as a fixed choice: it is one value of kv_strides.",
+        "the kernel's output for a seq_len-0 (padding) row, which it leaves unwritten: the template writes zeros there."
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c): the ROCm paged-attention backend ROCM_ATTN",
+      "files": [
+        "vllm/v1/attention/backends/rocm_attn.py",
+        "vllm/v1/attention/ops/paged_attn.py",
+        "vllm/v1/attention/ops/chunked_prefill_paged_decode.py",
+        "vllm/platforms/rocm.py",
+        "csrc/cache_kernels.cu",
+        "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh"
+      ],
+      "took": [
+        "the x-packed layout (paged_attn.py:17-29, chunked_prefill_paged_decode.py:165-191, cache_kernels.cu:283-317): K page [kv_heads, head / x, block, x] with x = 16 / element size, V page [kv_heads, head, block], K and V in two halves of the allocation (rocm_attn.py:225-248, 420-424) -> the kv_strides extension x / x_stride / v_pos / v_dim and the bench layout LHBNC_X",
+        "the Triton fallback's numerics (chunked_prefill_paged_decode.py:46-294): one segment, tile min(block, 128), P rounded to the query dtype, no query quantisation"
+      ],
+      "did_not_take": [
+        "the HIP custom paged attention (ops.paged_attention_rocm, 256-position partitions): not read; the ROCM_ATTN table marks it out_of_scope",
+        "the interleaved V cache of the AITER shuffle path: not a kv_strides layout"
+      ]
+    },
+    {
+      "source": "vLLM ROCM_AITER_UNIFIED_ATTN and aiter 0.1.26 (the container's /usr/local/lib/python3.12/dist-packages/aiter)",
+      "files": [
+        "vllm/v1/attention/backends/rocm_aiter_unified_attn.py",
+        "aiter/ops/triton/attention/unified_attention.py",
+        "aiter/ops/triton/_triton_kernels/attention/unified_attention.py",
+        "aiter/ops/triton/utils/unified_attention_utils.py",
+        "aiter/ops/triton/configs/gfx942/triton/attention/unified_attention/DEFAULT.json"
+      ],
+      "took": [
+        "the backend-table rules only (the 2D decode path's tile and one segment, fp8 query, exp2 softmax equivalent to the template's exp within the numerator term); nothing in the template body"
+      ],
+      "did_not_take": [
+        "the 3D split-K path, whose segment count depends on max_seqlen_k per call (out_of_scope in the table)"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c): the output-gated attention forwards (numerics reference only; no kernel structure taken)",
+      "files": [
+        "vllm/model_executor/models/qwen3_next.py",
+        "vllm/models/muse_spark/amd/model.py",
+        "vllm/models/muse_spark/common/layers.py",
+        "vllm/third_party/flash_linear_attention/ops/kda.py",
+        "vllm/model_executor/layers/attention/attention.py"
+      ],
+      "took": [
+        "where the gate sits and what it multiplies: Qwen3-Next attn_output * torch.sigmoid(gate) after self.attn (qwen3_next.py:458-469), the gate the second half of each head of q_gate.view(T, H, 2D) (qwen3_next.py:436-447) -> the q_gate port form; MuseSpark og.sigmoid() * attn_output (muse_spark/amd/model.py:682-692) with og the last q_size columns of the [q, k, v, o_gate] projection (amd/model.py:625-630, common/layers.py:339-400) -> the separate port form (the projection's fourth output)",
+        "the fused norm + gate: rms_norm_gated(attn, og, None, None, 'sigmoid', eps=rms_norm_eps) when use_o_norm and use_o_gate (amd/model.py:451-453, 669-681): y = x * (1 / sqrt(sum(x^2) / D + eps)) * sigmoid(g) in fp32 per head row, stored once (kda.py:156-247, 407-453) -> O_NORM 'rms'",
+        "the attention output dtype: Attention.forward allocates the output in the query dtype (attention.py:499-539) -> the bf16 rounding before the gate",
+        "the compile scope: MuseSpark1xModel is @ignore_torch_compile (amd/model.py:882-884), Qwen3NextModel @support_torch_compile (qwen3_next.py:632-633) -> the gate_compiled table input"
+      ],
+      "did_not_take": [
+        "the Triton kernel structure of rms_norm_gated (BT rows per program, a whole row per block): the template keeps one head per task, the head's V_DIM striped over wave 0's lanes, and reduces the sum of squares with the ds_bpermute butterfly it already has",
+        "Qwen3-Next's CUDA fused_qk_rmsnorm_rope_gate (CUDA / XPU only) and MuseSpark's fused qk-norm + rope + KV insert: neither is the gate multiply",
+        "a gate inside a packed qkv row: rejected; the gate is handed off as its own port (a multi-output projection produces it) or as q_gate",
+        "the models' shapes: they appear only in <dev>/template_dev_v2/V11/integration_check.py"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c): the attention sink's parameter and its load in the backends' kernels (numerics reference only)",
+      "files": [
+        "vllm/model_executor/model_loader/weight_utils.py",
+        "vllm/v1/attention/backends/triton_attn.py",
+        "vllm/v1/attention/backends/triton_attn_diffkv.py",
+        "vllm/v1/attention/ops/triton_attention_helpers.py",
+        "vllm/v1/attention/ops/triton_unified_attention_diffkv.py",
+        "vllm/v1/attention/ops/chunked_prefill_paged_decode.py",
+        "vllm/v1/attention/backends/rocm_aiter_unified_attn.py"
+      ],
+      "took": [
+        "the sink parameter's dtype: make_attention_sink builds a Parameter in the default dtype (weight_utils.py:1584-1592) -> sink_fmt 'bf16' for a bf16 model, a weight fact (table input sink_dtype)",
+        "the backend passes the same tensor to its kernel (triton_attn.py:544, triton_attn_diffkv.py:108-112, 214) -> mk_stage hands the layer's tensor over unchanged (mk_stage.py:101-131)",
+        "the kernel's load: tl.load(sink_ptr + head).to(tl.float32) (triton_attention_helpers.py:134-141, triton_unified_attention_diffkv.py:176-178; chunked_prefill_paged_decode.py:129-135; aiter unified_attention.py:220-230) -> a 2-byte load widened with ExtF (stage_decode_attention.py:476-481)"
+      ],
+      "did_not_take": [
+        "a host-side .float() of the sink (the gate rejects host arithmetic, and the backend does not do it)",
+        "the model attribute names (attention_sink_bias, sinks, sink): the path is whatever the stage lists in op_spec.weights (params.py:269-298); the defaults 'sinks' / 'attn_sinks' stay only for stages listing none",
+        "the -inf padding of a sink beyond this rank's heads (weight_utils.py:1569-1580): the kernel reads only N_Q_HEADS elements and mk_stage refuses another element count"
+      ]
+    },
+    {
+      "source": "this workflow's own mla_decode template (knowledge/op_templates/mla_decode, written by another developer of this tree)",
+      "files": [
+        "mla_decode/stage_mla_decode.py"
+      ],
+      "why_recorded": "Version 5's multi-wave structure was read off it (it is ours, not a target-model kernel).",
+      "took": [
+        "all waves of the block on one task: rounds of NW tiles, the round's tile maxima through LDS with one barrier per round (double-buffered by round parity), every tile normalised by the running max through it (the sequential kernel's m), each wave keeping (den, acc) in the frame of the round's max, the waves' sums combined through LDS in fixed wave order at the end of the row",
+        "the transposed cross-lane reduction (_reduce_many -> _group_reduce here, for sums and maxima over lane groups)",
+        "fx.SharedAllocator for the LDS and the plain wide cache loads where the strides keep them aligned"
+      ],
+      "did_not_take": [
+        "its splits (position-granular, SPLIT_WORK-driven): this template's segments are the backend's tile-granular ones, carried across rounds per segment",
+        "its VALU dot products: this template forms the scores and P V with MFMAs"
+      ]
+    },
+    {
+      "source": "vLLM 0.32.1rc1 (mk-vllm-001 package), vllm/models/minimax_m3/common/ops/sparse_attn.py",
+      "files": [
+        "vllm/models/minimax_m3/common/ops/sparse_attn.py L240-428 (_gqa_sparse_decode_kernel)",
+        "L434-481 (_merge_topk_attn_out_kernel)",
+        "L616-738 (minimax_m3_sparse_attn_decode)"
+      ],
+      "facts_from": "<dev>/indexer_dev_v2/notes/i1_vllm_minimax.md sections 0, D, F, H (Path A)",
+      "took": [
+        "the selection semantics: topk_idx int32 logical block ids, real_topk = min(max_topk, cdiv(kv_len, 128)), valid_blk = (blk >= 0) & (blk < num_blocks), safe block 0 for an invalid entry, page = block_table[req, blk], positions masked by pos < kv_len (L322-338)",
+        "the split: NUM_TOPK_CHUNKS programs, chunk_size_topk = cdiv(max_topk, NUM_TOPK_CHUNKS) entries each, num_topk_chunks = pow2floor(min(max_topk, 256 // (total_q * kv_heads))) (L663-666) -> op_param segments",
+        "the per-block online softmax with the running max over the whole selected block (BLOCK_SIZE_K == 128 == tile), P rounded to the V (query) dtype for P V (acc_o += tl.dot(p.to(v.dtype), v)) -> p_fmt bf16",
+        "the partial: acc_o * exp2(m_i - lse_i) stored in q.dtype (bf16), lse in fp32; the merge weights exp2(lse - lse_max) / sum, o_merged = sum(o * w) stored bf16 (L398-412, L460-481) -> partial_fmt bf16",
+        "the main cache layout [num_blocks, kv_heads, 128, 2 * head_dim], K then V per position (L10-12), bf16 at Path A, fp8 dequantised to bf16 exactly when k_scale is 1 (KV_SCALE_MODE 1 with scale 1.0)"
+      ],
+      "did_not_take": [
+        "base 2: the kernel's exp2(qk * sm_scale * 1.4426950409 - m) and log2 lse; the template keeps natural exp / log (the same function up to fp32 rounding, inside the numerator's rounding term; bench: 2032-2048 of 2048 outputs bit-identical to vLLM's kernel)",
+        "the top-k list's order: vLLM's tl.topk emits descending scores, the template reads the canonical (ascending) hand-off of an index-set stage; with one block per segment (NB 16, 16 chunks: batch 1-4) the order only changes the fp32 order of the merge; with several blocks per segment it regroups the segments (the bench's foreign shape: one_segment / regrouping flips stay inside tol, 0.33 - 0.46)",
+        "a scalar k_scale / v_scale != 1 on an fp8 cache (k.to(bf16) * k_scale rounded to bf16): refused only by the bench's choice (kv_scale ''), see known_limits",
+        "the AITER paths B / C (pa_decode_gluon over a page-16 sparse table, 8 context partitions, fp8 P): another split structure, not modelled"
+      ],
+      "why_recorded": "kv_select 'block_list' (version 8) models this kernel."
+    }
+  ],
+  "verified_on": {
+    "v6": "2026-11-15 (task book template_speed T1, gfx942 MI300X, FlyDSL 0.4.0, GPUs 0-3): template_gate check on all 14 op_model shapes PASS (12 foreign; the new mimo_full_fold_fp8_long at ctx 1024 / 20480 / 131072 and the foreign gqa4_bf16_sinks_long_w2 at ctx 32768 included; kv_skip FAIL on the fold shapes), with the default_qgroup default as well (<dev>/tpl_speed_v1/work/tg/fullA3, fullB3, fullA4, fullB4). Real stage (the development model's full_moe attention, TP4, stage_gate against vLLM TRITON_ATTN_DIFFKV incl. its cache write): PASS on every leg; speedup 0.829 / 1.341 / 1.849 (geomean 1.272) with QGROUP 4 (64 tasks), 0.673 / 1.131 / 1.480 (1.041) with QGROUP 16; v4 0.0053, v5 0.223. Same-GPU A/B on the development model's swa attention (SPLIT 1): v5 and v6 bit-identical, 10.1 - 10.4 us both. Single-stage fused kernel (skeleton scratch:<sid>.split): bit-identical to the standalone launcher incl. the written cache. End to end (Contract -> Fuse): the attention stage of the fused full_moe layer, layer 0.70x native. caveat: the speedups are against the real backend on one model; the bench's baseline is the torch model of the backend, and a PASS there is not a second backend's agreement.",
+    "shapes": "op_model.SHAPES (11 configurations, 10 of them not the development model's, over 4 cache layouts including the x-packed two-half one; P_FMT fp8, bf16 and unrounded; kv_write none on 5 and fold on 6; o_gate sigmoid on 3: a separate flattened gate with the fp32 sigmoid on a fold bf16 GQA 4:1 split-K width-2 stage, a q_gate-packed gate with the eager bf16 sigmoid on a no-fold fp8 MQA split-K sinks width-3 stage, and the rms_norm_gated form (eps 0.05) from a separate 3-D gate on a fold fp8 k_scale-divide windowed stage with v 192 > qk 128; flattened and 3-D outputs; ports renamed; sinks fp32 on 3 (default attribute) and bf16 on 1 (listed path self_attn.swa_sink_bias))",
+    "kv_write": "fold shapes compare the whole cache exactly after every call (the reference stores the same KV_FMT(x [/ scale])); the gate's kv_skip leg (write undone) and the smoke's skip-kv native FAIL; L1 counter-proofs on CPU: the write skipped -> 512 to 2528 cache elements differ; the last position read from the cache (stale_last) -> 2.3x to 172x tol; kv_scale flipped -> 11.6x to 57x tol (logs/V2_L1.txt)",
+    "integration": "params.derive accepts the development model's three attention-stage op_specs in fold mode with op_params resolved through TRITON_ATTN_DIFFKV (swa: window 128 + sinks, flattened output; full: 3-D and flattened outputs) -- <dev>/template_dev_v2/V2/integration_check.py",
+    "caveat": "The baseline and the float64 reference of every shape are this bench's model of the backends (vLLM's Triton unified attention for the numerics, the ROCm paged-attention layout for addressing). Passing shows the kernel matches that model at shapes and layouts the development model does not have; it does not show agreement with a second real backend: no ROCM_ATTN or ROCM_AITER_UNIFIED_ATTN capture was compared (their table facts are source_read; the aiter module path vLLM imports does not exist in the container's aiter 0.1.26). That needs a check-refs run against a capture from another model and backend. The output gate's numerics were checked on the real torch / vLLM ops in isolation, not on a capture of a gated model's attention stage (no gated model is in the development set); the gate's port forms follow the model code, and which one a real Contract cuts is the integrator's.",
+    "how": "scripts/template_gate.py check --template decode_attention",
+    "record": "the run's template_gate.json",
+    "o_gate": "L1 (logs/V11_L1.txt): gated shapes at 0.10 - 0.13 tol (<= tol / 4); counter-proofs o_gate_off 19.7x - 210x tol, o_norm_flip 4.9x - 407x, o_norm_eps_zero 2.7x - 55x; o_gate_fmt_flip (0.02 - 0.2 tol) and attn_unrounded (0.02 - 0.19 tol) are single bf16 roundings of a factor in (0, 1) and stay inside the tolerance by construction. Real ops (one_model, gfx942, torch 2.13.0+rocm10.0.0, <dev>/template_dev_v2/V11/gate_real_op_check.py -> logs/V11_realop.json): eager attn * sigmoid(gate) == the two-rounding formula on 131072 of 131072 elements, torch.compile == the one-rounding formula on all, vLLM rms_norm_gated == the fp32 one-rounding formula except 2-3 elements by 1 ulp (Triton's sqrt / sigmoid)",
+    "integration_v11": "<dev>/template_dev_v2/V11/integration_check.py: gated op_params resolved through TRITON_ATTN_DIFFKV (compiled separate flattened gate; eager q_gate) and ROCM_AITER_UNIFIED_ATTN (rms_norm_gated; eager plain gate) on target-shaped contracts derive ok; an unrecorded compile state is out of scope",
+    "sinks": "L1 (logs/SINKFIX_L1.txt): sinkbf16_swa_fold_fp8_w2 at 0.018 - 0.021 tol, cache exact; the v3 attribute lookup finds no sink on its layer (the defect reproduces); counter-proofs sinks_dropped 2.3x - 38x tol and sink_fmt_flip (the bf16 bytes read as fp32) 2.2x - 21x tol on every context; older sink shapes unchanged. GPU: the shape passes every stage_gate leg with hollow and kv_skip FAIL. GPU negatives (SINKFIX/neg/negatives.json): SINK_PATH '' (v3's lookup), SINK_FMT fp32, SINKS off and the block-table clamp removed are each rejected by the stage gate. Real stage: the development model's swa attention stage (bf16 sink at its listed path, compact block table) through fill + stage_gate, <dev>/template_dev_v2/e2e/mimo/l5_m2sw2/swa_moe.attn/gate.json.",
+    "u2": "gfx942, FlyDSL 0.4.0. template_gate (12 shapes, 11 foreign): gate/decode_attention_u2final2 (11 shapes PASS; gate_fold_flat_gqa3's smoke skip-kv native leg was SIGKILLed with an empty log -- an infrastructure kill of the torch native, not the template) + gate/decode_attention_u2final2b (gate_fold_flat_gqa3 alone, every leg PASS, smoke skip-kv FAIL as required). hollow FAIL on all 12, kv_skip FAIL on all 6 fold shapes (unchanged). Speedup vs the bench native, v4 (gate/decode_attention_sinkfinal2) -> v5: gqa16_fp8_split 1.80 -> 11.26, gqa8_bf16_exact 1.08 -> 4.99, swa_sinks_w2 1.18 -> 10.66, mha_bf16_w4 0.85 -> 12.33, fold_gqa4_bf16 1.92 -> 7.61, fold_fp8_swa_xpacked_w2 2.52 -> 4.12, fold_mha_split_pad_w3 1.26 -> 7.87, gate_fold_flat_gqa3 2.10 -> 8.15, gate_qgate_eager_sinks_w3 1.60 -> 13.05, gate_rms_fold_fp8_v192 1.53 -> 5.12, sinkbf16_swa_fold_fp8_w2 2.27 -> 8.94, swa_nosink_split_t128_w2 (new) 9.21 (U2/gate_table.json). Step gates: u2stepA / u2stepB / u2stepC. 512 threads: every bench shape PASSes (U2/quick.py, blocks 0 / 1 / 7, 2 seeds) with no scratch, 114 - 237 VGPRs (U2/isa_n2_512). L1 logs/U2_L1.txt PASS. Negatives re-run on the v5 workspaces: SINKFIX (sink path default, sink fmt fp32, sinks off, block table unclamped) all rejected (U2/neg_sinkfix/negatives.json); V11 (gate dropped flat / q_gate, norm dropped, eps dropped, gate read from the q half, gate head stride 0) all rejected, the two INFO flips pass as before (U2/neg_v11/negatives_part1/2.json). L5 (the development model's swa_moe attn, real stage, stage_gate): e2e/mimo/l5_m2sw3 PASS, hollow and kv_skip FAIL, 0.067 ms vs vLLM Triton 0.070 - 0.072 ms -> 1.063x (v4: 0.227 ms, 0.31x).",
+    "v8": {
+      "shapes": [
+        "minimax_m3_sparse_fold_bf16_long (ctx 1024 / 20480 / 33000 / 131072)",
+        "blocklist_gqa8_fp8_perhead_pad_w2 (ctx 1 / 300 / 5000)"
+      ],
+      "L1": "<dev>/indexer_dev_v2/tools/I3b/check_op_model_bl.py: native vs ref64 <= 0.15 tol, caches exact; counter-proofs sel_ignored / tail_unmasked / pad_as_block0 / list_of_head0 / block_off_by_one / stale_last > tol (5x - 500x); partial_unrounded / one_segment INFO inside (0.2 - 0.46)",
+      "real_op": "<dev>/indexer_dev_v2/tools/I3b/bench_vllm_minimax.py: vLLM's minimax_m3_sparse_attn_decode on the bench's own inputs vs the stage: 0 / 1 / 2 / 16 of 2048 outputs differ (max 5 bf16 ulps), both within 0.10 - 0.15 tol of ref64 (logs/I3b_vllm_bench_*.json)",
+      "gate": "see <dev>/indexer_dev_v2/patches/I3_da_block_list.md (template_gate check, all shapes, GPU 3)",
+      "caveat": "the reference and the native model the backend (vLLM Path A, read and run on the bench); the selection is the bench's random canonical list, not a real indexer's output"
+    }
+  },
+  "known_limits": [
+    "U1 (2026-11-14): kv_write 'fold' on a tp > 1 stage is refused by derive -- the multi-rank bench sums row-parallel partials and does not model a per-rank cache write; attention cuts keep the write in a tp 1 stage per rank",
+    "qk and v head dims must be multiples of 64 (one dim per lane per stripe); params.py rejects the rest instead of approximating.",
+    "the cache layout must be expressible as kv_strides over one allocation: four strides with contiguous head dims, or eight with an x-packed K and a dim-major V; a V cache behind another base pointer, a shuffled page, or the interleaved V cache does not fit and is rejected.",
+    "fold: no V scale on the output (v_scale must be 1; the tables put the rest out_of_scope), no model constant applied to v / k inside the stage, and a seq_len-0 row outputs zeros where the backends leave it unwritten.",
+    "fold: the fp8 write uses the hardware convert (round to nearest even); the backends' converts were read, not run, so saturation outside the format's range is unverified.",
+    "no softcap, ALiBi, non-causal or chunked window, no multi-token query (MTP): none is in this template.",
+    "tp > 1 is untested: the synthetic tasks are tp=1, and decode attention does not reduce across ranks.",
+    "ROCM_ATTN's HIP custom paged attention and ROCM_AITER_UNIFIED_ATTN's full-attention (3D split) path are out of scope in their tables: their numerics were not modelled.",
+    "o_gate: only sigmoid (no swish / silu gate), the o_norm only weightless and only in front of the gate; a gate inside a packed qkv row is rejected (hand it off as its own port or as q_gate).",
+    "o_gate: O_GATE_FMT and the bf16 rounding of the attention output are one bf16 rounding each and cannot be told apart at the stage tolerance; they rest on the model code and the real-op check, which a capture of a gated model should confirm.",
+    "o_gate: the table input gate_compiled has to combine the engine's compile state with the model class's compile scope (@ignore_torch_compile); the deploy_map rule for it is the integrator's.",
+    "block table: only entries for positions in [first, seq_len - 1] are read (masked tile positions are clamped there); a backend whose table holds no entry for a kept position is outside the template.",
+    "sinks: fp32 or bf16 only (one logit per query head on this rank, contiguous); another dtype is refused by derive and out_of_scope in the tables (no host conversion).",
+    "sinks: the deploy_map rule for sink_dtype matches a weight name holding 'sink' among the first three of the stage's weights; a layer with sinks whose stage lists no sink weight leaves sink_dtype unrecorded and the Contract states it (collect_facts' has_sinks is itself keyed on one sink name, outside this template).",
+    "sinks: the bf16 sink load is checked against the Triton unified-attention kernels (DiffKV on a real stage); ROCM_ATTN's and aiter's loads were read, not run.",
+    "U2 / version 5: one task per kv head (up to 16 of its query heads), so a stage with few kv heads per rank runs on few CUs (the development model's swa attention: 2 tasks); its time is mostly latency (seq_lens -> block table -> K / V loads, one barrier per round, the end-of-row combine), not arithmetic.",
+    "U2 / version 5: tiles must be powers of two >= 16 (derive refuses others); the four positions a lane holds per block share a page only when block_size is a multiple of 4 (else one ds_bpermute per position: correct, slower).",
+    "U2 / version 5: an x-packed (dim-major) V is loaded element by element (the P V operand wants positions per lane, the layout gives them per v dim): correct, the slowest layout (fold_fp8_swa_xpacked_w2 ~49 us per call vs 11 - 24 us for the contiguous layouts at the same scale).",
+    "U2 / version 5: the MFMA path needs every operand to be exactly representable in the MFMA's input format: the query and the cache elements always are (bf16 port, fp8 / bf16 cache), the probability is when P_FMT is set; P_FMT '' is split into three bf16 parts (exact, 3 MFMAs). A backend with an fp16 or fp32 cache would need another operand path (not in this template: kv_fmt is bf16 or the arch's fp8).",
+    "U2 / version 5: 172 - 339 VGPRs at 256 threads (every K / V load of a round in flight before the MFMAs): one wave per SIMD. Above 256 threads the kernel's capped round fits the 256-VGPR wave (114 - 237 on the bench shapes, no scratch) at a few microseconds more per call. A layer draft that reads only estimate.vgpr (the 256-thread one) warns at 512 threads although the stage fits (REQUESTS.md: read estimate.vgpr_by_threads).",
+    "U2 / version 5, measured: the development model's swa attention is ~10 us per call warm (U2/bench.py, CUDA graph) and ~24 us with the caches flushed in the bench, but 0.067 ms under the stage gate's read-evict timing (4 ranks, the real cache): what is left is the latency of the dependent cold chain seq_lens -> block table -> 9 K / V pages (window 128 + the current token, 16-position pages) on 2 CUs (2 kv heads) plus the launch, not arithmetic; vLLM's three kernels pay the same chain (0.070 ms).",
+    "SGLang (version 7): a per-row split count (ragged width > 1 without static splits), the sliding-window rail (full_to_swa_index_mapping, window-relative splits), the sink added only at the merge (sink_at 'combine') and a paged req_to_token are not modelled; SGLang's query cast (Triton q.to(fp8)) and cache write (bf16 x.div_(scale), non-saturating cast) were read, not run against the kernel -- they agree with the template's hardware convert inside the fp8 range at unit scales; seq_lens are read from the handle's int32 copy (seq_lens_i32).",
+    "block_list (version 8): the selection block is the backend tile (a power of two >= 64, whole pages); no window, sinks, SGLang req_pool table or lse merge with it; kv_write 'none' with block_list is derived but not run on the bench (the gate's existing ports test pins a non-fold shape to its q / gate inputs, so both bench shapes fold); an fp8 cache with a scalar k_scale / v_scale != 1 is not modelled for block_list (the backend rounds k * k_scale to bf16).",
+    "block_list speed: one selected block = one wave's round, so at 256 threads a task's other waves idle; above 256 threads a 128-position block spills (the capped round): 20.6 us at 256 threads vs vLLM's 9.8 us on the MiniMax bench shape (16.3 us at 64 threads, one head per task).",
+    "partial_fmt 'bf16' needs one task per backend segment (SPLIT == segments): a skeleton slot without the split's scratch is refused, not run in one task.",
+    "The selection port's skeleton unit (one kv head's lists of a [rows, kv_heads, NB] port, the whole of a [rows, NB] port) must match the producing index-set stage's output unit (sparse_indexer, track I2): not cross-checked here."
+  ]
+}

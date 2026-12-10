@@ -1,0 +1,1018 @@
+{
+  "layer_kind": "full_moe",
+  "layer": "vllm.model_executor.models.mimo_v2:MiMoV2FlashDecoderLayer",
+  "tp": 4,
+  "widths": [
+    1
+  ],
+  "note": "DRAFT by contract_stage.py draft from recipes ['attn_qkv_paged', 'moe_routed']. gfx=gfx942 ar_round=trunc attn=TRITON_ATTN_DIFFKV moe=aiter_w4a16_moe. Re-derive numerics; fix ref_stages until check-refs passes.",
+  "stages": [
+    {
+      "id": "input_norm",
+      "tp": 1,
+      "native_op": "fused_add_rms_norm on the layer input and the residual stream",
+      "inputs": [
+        {
+          "name": "hidden",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "residual",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ln1_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "residual_in",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "input_layernorm.weight"
+      ],
+      "consumes": [
+        "layer_in"
+      ],
+      "produces": [
+        "core_in"
+      ],
+      "template": {
+        "op": "rmsnorm",
+        "backend": "vllm/ir_rms_norm",
+        "weight": "input_layernorm",
+        "deploy": {
+          "gfx": "gfx942",
+          "norm_class": "RMSNorm",
+          "residual": true,
+          "x_dtype": "bf16",
+          "param_dtype": "bf16",
+          "eps": 1e-06,
+          "inductor": false,
+          "cudagraph": false,
+          "use_aiter": true,
+          "priority": [
+            "vllm_c",
+            "native"
+          ],
+          "per_head": false,
+          "norm_quant_fused": false
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "norm_class": "model_attr_class",
+          "residual": "expr",
+          "x_dtype": "fact",
+          "param_dtype": "weight_dtype",
+          "eps": "fact",
+          "inductor": "golden",
+          "cudagraph": "golden",
+          "use_aiter": "env",
+          "priority": "expr",
+          "per_head": "expr",
+          "norm_quant_fused": "expr"
+        },
+        "op_params": {
+          "eps": 1e-06,
+          "unit_offset": false,
+          "weight_fmt": "bf16",
+          "sum_fmt": "bf16",
+          "norm_fmt": ""
+        },
+        "resolve_ok": true
+      },
+      "numerics": {
+        "tol": 0.007820367813110352,
+        "derivation": [
+          "sum of squares: K=4096 in fp32, sqrt(K)*u=3.81e-06",
+          "rsqrt + scale multiply in fp32",
+          "rmsnorm output rounded to bf16: u=0.00391",
+          "x2 safety -> tol 0.00782"
+        ]
+      }
+    },
+    {
+      "id": "qkv_proj",
+      "tp": 1,
+      "native_op": "QKVParallelLinear (optionally fp8 block-scaled with dynamic act quant), one packed [q | k | v] output",
+      "inputs": [
+        {
+          "name": "ln1_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "qkv",
+          "shape": "[w,3392]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "weights": [
+        "self_attn.qkv_proj.weight",
+        "self_attn.qkv_proj.weight_scale_inv"
+      ],
+      "consumes": [
+        "core_in"
+      ],
+      "produces": [
+        "qkv"
+      ],
+      "template": {
+        "op": "linear",
+        "backend": "vllm/fp8_block_linear",
+        "weight": "self_attn.qkv_proj",
+        "deploy": {
+          "gfx": "gfx942",
+          "use_aiter": true,
+          "weight_block": [
+            128,
+            128
+          ],
+          "act_group": 128,
+          "out_dtype": "bf16",
+          "bias": false,
+          "weight_stride": [
+            4096,
+            1
+          ],
+          "scale_stride": [
+            32,
+            1
+          ],
+          "situ_linear_beta": null
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "use_aiter": "env",
+          "weight_block": "config",
+          "act_group": "config",
+          "out_dtype": "fact",
+          "bias": "weight_present",
+          "weight_stride": "weight_stride",
+          "scale_stride": "weight_stride",
+          "situ_linear_beta": "config"
+        },
+        "op_params": {
+          "weight_fmt": "fp8_e4m3fnuz",
+          "w_strides": {
+            "row": 4352,
+            "col": 1
+          },
+          "w_preshuffle": false,
+          "block": {
+            "n": 128,
+            "k": 128
+          },
+          "scale_strides": {
+            "row": 32,
+            "col": 1
+          },
+          "act_fmt": "fp8_e4m3fnuz",
+          "act_group": 128,
+          "act_scale": "fp32",
+          "act_eps": 1e-10,
+          "bias_fmt": "",
+          "act_scale_op": "mul_recip",
+          "act_q_op": "mul_recip",
+          "act_max": 240.0,
+          "acc": "fp32",
+          "epilogue": "",
+          "gate_up_layout": "concat",
+          "epi_in_fmt": "",
+          "epi_act_fmt": "",
+          "epi_alpha": 0.0,
+          "epi_limit": 0.0,
+          "epi_beta": 0.0,
+          "epi_linear_beta": null
+        },
+        "resolve_ok": true
+      },
+      "note": "one packed output: the split into q / k / v happens where the rope stage reads it (vLLM's qkv.split([q_size, kv_size, kv_size]) is a view, not a kernel).",
+      "numerics": {
+        "tol": 0.13282012939453125,
+        "derivation": [
+          "gemm accumulate: K=4096 in fp32, sqrt(K)*u=3.81e-06",
+          "gemm output rounded to bf16: u=0.00391",
+          "act quant rounded to fp8_e4m3fnuz: u=0.0625",
+          "x2 safety -> tol 0.133"
+        ]
+      }
+    },
+    {
+      "id": "qk_rope",
+      "tp": 1,
+      "native_op": "qkv.split([q, k, v]) then RotaryEmbedding on q and k; v times the model's v multiplier (when it has one), else passed through",
+      "inputs": [
+        {
+          "name": "qkv",
+          "shape": "[w,3392]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "positions",
+          "shape": "[w]",
+          "dtype": "int64",
+          "layout": "row",
+          "rank": "all (replicated)",
+          "draw": "keep"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "q_rot",
+          "shape": "[w,16,192]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "k_rot",
+          "shape": "[w,1,192]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "v",
+          "shape": "[w,1,128]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "weights": [
+        "self_attn.rotary_emb.cos_sin_cache"
+      ],
+      "consumes": [
+        "qkv"
+      ],
+      "produces": [
+        "q_rot",
+        "k_rot",
+        "v"
+      ],
+      "template": {
+        "op": "rope_kv",
+        "backend": "vllm/TRITON_ATTN_DIFFKV",
+        "deploy": {
+          "gfx": "gfx942",
+          "model_dtype": "bf16",
+          "kv_cache_dtype": "fp8",
+          "head_size_qk": 192,
+          "block_size": 32,
+          "kv_cache_stride": [
+            10240,
+            10240,
+            320,
+            1
+          ],
+          "rotary_dim": 64,
+          "is_neox_style": true,
+          "rope_kind": "plain",
+          "custom_ops": [
+            "+quant_fp8",
+            "+quant_fp8",
+            "+grouped_topk",
+            "+sparse_attn_indexer",
+            "all",
+            "+quant_fp8"
+          ],
+          "compiled": false,
+          "use_aiter": true,
+          "v_multiplier": 0.707,
+          "qk_norm": false,
+          "qk_norm_priority": [
+            "vllm_c",
+            "native"
+          ],
+          "qk_norm_rope_fusion": false,
+          "fuse_qk_norm_rope_kvcache": false
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "model_dtype": "fact",
+          "kv_cache_dtype": "fact",
+          "head_size_qk": "fact",
+          "block_size": "fact",
+          "kv_cache_stride": "fact",
+          "rotary_dim": "fact",
+          "is_neox_style": "fact",
+          "rope_kind": "fact",
+          "custom_ops": "golden",
+          "compiled": "golden",
+          "use_aiter": "env",
+          "v_multiplier": "fact",
+          "qk_norm": "expr",
+          "qk_norm_priority": "expr",
+          "qk_norm_rope_fusion": "golden",
+          "fuse_qk_norm_rope_kvcache": "golden"
+        },
+        "op_params": {
+          "rotary_dim": 64,
+          "rope_style": "neox",
+          "cos_sin_fmt": "bf16",
+          "rope_math": "fp32",
+          "k_round": "bf16",
+          "kv_fmt": "fp8_e4m3fnuz",
+          "kv_scale": "div",
+          "block_size": 32,
+          "kv_strides": {
+            "page": 10240,
+            "head": 10240,
+            "pos": 320,
+            "v_offset": 192
+          },
+          "kv_write": "none",
+          "v_mul": 0.707,
+          "qkv_layout": "q|k|v",
+          "pre_norm": "",
+          "pre_norm_eps": null,
+          "pre_norm_weight": null,
+          "pre_norm_fmt": "",
+          "pre_norm_round": ""
+        },
+        "resolve_ok": true
+      },
+      "note": "rope_kv on the packed qkv, rope only (kv_write none) with the v multiply (v_mul). The KV write is the attention stage's: vLLM rotates in the model forward and writes the cache inside the attention call.",
+      "reference_templates": [
+        "rope_kv"
+      ],
+      "numerics": {
+        "tol": 0.0234375,
+        "derivation": [
+          "rope rounded to bf16: u=0.00391",
+          "rope rounded to bf16: u=0.00391",
+          "rope rounded to bf16: u=0.00391",
+          "x2 safety -> tol 0.0234"
+        ]
+      }
+    },
+    {
+      "id": "attn",
+      "tp": 1,
+      "native_op": "KV-cache write of the current token; paged decode attention",
+      "inputs": [
+        {
+          "name": "q_rot",
+          "shape": "[w,16,192]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "k_rot",
+          "shape": "[w,1,192]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "v",
+          "shape": "[w,1,128]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "attn",
+          "shape": "[w,2048]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "weights": [],
+      "kv": true,
+      "consumes": [
+        "q_rot",
+        "k_rot",
+        "v"
+      ],
+      "produces": [
+        "attn_partial",
+        "kv_written"
+      ],
+      "template": {
+        "op": "decode_attention",
+        "backend": "vllm/TRITON_ATTN_DIFFKV",
+        "deploy": {
+          "gfx": "gfx942",
+          "model_dtype": "bf16",
+          "kv_cache_dtype": "fp8",
+          "num_q_heads": 16,
+          "num_kv_heads": 1,
+          "head_size_qk": 192,
+          "head_size_v": 128,
+          "block_size": 32,
+          "width": 1,
+          "decode_cudagraph": false,
+          "capture_sizes": [],
+          "sliding_window": 0,
+          "has_sinks": false,
+          "softmax_scale": 0.07216878364870322,
+          "kv_cache_stride": [
+            10240,
+            10240,
+            320,
+            1
+          ],
+          "block_table_stride": 32768,
+          "o_gate_in_stage": "",
+          "gate_compiled": false,
+          "sink_dtype": ""
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "model_dtype": "fact",
+          "kv_cache_dtype": "fact",
+          "num_q_heads": "fact",
+          "num_kv_heads": "fact",
+          "head_size_qk": "fact",
+          "head_size_v": "fact",
+          "block_size": "fact",
+          "width": "fact",
+          "decode_cudagraph": "golden",
+          "capture_sizes": "golden",
+          "sliding_window": "fact",
+          "has_sinks": "fact",
+          "softmax_scale": "fact",
+          "kv_cache_stride": "fact",
+          "block_table_stride": "fact",
+          "o_gate_in_stage": "expr",
+          "gate_compiled": "expr",
+          "sink_dtype": "expr"
+        },
+        "op_params": {
+          "n_kv_heads": 1,
+          "kv_fmt": "fp8_e4m3fnuz",
+          "block_size": 32,
+          "bt_stride": 32768,
+          "kv_strides": {
+            "page": 10240,
+            "head": 10240,
+            "pos": 320,
+            "v_offset": 192
+          },
+          "scale": 0.07216878364870322,
+          "tile": 32,
+          "segments": 16,
+          "window": 0,
+          "q_fmt": "fp8_e4m3fnuz",
+          "p_fmt": "fp8_e4m3fnuz",
+          "sinks": false,
+          "kv_write": "fold",
+          "kv_scale": "div",
+          "o_gate": "",
+          "o_gate_fmt": "",
+          "o_norm": "",
+          "o_norm_eps": 0.0,
+          "sink_fmt": ""
+        },
+        "resolve_ok": true
+      },
+      "note": "decode_attention with kv_write fold: the current token's K / V written by one owner task per kv head, attended from registers.",
+      "reference_templates": [
+        "decode_attention",
+        "rope_kv"
+      ],
+      "kv_write": {
+        "numerics": {
+          "tol": 0.12500011920928955,
+          "derivation": [
+            "K / V cache element rounded to fp8_e4m3fnuz: u=0.0625",
+            "k / v divided by the cache scale in fp32",
+            "x2 safety -> tol 0.125"
+          ]
+        },
+        "layout": {
+          "kv_strides": {
+            "page": 10240,
+            "head": 10240,
+            "pos": 320,
+            "v_offset": 192
+          },
+          "kv_fmt": "fp8_e4m3fnuz",
+          "kv_heads": 1,
+          "qk": 192,
+          "v": 128,
+          "block_size": 32
+        }
+      },
+      "numerics": {
+        "tol": 0.1328125,
+        "derivation": [
+          "kv rounded to fp8_e4m3fnuz: u=0.0625",
+          "attn out rounded to bf16: u=0.00391",
+          "x2 safety -> tol 0.133"
+        ]
+      }
+    },
+    {
+      "id": "o_proj_ar",
+      "tp": 4,
+      "native_op": "RowParallelLinear o_proj + tensor-parallel all-reduce",
+      "inputs": [
+        {
+          "name": "attn",
+          "shape": "[w,2048]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "attn_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated after all-reduce)"
+        }
+      ],
+      "weights": [
+        "self_attn.o_proj.weight"
+      ],
+      "consumes": [
+        "attn_partial"
+      ],
+      "produces": [
+        "core_out"
+      ],
+      "allreduce": {
+        "round": "trunc"
+      },
+      "template": {
+        "op": "linear",
+        "backend": "vllm/unquantized_linear",
+        "weight": "self_attn.o_proj",
+        "deploy": {
+          "gfx": "gfx942",
+          "x_dtype": "bf16",
+          "n": 1,
+          "m": 4096,
+          "k": 2048,
+          "bias": false,
+          "weight_stride": [
+            2048,
+            1
+          ],
+          "weight_contiguous": true,
+          "use_aiter": true,
+          "situ_linear_beta": null
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "x_dtype": "fact",
+          "n": "fact",
+          "m": "weight_shape",
+          "k": "weight_shape",
+          "bias": "weight_present",
+          "weight_stride": "weight_stride",
+          "weight_contiguous": "weight_contiguous",
+          "use_aiter": "env",
+          "situ_linear_beta": "config"
+        },
+        "op_params": {
+          "weight_fmt": "bf16",
+          "w_strides": {
+            "row": 2048,
+            "col": 1
+          },
+          "w_preshuffle": false,
+          "bias_fmt": "",
+          "acc": "fp32",
+          "epilogue": "",
+          "gate_up_layout": "concat",
+          "epi_in_fmt": "",
+          "epi_act_fmt": "",
+          "epi_alpha": 0.0,
+          "epi_limit": 0.0,
+          "epi_beta": 0.0,
+          "epi_linear_beta": null
+        },
+        "resolve_ok": true
+      },
+      "numerics": {
+        "tol": 0.00782012939453125,
+        "derivation": [
+          "gemm accumulate: K=4096 in fp32, sqrt(K)*u=3.81e-06",
+          "gemm output rounded to bf16: u=0.00391",
+          "x2 safety -> tol 0.00782"
+        ]
+      }
+    },
+    {
+      "id": "post_norm",
+      "tp": 1,
+      "native_op": "fused add + RMSNorm after attention (residual stream)",
+      "inputs": [
+        {
+          "name": "attn_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "residual",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ln2_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "residual_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "post_attention_layernorm.weight"
+      ],
+      "consumes": [
+        "core_out"
+      ],
+      "produces": [
+        "mlp_in"
+      ],
+      "template": {
+        "op": "rmsnorm",
+        "backend": "vllm/ir_rms_norm",
+        "weight": "post_attention_layernorm",
+        "deploy": {
+          "gfx": "gfx942",
+          "norm_class": "RMSNorm",
+          "residual": true,
+          "x_dtype": "bf16",
+          "param_dtype": "bf16",
+          "eps": 1e-06,
+          "inductor": false,
+          "cudagraph": false,
+          "use_aiter": true,
+          "priority": [
+            "vllm_c",
+            "native"
+          ],
+          "per_head": false,
+          "norm_quant_fused": false
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "norm_class": "model_attr_class",
+          "residual": "expr",
+          "x_dtype": "fact",
+          "param_dtype": "weight_dtype",
+          "eps": "fact",
+          "inductor": "golden",
+          "cudagraph": "golden",
+          "use_aiter": "env",
+          "priority": "expr",
+          "per_head": "expr",
+          "norm_quant_fused": "expr"
+        },
+        "op_params": {
+          "eps": 1e-06,
+          "unit_offset": false,
+          "weight_fmt": "bf16",
+          "sum_fmt": "bf16",
+          "norm_fmt": ""
+        },
+        "resolve_ok": true
+      },
+      "numerics": {
+        "tol": 0.007820367813110352,
+        "derivation": [
+          "sum of squares: K=4096 in fp32, sqrt(K)*u=3.81e-06",
+          "rsqrt + scale multiply in fp32",
+          "rmsnorm output rounded to bf16: u=0.00391",
+          "x2 safety -> tol 0.00782"
+        ]
+      }
+    },
+    {
+      "id": "router",
+      "tp": 1,
+      "native_op": "MoE router logits + top-k (scoring / bias / renormalize from the backend table)",
+      "inputs": [
+        {
+          "name": "ln2_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topk_ids",
+          "shape": "[w,8]",
+          "dtype": "int32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "topk_weights",
+          "shape": "[w,8]",
+          "dtype": "fp32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "mlp.gate.weight",
+        "mlp.gate.e_score_correction_bias"
+      ],
+      "consumes": [
+        "mlp_in"
+      ],
+      "produces": [
+        "route"
+      ],
+      "template": {
+        "op": "router_topk",
+        "backend": "vllm/aiter_w4a16_moe",
+        "weight": "mlp.router",
+        "deploy": {
+          "topk": 8,
+          "n_experts": 256,
+          "scoring_func": "sigmoid",
+          "renormalize": true,
+          "logits_dtype": "fp32",
+          "gate_weight_dtype": "bf16",
+          "topk_group": 1,
+          "correction_bias": true,
+          "num_expert_group": 1,
+          "tokens": 1
+        },
+        "deploy_sources": {
+          "topk": "fact",
+          "n_experts": "fact",
+          "scoring_func": "fact",
+          "renormalize": "fact",
+          "logits_dtype": "fact",
+          "gate_weight_dtype": "weight_dtype",
+          "topk_group": "fact",
+          "correction_bias": "weight_present",
+          "num_expert_group": "fact",
+          "tokens": "fact"
+        },
+        "op_params": {
+          "n_experts": 256,
+          "scoring": "sigmoid",
+          "logits_fmt": "",
+          "weight_fmt": "bf16",
+          "bias_fmt": "fp32",
+          "n_group": 1,
+          "topk_group": 1,
+          "group_score": "",
+          "renormalize": true,
+          "routed_scale": 1.0,
+          "tie_break": "higher_id",
+          "id_order": "expert_asc",
+          "weight_out_fmt": "fp32",
+          "unbias": "fp32_sub",
+          "renorm_eps": 1e-20
+        },
+        "resolve_ok": true
+      },
+      "note": "topk_weights has the router logits' dtype (the backend returns the weights in it).",
+      "numerics": {
+        "tol": 0.5,
+        "derivation": [
+          "draft placeholder: re-derive with ref_stage_lib bounds before finish"
+        ]
+      }
+    },
+    {
+      "id": "experts_ar",
+      "tp": 4,
+      "native_op": "Routed experts GEMM + weighted combine (+ shared) + tensor-parallel all-reduce",
+      "inputs": [
+        {
+          "name": "ln2_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "topk_ids",
+          "shape": "[w,8]",
+          "dtype": "int32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "topk_weights",
+          "shape": "[w,8]",
+          "dtype": "fp32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mlp_out",
+          "shape": "[w,4096]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated after all-reduce)"
+        }
+      ],
+      "weights": [
+        "mlp.experts.routed_experts|w13_weight.storage.data",
+        "mlp.experts.routed_experts|quant_method.moe_quant_config._w1.scale.b_mx_scale.storage.data",
+        "mlp.experts.routed_experts|w2_weight.storage.data",
+        "mlp.experts.routed_experts|quant_method.moe_quant_config._w2.scale.b_mx_scale.storage.data"
+      ],
+      "consumes": [
+        "route",
+        "mlp_in",
+        "shared"
+      ],
+      "produces": [
+        "layer_out"
+      ],
+      "allreduce": {
+        "round": "trunc"
+      },
+      "template": {
+        "op": "moe_experts",
+        "backend": "vllm/aiter_w4a16_moe",
+        "experts": "mlp.experts",
+        "deploy": {
+          "gfx": "gfx942",
+          "tp": 4,
+          "activation": "silu",
+          "has_bias": false,
+          "expert_parallel": false,
+          "hidden_dtype": "bf16",
+          "w13_stride": [
+            2097152,
+            1,
+            2048
+          ],
+          "w13_scale_stride": [
+            131072,
+            1024,
+            1
+          ],
+          "w2_stride": [
+            1048576,
+            1,
+            256
+          ],
+          "w2_scale_stride": [
+            65536,
+            4096,
+            1
+          ],
+          "local_experts": 256,
+          "inter_per_rank": 512,
+          "shared_in_stage": false,
+          "routed_scaling_factor": 1.0,
+          "apply_routed_scale_to_output": false
+        },
+        "deploy_sources": {
+          "gfx": "fact",
+          "tp": "fact",
+          "activation": "model_kw",
+          "has_bias": "expr",
+          "expert_parallel": "fact",
+          "hidden_dtype": "fact",
+          "w13_stride": "weight_stride",
+          "w13_scale_stride": "weight_stride",
+          "w2_stride": "weight_stride",
+          "w2_scale_stride": "weight_stride",
+          "local_experts": "weight_shape",
+          "inter_per_rank": "expr",
+          "shared_in_stage": "expr",
+          "routed_scaling_factor": "fact",
+          "apply_routed_scale_to_output": "model_kw"
+        },
+        "op_params": {
+          "w_fmt": "mxfp4",
+          "w_group": 32,
+          "scale_fmt": "e8m0",
+          "scale_swizzle": "",
+          "w13_strides": {
+            "e": 2097152,
+            "k": 1,
+            "n": 2048
+          },
+          "w13_scale_strides": {
+            "e": 131072,
+            "k": 1024,
+            "n": 1
+          },
+          "w2_strides": {
+            "e": 1048576,
+            "k": 1,
+            "n": 256
+          },
+          "w2_scale_strides": {
+            "e": 65536,
+            "k": 4096,
+            "n": 1
+          },
+          "gate_up": "interleaved",
+          "act": "silu",
+          "act_alpha": 1.0,
+          "act_limit": null,
+          "act_residual": false,
+          "acc": "fp32",
+          "bias_fmt": "",
+          "inter_fmt": "bf16",
+          "gamma_at": "gemm2_out",
+          "expert_out_fmt": "bf16",
+          "combine_fmt": "fp32",
+          "out_fmt": "bf16",
+          "n_experts": 256,
+          "inter": 512,
+          "out_scale": 1.0,
+          "addend": "",
+          "act_beta": 0.0,
+          "act_linear_beta": null
+        },
+        "resolve_ok": true
+      },
+      "numerics": {
+        "tol": 0.5,
+        "derivation": [
+          "draft placeholder: re-derive with ref_stage_lib bounds before finish"
+        ]
+      }
+    }
+  ],
+  "numerics": {
+    "layer_derived": 1.0,
+    "layer_derivation": [
+      "draft placeholder: compose stage bounds along the longest chain"
+    ],
+    "self_attn_composed": {
+      "tol": 0.5,
+      "derivation": [
+        "draft placeholder"
+      ]
+    },
+    "mlp_composed": {
+      "tol": 0.5,
+      "derivation": [
+        "draft placeholder"
+      ]
+    }
+  },
+  "draft": {
+    "recipes": [
+      "attn_qkv_paged",
+      "moe_routed"
+    ],
+    "facts": {
+      "hidden": 4096,
+      "nh": 16,
+      "nkv": 1,
+      "hd": 192,
+      "vhd": 128,
+      "rotary_dim": 64,
+      "window": null,
+      "has_sinks": false,
+      "ar_round": "trunc"
+    }
+  }
+}
