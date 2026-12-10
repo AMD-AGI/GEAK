@@ -2949,26 +2949,32 @@ const MEGA_STRATEGY = {
       return null;
     }
     // Delivery: the fastest verified head is installed; the most fused rung that beats the baseline, if another
-    // head, ships beside it as final_fused_patch.diff (measured by the same fixed script first, same base).
+    // head, ships beside it as final_fused_patch.diff (measured by the same fixed script first, same base). A fused
+    // rung within its noise of the fastest is the main deliverable itself (attn 12-10: 1 launch 1.420x vs 6, 1.418x).
     const rungs = Object.entries(megaLadder)
       .map(([n, r]) => ({ ...r, n: +n, l: megaLanes.find((x) => x.id === r.lane) }))
       .filter((r) => r.beats && r.l).sort((a, b) => a.n - b.n || b.score - a.score);
     const fast = megaLanes.filter((x) => x.score).sort((a, b) => b.score - a.score)
       .map((x) => ({ l: x, head: x.verified_head, score: x.score }));
     const fu = rungs[0], ed = megaEditable().map(shq).join(' ');
+    let pre = null;   // the fused rung's final measurement, when it is the main deliverable
     if (fu && !(fast[0] && fast[0].head === fu.head)) {
       const g = megaGate(await megaFinal(fu.l, fu.head), 2 * MEGA_PAIRS);
+      if (g.pass && fast[0] && g.score >= fast[0].score * (1 - (g.noise || 0))) pre = { head: fu.head, g };
       const fp = `${EVAL_DIR}/final_fused_patch.diff`;
-      const w = g.pass && await megaRun(`git -C ${fu.l.tree} diff --binary $(git -C ${CANONICAL} rev-parse HEAD) ` +
+      const w = g.pass && !pre && await megaRun(`git -C ${fu.l.tree} diff --binary ` +
+        `$(git -C ${CANONICAL} rev-parse HEAD) ` +
         `${fu.head}${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:fused');
       if (w && w.ok) megaDelivered.fused = { n: fu.n, score: g.score, patch: fp };
       log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ` +
-        (w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${fp}.` : `not shipped (${g.why || 'patch'}).`));
+        (pre ? `holds at ${g.score.toFixed(4)}x, the fastest within noise: the main deliverable.`
+          : w && w.ok ? `holds at ${g.score.toFixed(4)}x; ${fp}.` : `not shipped (${g.why || 'patch'}).`));
     }
-    const cands = [...fast, ...rungs].filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
+    const cands = [...(pre ? [fu] : []), ...fast, ...rungs]
+      .filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
     for (const { l, head } of cands.slice(0, 3)) {
       if (megaDeadline && (await megaLeft('mega-final')) < 600) break;
-      const g = megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
+      const g = pre && head === pre.head ? pre.g : megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       // Authors may return short shas; only the deliverable (the editable paths) is shipped.
       const ship = ed ? `git -C ${CANONICAL} diff --binary HEAD "$H" -- ${ed} | ` +

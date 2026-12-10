@@ -230,6 +230,12 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(finals(t1).join() === 'one,fast' && t1.state().finalWinner && Math.abs(t1.state().cumulative - 208 / 180) < 1e-9 &&
     t1.calls.some((c) => c.label === 'mega:fused' && /diff --binary \$\(git -C \/e\/workspace rev-parse HEAD\) one > \/e\/final_fused_patch\.diff/.test(c.prompt)),
     'the fastest head is delivered; the most fused rung that beats the baseline ships beside it as final_fused_patch.diff (user, 12-04)');
+  const t3 = lad({ 1: { lane: 'a', head: 'one', score: 1.15, beats: true }, 3: { lane: 'a', head: 'fast', score: 1.16, beats: true } });
+  t3.lanes()[0].score = 1.16;
+  await t3.MEGA_STRATEGY.beforeRound(1); await t3.MEGA_STRATEGY.afterLoop();
+  ok(finals(t3).join() === 'one' && t3.calls.some((c) => c.label === 'mega:install a' && /verify one\^/.test(c.prompt)) &&
+    !t3.calls.some((c) => c.label === 'mega:fused'),
+    'a fused rung as fast as the fastest within noise is installed as the main deliverable, measured once (attn 12-10)');
   const t2 = lad({ 1: { lane: 'a', head: 'one', score: 0.95, beats: false }, 3: { lane: 'a', head: 'fast', score: 1.30, beats: true } });
   await t2.MEGA_STRATEGY.beforeRound(1); await t2.MEGA_STRATEGY.afterLoop();
   ok(finals(t2)[0] === "fast", 'a fused stone slower than the baseline is not delivered; the fastest is');
@@ -338,7 +344,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 440, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 450, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
