@@ -1,7 +1,8 @@
 "use strict";
 const snapshot = JSON.parse(document.getElementById("snapshot").textContent);
 const $ = id => document.getElementById(id);
-const statuses = {all: "All PRs", merged: "Merged", submitted: "Submitted", draft: "Draft"};
+// Drafts are not collected: a PR counts once it is submitted for review.
+const statuses = {all: "All PRs", merged: "Merged", submitted: "Submitted"};
 const fields = {kernels: "Kernel", models: "Model", stages: "Stage", kernel_gain: "Kernel gain", model_gain: "Model gain (E2E)"};
 const params = new URLSearchParams(location.search);
 function listParam(name) {
@@ -356,7 +357,7 @@ function updateUrl() {
 }
 
 function inRange(pr) {
-  // Whole UTC days, inclusive at both ends. Merged ranges by merge time, Submitted and Draft by submit time,
+  // Whole UTC days, inclusive at both ends. Merged ranges by merge time, Submitted by submit time,
   // and All PRs keeps a PR submitted or merged in the range, like the 7-day summary.
   if (!$("from").value && !$("to").value) return true;
   const fields = states.size === 1 && states.has("merged") ? ["merged_at"] :
@@ -468,8 +469,7 @@ function renderGroups(shown) {
     stats.append(
       miniStat("All PRs", prs.length, "+" + recent.length + " this week", "all"),
       miniStat("Merged", count("merged"), "+" + recent.filter(pr => sinceWeekStart(pr.merged_at)).length + " this week", "merged"),
-      miniStat("Submitted", count("submitted"), "open, in review", "submitted"),
-      miniStat("Draft", count("draft"), "", "draft"));
+      miniStat("Submitted", count("submitted"), "open, in review", "submitted"));
     const repos = element("p", "group-repos");
     for (const repo of filterRepositories.filter(r => member({repo: r}))) {
       const n = prs.filter(pr => pr.repo === repo).length;
@@ -556,7 +556,7 @@ function checkRecord(record) {
     !(typeof record.title === "string" && record.title.trim() && record.title !== privateTemplate.title) && "title",
     !(login.test(record.author) && record.author !== privateTemplate.author) && "author (a GitHub login, without @)",
     !(record.co_authors ?? []).every?.(c => login.test(c)) && "co_authors (GitHub logins, without @)",
-    !["merged", "submitted", "open", "draft"].includes(record.state) && "state (merged, submitted or draft)",
+    !["merged", "submitted", "open"].includes(record.state) && "state (merged or submitted; drafts are not counted)",
     !time.test(record.created_at) && "created_at (UTC, e.g. 2026-12-01T08:00:00Z)",
     record.state === "merged" && !time.test(record.merged_at) && "merged_at",
     record.state !== "merged" && record.merged_at && "no merged_at unless merged"

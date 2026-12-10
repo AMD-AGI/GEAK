@@ -236,14 +236,15 @@ def collect(members, cache, links=(), *, read=True):
         if pr is None:
             print(f"Skipping unavailable PR {repo}#{number}.")
             continue
-        if pr["state"] == "closed" and not pr["merged_at"]:
+        # Closed unmerged PRs and drafts do not count; a draft marked ready appears on the next scan.
+        if not pr["merged_at"] and (pr["state"] == "closed" or pr["draft"]):
             continue
         opener = (pr.get("user") or {}).get("login") or "Deleted user"
         blocks = description_blocks(pr.get("body_html"))
         author, coauthors = description_authors(pr, blocks, profiles)
         if author.casefold() not in registered and not coauthors:
             continue
-        state = "merged" if pr["merged_at"] else ("draft" if pr["draft"] else "submitted")
+        state = "merged" if pr["merged_at"] else "submitted"
         url, updated = pr["html_url"], pr["updated_at"]
         discussion = list(items(f"/repos/{repo}/issues/{number}/comments")) if pr.get("comments") else []
         reviewers = {r["login"].casefold() for r in pr.get("requested_reviewers", [])}
@@ -316,10 +317,12 @@ def private_record(entry):
     repo, number = match[1], int(match[2])
     if any(repo.casefold() == r.casefold() for r in REPOS):
         raise ValueError(f"{repo} is public; submit the PR link instead: {url}")
-    # GitHub calls an open, non-draft PR "open"; the dashboard calls it Submitted.
+    # GitHub calls an open, non-draft PR "open"; the dashboard calls it Submitted. Drafts do not count.
     state = {"open": "submitted"}.get(entry.get("state"), entry.get("state"))
-    if state not in {"merged", "submitted", "draft"}:
-        raise ValueError(f"state must be merged, submitted (or open) or draft: {url}")
+    if state == "draft":
+        raise ValueError(f"draft PRs are not counted; submit the PR once it is ready for review: {url}")
+    if state not in {"merged", "submitted"}:
+        raise ValueError(f"state must be merged or submitted (or open): {url}")
     co_authors = entry.get("co_authors") or []
     logins = [entry.get("author"), *(co_authors if isinstance(co_authors, list) else [None])]
     if any(not isinstance(login, str) or not LOGIN.fullmatch(login) for login in logins):

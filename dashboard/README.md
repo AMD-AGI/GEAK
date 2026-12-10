@@ -10,7 +10,7 @@ The main page lists each PR once, largest reported end-to-end uplift first, and 
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role. Repository, author and status filters each accept several values.
 The status dropdown matches the status cards and defaults to All PRs. The date range is whole UTC days,
-inclusive: Merged keeps PRs merged in it, Submitted and Draft keep PRs submitted in it, and All PRs keeps
+inclusive: Merged keeps PRs merged in it, Submitted keeps PRs submitted in it, and All PRs keeps
 PRs submitted or merged in it.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
@@ -85,9 +85,9 @@ submitter. Co-author credits accept GitHub handles, public profile emails and Gi
 noreply addresses. Credits link to the PR description. Add a public PR URL to
 [pr-links.json](pr-links.json) to check its description directly.
 
-GitHub's merge timestamp gives the green Merged state. Open PRs use orange Submitted
-or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes it
-from the next snapshot. Reopening it restores the corresponding open state.
+GitHub's merge timestamp gives the green Merged state. Open PRs that are ready for review
+are orange Submitted. Drafts are not counted: a draft appears once it is marked ready for review.
+Closing an unmerged PR removes it from the next snapshot. Reopening it restores it.
 After a complete scan succeeds, the entire snapshot is replaced.
 
 ## Add a private PR
@@ -120,7 +120,7 @@ submitted ones:
 ]
 ```
 
-`state` is `merged`, `submitted` (open, not draft; GitHub's `open` also works) or `draft`; `merged_at` is only for merged PRs.
+`state` is `merged` or `submitted` (open and ready for review; GitHub's `open` also works). Drafts are not counted; `merged_at` is only for merged PRs.
 Times are UTC. `co_authors` and `updated_at` are optional, and `updated_at` defaults to the merge
 or submit time. The usual rules apply: a registered author or co-author, and the LLM reads the
 description for models, kernels and gains. Everything in the record is published on the public

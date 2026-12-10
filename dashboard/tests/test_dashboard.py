@@ -251,14 +251,15 @@ class BuildTests(unittest.TestCase):
             submitted = build.submitted_prs([{"body": "https://github.com/ROCm/aiter/pull/1"},
                                              {"body": "https://github.com/ROCm/aiter/pull/999"}])
             rows = build.collect(["alice"], stale, submitted)
-            self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged", 2: "draft"})
+            # PR 2 is a draft, so it is not counted yet.
+            self.assertEqual({r["number"]: r["state"] for r in rows}, {1: "merged"})
             merged = next(r for r in rows if r["number"] == 1)
             self.assertEqual(merged["author"], "Outside")
             self.assertEqual(merged["base_branch"], "release/next")
             self.assertEqual([c["login"] for c in merged["co_authors"]], ["Alice"])
             # The LLM reads the description and the authors' comments, never a reviewer's.
             self.assertEqual([url for url, _ in merged["details"]["sources"]], [PR + "1", COMMENT])
-            self.assertEqual([r["number"] for r in rows], [1, 2])
+            self.assertEqual([r["number"] for r in rows], [1])
             self.assertEqual(merged["e2e_uplift"], 5.0)
             self.assertEqual([e["kind"] for e in merged["reviews"]], ["commented", "approved"])
             cache = {r["url"]: r for r in rows}
@@ -287,7 +288,9 @@ class BuildTests(unittest.TestCase):
                 with self.assertRaises(llm.ExtractionError):
                     build.collect(["alice"], cache)
                 pulls[3]["state"] = "closed"
-                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], cache)], [5.0, None])
+                # PR 2 was first read once it left draft, in `current`.
+                read_before = {r["url"]: r for r in current}
+                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], read_before)], [5.0, None])
 
     def test_author_identity_and_false_positive_mentions(self):
         profile = {"id": 7, "login": "Alice", "name": "Alice Smith", "email": "a@example.com"}
@@ -343,12 +346,13 @@ class BuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "private-prs.json"
             for bad in ({"url": "https://github.com/ROCm/aiter/pull/1"}, {"state": "open"}, {"author": "@alice"},
-                        {"created_at": "2026-12-01"}, {"state": "submitted"}, {"title": " "}):
+                        {"created_at": "2026-12-01"}, {"state": "submitted"}, {"title": " "},
+                        {"state": "draft", "merged_at": None}):
                 path.write_text(json.dumps([{**record, **bad}]))
                 with self.assertRaises(ValueError):
                     build.read_private_prs(path)
             path.write_text(json.dumps([record, {**record, "url": "https://github.com/Inferact/moo/pull/74",
-                                                 "author": "mallory", "co_authors": [], "state": "draft",
+                                                 "author": "mallory", "co_authors": [], "state": "submitted",
                                                  "merged_at": None}]))
             entries = build.read_private_prs(path)
             path.write_text(json.dumps([{**record, "state": "open", "merged_at": None}]))
