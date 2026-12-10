@@ -55,7 +55,8 @@ unsupported by default; a recommended level outside `kf_implementable_levels` is
 prepared on a leased group of N cards (`GPU_GROUP`, via `makeSem`) under the L3 MegaKernel part of
 `fusion_ut_contract.md`; its lane gets `gpu_ids` = the leased group, `gpus_per_job` = N, and reads `kf_mega_skill`
 first. With `kf_mega_mode=true` the lane is `kernel_lane.js` mode=mega on the region UT (`region_ut` = the task dir,
-plus the `mega_*` keys of `kf_mega_args`; mode=mega reads the UT itself and never changes it). The lane decides what
+plus the `mega_*` keys of `kf_mega_args`; mode=mega reads the UT itself and never changes it). Its clock ends it
+(`budget` 99, the deadline and `mega_time_budget_s` fitted to the window), not the kernel round budget. The lane decides what
 it delivers: the version its code installed after the final re-measure (`mega_deliverable`, `final_patch`). A lane
 may also return `mega_provisional` (a hard-pass candidate whose re-test was skipped for time); the lean mode=mega
 returns none, so without a delivery the slot gets nothing. The e2e workflow never picks a candidate itself; a
