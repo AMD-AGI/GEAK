@@ -254,41 +254,108 @@ def collect(members, cache, links=(), *, read=True):
                "reviews": review_timeline(repo, number, discussion, reviewers)}
         if author.casefold() != opener.casefold():
             row["submitted_by"] = opener
-        old = cache.get(url)
         sources = [(url, pr.get("body") or "")]
         authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
         for comment in discussion:
             if (comment.get("user") or {}).get("login", "").casefold() in authors:
                 sources.append((comment["html_url"], comment.get("body") or ""))
-        # Status, timestamps and reviews refresh on every scan. The LLM reads a PR again only when the
-        # text it reads (title, description, the authors' comments) or the extractor changes.
-        row["sources_digest"] = hashlib.sha256(json.dumps([row["title"], sources]).encode()).hexdigest()
-        unchanged = old and old.get("extracted_at") and old["details"].get("extractor") == extractor() and (
-            old.get("sources_digest") == row["sources_digest"] or
-            # Snapshots from before the digest existed: fall back to the PR's update time once.
-            ("sources_digest" not in old and old["updated_at"] == updated))
-        if unchanged:
-            row["details"] = old["details"]
-            row["extracted_at"] = old["extracted_at"]
-        elif not read:
-            row["details"] = (old or {}).get("details") or {"summary": row["title"], "summary_url": url, "models": [],
-                                                             "kernels": [], "stages": [], "kernel_gain": [], "model_gain": []}
-            row["extracted_at"] = (old or {}).get("extracted_at")
-        else:
-            try:
-                row["details"] = extract(row["title"], sources)
-                row["extracted_at"] = now.isoformat(timespec="seconds")
-            except ExtractionError:
-                if not (old and old.get("extracted_at")):
-                    raise
-                # Keep the last reading of this PR rather than blocking the whole snapshot.
-                print(f"Reusing the previous reading of {repo}#{number}.")
-                row["details"], row["extracted_at"] = old["details"], old["extracted_at"]
-        row["e2e_uplift"] = e2e_uplift(row["details"]["model_gain"])
-        records.append(row)
+        records.append(read_details(row, sources, cache.get(url), now, read))
+    return ranked(records)
+
+
+def read_details(row, sources, old, now, read):
+    # Status, timestamps and reviews refresh on every scan. The LLM reads a PR again only when the
+    # text it reads (title, description, the authors' comments) or the extractor changes.
+    url = row["url"]
+    row["sources_digest"] = hashlib.sha256(json.dumps([row["title"], sources]).encode()).hexdigest()
+    unchanged = old and old.get("extracted_at") and old["details"].get("extractor") == extractor() and (
+        old.get("sources_digest") == row["sources_digest"] or
+        # Snapshots from before the digest existed: fall back to the PR's update time once.
+        ("sources_digest" not in old and old["updated_at"] == row["updated_at"]))
+    if unchanged:
+        row["details"] = old["details"]
+        row["extracted_at"] = old["extracted_at"]
+    elif not read:
+        row["details"] = (old or {}).get("details") or {"summary": row["title"], "summary_url": url, "models": [],
+                                                         "kernels": [], "stages": [], "kernel_gain": [], "model_gain": []}
+        row["extracted_at"] = (old or {}).get("extracted_at")
+    else:
+        try:
+            row["details"] = extract(row["title"], sources)
+            row["extracted_at"] = now.isoformat(timespec="seconds")
+        except ExtractionError:
+            if not (old and old.get("extracted_at")):
+                raise
+            # Keep the last reading of this PR rather than blocking the whole snapshot.
+            print(f"Reusing the previous reading of {row['repo']}#{row['number']}.")
+            row["details"], row["extracted_at"] = old["details"], old["extracted_at"]
+    row["e2e_uplift"] = e2e_uplift(row["details"]["model_gain"])
+    return row
+
+
+def ranked(records):
     # The largest end-to-end improvement leads. PRs without one follow, most recently updated first.
     return sorted(records, key=lambda r: (r["e2e_uplift"] is not None, r["e2e_uplift"] or 0,
                                           r["updated_at"], r["repo"], r["number"]), reverse=True)
+
+
+def timestamp(value, name, url):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value):
+        raise ValueError(f"{name} must be a UTC time such as 2026-12-01T08:00:00Z: {url}")
+    return value
+
+
+def read_private_prs(path):
+    """Hand-entered PRs from repositories the dashboard cannot read, e.g. a private Inferact repository."""
+    entries = json.loads(path.read_text())
+    if not isinstance(entries, list):
+        raise ValueError("private-prs.json must contain an array of PR records")
+    records = []
+    for entry in entries:
+        url = entry.get("url") if isinstance(entry, dict) else None
+        match = PR_URL.fullmatch(url.strip()) if isinstance(url, str) else None
+        if not match:
+            raise ValueError(f"Expected a GitHub pull request URL: {url}")
+        repo, number = match[1], int(match[2])
+        if any(repo.casefold() == r.casefold() for r in REPOS):
+            raise ValueError(f"{repo} is public; submit the PR link instead: {url}")
+        state = entry.get("state")
+        if state not in {"merged", "submitted", "draft"}:
+            raise ValueError(f"state must be merged, submitted or draft: {url}")
+        logins = [entry.get("author"), *entry.get("co_authors", [])]
+        if any(not isinstance(login, str) or not LOGIN.fullmatch(login) for login in logins):
+            raise ValueError(f"author and co_authors must be GitHub logins, without @: {url}")
+        if not isinstance(entry.get("title"), str) or not entry["title"].strip():
+            raise ValueError(f"title is required: {url}")
+        if not isinstance(entry.get("description", ""), str) or not isinstance(entry.get("base_branch", ""), str):
+            raise ValueError(f"description and base_branch must be text: {url}")
+        created = timestamp(entry.get("created_at"), "created_at", url)
+        merged = timestamp(entry.get("merged_at"), "merged_at", url) if state == "merged" else None
+        if state != "merged" and entry.get("merged_at"):
+            raise ValueError(f"merged_at is only for merged PRs: {url}")
+        updated = timestamp(entry.get("updated_at") or merged or created, "updated_at", url)
+        records.append({"repo": repo, "number": number, "url": f"https://github.com/{repo}/pull/{number}",
+                        "title": entry["title"].strip(), "author": logins[0], "co_authors": logins[1:], "state": state,
+                        "created_at": created, "merged_at": merged, "updated_at": updated,
+                        "base_branch": entry.get("base_branch") or None, "description": entry.get("description", "")})
+    return records
+
+
+def collect_private(entries, members, cache, *, read=True):
+    now = datetime.now(timezone.utc)
+    registered = {m.casefold(): m for m in members}
+    rows = []
+    for entry in entries:
+        # The same rule as public PRs: a registered author or co-author.
+        coauthors = [{"login": registered[c.casefold()], "url": entry["url"]} for c in entry["co_authors"]
+                     if c.casefold() in registered and c.casefold() != entry["author"].casefold()]
+        if entry["author"].casefold() not in registered and not coauthors:
+            print(f"Skipping {entry['repo']}#{entry['number']}: no registered author or co-author.")
+            continue
+        row = {**entry, "author": registered.get(entry["author"].casefold(), entry["author"]), "co_authors": coauthors,
+               "closed_at": entry["merged_at"], "description_blocks": [], "reviews": [], "private": True}
+        rows.append(read_details(row, [(row["url"], row["description"])], cache.get(row["url"]), now, read))
+    return rows
 
 
 def registration_url():
@@ -330,9 +397,13 @@ def main():
     links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments) | submission_issues(issues)
     if not args.no_llm and not configured():
         parser.error("Set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, or pass --no-llm")
-    rows = collect(members, cache, links, read=not args.no_llm)
+    private = read_private_prs(ROOT / "private-prs.json")
+    rows = ranked(collect(members, cache, links, read=not args.no_llm) +
+                  collect_private(private, members, cache, read=not args.no_llm))
+    # Private repositories feed the repository filter but not the Submit PR link form.
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "repositories": REPOS, "members": members, "prs": rows}
+                "repositories": REPOS, "private_repositories": sorted({r["repo"] for r in private}, key=str.casefold),
+                "members": members, "prs": rows}
     write_site(snapshot, args.out)
     if args.cache:
         args.cache.parent.mkdir(parents=True, exist_ok=True)

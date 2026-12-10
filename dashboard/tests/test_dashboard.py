@@ -336,5 +336,35 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(json.loads((root / "data/prs.json").read_text()), snapshot)
 
 
+    def test_private_prs_are_validated_credited_and_read_from_their_description(self):
+        record = {"url": "https://github.com/Inferact/moo/pull/73/files", "title": "Fuse MoE", "author": "Alice",
+                  "co_authors": ["bob", "carol"], "state": "merged", "created_at": "2026-12-01T08:00:00Z",
+                  "merged_at": "2026-12-05T08:00:00Z", "description": "TPUT +10% on DeepSeek-V4"}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private-prs.json"
+            for bad in ({"url": "https://github.com/ROCm/aiter/pull/1"}, {"state": "open"}, {"author": "@alice"},
+                        {"created_at": "2026-12-01"}, {"state": "submitted"}, {"title": " "}):
+                path.write_text(json.dumps([{**record, **bad}]))
+                with self.assertRaises(ValueError):
+                    build.read_private_prs(path)
+            path.write_text(json.dumps([record, {**record, "url": "https://github.com/Inferact/moo/pull/74",
+                                                 "author": "mallory", "co_authors": [], "state": "draft",
+                                                 "merged_at": None}]))
+            entries = build.read_private_prs(path)
+        self.assertEqual(entries[0]["url"], "https://github.com/Inferact/moo/pull/73")
+        self.assertEqual(entries[0]["updated_at"], "2026-12-05T08:00:00Z")
+        details = {"summary": "s", "models": [], "kernels": [], "stages": [], "kernel_gain": [],
+                   "model_gain": [{"uplift": 10.0, "family": "Token throughput"}], "extractor": llm.extractor()}
+        with patch.object(build, "extract", return_value=details) as extract:
+            rows = build.collect_private(entries, ["alice", "Bob"], {})
+            extract.assert_called_once_with("Fuse MoE", [(entries[0]["url"], "TPUT +10% on DeepSeek-V4")])
+            # A cached reading of unchanged text is reused without another LLM call.
+            build.collect_private(entries, ["alice", "Bob"], {rows[0]["url"]: rows[0]})
+            self.assertEqual(extract.call_count, 1)
+        self.assertEqual(len(rows), 1)  # mallory is not registered
+        row = rows[0]
+        self.assertEqual((row["author"], row["co_authors"]), ("alice", [{"login": "Bob", "url": row["url"]}]))
+        self.assertEqual((row["state"], row["private"], row["e2e_uplift"]), ("merged", True, 10.0))
+
 if __name__ == "__main__":
     unittest.main()

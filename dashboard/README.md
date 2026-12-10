@@ -8,7 +8,8 @@ PRs currently in review and the best end-to-end gain), and separate totals for c
 The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role. Repository, author and status filters each accept several values.
-The date filter keeps PRs submitted, merged or updated within a range of UTC days, inclusive.
+The status dropdown matches the status cards and defaults to All PRs. The date range keeps PRs
+merged within a range of UTC days, inclusive, when Merged is selected, and PRs submitted within it otherwise.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
 Registration makes the member's association with this dashboard public. The linked
@@ -86,6 +87,35 @@ GitHub's merge timestamp gives the green Merged state. Open PRs use orange Submi
 or gray Draft according to GitHub's draft flag. Closing an unmerged PR removes it
 from the next snapshot. Reopening it restores the corresponding open state.
 After a complete scan succeeds, the entire snapshot is replaced.
+
+## Add a private PR
+
+The collector cannot read PRs in private repositories, such as Inferact's. Add one by hand
+to [private-prs.json](private-prs.json) in a PR to this repository:
+
+```json
+[
+  {
+    "url": "https://github.com/Inferact/moo/pull/73",
+    "title": "PR title",
+    "author": "github-login",
+    "co_authors": ["github-login"],
+    "state": "merged",
+    "created_at": "2026-12-01T08:00:00Z",
+    "merged_at": "2026-12-05T08:00:00Z",
+    "updated_at": "2026-12-05T08:00:00Z",
+    "base_branch": "main",
+    "description": "PR description in Markdown, including the benchmark results"
+  }
+]
+```
+
+`state` is `merged`, `submitted` (open, not draft) or `draft`; `merged_at` is only for merged PRs.
+Times are UTC. `co_authors` and `updated_at` are optional, and `updated_at` defaults to the merge
+or submit time. The usual rules apply: a registered author or co-author, and the LLM reads the
+description for models, kernels and gains. Everything in the record is published on the public
+dashboard, so include only what may be made public. The row links to the PR, which only people
+with access to the repository can open, and is marked private.
 
 Expand a row for UTC dates, the original PR link, benchmark results, the PR description
 and a chronological review timeline. The timeline includes published review decisions,

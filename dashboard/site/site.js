@@ -14,6 +14,8 @@ let page = 0;
 const pageSize = 25;
 const week = 7 * 24 * 3600 * 1000;
 const weekStart = new Date(new Date(snapshot.generated_at) - week);
+// Hand-entered PRs from repositories the dashboard cannot read join the filters, not the Submit PR link form.
+const filterRepositories = [...snapshot.repositories, ...(snapshot.private_repositories || [])];
 const dateInputs = ["from", "to"];
 const sorts = {
   updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
@@ -305,6 +307,7 @@ function prCard(pr) {
   const repoName = pr.repo.split("/")[1];
   const reference = element("span", "byline");
   reference.append(element("span", "compact-repo", repoName + " "), "#" + pr.number);
+  if (pr.private) reference.append(element("span", "private", " · private"));
   identity.append(element("span", "title", pr.title), reference);
   const author = labeledCell("Author", "author");
   author.append("@" + pr.author);
@@ -460,7 +463,7 @@ function renderGroups(shown) {
       miniStat("Submitted", count("submitted"), "open, not draft", "submitted"),
       miniStat("Draft", count("draft"), "", "draft"));
     const repos = element("p", "group-repos");
-    for (const repo of snapshot.repositories.filter(r => member({repo: r}))) {
+    for (const repo of filterRepositories.filter(r => member({repo: r}))) {
       const n = prs.filter(pr => pr.repo === repo).length;
       repos.append(element("span", n ? "" : "missing", repo.split("/")[1] + " " + n));
     }
@@ -470,7 +473,7 @@ function renderGroups(shown) {
 }
 
 renderWeek();
-fillMulti("repo", snapshot.repositories);
+fillMulti("repo", filterRepositories);
 fillMulti("author", snapshot.members);
 document.addEventListener("click", event => {
   for (const menu of document.querySelectorAll(".multi[open]")) {
