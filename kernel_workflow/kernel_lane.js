@@ -2641,6 +2641,15 @@ const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, autho
 // stored versions of this operator become seed lanes verified here like any head, so a repeated task starts at
 // its best known version; the learned cards and the multi-GPU fusion method cards are optional reading.
 let megaKbSeeds = [], megaSeedChecks = [], megaDelivered = {};
+// Headroom: the lead's lower bound for the target case (bytes / bandwidth or compute, with its basis); every
+// verified speedup is reported as the share of that floor it reaches, so a run shows whether more work can pay.
+let megaFloor = null;
+const megaFloorPct = (score) => {
+  const c = megaFloor && (BASELINE_PER_CASE || []).find((r) => r && r.name === megaFloor.case);
+  return c && c.latency_ms > 0 && score > 0 ? Math.round((100 * megaFloor.us * score) / (1000 * c.latency_ms)) : null;
+};
+const megaFloorNote = (score) => { const p = megaFloorPct(score);
+  return p == null ? '' : ` ${p}% of the floor (${megaFloor.us} us on ${megaFloor.case}: ${megaFloor.basis}).`; };
 // Without deadline_epoch mega keeps its own deadline (set at round 1); the lane's DEADLINE_EPOCH is not touched.
 const MEGA_BUDGET_S = Math.max(3600, parseInt(A.mega_time_budget_s || 28800, 10) || 28800);
 let megaDeadline = DEADLINE_EPOCH;
@@ -2720,13 +2729,14 @@ function megaGate(ver, pairsNeeded) {
 }
 
 const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, from_rung: NUM_N,
-  goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR }, ['lanes']);
+  goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR,
+  floor: obj({ case: STR, memory_us: NUM_N, compute_us: NUM_N, comm_us: NUM_N, basis: STR }) }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
   graph_replay: STR, error_check_out: STR, notes: STR }, ['correctness', 'pairs']);
 const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches,
-  ladder: megaLadder });
+  ladder: megaLadder, floor: megaFloor });
 // The positive control runs beside round 1 (25 of 34 min before the first author on MoE); a failed one accepts
 // nothing.
 let megaCal = null;
@@ -2836,6 +2846,7 @@ const MEGA_STRATEGY = {
       try {
         const s = JSON.parse(r.out);
         megaLanes = s.lanes || []; megaBaseLaunches = s.base_launches || megaBaseLaunches; megaLadder = s.ladder || {};
+        megaFloor = s.floor || null;
         megaBest = megaLanes.find((l) => l.id === s.best) || null;
         log(`Mega: resumed ${megaLanes.length} lane(s).`);
       } catch (e) { log('Mega: no state to resume.'); }
@@ -2903,10 +2914,21 @@ const MEGA_STRATEGY = {
       EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder,
       TURN_S: megaTurn(round),
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
+      FLOOR: megaFloor && { ...megaFloor, best_pct: megaBest ? megaFloorPct(megaBest.score) : null },
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT,
       SKILL_DIR: WORKFLOW_DIR,
     }), { phase: 'Optimize', label: `mega:plan r${round}`, schema: MEGA_PLAN_SCHEMA });
+    // The floor is the largest of the lead's bounds (they overlap in one kernel, so never their sum).
+    const f = reply && reply.floor, fc = f && (BASELINE_PER_CASE || []).find((r) => r && r.name === f.case);
+    const terms = f ? ['memory_us', 'compute_us', 'comm_us'].map((k) => +f[k] || 0) : [];
+    f && (f.us = Math.max(0, ...terms));
+    if (fc && f.us > 0 && f.us < fc.latency_ms * 1000) {
+      megaFloor = { case: f.case, us: +f.us.toFixed(1), memory_us: terms[0], compute_us: terms[1], comm_us: terms[2],
+        basis: String(f.basis || '').slice(0, 300) };
+      log(`Mega r${round}: floor ${f.us} us on ${f.case} (${megaFloor.basis}).` +
+        (megaBest ? ` Best:${megaFloorNote(megaBest.score)}` : ''));
+    }
     const live = (id) => megaLanes.find((l) => l.id === id && !l.closed);
     for (const id of (reply && reply.close) || []) {
       const l = live(id);
@@ -3062,7 +3084,9 @@ const MEGA_STRATEGY = {
       finalWinner = { id: l.id, source: `lane ${l.id}`, geomean: g.score, per_case: g.per_case };
       const rung = Object.entries(megaLadder).find(([, x]) => x.head === head);
       megaDelivered.fast = { l, n: +((rung || [])[0] || l.launches || 0) };
-      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed. ` +
+      finalWinner.floor = megaFloor && { ...megaFloor, pct: megaFloorPct(g.score) };
+      log(`Mega final: ${l.id} ${head.slice(0, 7)} holds at ${g.score.toFixed(4)}x; installed.` +
+        `${megaFloorNote(g.score)} ` +
         `Ladder: ${JSON.stringify(megaLadder)}. Fastest: ${fast[0] ? fast[0].score : '-'}x.`);
       return null;
     }
