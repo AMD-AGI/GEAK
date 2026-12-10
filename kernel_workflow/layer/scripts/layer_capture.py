@@ -1100,7 +1100,24 @@ def create_group_builders(group, vllm_config, device, kernel_block_size=None, kv
     return _fw_vllm().create_group_builders(group, vllm_config, device, kernel_block_size, kv_cache_group)
 
 
-def cache_geometry(shape, spec=None, md_block_size=None):
+def is_qsa_ring(module):
+    cls = type(module)
+    return (cls.__module__, cls.__name__) == (
+        "vllm.models.qwen4_exp.common.qsa_indexer", "QSARawKeyCache")
+
+
+def bound_cache_layout(module, tensor):
+    cls = type(module)
+    if cls.__module__ != "vllm.models.qwen4_exp.common.qsa_indexer":
+        return None
+    if (cls.__name__ not in {"QSARawKeyCache", "QSACompressedKeyCache"}
+            or tensor.ndim != 4 or tensor.shape[2] != 1
+            or tensor.shape[3] != module.head_size):
+        raise ValueError(f"Unsupported QSA cache binding: {cls.__name__}, {tuple(tensor.shape)}")
+    return {"block_axis": 0, "entry_axis": 1, "bound_stride": tuple(tensor.stride())}
+
+
+def cache_geometry(shape, spec=None, md_block_size=None, layout=None):
     """Units of one cache from its tensor ``shape``, its spec summary and its metadata ``block_size``.
 
     ``block_size`` is in tokens (metadata first, then spec, then physical = entries x tokens_per_entry);
@@ -1112,6 +1129,10 @@ def cache_geometry(shape, spec=None, md_block_size=None):
     dim = len(shape)
     bd = 1 if dim == 5 and int(shape[0]) == 2 else 0
     entries = int(shape[1]) if dim == 3 else int(shape[2]) if dim >= 4 else None
+    if layout is not None:
+        if layout["block_axis"] != 0 or layout["entry_axis"] != 1 or dim != 4:
+            raise ValueError(f"Unsupported cache layout: {layout}, {shape}")
+        bd, entries = layout["block_axis"], int(shape[layout["entry_axis"]])
     tpe, tpe_src = spec.get("tokens_per_state"), "spec"
     if not (isinstance(tpe, int) and not isinstance(tpe, bool) and tpe >= 1):
         known = md_block_size or spec.get("block_size")
@@ -1125,7 +1146,7 @@ def cache_geometry(shape, spec=None, md_block_size=None):
     src = next((k for k in ("metadata", "spec", "physical") if sources[k]), None)
     return {"kv_block_dim": bd, "block_size": sources[src] if src else None, "block_size_source": src,
             "block_size_sources": sources, "tokens_per_entry": tpe, "tokens_per_entry_source": tpe_src,
-            "entries_per_block": entries}
+            "entries_per_block": entries, **({"bound_layout": layout} if layout is not None else {})}
 
 
 def window_blocks(bt_row, seq_len, block_size, window=None):
@@ -1269,7 +1290,9 @@ def _cache_record(key, path, m, md, spec, window, step_sl, torch):
         e["_error"] = "kv_cache not allocated"
         return e
     mbs = getattr(md, "block_size", None)
-    g = cache_geometry(list(kvc.shape), spec, mbs if isinstance(mbs, int) and not isinstance(mbs, bool) else None)
+    g = cache_geometry(list(kvc.shape), spec,
+                       mbs if isinstance(mbs, int) and not isinstance(mbs, bool) else None,
+                       bound_cache_layout(m, kvc))
     bd, bs = g["kv_block_dim"], g["block_size"]
     w, w_src = cache_window(m, spec, g["tokens_per_entry"], window.get(key) if isinstance(window, dict) else None)
     e.update(kv_cache_shape=list(kvc.shape), kv_cache_dtype=str(kvc.dtype), window=w, window_source=w_src,
@@ -1285,11 +1308,16 @@ def _cache_record(key, path, m, md, spec, window, step_sl, torch):
         return e
     bt, sl = bt.detach().cpu(), sl.detach().cpu()
     n = int(sl.shape[0])
-    e["block_table"] = bt[:n, : max(1, (int(sl.max()) + bs - 1) // bs)].clone()
+    ring = is_qsa_ring(m)
+    if ring:
+        e["circular"] = True
+    e["block_table"] = bt[:n, :1 if ring else max(1, (int(sl.max()) + bs - 1) // bs)].clone()
     pages = []
     for i in range(n):
         L = int(sl[i])
-        b0, ids = window_blocks(bt[i], L, bs, w)
+        b0, ids = (0, bt[i, :1]) if ring else window_blocks(bt[i], L, bs, w)
+        if ring and (ids.numel() != 1 or int(ids[0]) <= 0):
+            raise ValueError(f"{key}: missing non-null ring page for request {i}")
         ids = ids.to(torch.long)
         pages.append({"seq_len": L, "first_block": b0, "block_ids": ids,
                       "pages": kvc.index_select(bd, ids.to(kvc.device)).detach().cpu()})

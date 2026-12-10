@@ -733,7 +733,10 @@ class Engine:
         from vllm.v1.kv_cache_interface import KVCacheTensor, compute_layout_strides, create_kv_cache_views
         self.free()
         for c in self.caches:
-            bps = (int(n_max) + c.bs - 1) // c.bs
+            ring = self.lc.is_qsa_ring(c.module)
+            if ring and state_blocks:
+                raise PrefixError(f"cache {c.name}: a ring cache with speculative-decode state blocks is not supported")
+            bps = 1 if ring else (int(n_max) + c.bs - 1) // c.bs
             if state_blocks and self.is_state(c):
                 if bps != 1:
                     raise PrefixError(f"cache {c.name}: {n_max} tokens need {bps} state blocks of {c.bs} tokens; "
@@ -799,7 +802,9 @@ class Engine:
             is_pref = torch.zeros(R, dtype=torch.bool)
         for c in self.caches:
             if c.slots:
-                blk = torch.cat([c.bt[r].long()[torch.arange(int(s), int(s) + x, device=self.device) // c.bs]
+                ring = self.lc.is_qsa_ring(c.module)
+                blk = torch.cat([c.bt[r, 0].long().expand(x) if ring else
+                                 c.bt[r].long()[torch.arange(int(s), int(s) + x, device=self.device) // c.bs]
                                  for r, (s, x) in enumerate(zip(starts, q))])
                 slot = blk * c.bs + pos_dev % c.bs
             else:
