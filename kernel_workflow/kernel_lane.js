@@ -2623,8 +2623,9 @@ const megaMedian = (v) => {
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
 };
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed,
-  note, next, cold }) => ({ lane_id: id, parent, tree, head, attempts, author_score, verified_score: score, launches,
-  closed: !!closed, note, next, ...(cold ? { knowledge: 'none' } : {}) }));
+  note, next, cold, valid, valid_n }) => ({ lane_id: id, parent, tree, head, attempts, author_score,
+  verified_score: score, launches, closed: !!closed, note, next,
+  best_valid: valid ? { score: valid, launches: valid_n } : null, ...(cold ? { knowledge: 'none' } : {}) }));
 // Memory is the lane's experience store (WarmStart read, update_experience + experience write at the end):
 // stored versions of this operator become seed lanes verified here like any head, so a repeated task starts at
 // its best known version; the learned cards and the multi-GPU fusion method cards are optional reading.
@@ -2640,10 +2641,9 @@ const megaLeft = async (tag) => {
 };
 // Pulled, not pushed: paths only, read when useful. One lane of round 1 gets none (against anchoring, and so a run
 // can compare lanes with and without it).
-const megaKnowledge = (l) => (l && l.cold ? {} : {
-  TARGET_GFX: GFX, ...(USE_LEARNED_READ ? { LEARNED_DIR } : {}),
-  ...(KERNEL_KNOWLEDGE_DIR ? { FUSION_CARDS: `${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` } : {}),
-});
+// The list is filtered to this GPU by code (scripts/mega_cards.py), not by the prompt.
+let megaCards = '';
+const megaKnowledge = (l) => (l && l.cold ? {} : { TARGET_GFX: GFX, ...(megaCards ? { KNOWLEDGE: megaCards } : {}) });
 // The store groups entries by direction; mode=mega labels them by launch count, one best entry per rung.
 const megaDirection = (n) => (n ? `mega-${n}-launch` : '');
 // The fewest launches with a verified stone.
@@ -2740,6 +2740,9 @@ async function megaCheck(l, head, round) {
     megaLadder[n] = { lane: l.id, head, score: g.score, beats: g.pass, per_case: g.per_case };
   }
   if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head });
+  if (g.valid && n && (!l.valid_n || n < l.valid_n || (n === l.valid_n && g.score > l.valid))) {   // lowest rung
+    Object.assign(l, { valid: g.score, valid_n: n });
+  }
 }
 const megaOnly = () => (megaEditable().length   // the deliverable: base + the head's changes under the editable paths
   ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : '');
@@ -2819,6 +2822,13 @@ const MEGA_STRATEGY = {
       }
       return { positive_control: pool };
     })();
+    if (round === 1 && !megaCards && (USE_LEARNED_READ || KERNEL_KNOWLEDGE_DIR)) {
+      const out = `${EVAL_DIR}/knowledge.md`;
+      const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_cards.py --gfx ${shq(GFX)} --out ${out}` +
+        (USE_LEARNED_READ ? ` --learned ${LEARNED_DIR}` : '') +
+        (KERNEL_KNOWLEDGE_DIR ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : ''), 'mega:cards');
+      if (r && r.ok) megaCards = out;
+    }
     if (round === 1 && megaKbSeeds.length && !megaLanes.some((l) => l.seed)) {   // stored versions, verified here
       const ed = shq(megaEditable().join(','));
       for (const k of megaKbSeeds) {
@@ -2849,7 +2859,18 @@ const MEGA_STRATEGY = {
     return { left };
   },
   plan: async (round, remaining, pre) => {
-    const slots = Math.min(round === 1 ? MEGA_K1 : MEGA_K, remaining);
+    // The fusion target keeps two structures while their verified heads on the lowest rung are within 15% of each
+    // other: first drafts do not rank structures (attn TP4 12-10: 0.490x vs 0.498x, the dropped one was the
+    // structure a bare session took to 1.2x). One extra slot holds the second.
+    const fr = megaFrontier(), rivals = megaLanes.filter((l) => round > 1 && !l.closed && l.valid_n === fr)
+      .sort((a, b) => b.valid - a.valid);
+    // Correction: a leader still below the baseline that gained under 3% since the last plan has stalled; the
+    // best parked rival on that rung gets its slot back (TP4: flags 0.94x -> 0.947x while barrier waited 6 h).
+    const lead = rivals[0];
+    const stalled = lead && lead.valid < 1 && lead.valid_at_plan && lead.valid < lead.valid_at_plan * 1.03;
+    for (const l of megaLanes) l.valid_at_plan = l.valid;
+    const pair = rivals.length > 1 && (rivals[1].valid >= 0.85 * lead.valid || stalled) ? rivals.slice(0, 2) : [];
+    const slots = Math.min((round === 1 ? MEGA_K1 : MEGA_K) + (pair.length ? 1 : 0), remaining);
     const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lanes.`, {
       EVAL_DIR, BOARD: megaBoard(), ROUND: round, SLOTS: slots, LANES: megaTable(), LADDER: megaLadder,
       TURN_S: megaTurn(round),
@@ -2864,14 +2885,15 @@ const MEGA_STRATEGY = {
       if (l && l.attempts >= MEGA_MIN_ATTEMPTS) { l.closed = true; log(`Mega r${round}: closed ${id}.`); }
       else if (l) log(`Mega r${round}: close of ${id} refused (${l.attempts}/${MEGA_MIN_ATTEMPTS} attempts).`);
     }
-    const picked = [];
-    const take = (l, goal, rewind) => {
-      if (picked.length >= slots || l.idle_until === round || picked.some((d) => d.lane === l)) return;
+    const picked = [], ids = new Set(((reply && reply.lanes) || []).map((a) => a.lane_id));
+    const held = pair.filter((l) => !ids.has(l.id)).length;   // slots kept for rivals the lead did not plan
+    const take = (l, goal, rewind, cap = slots) => {
+      if (picked.length >= cap || l.idle_until === round || picked.some((d) => d.lane === l)) return;
       l.rewind_to = /^[0-9a-f]{7,40}$/.test(String(rewind || '')) ? rewind : '';
       picked.push({ id: `r${round}_${l.id}`, lane: l, goal: String(goal || l.next || 'continue'), specialty: 'mega' });
     };
     for (const a of (reply && reply.lanes) || []) {
-      if (live(a.lane_id)) take(live(a.lane_id), a.goal, a.rewind_to);
+      if (live(a.lane_id)) take(live(a.lane_id), a.goal, a.rewind_to, slots - held);
       else if (/^[a-z0-9_]{1,40}$/.test(String(a.lane_id || '')) && !megaLanes.some((l) => l.id === a.lane_id)) {
         // A new lane starts from the baseline, another lane's head, or a rung's stone.
         const r = megaLadder[a.from_rung], p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);
@@ -2880,9 +2902,10 @@ const MEGA_STRATEGY = {
           attempts: 0, score: null, seed: p ? p.seed : '' };
         // With two or more round-1 slots, the first new lane from the baseline is the no-knowledge control.
         lane.cold = round === 1 && slots >= 2 && !p && !megaLanes.some((x) => x.cold);
-        if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
+        if (picked.length < slots - held) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
+    for (const l of pair) take(l, l.next);
     for (const l of megaLanes) if (!l.closed && l.attempts < MEGA_MIN_ATTEMPTS) take(l, l.next);   // investment floor
     if (!picked.length && megaLanes.some((l) => !l.closed && l.idle_until === round)) return { skip: true };
     if (!picked.length) { stopReason = (reply && reply.reasoning) || 'no lane planned'; return { stop: true }; }

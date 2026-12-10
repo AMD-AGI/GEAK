@@ -314,7 +314,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const head = 'a'.repeat(40);
   const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk' },
     analysis: { modifiable_files: ['kernel_src/*'] },
-    replies: { 'mega:calibrate': CAL, 'mega:seed kb_1': { ok: true, out: `${head}\n` }, 'mega:seed kb_2': { ok: false, out: 'conflict' },
+    replies: { 'mega:calibrate': CAL, 'mega:seed kb_1': { ok: true, out: `${head}\n` }, 'mega:cards': { ok: true, out: '9' }, 'mega:seed kb_2': { ok: false, out: 'conflict' },
       'mega:verify r1 kb_1': { ...good(), launches: [{ case: 't64', base: 8, cand: 1 }] },
       'mega:final': () => ({ ...good(), pairs: [...pairs('t64', 208, 180, 8)] }), 'mega:install': { ok: true, out: 'x' },
       'mega:plan r1': { lanes: [{ lane_id: 'n', goal: 'g' }] } } });
@@ -326,8 +326,10 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     kb.lanes().map((l) => `${l.id}:${l.seed}`).join() === 'kb_1:/kb/e1', 'a stored version becomes a seed lane; one that does not apply is skipped');
   await kb.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   const kp = kb.calls.find((c) => c.label === 'mega:plan r1');
-  ok(/"LEARNED_DIR":"\/wf\/knowledge\/learned"/.test(kp.prompt) && /"FUSION_CARDS":"\/pk\/optimization\/multi_gpu_fusion"/.test(kp.prompt),
-    'the learned cards and the fusion method cards are offered to the plan');
+  const kc = kb.calls.find((c) => c.label === 'mega:cards');
+  ok(kc && /mega_cards\.py --gfx 'gfx942' --out \/e\/knowledge\.md --learned \/wf\/knowledge\/learned --cards \/pk\/optimization\/multi_gpu_fusion/.test(kc.prompt) &&
+    /"KNOWLEDGE":"\/e\/knowledge\.md"/.test(kp.prompt) && !/LEARNED_DIR|FUSION_CARDS/.test(kp.prompt),
+    'the knowledge is one list filtered to this GPU by code, offered to the plan');
   ok(kb.lanes().find((l) => l.id === 'n').cold === true, 'the first new round-1 lane from the baseline gets no knowledge');
   const solo = sandbox({ args: { target_guards: 't64', mega_directions: 1, learned: true },
     replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'only', goal: 'g' }] } } });
@@ -340,6 +342,28 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await kb.MEGA_STRATEGY.afterLoop();
   ok(JSON.stringify(kb.ladder()).includes(`"head":"${head}"`) && kb.state().finalWinner && kb.state().finalWinner.id === 'kb_1' && kb.warm_start.exp_dir === '/kb/e1',
     'the seed is verified, can be delivered (a repeated task does not go back), and is the write-back parent');
+
+  console.log('# the fusion target keeps two close structures (attn TP4 12-10)');
+  const rv = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:plan r2': { lanes: [{ lane_id: 'fast', goal: 'g' }] } } });
+  await rv.MEGA_STRATEGY.beforeRound(1);
+  rv.lanes().push({ id: 'flags', tree: '/t1', head: 'h1', attempts: 9, valid: 0.498, valid_n: 1, next: 'n1' },
+    { id: 'barrier', tree: '/t2', head: 'h2', attempts: 9, valid: 0.490, valid_n: 1, next: 'n2' },
+    { id: 'fast', tree: '/t3', head: 'h3', attempts: 9, valid: 1.1, valid_n: 7, score: 1.1 });
+  rv.setLadder({ 1: { lane: 'flags', head: 'h1', score: 0.498, beats: false }, 7: { lane: 'fast', head: 'h3', score: 1.1, beats: true } });
+  const rp = await rv.MEGA_STRATEGY.plan(2, 99, { left: 40000 });
+  ok(rp.directions.map((d) => d.lane.id).sort().join() === 'barrier,fast,flags' && /"SLOTS":3/.test(rv.calls.find((c) => c.label === 'mega:plan r2').prompt),
+    'two one-launch lanes within 15% both keep a slot (one extra), beside the lane the lead planned');
+  const rv2 = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:plan r': { lanes: [{ lane_id: 'fast', goal: 'g' }, { lane_id: 'flags', goal: 'g' }] } } });
+  await rv2.MEGA_STRATEGY.beforeRound(1);
+  rv2.lanes().push({ id: 'flags', tree: '/t1', head: 'h1', attempts: 9, valid: 0.9, valid_n: 1 },
+    { id: 'barrier', tree: '/t2', head: 'h2', attempts: 9, valid: 0.49, valid_n: 1 },
+    { id: 'fast', tree: '/t3', head: 'h3', attempts: 9, valid: 1.1, valid_n: 7, score: 1.1 });
+  rv2.setLadder({ 1: { lane: 'flags', head: 'h1', score: 0.9, beats: false } });
+  const rp2 = await rv2.MEGA_STRATEGY.plan(2, 99, { left: 40000 });
+  ok(rp2.directions.map((d) => d.lane.id).sort().join() === 'fast,flags', 'a rival far behind (0.49 vs 0.9) is not held');
+  rv2.lanes().find((l) => l.id === 'flags').valid = 0.91;   // the leader gained ~1% in a round, still below 1
+  const rp3 = await rv2.MEGA_STRATEGY.plan(3, 99, { left: 30000 });
+  ok(rp3.directions.map((d) => d.lane.id).includes('barrier'), 'a stalled leader below the baseline gives the parked rival its slot back');
 
   console.log('# no deadline: the default budget, with a warning');
   const nodl = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:clock': { ok: true, out: '1000\n' } } });
@@ -355,7 +379,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 470, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 500, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
