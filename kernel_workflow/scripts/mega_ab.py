@@ -12,6 +12,11 @@ under the editable paths, i.e. exactly the deliverable; other changed files are 
 then alternates base/cand performance runs in ABBA order plus base/base null pairs, parses every timing line of
 the UT's own output with --regex (default: the region UT's 'Perf: <ms> ms (<case>)'), and prints one JSON line
 followed by 'SUM <n>', a checksum of that line the lane recomputes, so a transcription can not alter a number.
+
+With --err NAME=REGEX (repeatable; REGEX has the named groups 'case' and 'err') the correctness command also runs on
+the base, and every output's error against the task's reference is read from both arms' output ('accuracy': one row
+{case, output, base, cand} per case and output; the larger value when a case prints several lines). --pairs 0
+--nulls 0 runs this check alone (verify's correctness step).
 """
 import argparse
 import json
@@ -34,6 +39,15 @@ def times(out, rx):
     return t
 
 
+def errs(out, rxs):
+    got = {}
+    for name, rx in rxs:
+        for m in rx.finditer(out):
+            k = (m.group('case'), name)
+            got[k] = max(got.get(k, 0.0), float(m.group('err')))
+    return got
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cand-tree', required=True)
@@ -47,7 +61,9 @@ def main():
     ap.add_argument('--timeout', type=int, default=1800)
     ap.add_argument('--base-rev', default='', help='commit the candidate grew from (the canonical tree head)')
     ap.add_argument('--only', default='', help='comma pathspecs of the deliverable (editable files); the rest stays at --base-rev')
+    ap.add_argument('--err', action='append', default=[], help="NAME=REGEX with groups 'case' and 'err' (repeatable)")
     a = ap.parse_args()
+    err_rx = [(e.split('=', 1)[0], re.compile(e.split('=', 1)[1], re.M)) for e in a.err]
     base = os.getcwd()
     rx = re.compile(a.regex, re.M)
     shutil.rmtree(a.scratch, ignore_errors=True)
@@ -65,12 +81,20 @@ def main():
         if d:
             subprocess.run(['git', '-C', a.scratch, 'apply', '--index', '-'], input=d, check=True)
     res = {'cand_head': head, 'outside_deliverable': outside[:50], 'correctness': 'none', 'pairs': [], 'null_pairs': [], 'launches': [],
-           'graph_replay': 'none', 'errors': []}
+           'graph_replay': 'none', 'errors': [], 'accuracy': []}
     if a.correct:
         rc, out = run(a.correct, a.scratch, a.timeout)
         res['correctness'] = 'pass' if rc == 0 else 'fail'
         if rc != 0:
             res['errors'].append(out[-2000:])
+        if err_rx:
+            cand = errs(out, err_rx)
+            brc, bout = run(a.correct, base, a.timeout)
+            base_e = errs(bout, err_rx)
+            if brc != 0:
+                res['errors'].append('base correctness: ' + bout[-1000:])
+            res['accuracy'] = [{'case': c, 'output': n, 'base': base_e.get((c, n)), 'cand': v}
+                               for (c, n), v in sorted(cand.items())]
     if res['correctness'] != 'fail':
         for i in range(a.pairs):
             order = [('base', base), ('cand', a.scratch)]

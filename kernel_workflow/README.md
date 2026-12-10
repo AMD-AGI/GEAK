@@ -198,7 +198,8 @@ the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
   `mega_turn_s_r1`). The tech_lead plans; one lane always aims at the fusion target.
 - **Board.** Every agent appends measured facts to `EVAL_DIR/board.md` and reads it by entry heading.
 - **Gates in code.** A new best or a new lowest launch count is measured by verify_engineer beside the author's
-  next turn; `megaGate` decides (correctness, the task's rules, graph replay, paired A/B beyond the null noise,
+  next turn; `megaGate` decides (correctness, the task's rules, precision per output when the UT prints it, graph replay,
+  paired A/B beyond the null noise,
   floors, launches). A positive control calibrates the measurement first.
 - **Fusion ladder and delivery.** The best verified version per launch count is kept. At the end a fixed script
   (`scripts/mega_ab.py`) re-measures up to three finalists; code installs the fastest that holds
@@ -224,7 +225,8 @@ Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
 ```
 
 Other args: `mega_turn_s` (10800), `mega_final_reserve_s` (2700), `mega_pairs` (4), `mega_time_budget_s` (28800),
-`positive_control` (`{how, expected_pct_lo, expected_pct_hi}`; a device-side delay by default).
+`mega_error_ratio` (1.25: a candidate's per-output error may exceed the baseline's by this factor or 5% of the task's
+tolerance), `positive_control` (`{how, expected_pct_lo, expected_pct_hi}`; a device-side delay by default).
 
 ### Deep Research Agent / Research phase (NEW, opt-in)
 `dra_enabled="true"` inserts a **`Research` phase AFTER Profile and BEFORE the optimize loop** (so the

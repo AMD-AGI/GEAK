@@ -72,6 +72,17 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(/launches/.test(s.megaGate(more, 4).why), 'more launches than the baseline fails');
   s.setBase({ t64: 2 });
   ok(/launches/.test(s.megaGate(good(), 4).why), 'the benchmark baseline launch count is the reference');
+  const acc = (cand) => ({ ...good(), constraints: 'pass', accuracy: [{ case: 't64', output: 'logits', base: 0.0018, cand }] });
+  const errBench = { ab_err: { logits: 'case=(?P<case>\\S+).*logits=(?P<err>[0-9.]+)' }, ab_err_tol: 0.01 };
+  const se = sandbox({ bench: errBench });
+  ok(/precision/.test(se.megaGate(acc(0.0035), 4).why),
+    'an output error 1.9x the baseline\'s fails in code, whatever verify wrote (attention bf16 router, 12-10)');
+  ok(se.megaGate(acc(0.0022), 4).pass, 'an error within the baseline\'s plus 5% of the tolerance passes');
+  ok(/no error rows/.test(se.megaGate(good(), 4).why), 'an unreported error fails when the UT prints it');
+  ok(sandbox().megaGate(acc(0.0035), 4).pass, 'without ab_err the UT\'s own tolerance is the precision rule');
+  const loose = sandbox({ bench: errBench, args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 },
+    mega_error_ratio: 2 } });
+  ok(loose.megaGate(acc(0.0035), 4).pass, 'mega_error_ratio=2 accepts it');
 
   const odd = (n) => ({ case: 't64', a_ms: 208, b_ms: 208 * (1 + n) });
   const r4 = { ...good(), pairs: [...[1.408, 1.447, 0.642, 1.376, 1.401, 1.388, 1.387].map((r) => ({ case: 't64', base_ms: 208, cand_ms: 208 / r })),
@@ -344,7 +355,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 450, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 470, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');

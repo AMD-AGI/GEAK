@@ -4,7 +4,10 @@ After the baseline, count device launches per call per rank of the baseline on e
 `baseline_launches: [{case, launches}]` to the return, plus `ab_perf_cmd` and `ab_correct_cmd`: the UT's own
 performance and correctness commands as they run from a workspace root with no lock wrapper and no placeholder
 (the finalist is measured by a fixed script with them; performance prints the UT's `Perf: <ms> ms (<case>)` lines,
-correctness exits 0 on pass). The positive control runs separately (PHASE=calibrate).
+correctness exits 0 on pass). If the correctness output prints each output's error against an independent reference
+(not against the baseline's output), add `ab_err` ({output name: Python regex with groups `case` and `err` matching
+those lines}, e.g. `{"logits": "case=(?P<case>\\S+).*logits=(?P<err>[0-9.e-]+)"}`) and `ab_err_tol` (the task's
+error tolerance): precision is then judged in code. The positive control runs separately (PHASE=calibrate).
 
 ## PHASE=calibrate
 

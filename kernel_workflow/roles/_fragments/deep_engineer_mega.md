@@ -22,6 +22,8 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
 - Optional reading, when given (none means design on your own): the `mega_moe` / `mega_attention` sections of
   `LEARNED_DIR/INDEX.md` and `FUSION_CARDS/README.md`. Open a card when it bears on your next step or you are stuck,
   not all up front; skip cards not tagged with `TARGET_GFX`. They are hypotheses: your measurement decides.
+- Precision is judged per output: when the UT prints each output's error, a head whose error exceeds the
+  baseline's by more than `mega_error_ratio` (default 1.25x) or 5% of the tolerance fails, whatever its speed.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says what makes a
   number survive it.
 

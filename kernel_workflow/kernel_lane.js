@@ -2664,12 +2664,26 @@ function megaCalibrated(pc) {
   return ctrl.length >= 4 && nul.length >= 4 && inBand && ctrl.filter((x) => x < q1).length >= 0.75 * ctrl.length;
 }
 
-// Acceptance (evidence in, verdict out): correctness, rules, graph replay, a target win beyond the noise, floors,
-// launches.
+// Precision in code, from errors the script read (mega_ab.py --err): per case and output the candidate's error may
+// exceed the baseline's by mega_error_ratio or 5% of the task's tolerance, the wider (agents judged it both ways).
+const MEGA_ERR_RATIO = Math.max(1, Number(A.mega_error_ratio || 1.25));
+const megaErrArgs = () => Object.entries((bench && bench.ab_err) || {}).map(([k, v]) => ` --err ${shq(`${k}=${v}`)}`)
+  .join('');
+function megaAccuracyFail(rows) {
+  if (!megaErrArgs()) return '';   // the UT reports no per-arm error: its own tolerance is the rule
+  const ok = (rows || []).filter((x) => Number.isFinite(Number(x.base)) && Number.isFinite(Number(x.cand)));
+  const lim = (b) => Math.max(b * MEGA_ERR_RATIO, b + (Number(bench.ab_err_tol) > 0 ? 0.05 * bench.ab_err_tol : 1e-4));
+  const bad = ok.find((x) => Number(x.cand) > lim(Number(x.base)));
+  return !ok.length ? 'no error rows' : bad ? `${bad.case} ${bad.output} ${bad.cand}/${bad.base}` : '';
+}
+
+// Acceptance (evidence in, verdict out): correctness, rules, precision, graph replay, a target win beyond the noise,
+// floors, launches.
 function megaGate(ver, pairsNeeded) {
   if (!ver) return { pass: false, why: 'no verify result' };
   if (says(ver.constraints, 'fail')) return { pass: false, why: 'task rule broken' };
   if (!says(ver.correctness, 'pass')) return { pass: false, why: 'correctness' };
+  if (megaAccuracyFail(ver.accuracy)) return { pass: false, why: `precision ${megaAccuracyFail(ver.accuracy)}` };
   if (says(ver.graph_replay, 'fail')) return { pass: false, why: 'graph replay' };
   const pairs = Array.isArray(ver.pairs) ? ver.pairs : [];
   const cases = [...new Set(pairs.map((p) => String(p.case)))];
@@ -2702,7 +2716,7 @@ const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
-  graph_replay: STR, notes: STR }, ['correctness', 'pairs']);
+  graph_replay: STR, error_check_out: STR, notes: STR }, ['correctness', 'pairs']);
 const megaState = () => ({ lanes: megaLanes, best: megaBest && megaBest.id, base_launches: megaBaseLaunches,
   ladder: megaLadder });
 // The positive control runs beside round 1 (25 of 34 min before the first author on MoE); a failed one accepts
@@ -2715,6 +2729,8 @@ async function megaCheck(l, head, round) {
   if (!(await megaCalOk())) return;
   const out = `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`;
   const ver = await megaVerify(l, head, out, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
+  if (ver && megaErrArgs()) ver.accuracy = ((await megaChecked(ver.error_check_out, `${out}/err.out`, l.id)) || {})
+    .accuracy;
   const g = megaGate(ver, MEGA_PAIRS);
   log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, ` +
     `verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
@@ -2725,8 +2741,16 @@ async function megaCheck(l, head, round) {
   }
   if (g.pass && !(l.score >= g.score)) Object.assign(l, { score: g.score, per_case: g.per_case, verified_head: head });
 }
+const megaOnly = () => (megaEditable().length   // the deliverable: base + the head's changes under the editable paths
+  ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : '');
+// Correctness on both trees with every output's error read by the script (verify runs it as its correctness step).
+const megaErrCmd = (l, head, out) => `mkdir -p ${out} && cd ${EVAL_DIR}/baseline && bash ${WORKFLOW_DIR}/scripts/` +
+  `gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} ` +
+  `--perf true --correct ${shq(bench.ab_correct_cmd)} --pairs 0 --nulls 0 --scratch ${out}/err${megaOnly()}` +
+  `${megaErrArgs()} | tee ${out}/err.out`;
 function megaVerify(lane, head, outDir, pairs, label) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
+    ...(megaErrArgs() ? { ERROR_CHECK: megaErrCmd(lane, head, outDir) } : {}),
     TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs,
     OUTPUT_DIR: outDir, TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(),
     GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob), SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, EDITABLE: megaEditable(),
@@ -2739,21 +2763,20 @@ function megaVerify(lane, head, outDir, pairs, label) {
 const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
 async function megaFinal(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
   if (!(bench && bench.ab_perf_cmd)) return megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`);
-  const only = megaEditable().length
-    ? ` --base-rev $(git -C ${CANONICAL} rev-parse HEAD) --only ${shq(megaEditable().join(','))}` : '';
   const r = await megaRun(`mkdir -p ${out} && cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 ` +
     `bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/scripts/mega_ab.py ` +
     `--cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} ` +
-    `--correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab${only} ` +
-    `| tee ${out}/ab.out`, `mega:final ${l.id}`);
+    `--correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab${megaOnly()}` +
+    `${megaErrArgs()} | tee ${out}/ab.out`, `mega:final ${l.id}`);
+  const j = await megaChecked(r && r.out, `${out}/ab.out`, l.id);
+  return j && { ...j, constraints: 'pass' };
+}
+// The script's JSON line against its checksum; a failing relay is read again from the file (MoE 12-06 lost a 1.40x).
+async function megaChecked(o, file, id) {
   const sum = (j) => [...j].reduce((a, c) => (a + c.charCodeAt(0)) % 1000000007, 0);
-  // A relayed line that fails its checksum is read again from the file (no re-measure): MoE 12-06 lost a 1.40x
-  // head to one.
-  let o = String(r && r.out || '');
-  for (let i = 0; i < 3; i++) {
-    const [j, s] = o.trim().split('\n').slice(-2);
-    if (j && Number(String(s).split(' ')[1]) === sum(j)) return { ...JSON.parse(j), constraints: 'pass' };
-    o = String(((await megaRun(`tail -n 2 ${out}/ab.out`, `mega:reread ${l.id}`)) || {}).out || '');
+  for (let i = 0; i < 3; i++, o = ((await megaRun(`tail -n 2 ${file}`, `mega:reread ${id}`)) || {}).out) {
+    const [j, s] = String(o || '').trim().split('\n').slice(-2);
+    if (j && Number(String(s).split(' ')[1]) === sum(j)) return JSON.parse(j);
   }
   return null;
 }
