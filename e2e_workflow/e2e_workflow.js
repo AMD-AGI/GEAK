@@ -1,8 +1,8 @@
 export const meta = {
   name: 'e2e-workflow',
 
-  description: 'End-to-end LLM inference-throughput optimizer for AMD Instinct MI-series GPUs (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201, vLLM or SGLang only), RDNA 3.5 gfx115x (Strix Halo; validated only on a gfx1151 Radeon 8060S; vLLM only), and the RDNA3 Radeon Pro W7900 (gfx1100, vLLM only, no FP8 WMMA). Generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. The serving stack is pluggable via scripts/adapters/<backend>.sh (sglang + vllm + ATOM shipped on Instinct; R9700 is vLLM or SGLang only; gfx115x and W7900 are vLLM-only). A system layer (e2e Director / System Architect / Profiler / Config Tuner / Kernel Extractor / e2e Integrator) wraps the UNCHANGED single-kernel kernel_workflow: it preflights the env, profiles a running server, triages hot kernels by Amdahl, tunes config/backends, extracts hot editable kernels into standalone unittests, recursively optimizes them with kernel_workflow.js, overlays them back, and re-validates serving throughput. Also still optimizes a single kernel (pass-through).',
-  whenToUse: 'Optimize the serving throughput of an LLM on AMD Instinct MI GPUs, on Radeon AI PRO R9700 with vLLM or SGLang, or on gfx115x (Strix Halo) or Radeon Pro W7900 with vLLM. Use interface/run_e2e.py for structured auto-detection; a direct model-mode call must pass expected_gfx and expected_target before backend/knowledge policy is selected. Pass args.model_path (required) + optional args.backend (sglang|vllm|atom on Instinct, default sglang; vllm or sglang only on confirmed R9700; vllm only on gfx115x or confirmed W7900) + args.launch_script (optional). For a single kernel, pass args.kernel_path instead and it delegates straight to the kernel layer.',
+  description: 'End-to-end LLM inference-throughput optimizer for AMD Instinct MI-series GPUs (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201, vLLM or SGLang only), RDNA 3.5 gfx115x (Strix Halo; validated only on a gfx1151 Radeon 8060S; vLLM only), and the RDNA3 Radeon Pro W7900 (gfx1100, vLLM or SGLang only, no FP8 WMMA). Generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. The serving stack is pluggable via scripts/adapters/<backend>.sh (sglang + vllm + ATOM shipped on Instinct; R9700 and W7900 are vLLM or SGLang only; gfx115x is vLLM-only). A system layer (e2e Director / System Architect / Profiler / Config Tuner / Kernel Extractor / e2e Integrator) wraps the UNCHANGED single-kernel kernel_workflow: it preflights the env, profiles a running server, triages hot kernels by Amdahl, tunes config/backends, extracts hot editable kernels into standalone unittests, recursively optimizes them with kernel_workflow.js, overlays them back, and re-validates serving throughput. Also still optimizes a single kernel (pass-through).',
+  whenToUse: 'Optimize the serving throughput of an LLM on AMD Instinct MI GPUs, on Radeon AI PRO R9700 or Radeon Pro W7900 with vLLM or SGLang, or on gfx115x (Strix Halo) with vLLM. Use interface/run_e2e.py for structured auto-detection; a direct model-mode call must pass expected_gfx and expected_target before backend/knowledge policy is selected. Pass args.model_path (required) + optional args.backend (sglang|vllm|atom on Instinct, default sglang; vllm or sglang only on confirmed R9700 or W7900; vllm only on gfx115x) + args.launch_script (optional). For a single kernel, pass args.kernel_path instead and it delegates straight to the kernel layer.',
 
   phases: [
     { title: 'Setup', detail: 'e2e Director builds the isolated eval dir + records baseline throughput' },
@@ -157,13 +157,16 @@ const MATRIX_CORE_NAME = GPU_FAMILY.matrixCore;
 // E2E-only facts per GPU family (GPU_FAMILIES name). A family with no entry gets none of them, so its
 // prompts are unchanged.
 //   vllmOnly         vLLM is the only serving backend validated on the family: it is the default,
-//                    and model mode refuses any other (the R9700 / R9600D rule below is product policy)
+//                    and model mode refuses any other (the R9700 / R9600D / W7900 rules below are product policy)
 //   noFp8Matrix      no fp8 matrix instruction: the fused-fp8 prompts name an in-register upcast
 //   archConstraints  what the MI-series role files and e2e knowledge get wrong on the family, given
 //                    to every E2E role (ARCH_CONSTRAINTS) and the three hand-built DEEP prompts
 const E2E_FAMILY = {
   'RDNA 3.5': {
     vllmOnly: true,
+    // hip-ep (scripts/adapters/hip_ep.sh) is the second serving backend validated on this family:
+    // the ONNX Runtime EP the client stack ships, measured on gfx1151 in tools/hip_ep_e2e/DESIGN.md.
+    alsoBackends: ['hip_ep'],
     noFp8Matrix: true,
     archConstraints: `${EXPECTED_GFX}: WMMA and wave32, no MFMA (matrix_instr_nonkdim / kpack and MFMA tile ` +
       'tables do not apply); no fp8 matrix instruction (an fp8 GEMM saves bytes only); leave ' +
@@ -175,7 +178,7 @@ const E2E_FAMILY = {
       `(${KERNEL_WF_DIR}/knowledge/amd_ryzen.md §2).`,
   },
   // gfx1100 WMMA has no FP8 input type (kernel_workflow/knowledge/amd_rdna3.md §3).
-  W7900: { vllmOnly: true, noFp8Matrix: true },
+  W7900: { noFp8Matrix: true },
 }[GPU_FAMILY.name] || {};
 const ARCH_CONSTRAINTS = E2E_FAMILY.archConstraints || '';
 const DEEP_ARCH_NOTE = ARCH_CONSTRAINTS ? ` ARCH_CONSTRAINTS: ${ARCH_CONSTRAINTS} ` : '';
@@ -309,15 +312,15 @@ if (MODEL_PATH && RDNA4_ISA && !RDNA4_PRODUCT_E2E) {
     `${RDNA4_SERVING_PRODUCTS.join('/')}; refusing the product-scoped serving ` +
     'policy for an unknown gfx1201 product.');
 }
-// Any other isolated family needs its E2E serving policy (E2E_FAMILY vllmOnly) before model mode runs;
+// An isolated family without product-level policy needs a family-level serving policy before model mode runs;
 // without one it would start with the global backend and MI-series advice. A pass-through is fine.
-if (MODEL_PATH && GPU_FAMILY.isolate && !RDNA4_ISA && !E2E_FAMILY.vllmOnly) {
+if (MODEL_PATH && GPU_FAMILY.isolate && !RDNA4_ISA && !W7900_E2E && !E2E_FAMILY.vllmOnly) {
   throw new Error(`${EXPECTED_GFX} E2E is not supported yet: no serving policy is validated for ` +
     `${GPU_FAMILY.name}; use the kernel workflow (args.kernel_path) for single-kernel work`);
 }
 
 const LAUNCH_SCRIPT = A.launch_script || '';
-const VLLM_DEFAULT = RDNA4_PRODUCT_E2E || !!E2E_FAMILY.vllmOnly;
+const VLLM_DEFAULT = RDNA4_PRODUCT_E2E || W7900_E2E || !!E2E_FAMILY.vllmOnly;
 const BACKEND = String(A.backend != null ? A.backend : (VLLM_DEFAULT ? 'vllm' : 'sglang')).trim()
   || (VLLM_DEFAULT ? 'vllm' : 'sglang');  // serving adapter
 if (RDNA4_PRODUCT_E2E && !R9700_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
@@ -326,13 +329,16 @@ if (RDNA4_PRODUCT_E2E && !R9700_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
 if (R9700_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
   throw new Error(`R9700 E2E is vLLM or SGLang only (got backend=${BACKEND}): there is no validated R9700 image for it; pass args.backend=vllm or args.backend=sglang`);
 }
-if (W7900_E2E && BACKEND !== 'vllm') {
-  throw new Error(`W7900 E2E is vLLM-only (got backend=${BACKEND}): there is no validated W7900 image for it; pass args.backend=vllm`);
+if (W7900_E2E && !['vllm', 'sglang'].includes(BACKEND)) {
+  throw new Error(`W7900 E2E is vLLM or SGLang only (got backend=${BACKEND}); pass args.backend=vllm or args.backend=sglang`);
 }
 // Model mode only: a single-kernel pass-through never starts a server.
-if (MODEL_PATH && E2E_FAMILY.vllmOnly && BACKEND !== 'vllm') {
-  throw new Error(`${EXPECTED_GFX} E2E is vLLM-only (got backend=${BACKEND}): no other serving backend is validated on ${GPU_FAMILY.name}; pass args.backend=vllm (framework=vllm in a run_e2e.py handoff)`);
+if (MODEL_PATH && E2E_FAMILY.vllmOnly
+    && !['vllm', ...(E2E_FAMILY.alsoBackends || [])].includes(BACKEND)) {
+  const allowed = ['vllm', ...(E2E_FAMILY.alsoBackends || [])];
+  throw new Error(`${EXPECTED_GFX} E2E is ${allowed.join('/')}-only (got backend=${BACKEND}): no other serving backend is validated on ${GPU_FAMILY.name}; pass args.backend=${allowed.join(' or args.backend=')} (framework in a run_e2e.py handoff)`);
 }
+const HIP_EP_BACKEND = BACKEND === 'hip_ep';
 const GPU_IDS = String(A.gpu_ids != null ? A.gpu_ids : '0');
 const GPU_LIST = GPU_IDS.split(',').map(s => s.trim()).filter(Boolean);
 // Serving TP + GPU set, used for EVERY e2e serving launch (baseline, sweep, integrate, validate,
@@ -948,6 +954,7 @@ const METRIC_BASIS_OF_AXIS = {
   e2e_norm_intvty_p50: 'e2e_norm_intvty_p50',
   e2e_norm_intvty_p90: 'e2e_norm_intvty_p90',
   p90_intvty_inferencex: 'p90_intvty_inferencex',
+  ttft: 'prefill_rate_p50',
 };
 // The E2E_METRIC the declaration sets for each basis: the basis itself wherever _BASES takes it.
 const AXIS_OF_METRIC_BASIS = {
@@ -956,6 +963,7 @@ const AXIS_OF_METRIC_BASIS = {
   e2e_norm_intvty_p50: 'e2e_norm_intvty_p50',
   e2e_norm_intvty_p90: 'e2e_norm_intvty_p90',
   p90_intvty_inferencex: 'p90_intvty_inferencex',
+  prefill_rate_p50: 'ttft',
 };
 const AXIS_LABEL = {
   aggregate_output_tok_s: 'OUTPUT tok/s',
@@ -963,6 +971,7 @@ const AXIS_LABEL = {
   e2e_norm_intvty_p50: 'TTFT-inclusive P50 interactivity: 1 / P50(E2EL/OSL) in tok/s/user',
   p90_intvty_inferencex: 'InferenceX P90 interactivity: 1000 / P90(ITL) in tok/s/user, decode only',
   e2e_norm_intvty_p90: 'TTFT-inclusive P90 interactivity: 1 / P90(E2EL/OSL) in tok/s/user',
+  prefill_rate_p50: 'PREFILL rate: 1000 / P50(TTFT ms)',
 };
 // Precedence: the declared basis; else an exported E2E_METRIC (it outranks bench_env.sh); else
 // the standalone default. An axis bench_summarize.py can't measure fails here, before the baseline.
@@ -1757,6 +1766,15 @@ function mnRoleBlock(role) {
   return `\n\nThis run is multi-node: also Read ${WORKFLOW_DIR}/roles/_fragments/${role}_mn.md and follow it.`;
 }
 
+// hip-ep is a batch ONNX Runtime EP, not a Python serving stack: no server to attach to, no import
+// seam to patch, and its kernels live in one shared library. The roles that would otherwise reach
+// for those get the fragment that names the tools under tools/hip_ep_e2e/ instead.
+const HIP_EP_ROLES = new Set(['director', 'profiler', 'e2e_integrator', 'tuning_specialist']);
+function hipEpBlock(role) {
+  if (!HIP_EP_BACKEND || !HIP_EP_ROLES.has(role)) return '';
+  return `\n\nThis run serves on hip-ep: also Read ${WORKFLOW_DIR}/roles/_fragments/hip_ep.md and follow it.`;
+}
+
 function correctnessEnvBlock(role) {
   const env = CORRECTNESS_UNSET_ENV.length > 0, spec = !!CORRECTNESS_SPEC_CONFIG;
   if (!(env || spec) || !CORRECTNESS_PROBE_ROLES.has(role)) return '';
@@ -1897,7 +1915,7 @@ ${workloadIdentityBlock()}
 ${cfg(inall)}
 
 Return ONLY the structured JSON the ${standaloneExtraction ? 'workflow handoff reference' : 'role file'} specifies (a StructuredOutput tool is forced).`;
-  return base + expertSkillsBlock(role) + warmStartBlock(role) + kernelExtractBlock(role) + pdFragmentBlock(role) + mnRoleBlock(role) + correctnessEnvBlock(role);
+  return base + expertSkillsBlock(role) + warmStartBlock(role) + kernelExtractBlock(role) + pdFragmentBlock(role) + mnRoleBlock(role) + hipEpBlock(role) + correctnessEnvBlock(role);
 }
 
 // Resilient agent wrapper: retry a failed agent a few times, then degrade to null for the callers'

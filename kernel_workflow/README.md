@@ -94,7 +94,7 @@ Workflow({
     // --- mode dispatch (kernel_workflow.js is the single ENTRY POINT / dispatcher) ---
     mode: "optimize",          // optional: "optimize" (default, edit an existing kernel) | "author"
                                //   | "bakeoff" (try several backend languages, keep the fastest)
-                               //   | "mega" (multi-rank whole-kernel candidates; see "Mega mode")
+                               //   | "mega" (multi-rank operator lanes; see "Mega mode")
     target_language: "triton", // author mode: triton (always) | flydsl | hip | ck — the language to write
     backends: ["hip","triton","flydsl"], // bakeoff: EXTRA rewrite languages to race (empty = auto-discover).
                                //   ADDITIVE only: the incumbent (input kernel's own) language ALWAYS
@@ -187,63 +187,48 @@ correctness/benchmark harness in `kernel_path` saves the benchmark engineer from
 ~107 min at 5.2x for a default budget-3 run.
 
 ### Mega mode (multi-rank operators)
-`mode="mega"` is for operators that run across several GPUs at once and are worth rewriting as one
-fused, persistent kernel — e.g. an EP MoE layer whose dispatch, GEMM1, GEMM2 and combine are
-separate launches today.
+`mode="mega"` optimizes an operator that runs on several GPUs at once (an EP MoE layer, a TP attention
+block) toward one fused kernel per rank, and keeps faster, less fused versions as well. It is a search strategy
+on the lane's one round loop (`MEGA_STRATEGY` in `kernel_lane.js`); Setup, Benchmark, Report and Validate are
+the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
 
-**Scope:** validated on EP MoE layers (MegaMoE) and on attention blocks: a TP attention-output block and
-a context-parallel attention region given as a region UT. TP MoE layers and other operators (a GEMM fused
-with its all-reduce, ...) are not validated yet. The run delivers the fastest verified candidate, fused or
-not. `mega_launch_gate=true` (default off) is for a task that must fuse: with `baseline_launch_count` set,
-a direction or candidate that would not use fewer launches than the baseline is then refused.
-
-mega runs on the `kernel_lane.js` lifecycle and its round loop, like `optimize`: the phases and the
-plan -> engineer -> verify round are the lane's; under `MEGA` they call the "mode=mega backend" section of
-`kernel_lane.js` for what mega adds. Instead of one canonical tree that each round's patches merge into,
-mega keeps every **candidate** as its own git tree across rounds (an unfinished or slower candidate is kept
-and continued; a candidate may fork a scored one), selects instead of merging, and measures on all ranks:
-
-- **Benchmark** freezes the rank-max baseline per guard and proves the harness with a positive control and
-  a null arm; until the control passes no candidate is ranked.
-- **Optimize**: each round the tech lead names up to `mega_directions_per_round` candidates (default 1), an
-  engineer advances each in its own tree, and Verify scores it on-card against the frozen baseline (direct
-  accuracy, graph-replay liveness, launch count, path marker on every rank, paired A/B with a null arm).
-  The candidate registry is persisted to `STATE.json`, so a run resumes from `state_dir`.
-- **Validate** re-tests the best candidates against the full contract (every guard, full replay count),
-  materializes the winner and checks its identity before delivering it (or nothing).
-
-Every job needs the operator's full rank count, so pass `gpus_per_job` (or `job_gpu_ids`) with
-`gpu_ids`; see "Multi-GPU jobs". Without a skill this runs the generic lifecycle. A task skill
-(`expert_skill_id`, e.g. `megamoe_small_mtpr_fusion`) adds knowledge only: the planner and author read
-its guides, and independent Verify still owns every gate.  `task_notes` (files) hands every role the conventions of
-the task's operator and harness that the generic roles leave open (guard ids, extra contract flags, a
-control recipe); a MoE task defaults to `knowledge/mega/tasks/megamoe_ep.md`.
-Every role also gets `perf_knowledge/optimization/multi_gpu_fusion/` (method cards: when a multi-GPU
-fusion pays, dependency graph and CU partition, synchronization, debugging, measurement) unless the run
-withholds `perf_knowledge`.
-
-mega uses the lane's experience store like `optimize` does, so a similar task starts from what earlier runs
-found. The planner reads the learned cards (`knowledge/learned/`, sections `mega_moe` / `mega_attention`)
-and cites the ones a direction uses; WarmStart offers stored, verified implementations of this operator as
-starting points that open a lane (Verify re-measures them here); a delivered win is written back as a card
-and a stored implementation. `use_learned_kb=false` and `warm_start=off` turn this off (a cold run).
+- **Lanes.** Each round up to `mega_directions` (default 2) deep_engineer lanes run in parallel, each a whole
+  attempt at the operator on its own git tree that persists across rounds; an author works a full window
+  (`mega_turn_s`) and continues from its own notes. Round 1 may be wider and shorter (`mega_directions_r1`,
+  `mega_turn_s_r1`). The tech_lead plans; one lane always aims at the fusion target.
+- **Board.** Every agent appends measured facts to `EVAL_DIR/board.md` and reads it by entry heading.
+- **Gates in code.** A new best or a new lowest launch count is measured beside the author's next turn: with the
+  benchmark's A/B commands (and `ab_regex` for the UT's timing line) the fixed script `scripts/mega_ab.py` times the
+  deliverable (if it reads no timing, verify measures instead) and verify_engineer adds
+  launches, graph replay and rules; `megaGate` decides (correctness, the task's rules, precision per output when the UT prints it, graph replay,
+  paired A/B beyond the null noise,
+  floors, launches). A positive control calibrates the measurement first.
+- **Fusion ladder and delivery.** The best verified version per launch count is kept. At the end a fixed script
+  (`scripts/mega_ab.py`) re-measures up to three finalists (a head it already timed at verify gets only its pairs
+  again, pooled with them); code installs the fastest that holds
+  (`final_patch.diff`) and exports the most fused one that beats the baseline (`final_fused_patch.diff`).
+- **Experience store.** mega uses the lane's store like `optimize` does. WarmStart reads stored versions of this
+  operator (`target_language` defaults to `mega`); each becomes a seed lane `kb_*` verified in the run like any head,
+  so a repeated task starts at its best known version and cannot deliver below it. At the end both deliverables are
+  written back, labelled by launch count (`mega-<n>-launch`), and update_experience curates a card (`SCOPE=mega`).
+  Prose knowledge (learned and method cards) is not passed: across four cases on two GPUs it showed no measured gain.
+  `warm_start=off` gives a cold run.
+- **Time.** Pass `deadline_epoch`. Without it mega reads the clock at round 1 and stops after
+  `mega_time_budget_s` (default 28800, 8 h), with a warning in the log.
+- **State.** With `state_dir` the lane registry is written every round; `mega_resume_state=true` continues it.
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
   mode: "mega", kernel_path: "<op task dir>", workflow_dir: "<WF_DIR>",
-  gpu_ids: "0,1,2,3,4,5,6,7", gpus_per_job: 8,
-  budget: 12, task: "...",
-  target_guards: ["8192_uniform"],          // cases that create speedup credit
-  regression_guards: ["512_uniform"],       // measured, veto-only
-  required_accuracy_cases: ["128", "8192"], // direct accuracy + liveness, independent of skills
-  launch_target: 2,                         // terminal launch-count ceiling
-  state_dir: "<dir>",                       // candidate registry; reuse it to continue a search
+  gpu_ids: "0,1,2,3,4,5,6,7", gpus_per_job: 8, deadline_epoch: <unix s>, budget: 99,   // time ends it
+  target_guards: ["t64"], regression_floor_by_guard: { t32: 0.98 },
+  state_dir: "<dir>",                       // optional: lane registry + resume
 }})
 ```
 
-All other args (time budgets, positive control, floors, launch gate) are read in the
-"mode=mega args" part of `kernel_lane.js` with their defaults. Launching `kernel_lane.js` directly (with
-`mode: "mega"`) runs the same worker and shows its phases individually.
+Other args: `mega_turn_s` (10800), `mega_final_reserve_s` (2700), `mega_pairs` (4), `mega_time_budget_s` (28800),
+`mega_error_ratio` (1.25: a candidate's per-output error may exceed the baseline's by this factor or 5% of the task's
+tolerance), `positive_control` (`{how, expected_pct_lo, expected_pct_hi}`; a device-side delay by default).
 
 ### Deep Research Agent / Research phase (NEW, opt-in)
 `dra_enabled="true"` inserts a **`Research` phase AFTER Profile and BEFORE the optimize loop** (so the
@@ -477,13 +462,12 @@ Director/TechLead/Engineer orchestration is identical.
 
 ## Files
 ```
-kernel_workflow.js     ENTRY POINT / dispatcher (mode=optimize|author|mega -> kernel_lane; mode=bakeoff -> multi-language
-                       bake-off; config_aware=true -> one kernel_lane per operator-family config)
-kernel_lane.js         WORKER: the deterministic optimize/author pipeline (called per lane), and its mode=mega
-                       backend (multi-rank whole-kernel candidate search, hooks on the same phases)
+kernel_workflow.js     ENTRY POINT / dispatcher (mode=optimize|author|mega -> kernel_lane; mode=bakeoff -> multi-language bake-off;
+                       config_aware=true -> one kernel_lane per operator-family config)
+kernel_lane.js         single-language WORKER (the deterministic optimize/author pipeline; called per lane), and its mode=mega
+                       strategy (multi-rank author lanes on the shared round loop; docs/mega/LEAN.md)
 roles/_fragments/*_mega.md  what mode=mega changes in each role (sections replace the role's same-named ones)
-scripts/mega/          mode=mega helpers: generic_graph_contract (graph accuracy/replay/launch contract),
-                       mega_graph_ab (paired graph A/B), state_chunks (resume), region_ut_args (region UT)
+tests/test_mega.js     mode=mega gates, calibration, lane plan, verify, finalist (`node tests/test_mega.js`)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)
 roles/               director, tech_lead, engineer, deep_engineer (deep_explore),
                      author_engineer, benchmark_engineer, profile_engineer,
@@ -493,8 +477,7 @@ roles/               director, tech_lead, engineer, deep_engineer (deep_explore)
                      operator_family_planner (config_aware grouping + strategy hints)
 knowledge/           optimization_strategies, hip/triton/wrapper, profiling_guide,
                      amd_instinct (CDNA gfx942/gfx950), amd_rdna4 (RDNA4 gfx1201),
-                     self_monitoring, geomean_levers; for mode=mega also mega/ (measurement guide,
-                     generic lessons, region UT contract, task notes)
+                     self_monitoring, geomean_levers; for mode=mega also mega/measure.md
 knowledge/learned/   distilled experience cards (ADVISORY priors; each card self-describing via its
                      discovery header, INDEX.md GENERATED from them; written by the
                      TechLead update_experience step at the end of EVERY run). This sink is
@@ -509,6 +492,8 @@ scripts/             gpu_lock.sh (single-GPU, pool and multi-GPU group leases), 
                      test_mode_dispatch.js (regression guard: mode dispatch + bake-off lane
                      routing; stubs the runtime, no GPU/agent — `node scripts/test_mode_dispatch.js`),
                      test_config_aware.js (same harness for the config_aware family path)
+                     multi_rank_analysis/ (per-rank trace/counter aggregation for mode=mega),
+                     mega/replay_runs.js (re-decide finished mega runs with today's gates, no GPU)
 ```
 The bake-off references e2e's `op_benchmarker` role + `harness_lib.py` **in place** at
 `../e2e_workflow/` (single source, no copy).

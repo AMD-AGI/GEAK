@@ -37,6 +37,7 @@ const make = new Function('A', 'process', `
   const expertSkillsBlock = () => '', warmStartBlock = () => '';
   const correctnessEnvBlock = () => '', workloadIdentityBlock = () => '';
   const SERVING_TOPOLOGY = '', IS_PD = false, MN = null, MN_SPEC = null, pdOut = () => ({}), pdFragmentBlock = () => '', mnRoleBlock = () => '';
+  const hipEpBlock = () => '';
   ${settings}
   ${measurementSettings}
   ${captureSettings}
