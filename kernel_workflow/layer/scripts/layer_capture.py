@@ -180,9 +180,14 @@ class BoundaryRecorder:
         self._handles = []
         self._lock = threading.Lock()
         # Constructor-supplied integer [rows, k] buffers (default: the ones ``install``'s __init__ wrapper
-        # saw): written index sets are canonicalised after their writer, evidence in extra["index_sets"].
-        cands = index_sets if index_sets is not None else (_CTOR.get(id(layer)) or {}).get("tensors")
-        self._iset = IndexSetTracker(layer, cands) if cands else None
+        # saw, plus the per-token scratch buffers the layer's submodules own): written index sets are
+        # canonicalised after their writer, evidence in extra["index_sets"].
+        owned = ()
+        if index_sets is not None:
+            cands = index_sets
+        else:
+            cands, owned = index_set_candidates(layer, (_CTOR.get(id(layer)) or {}).get("tensors"))
+        self._iset = IndexSetTracker(layer, cands, owned=owned) if cands else None
         if self._iset is not None and not self._iset:
             self._iset = None
 
@@ -378,6 +383,48 @@ def buffer_holders(layer, buf):
     return out
 
 
+def owned_index_buffers(layer):
+    """{"<module path>.<buffer name>": tensor} of the integer rank-2 buffers the submodules of ``layer``
+    (nested, the layer itself excluded) register themselves as non-persistent: per-token scratch such as
+    vLLM QSA's ``self_attn.topk_indices_buffer``, which a child module fills through a view passed to its
+    forward. Whether one is an index set is decided by the capture, as for the constructor-supplied ones."""
+    out = {}
+    for path, m in layer.named_modules():
+        if not path:
+            continue
+        nonpersistent = getattr(m, "_non_persistent_buffers_set", ())
+        for b, t in getattr(m, "_buffers", {}).items():
+            if b in nonpersistent and is_index_buffer(t):
+                out[f"{path}.{b}"] = t
+    return out
+
+
+def index_set_candidates(layer, ctor_tensors=None):
+    """(candidates, owned names): the constructor-supplied integer rank-2 tensors (``ctor_tensors``) plus
+    :func:`owned_index_buffers` sharing no storage with an earlier candidate (a buffer the parent supplies
+    and a submodule also holds keeps its constructor name)."""
+    cands = {k: v for k, v in (ctor_tensors or {}).items() if is_index_buffer(v)}
+    owned = set()
+    for k, v in owned_index_buffers(layer).items():
+        if not any(_same_storage(v, c) for c in cands.values()):
+            cands[k] = v
+            owned.add(k)
+    return cands, owned
+
+
+def _shares_storage(x, buf):
+    """True when ``x`` (a tensor, or list / tuple / dict nesting them) holds a tensor sharing ``buf``'s storage.
+    Host-only: no sync, no copy."""
+    import torch
+    if torch.is_tensor(x):
+        return _same_storage(x, buf)
+    if isinstance(x, (list, tuple)):
+        return any(_shares_storage(v, buf) for v in x)
+    if isinstance(x, dict):
+        return any(_shares_storage(v, buf) for v in x.values())
+    return False
+
+
 # The per-platform forward methods of a dispatching module (vLLM's ``CustomOp``: ``forward`` calls the one
 # chosen at construction). A parent may call one of them directly (``self.op.forward_hip(...)``), which
 # bypasses ``nn.Module`` hooks; :func:`hook_direct_forwards` gives such a call the same pre / post events.
@@ -443,14 +490,22 @@ class IndexSetTracker:
     that moment (none open: ``unattributed``). After a holder that wrote: rows set-like -> canonicalised
     (``canonical_index_rows_``); otherwise left as written. Nothing is read or written outside a recorded
     call, and a buffer the holder did not write is never touched (in a server it is shared by all layers).
-    Host syncs here are fine (eager capture), bounded to rows [:n]."""
+    Host syncs here are fine (eager capture), bounded to rows [:n].
 
-    def __init__(self, layer, candidates):
+    Every other submodule is an argument holder of a candidate in a call that passes it a tensor sharing the
+    candidate's storage (a view, possibly nested in a list / tuple / dict): opened like a holder for that call,
+    so a child filling its parent's buffer through an argument is the innermost writer (host-only check, no
+    sync, when nothing matches). ``owned``: names of candidates (``index_set_candidates``) taking part only in
+    calls of at most as many tokens as they have rows."""
+
+    def __init__(self, layer, candidates, owned=()):
         self.layer = layer
         self.bufs = {k: v for k, v in (candidates or {}).items() if is_index_buffer(v)}
+        self.owned = set(owned) & set(self.bufs)
         self.holders = {k: buffer_holders(layer, v) for k, v in self.bufs.items()}
         self.active = False
         self.n = 0
+        self._live = set()
         self._last, self._stack, self._ev = {}, {}, {}
 
     def __bool__(self):
@@ -479,11 +534,17 @@ class IndexSetTracker:
     def begin(self, args, kwargs):
         if not self.bufs:
             return
-        rows = {int(b.shape[0]) for b in self.bufs.values()}
         n = call_num_tokens(args, kwargs)
-        self.n = max(0, min(n if n is not None else 1, min(rows)))
+        n = n if n is not None else 1
+        self._live = {k for k, b in self.bufs.items() if k not in self.owned or int(b.shape[0]) >= n}
+        if not self._live:
+            return
+        rows = {int(self.bufs[k].shape[0]) for k in self._live}
+        self.n = max(0, min(n, min(rows)))
         self.active = True
         for name, b in self.bufs.items():
+            if name not in self._live:
+                continue
             self._stack[name] = []
             self._last[name] = self._rows(name)
             self._ev[name] = {"holders": [], "written": False, "set_like": None, "was_canonical": None,
@@ -498,7 +559,8 @@ class IndexSetTracker:
         if not self.active:
             return {}
         for name in self.bufs:
-            self._observe(name)
+            if name in self._live:
+                self._observe(name)
         self.active = False
         ev, self._ev = self._ev, {}
         for e in ev.values():
@@ -507,58 +569,79 @@ class IndexSetTracker:
                 e.pop("ids", None)
         return ev
 
-    def _pre(self, mod_name, names):
-        def hook(_mod, _args, _kwargs):
+    def _pre(self, mod_name, names, arg_names=()):
+        def hook(_mod, args, kwargs):
             if not self.active:
                 return
             for name in names:
+                if name not in self._live:
+                    continue
+                self._observe(name)
+                self._stack[name].append([mod_name, False])
+            for name in arg_names:
+                if name not in self._live or not _shares_storage((args, kwargs), self.bufs[name]):
+                    continue
                 self._observe(name)
                 self._stack[name].append([mod_name, False])
         return hook
 
-    def _post(self, mod_name, names):
+    def _post(self, mod_name, names, arg_names=()):
         def hook(_mod, _args, _kwargs, _out):
             if not self.active:
                 return
             for name in names:
+                if name not in self._live:
+                    continue
                 self._observe(name)
+                self._close(name, mod_name)
+            for name in arg_names:
+                if name not in self._live:
+                    continue
                 st = self._stack[name]
                 if not st or st[-1][0] != mod_name:
                     continue
-                _, wrote = st.pop()
-                if not wrote:
-                    continue
-                rows = self._last[name]
-                e = self._ev[name]
-                e["written"] = True
-                e["holders"].append(mod_name)
-                like = index_rows_set_like(rows)
-                canon = like and bool(torch_equal(canonical_index_rows_(rows.clone(), self.n), rows))
-                e["set_like"] = like if e["set_like"] is None else (e["set_like"] and like)
-                if like:
-                    e["was_canonical"] = canon if e["was_canonical"] is None else (e["was_canonical"] and canon)
-                    if not canon:
-                        canonical_index_rows_(self.bufs[name], self.n)
-                        self._last[name] = self._rows(name)
-                    # the rows the consumers read (canonical): the native selection, for the Contract
-                    e["ids"] = self._last[name].clone()
-                else:
-                    e.pop("ids", None)
+                self._observe(name)
+                self._close(name, mod_name)
         return hook
 
+    def _close(self, name, mod_name):
+        st = self._stack[name]
+        if not st or st[-1][0] != mod_name:
+            return
+        _, wrote = st.pop()
+        if not wrote:
+            return
+        rows = self._last[name]
+        e = self._ev[name]
+        e["written"] = True
+        e["holders"].append(mod_name)
+        like = index_rows_set_like(rows)
+        canon = like and bool(torch_equal(canonical_index_rows_(rows.clone(), self.n), rows))
+        e["set_like"] = like if e["set_like"] is None else (e["set_like"] and like)
+        if like:
+            e["was_canonical"] = canon if e["was_canonical"] is None else (e["was_canonical"] and canon)
+            if not canon:
+                canonical_index_rows_(self.bufs[name], self.n)
+                self._last[name] = self._rows(name)
+            # the rows the consumers read (canonical): the native selection, for the Contract
+            e["ids"] = self._last[name].clone()
+        else:
+            e.pop("ids", None)
+
     def install(self):
-        """Register the holder hooks; returns the handles."""
-        by_mod = {}
-        for name, hs in self.holders.items():
-            for h in hs:
-                by_mod.setdefault(h, []).append(name)
-        mods = dict(self.layer.named_modules())
+        """Register the holder and argument-holder hooks; returns the handles."""
         handles = []
-        for h, names in by_mod.items():
-            handles.append(mods[h].register_forward_pre_hook(self._pre(h, names), with_kwargs=True))
-            handles.append(mods[h].register_forward_hook(self._post(h, names), with_kwargs=True))
-            # a holder whose per-platform forward its parent calls directly (bypassing the hooks above)
-            direct = hook_direct_forwards(mods[h], self._pre(h, names), self._post(h, names))
+        for h, m in self.layer.named_modules():
+            if not h:
+                continue
+            names = [k for k in self.bufs if h in self.holders[k]]
+            arg_names = [k for k in self.bufs if h not in self.holders[k]]
+            if not names and not arg_names:
+                continue
+            handles.append(m.register_forward_pre_hook(self._pre(h, names, arg_names), with_kwargs=True))
+            handles.append(m.register_forward_hook(self._post(h, names, arg_names), with_kwargs=True))
+            # a module whose per-platform forward its parent calls directly (bypassing the hooks above)
+            direct = hook_direct_forwards(m, self._pre(h, names, arg_names), self._post(h, names, arg_names))
             if direct is not None:
                 handles.append(direct)
         return handles

@@ -527,7 +527,8 @@ def step_num_tokens(step, torch):
 
 def index_set_hooks(layer, buffers, declaration, lc, log=None, unfired=None, state=None):
     """Replay side of the index-set rule (``layer_capture.index_set_declaration``): for each declared buffer
-    (``buffers[name]``: the constructor-supplied tensor of this layer instance) a forward post-hook on its
+    (``buffers[name]``: the constructor-supplied tensor of this layer instance; else the buffer a submodule
+    owns, ``layer.get_buffer(name)`` with ``name`` = "<module path>.<buffer>") a forward post-hook on its
     writer modules (by module name, else the innermost submodules holding the buffer) puts rows [:n] in
     canonical order (``lc.canonical_index_rows_``); n is the current layer call's token count
     (``lc.call_num_tokens``, stored by a layer pre-hook; static under a graph capture). Unconditional and
@@ -572,6 +573,11 @@ def index_set_hooks(layer, buffers, declaration, lc, log=None, unfired=None, sta
     mods = dict(layer.named_modules())
     for name, d in sorted(declaration.items()):
         buf = (buffers or {}).get(name)
+        if buf is None:
+            try:
+                buf = layer.get_buffer(name)
+            except AttributeError:
+                buf = None
         if not torch.is_tensor(buf):
             out.write(f"[cases_vllm] index set {name!r}: not a constructor tensor of this layer; not canonicalised\n")
             continue

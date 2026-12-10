@@ -592,6 +592,17 @@ VLLM_READS_ENGINE = {
 PLE_HIT_KINDS = ("prefill_first", "prefill_cont", "decode", "verify")
 
 
+def prefix_index_sets(lc, layer, ctor_tensors, mnbt):
+    """{name: buffer} a prefix layer's index-set hooks canonicalise: its constructor-supplied integer [rows, k]
+    tensors plus the ones its submodules own (``layer_capture.index_set_candidates``), an owned one only when it
+    has a row for every token of a call (>= ``mnbt``, the engine's max_num_batched_tokens)."""
+    bufs = {k: v for k, v in (ctor_tensors or {}).items() if lc.is_index_buffer(v)}
+    if layer is None:
+        return bufs
+    bufs, owned = lc.index_set_candidates(layer, bufs)
+    return {k: v for k, v in bufs.items() if k not in owned or int(v.shape[0]) >= int(mnbt)}
+
+
 class Engine:
     """Every KV cache of layers 0..L of a prefix vehicle, each with its own one-layer ``AttentionGroup`` + metadata
     builder (as ``cases_vllm.LayerEnv.init_caches`` / the worker), laid out per sequence from position 0; one call
@@ -655,15 +666,16 @@ class Engine:
         # Unordered index sets (layer_capture: a parallel top-k writes the SET of selected indices in a run-dependent
         # order, and the sparse attention accumulates in that order): the harness canonicalises them after their writer
         # on every leg, the capture's recorder in the recorded steps. The prefix model does the same in every layer
-        # 0..L (the parent-supplied integer [rows, k] buffers, e.g. DeepSeek-V4 / GLM topk_indices_buffer; writers =
-        # the innermost modules holding them), so the history prefill and the prefix layers' decode are a function of
-        # the tokens only. Layer L's own hooks are off while the recorder (which canonicalises itself) is installed.
+        # 0..L (the parent-supplied integer [rows, k] buffers, e.g. DeepSeek-V4 / GLM topk_indices_buffer, and the
+        # per-token ones a submodule owns, e.g. Qwen3.8 QSA; writers = the innermost modules holding them), so the
+        # history prefill and the prefix layers' decode are a function of the tokens only. Layer L's own hooks are off
+        # while the recorder (which canonicalises itself) is installed.
         self._iset, self._iset_specs = {}, {}
         for i in range(L + 1):
             lay = next((m for p, m in veh.model.named_modules() if p.endswith(f"layers.{i}")
                         and type(m).__name__ != "PPMissingLayer"), None)
             rec = self.lc._CTOR.get(id(lay)) or {} if lay is not None else {}
-            bufs = {k: v for k, v in (rec.get("tensors") or {}).items() if self.lc.is_index_buffer(v)}
+            bufs = prefix_index_sets(self.lc, lay, rec.get("tensors"), self.mnbt)
             if bufs:
                 self._iset_specs[i] = (lay, bufs)
                 self._canon(i, True)
