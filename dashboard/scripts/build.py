@@ -314,9 +314,10 @@ def private_record(entry):
     repo, number = match[1], int(match[2])
     if any(repo.casefold() == r.casefold() for r in REPOS):
         raise ValueError(f"{repo} is public; submit the PR link instead: {url}")
-    state = entry.get("state")
+    # GitHub calls an open, non-draft PR "open"; the dashboard calls it Submitted.
+    state = {"open": "submitted"}.get(entry.get("state"), entry.get("state"))
     if state not in {"merged", "submitted", "draft"}:
-        raise ValueError(f"state must be merged, submitted or draft: {url}")
+        raise ValueError(f"state must be merged, submitted (or open) or draft: {url}")
     co_authors = entry.get("co_authors") or []
     logins = [entry.get("author"), *(co_authors if isinstance(co_authors, list) else [None])]
     if any(not isinstance(login, str) or not LOGIN.fullmatch(login) for login in logins):

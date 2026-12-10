@@ -100,7 +100,7 @@ function uplift(pr) {
   return pr.e2e_uplift == null ? "" : pr.e2e_uplift.toFixed(1).replace("-", "−") + "% E2E";
 }
 
-function label(entry) {
+function gainLabel(entry) {
   return [entry.context, entry.versus && "vs " + entry.versus].filter(Boolean).join(" · ");
 }
 
@@ -124,7 +124,7 @@ function gainCell(heading, entries = [], pick = e => ranked(e).slice(0, 1)) {
   if (shown.length) {
     for (const entry of shown) {
       cell.append(element("strong", "", entry.text));
-      if (entry.context) cell.append(element("span", "gain-context", [label(entry), entry.benchmark].filter(Boolean).join(" · ")));
+      if (entry.context) cell.append(element("span", "gain-context", [gainLabel(entry), entry.benchmark].filter(Boolean).join(" · ")));
     }
     cell.title = shown.map(e => [e.context, e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
     if (entries.length > shown.length) cell.append(element("span", "gain-count", "of " + entries.length + " measurements"));
@@ -174,7 +174,7 @@ function performancePanel(details) {
     const first = gains[0];
     tile.append(element("span", "metric-label", family));
     tile.append(link(first.text, first.url));
-    for (const note of [label(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
+    for (const note of [gainLabel(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
       if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
     }
     if (gains.length > 1) {
@@ -182,7 +182,7 @@ function performancePanel(details) {
       rest.append(element("summary", "", "All " + gains.length + " measurements"));
       for (const g of gains) {
         const line = element("div");
-        line.append(link(g.text, g.url), element("small", "", [label(g), g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
+        line.append(link(g.text, g.url), element("small", "", [gainLabel(g), g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
         rest.append(line);
       }
       tile.append(rest);
@@ -205,7 +205,7 @@ function evidencePanel(details) {
     group.append(element("dt", "", label));
     for (const entry of entries) {
       const item = element("dd");
-      item.append(link([entry.text, entry.context && label(entry), entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
+      item.append(link([entry.text, entry.context && gainLabel(entry), entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
       if (entry.evidence && entry.evidence !== entry.context) {
         item.append(element("small", "benchmark-cases", entry.evidence));
       }
@@ -548,7 +548,7 @@ function checkRecord(record) {
     !(typeof record.title === "string" && record.title.trim() && record.title !== privateTemplate.title) && "title",
     !(login.test(record.author) && record.author !== privateTemplate.author) && "author (a GitHub login, without @)",
     !(record.co_authors ?? []).every?.(c => login.test(c)) && "co_authors (GitHub logins, without @)",
-    !["merged", "submitted", "draft"].includes(record.state) && "state (merged, submitted or draft)",
+    !["merged", "submitted", "open", "draft"].includes(record.state) && "state (merged, submitted or draft)",
     !time.test(record.created_at) && "created_at (UTC, e.g. 2026-12-01T08:00:00Z)",
     record.state === "merged" && !time.test(record.merged_at) && "merged_at",
     record.state !== "merged" && record.merged_at && "no merged_at unless merged"

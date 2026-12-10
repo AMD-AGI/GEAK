@@ -351,6 +351,8 @@ class BuildTests(unittest.TestCase):
                                                  "author": "mallory", "co_authors": [], "state": "draft",
                                                  "merged_at": None}]))
             entries = build.read_private_prs(path)
+            path.write_text(json.dumps([{**record, "state": "open", "merged_at": None}]))
+            self.assertEqual(build.read_private_prs(path)[0]["state"], "submitted")
         self.assertEqual(entries[0]["url"], "https://github.com/Inferact/moo/pull/73")
         self.assertEqual(entries[0]["updated_at"], "2026-12-05T08:00:00Z")
         details = {"summary": "s", "models": [], "kernels": [], "stages": [], "kernel_gain": [],
@@ -388,7 +390,7 @@ class BuildTests(unittest.TestCase):
         # One issue can carry many records; each is checked on its own.
         many = [{**record, "url": f"https://github.com/Inferact/moo/pull/{n}", "title": f"PR {n}"} for n in (80, 81)]
         many.append({**record, "url": "https://github.com/Inferact/moo/pull/82", "author": "mallory", "co_authors": []})
-        many.append({**record, "url": "https://github.com/Inferact/moo/pull/83", "state": "open"})
+        many.append({**record, "url": "https://github.com/Inferact/moo/pull/83", "state": "closed"})
         issues.append(issue(9, "alice", json.dumps(many), "2026-12-10T00:00:00Z", title="[Dashboard PR] 4 private PRs"))
         records = build.private_submissions(issues, ["alice", "bob", "carol"])
         self.assertEqual([r["title"] for r in records], ["Fuse MoE v2", "PR 80", "PR 81"])

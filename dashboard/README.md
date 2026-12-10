@@ -118,7 +118,7 @@ submitted ones:
 ]
 ```
 
-`state` is `merged`, `submitted` (open, not draft) or `draft`; `merged_at` is only for merged PRs.
+`state` is `merged`, `submitted` (open, not draft; GitHub's `open` also works) or `draft`; `merged_at` is only for merged PRs.
 Times are UTC. `co_authors` and `updated_at` are optional, and `updated_at` defaults to the merge
 or submit time. The usual rules apply: a registered author or co-author, and the LLM reads the
 description for models, kernels and gains. Everything in the record is published on the public
