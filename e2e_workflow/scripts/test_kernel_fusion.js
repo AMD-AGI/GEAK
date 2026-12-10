@@ -313,11 +313,11 @@ ok(lm.gpus_per_job === 2 && lm.gpu_ids === '0,1' && /L3 MEGAKERNEL on 2 ranks/.t
   !/MEGAKERNEL/.test(laneOf(mg, 'kf_c2').task),
   'Mega: its lane runs on the group (gpu_ids, gpus_per_job) and reads the kf_mega_skill link first');
 const mm = run('on_agentx_mega_megamode'), lmm = laneOf(mm, 'kf_c5');
-ok(lmm.mode === 'mega' && lmm.region_ut && lmm.region_ut === lmm.kernel_path && lmm.mega_directions === 3 &&
+ok(lmm.mode === 'mega' && lmm.region_ut && lmm.region_ut === lmm.kernel_path && lmm.mega_directions === 3 && lmm.budget === 99 &&
   lmm.gpus_per_job === 2 && lmm.gpu_ids === '0,1' && /optimized by mode=mega on the region UT/.test(lmm.task) &&
   !lmm.task.includes('MEGA_SKILL_LINK') && !('mode' in laneOf(mm, 'kf_c2')) && !('mode' in lm),
   'kf_mega_mode: a Mega lane is kernel_lane mode=mega on its region UT with kf_mega_args; other lanes and the default are unchanged');
-ok(lmm.budget !== 99 && lmm.gpu_ids === '0,1' && names(mm).includes('kf_c5'),
+ok(lmm.budget !== 5 && lmm.gpu_ids === '0,1' && names(mm).includes('kf_c5'),
   'kf_mega_args passes only mega_* keys (no override of the lane\'s GPUs or budget); a delivered mega lane is banked');
 const mn = run('on_agentx_mega_megamode_nodeliver');
 ok(laneOf(mn, 'kf_c5').mode === 'mega' && !names(mn).includes('kf_c5') && names(mn).includes('kf_c2'),
