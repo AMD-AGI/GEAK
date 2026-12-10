@@ -11,7 +11,7 @@
       "env": {"VLLM_ROCM_USE_AITER_MOE": "0", "VLLM_ROCM_USE_AITER_LINEAR": "0", "MK_SORTED_MOE_TOPK": "1"},
       "drop_flags": ["--enable-prefix-caching"],
       "serve_flags": ["--no-enable-prefix-caching"],
-      "evidence": "GLM-5.3-Flash kda_moe layer 4, TP4 gfx942, image vllm-openai-rocm nightly-rocm101-70b67cf8 (2026-11-30): BASELINE_NOISE 0.0, FREEZE_VERIFY PASS; the AITER deployment regime gave BASELINE_NOISE 60.99 (tol 0.02)"
+      "evidence": "GLM-5.3-Flash kda_moe layer 4, TP4 gfx942, image vllm-openai-rocm nightly-rocm101-70b67cf8 (2026-11-30): BASELINE_NOISE 0.0, FREEZE_VERIFY PASS; the AITER deployment regime gave BASELINE_NOISE 60.99 (tol 0.02). MTP k=5 verify-batch freeze (kda_moe_mhc layer 4, widths 6..30, 2026-12-10): BASELINE_NOISE 0.81-1.11 from one random draw (w30_ctx232448_q6 draw 3, token 28) whose 8th / 9th biased router scores (experts 161 / 216) are equal in float32; torch.topk(sorted=True) on ROCm returned either one (250 / 250 of 500 calls) and each TP rank routed on its own, so the all-reduced MoE output was a per-call mix (6 distinct outputs in 8 calls). MK_SORTED_MOE_TOPK=1 now also breaks that tie to the lower expert id (cases_vllm.stable_topk: 500 / 500 identical, every tie-free row bitwise unchanged); with it the verify freeze gave BASELINE_NOISE 0.0 over 800 cases, FREEZE_VERIFY PASS (controls + static)"
     },
     {
       "key": "vllm-rocm-generic",
