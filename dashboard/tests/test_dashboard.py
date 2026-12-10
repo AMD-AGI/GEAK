@@ -366,5 +366,26 @@ class BuildTests(unittest.TestCase):
         self.assertEqual((row["author"], row["co_authors"]), ("alice", [{"login": "Bob", "url": row["url"]}]))
         self.assertEqual((row["state"], row["private"], row["e2e_uplift"]), ("merged", True, 10.0))
 
+    def test_private_records_submitted_as_issues_need_a_credited_registered_submitter(self):
+        record = {"url": "https://github.com/Inferact/moo/pull/73", "title": "Fuse MoE", "author": "alice",
+                  "co_authors": ["bob"], "state": "submitted", "created_at": "2026-12-01T08:00:00Z"}
+
+        def issue(number, login, body, updated, title="[Dashboard PR] Inferact/moo#73"):
+            return {"number": number, "title": title, "user": {"login": login}, "body": body, "updated_at": updated}
+        issues = [
+            issue(1, "Bob", "```json\n" + json.dumps(record) + "\n```", "2026-12-02T00:00:00Z"),
+            # Later edits win; a registered member who is not credited and an unregistered author cannot submit.
+            issue(2, "alice", json.dumps({**record, "title": "Fuse MoE v2"}), "2026-12-03T00:00:00Z"),
+            issue(3, "carol", json.dumps({**record, "title": "Not credited"}), "2026-12-04T00:00:00Z"),
+            issue(4, "mallory", json.dumps({**record, "author": "mallory", "title": "Unregistered"}), "2026-12-05T00:00:00Z"),
+            issue(5, "alice", "{not json", "2026-12-06T00:00:00Z"),
+            issue(6, "alice", json.dumps({**record, "url": "https://github.com/ROCm/aiter/pull/1"}), "2026-12-07T00:00:00Z"),
+            issue(7, "alice", json.dumps({**record, "title": "No prefix"}), "2026-12-08T00:00:00Z", title="Other"),
+            issue(8, "alice", "https://github.com/ROCm/aiter/pull/2", "2026-12-09T00:00:00Z"),
+        ]
+        records = build.private_submissions(issues, ["alice", "bob", "carol"])
+        self.assertEqual([r["title"] for r in records], ["Fuse MoE v2"])
+        self.assertEqual(build.submission_issues(issues), {("ROCm/aiter", 2)})
+
 if __name__ == "__main__":
     unittest.main()

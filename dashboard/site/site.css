@@ -39,8 +39,10 @@ h1{font-size:clamp(30px,4vw,46px);letter-spacing:-.048em;line-height:1.12;font-w
 #submit-panel{margin:14px 23px 0;padding:14px;border:1px solid var(--line);border-radius:6px;background:#f7f9fb}
 #submit-pr{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 #submit-pr label{font-size:13px;font-weight:600}
-#submit-pr input,#submit-pr button{font:inherit;font-size:13px;border:1px solid #aebdc9;border-radius:5px;padding:8px;background:white}
+#submit-pr input,#submit-pr textarea,#submit-pr button{font:inherit;font-size:13px;border:1px solid #aebdc9;border-radius:5px;padding:8px;background:white}
 #submit-pr input{flex:1 1 17rem;min-width:0}
+#submit-pr textarea{flex:1 1 17rem;min-width:0;resize:vertical;font-family:ui-monospace,monospace}
+#submit-pr textarea[rows="1"]{font-family:inherit}
 #submit-panel p{margin-top:7px;color:var(--muted);font-size:12px}
 h2{font-size:23px;letter-spacing:-.035em}
 #counter{color:var(--muted);font-size:13px}

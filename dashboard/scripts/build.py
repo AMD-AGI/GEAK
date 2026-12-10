@@ -305,40 +305,67 @@ def timestamp(value, name, url):
     return value
 
 
+def private_record(entry):
+    """One hand-entered PR from a repository the dashboard cannot read, e.g. a private Inferact repository."""
+    url = entry.get("url") if isinstance(entry, dict) else None
+    match = PR_URL.fullmatch(url.strip()) if isinstance(url, str) else None
+    if not match:
+        raise ValueError(f"Expected a GitHub pull request URL: {url}")
+    repo, number = match[1], int(match[2])
+    if any(repo.casefold() == r.casefold() for r in REPOS):
+        raise ValueError(f"{repo} is public; submit the PR link instead: {url}")
+    state = entry.get("state")
+    if state not in {"merged", "submitted", "draft"}:
+        raise ValueError(f"state must be merged, submitted or draft: {url}")
+    co_authors = entry.get("co_authors") or []
+    logins = [entry.get("author"), *(co_authors if isinstance(co_authors, list) else [None])]
+    if any(not isinstance(login, str) or not LOGIN.fullmatch(login) for login in logins):
+        raise ValueError(f"author and co_authors must be GitHub logins, without @: {url}")
+    if not isinstance(entry.get("title"), str) or not entry["title"].strip():
+        raise ValueError(f"title is required: {url}")
+    if not isinstance(entry.get("description", ""), str) or not isinstance(entry.get("base_branch", ""), str):
+        raise ValueError(f"description and base_branch must be text: {url}")
+    created = timestamp(entry.get("created_at"), "created_at", url)
+    merged = timestamp(entry.get("merged_at"), "merged_at", url) if state == "merged" else None
+    if state != "merged" and entry.get("merged_at"):
+        raise ValueError(f"merged_at is only for merged PRs: {url}")
+    updated = timestamp(entry.get("updated_at") or merged or created, "updated_at", url)
+    return {"repo": repo, "number": number, "url": f"https://github.com/{repo}/pull/{number}",
+            "title": entry["title"].strip(), "author": logins[0], "co_authors": logins[1:], "state": state,
+            "created_at": created, "merged_at": merged, "updated_at": updated,
+            "base_branch": entry.get("base_branch") or None, "description": entry.get("description", "")}
+
+
 def read_private_prs(path):
-    """Hand-entered PRs from repositories the dashboard cannot read, e.g. a private Inferact repository."""
     entries = json.loads(path.read_text())
     if not isinstance(entries, list):
         raise ValueError("private-prs.json must contain an array of PR records")
-    records = []
-    for entry in entries:
-        url = entry.get("url") if isinstance(entry, dict) else None
-        match = PR_URL.fullmatch(url.strip()) if isinstance(url, str) else None
-        if not match:
-            raise ValueError(f"Expected a GitHub pull request URL: {url}")
-        repo, number = match[1], int(match[2])
-        if any(repo.casefold() == r.casefold() for r in REPOS):
-            raise ValueError(f"{repo} is public; submit the PR link instead: {url}")
-        state = entry.get("state")
-        if state not in {"merged", "submitted", "draft"}:
-            raise ValueError(f"state must be merged, submitted or draft: {url}")
-        logins = [entry.get("author"), *entry.get("co_authors", [])]
-        if any(not isinstance(login, str) or not LOGIN.fullmatch(login) for login in logins):
-            raise ValueError(f"author and co_authors must be GitHub logins, without @: {url}")
-        if not isinstance(entry.get("title"), str) or not entry["title"].strip():
-            raise ValueError(f"title is required: {url}")
-        if not isinstance(entry.get("description", ""), str) or not isinstance(entry.get("base_branch", ""), str):
-            raise ValueError(f"description and base_branch must be text: {url}")
-        created = timestamp(entry.get("created_at"), "created_at", url)
-        merged = timestamp(entry.get("merged_at"), "merged_at", url) if state == "merged" else None
-        if state != "merged" and entry.get("merged_at"):
-            raise ValueError(f"merged_at is only for merged PRs: {url}")
-        updated = timestamp(entry.get("updated_at") or merged or created, "updated_at", url)
-        records.append({"repo": repo, "number": number, "url": f"https://github.com/{repo}/pull/{number}",
-                        "title": entry["title"].strip(), "author": logins[0], "co_authors": logins[1:], "state": state,
-                        "created_at": created, "merged_at": merged, "updated_at": updated,
-                        "base_branch": entry.get("base_branch") or None, "description": entry.get("description", "")})
-    return records
+    return [private_record(entry) for entry in entries]
+
+
+def private_submissions(issues, members):
+    """Private PR records pasted into the Submit PR form. Anyone can open an issue, so only a registered
+    member who is the record's author or co-author can submit one. The latest edit of a PR's record wins."""
+    registered = {m.casefold() for m in members}
+    records = {}
+    for issue in sorted(issues, key=lambda i: i["updated_at"]):
+        if "pull_request" in issue or not issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()):
+            continue
+        text = re.sub(r"^```\w*\n|\n?```$", "", (issue.get("body") or "").strip()).strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            record = private_record(json.loads(text))
+        except (ValueError, TypeError) as error:
+            print(f"Skipping submission issue #{issue['number']}: {error}")
+            continue
+        user = ((issue.get("user") or {}).get("login") or "").casefold()
+        credited = {login.casefold() for login in [record["author"], *record["co_authors"]]}
+        if user not in registered or user not in credited:
+            print(f"Skipping submission issue #{issue['number']}: the submitter must be a registered author or co-author.")
+            continue
+        records[record["url"]] = record
+    return list(records.values())
 
 
 def collect_private(entries, members, cache, *, read=True):
@@ -397,7 +424,10 @@ def main():
     links = linked_prs(ROOT / "pr-links.json") | submitted_prs(comments) | submission_issues(issues)
     if not args.no_llm and not configured():
         parser.error("Set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, or pass --no-llm")
-    private = read_private_prs(ROOT / "private-prs.json")
+    # A record in private-prs.json, kept by maintainers, overrides a submitted one.
+    private = {r["url"]: r for r in private_submissions(issues, members)}
+    private.update({r["url"]: r for r in read_private_prs(ROOT / "private-prs.json")})
+    private = list(private.values())
     rows = ranked(collect(members, cache, links, read=not args.no_llm) +
                   collect_private(private, members, cache, read=not args.no_llm))
     # Private repositories feed the repository filter but not the Submit PR link form.

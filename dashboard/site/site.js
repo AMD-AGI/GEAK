@@ -526,21 +526,103 @@ $("show-submit").addEventListener("click", () => {
   $("show-submit").setAttribute("aria-expanded", String(!panel.hidden));
   if (!panel.hidden) $("pr-url").focus();
 });
+const prUrl = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]{0,17})(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i;
+const privateTemplate = {
+  url: "https://github.com/Inferact/moo/pull/73", title: "PR title", author: "github-login", co_authors: [],
+  state: "merged", created_at: "2026-12-01T08:00:00Z", merged_at: "2026-12-05T08:00:00Z", base_branch: "main",
+  description: "PR description in Markdown, including the benchmark results, models and kernels"
+};
+// GitHub rejects very long prefilled issue URLs; a longer record goes through the clipboard instead.
+const maxIssueUrl = 8000;
+
+function privateRecord(text) {
+  // Mirrors private_record in build.py, so mistakes surface before the issue is opened.
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    return {error: "The private PR record is not valid JSON."};
+  }
+  const match = typeof record?.url === "string" && prUrl.exec(record.url.trim());
+  if (!match) return {error: "The record needs a GitHub pull request url."};
+  if (snapshot.repositories.some(name => name.toLowerCase() === match[1].toLowerCase()))
+    return {error: match[1] + " is public: submit just the PR URL."};
+  const login = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+  const time = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+  const missing = [
+    !(typeof record.title === "string" && record.title.trim() && record.title !== privateTemplate.title) && "title",
+    !(login.test(record.author) && record.author !== privateTemplate.author) && "author (a GitHub login, without @)",
+    !(record.co_authors ?? []).every?.(c => login.test(c)) && "co_authors (GitHub logins, without @)",
+    !["merged", "submitted", "draft"].includes(record.state) && "state (merged, submitted or draft)",
+    !time.test(record.created_at) && "created_at (UTC, e.g. 2026-12-01T08:00:00Z)",
+    record.state === "merged" && !time.test(record.merged_at) && "merged_at",
+    record.state !== "merged" && record.merged_at && "no merged_at unless merged"
+  ].filter(Boolean);
+  if (missing.length) return {error: "Check the record: " + missing.join(", ") + "."};
+  return {record, reference: match[1] + "#" + match[2]};
+}
+
+function fitField() {
+  const field = $("pr-url");
+  field.rows = field.value.includes("\n") ? Math.min(18, field.value.split("\n").length + 1) : 1;
+}
+
 $("pr-url").addEventListener("input", () => {
   $("pr-url").setCustomValidity("");
+  fitField();
+});
+$("pr-url").addEventListener("keydown", event => {
+  // A URL submits on Enter like the old one-line field; a record needs new lines.
+  if (event.key === "Enter" && !$("pr-url").value.trim().startsWith("{")) {
+    event.preventDefault();
+    $("submit-pr").requestSubmit();
+  }
+});
+$("private-template").addEventListener("click", () => {
+  $("pr-url").value = JSON.stringify(privateTemplate, null, 2);
+  $("pr-url").setCustomValidity("");
+  fitField();
+  $("pr-url").focus();
 });
 $("submit-pr").addEventListener("submit", event => {
   const field = $("pr-url");
-  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9][0-9]{0,17})(?:\/(?:files|changes|commits|checks))?\/?(?:[?#][^\s]*)?$/i.exec(field.value.trim());
+  const text = field.value.trim();
+  const title = $("submit-title");
+  $("submit-note").hidden = true;
+  if (text.startsWith("{")) {
+    const parsed = privateRecord(text);
+    if (parsed.error) {
+      event.preventDefault();
+      field.setCustomValidity(parsed.error);
+      field.reportValidity();
+      return;
+    }
+    title.value = title.dataset.prefix + " " + parsed.reference;
+    field.value = JSON.stringify(parsed.record, null, 2);
+    const query = new URLSearchParams({body: field.value, title: title.value});
+    if ($("submit-pr").action.length + query.toString().length > maxIssueUrl) {
+      event.preventDefault();
+      const open = () => { location.href = $("submit-pr").action + "?" + new URLSearchParams({title: title.value}); };
+      navigator.clipboard.writeText(field.value).then(() => {
+        $("submit-note").textContent = "The record is too long to prefill. It is on your clipboard: paste it as the issue body.";
+        $("submit-note").hidden = false;
+        setTimeout(open, 1500);
+      }, () => {
+        field.setCustomValidity("The record is too long to prefill. Open a new issue titled \"" + title.value + "\" and paste the record as its body.");
+        field.reportValidity();
+      });
+    }
+    return;
+  }
+  const match = prUrl.exec(text);
   const repo = match && snapshot.repositories.find(name => name.toLowerCase() === match[1].toLowerCase());
   if (!repo) {
     event.preventDefault();
-    field.setCustomValidity("Enter a GitHub pull request URL from a repository tracked by this dashboard.");
+    field.setCustomValidity("Enter a GitHub pull request URL from a repository tracked by this dashboard, or a private PR record.");
     field.reportValidity();
     return;
   }
   field.value = "https://github.com/" + repo + "/pull/" + match[2];
-  const title = $("submit-title");
   title.value = title.dataset.prefix + " " + repo + "#" + match[2];
 });
 render();

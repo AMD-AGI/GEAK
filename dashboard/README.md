@@ -90,8 +90,14 @@ After a complete scan succeeds, the entire snapshot is replaced.
 
 ## Add a private PR
 
-The collector cannot read PRs in private repositories, such as Inferact's. Add one by hand
-to [private-prs.json](private-prs.json) in a PR to this repository:
+The collector cannot read PRs in private repositories, such as Inferact's. Describe one in a
+record instead: click **Submit PR link**, then **Insert private PR template**, fill it in and
+click **Submit PR**. GitHub opens a prefilled `[Dashboard PR]` issue; click **Create**. A record
+too long to prefill is copied to the clipboard instead, to paste as the issue body. Only a
+registered member who is the record's author or co-author can submit it, from their own account.
+To update the record, submit it again or edit the issue body; the latest version of each PR URL
+wins. Maintainers can also add records to [private-prs.json](private-prs.json), which override
+submitted ones:
 
 ```json
 [
