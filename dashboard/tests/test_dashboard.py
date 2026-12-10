@@ -22,7 +22,7 @@ def llm_reply(**fields):
 
 
 def gain(**fields):
-    return {"metric": "P90 interactivity", "reported": "+13.5%", "form": "change", "lower_is_better": False, "low": 13.5, "high": 13.5, "workload": "c1024",
+    return {"metric": "P90 interactivity", "reported": "+13.5%", "form": "change", "lower_is_better": False, "low": 13.5, "high": 13.5, "versus": "", "workload": "c1024",
             "quote": "+13.5% P90 interactivity at c1024", "source": 0, "family": "Interactivity", **fields}
 
 
@@ -78,6 +78,13 @@ class LlmTests(unittest.TestCase):
                                             family="Inter-token latency", quote="63-64% ITL improvement")])
         d = llm.extract("t", [(PR, "we see 63-64% ITL improvement")], request=lambda _: reply)
         self.assertEqual(d["model_gain"][0]["text"], "63.0–64.0%")
+
+    def test_one_chip_per_model_and_baseline_kept(self):
+        reply = llm_reply(models=["DeepSeek-V4", "DeepSeek-V4-Pro", "GLM-5.2-MXFP4", "GLM-5.2", "Qwen3.5-397B-A17B-FP8"],
+                          model_gains=[gain(versus="spec decoding off")])
+        d = llm.extract("t", [(PR, "+13.5% P90 interactivity at c1024")], request=lambda _: reply)
+        self.assertEqual([m["text"] for m in d["models"]], ["DeepSeek-V4-Pro", "GLM-5.2", "Qwen3.5-397B-A17B"])
+        self.assertEqual(d["model_gain"][0]["versus"], "spec decoding off")
 
     def test_missing_or_truncated_tool_call_fails_the_scan(self):
         with self.assertRaises(llm.ExtractionError):

@@ -8,8 +8,9 @@ from urllib.request import Request, urlopen
 
 DEFAULT_MODEL = "claude-opus-5-5"
 # Bump when the recorded fields change so every PR is read again.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_SOURCE_CHARS = 60000
+QUANT_SUFFIX = re.compile(r"[-_ ](?:FP8|FP4|MXFP4|MXFP8|NVFP4|BF16|FP16|INT4|INT8|W4A16|W8A8|AWQ|GPTQ)$", re.I)
 FAMILIES = ("Token throughput", "Request throughput", "Interactivity", "End-to-end latency", "TTFT", "TPOT",
             "Inter-token latency", "Other")
 GAIN = {
@@ -27,17 +28,18 @@ GAIN = {
         "low": {"type": "number", "description": "Smallest stated number among the cases, in the unit of form: percent for improvement and change (keep the sign for change), ratio for speedup."},
         "high": {"type": "number", "description": "Largest stated number among the cases, same unit. Equal to low for a single case."},
         "values": {"type": "string", "description": "Baseline → optimized absolute values with unit when given, e.g. '17.35 → 16.14 ms'. Empty otherwise."},
+        "versus": {"type": "string", "description": "Empty when the baseline is the same setup without this PR (main or the base branch). Otherwise what the baseline is, e.g. 'spec decoding off', 'no context parallel', 'BF16 instead of FP8'."},
         "workload": {"type": "string", "description": "Benchmark conditions: hardware, parallelism, concurrency, ISL/OSL, shapes. Empty if not stated."},
         "quote": {"type": "string", "description": "Shortest verbatim excerpt (≤ 300 characters) of the source that states this result, including its numbers."},
         "source": {"type": "integer", "description": "Index of the source the quote comes from."},
     },
-    "required": ["metric", "reported", "form", "lower_is_better", "low", "high", "workload", "quote", "source"],
+    "required": ["metric", "reported", "form", "lower_is_better", "low", "high", "versus", "workload", "quote", "source"],
 }
 SCHEMA = {
     "type": "object",
     "properties": {
         "summary": {"type": "string", "description": "One sentence on what the PR changes."},
-        "models": {"type": "array", "items": {"type": "string"}, "description": "Models whose performance the PR targets or measures, canonical names such as 'DeepSeek-V4-Pro'. Not models that only appear in paths, flags or image tags."},
+        "models": {"type": "array", "items": {"type": "string"}, "description": "Target models whose performance the PR targets or measures, as released names such as 'DeepSeek-V4-Pro' or 'Qwen3.5-397B-A17B', without precision or quantization suffixes (FP8, MXFP4, BF16). Not draft or speculative-decoding heads, and not models that only appear in paths, flags or image tags."},
         "kernels": {"type": "array", "items": {"type": "string"}, "description": "Kernels or operators the PR adds or changes."},
         "stages": {"type": "array", "items": {"type": "string", "enum": ["prefill", "decode", "training", "forward", "backward", "inference"]}},
         "kernel_gains": {"type": "array", "items": GAIN, "description": "Measured kernel- or operator-level relative changes of this PR against its baseline."},
@@ -55,6 +57,7 @@ Rules:
 - Results of a previous revision or of a different PR are not this PR's results, unless the author presents them as current.
 - Record numbers as the author states them and choose form accordingly; do not convert between forms. When a table gives only baseline and optimized values, record the signed percent change (optimized / baseline − 1) with form 'change' and say so in the metric, e.g. 'TPOT p50 (calculated)'.
 - Total token throughput (TTT), TPUT and output or total tok/s are family 'Token throughput'.
+- Skip cases the author says the shipped code does not run, e.g. a backend forced for comparison where the dispatch keeps the old path.
 - Kernel-level (microbenchmarks, operator or layer latency) goes in kernel_gains; end-to-end serving or model metrics go in model_gains.
 - Startup, compile or graph-capture time, memory or KV-cache capacity, and acceptance length are not serving performance: give them family 'Other'.
 - Explicit author lines such as 'Model:', 'Kernel:', 'Kernel gain:' or 'Model gain:' take precedence.
@@ -157,6 +160,8 @@ def gain_entry(item, sources, kernel):
              "uplift": round((high - 1) * 100, 1)}
     if item.get("values", "").strip():
         entry["values"] = item["values"].strip()
+    if item.get("versus", "").strip():
+        entry["versus"] = item["versus"].strip()
     if item.get("workload", "").strip():
         entry["benchmark"] = item["workload"].strip()
     if item.get("family") in FAMILIES:
@@ -186,7 +191,12 @@ def extract(title, sources, *, request=call):
     url = sources[0][0]
 
     def names(key):
-        return [{"text": v.strip(), "url": url} for v in dict.fromkeys(result.get(key) or []) if isinstance(v, str) and v.strip()]
+        values = [v.strip() for v in result.get(key) or [] if isinstance(v, str) and v.strip()]
+        if key == "models":
+            values = [QUANT_SUFFIX.sub("", v) for v in values]
+            # One chip per model: 'DeepSeek-V4' gives way to 'DeepSeek-V4-Pro' named in the same PR.
+            values = [v for v in values if not any(o != v and o.casefold().startswith(v.casefold() + "-") for o in values)]
+        return [{"text": v, "url": url} for v in dict.fromkeys(values)]
 
     def gains(key):
         entries = []
