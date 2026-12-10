@@ -2642,10 +2642,12 @@ const megaLeft = async (tag) => {
 // Pulled, not pushed: paths only, read when useful. One lane of round 1 gets none (against anchoring, and so a run
 // can compare lanes with and without it).
 // The list is filtered to this GPU by code (scripts/mega_cards.py), not by the prompt.
-// Code first: stored designs from the start; prose cards (no measured gain across four cases, and the cause of a
-// misled TP4 run) only for a lane that is stuck, unless mega_cards=always|off.
+// Default knowledge = this operator's own stored versions (seed lanes, verified here; they cannot lower the delivery).
+// Off by default, on request: other operators' stored designs (mega_designs=on, unproven) and prose cards
+// (mega_cards=stuck|always; no measured gain across four cases on two GPUs, and a misled TP4 run).
 let megaCards = '', megaProse = '';
-const MEGA_CARDS = ['always', 'off'].includes(String(A.mega_cards)) ? String(A.mega_cards) : 'stuck';
+const MEGA_CARDS = ['always', 'stuck'].includes(String(A.mega_cards)) ? String(A.mega_cards) : 'off';
+const MEGA_DESIGNS = String(A.mega_designs) === 'on';
 const megaKnowledge = (l) => (l && l.cold ? {} : { TARGET_GFX: GFX, ...(megaCards ? { KNOWLEDGE: megaCards } : {}),
   ...(megaProse && (MEGA_CARDS === 'always' || (l && l.stuck)) ? { CARDS: megaProse } : {}) });
 // The store groups entries by direction; mode=mega labels them by launch count, one best entry per rung.
@@ -2826,14 +2828,14 @@ const MEGA_STRATEGY = {
       }
       return { positive_control: pool };
     })();
-    if (round === 1 && !megaCards && (USE_LEARNED_READ || KERNEL_KNOWLEDGE_DIR || WARM_START_ON)) {
+    if (round === 1 && !megaCards && (MEGA_DESIGNS || MEGA_CARDS !== 'off')) {
       const out = `${EVAL_DIR}/knowledge.md`, prose = MEGA_CARDS === 'off' ? '' : `${EVAL_DIR}/cards.md`;
       const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_cards.py --gfx ${shq(GFX)} --out ${out}` +
-        (WARM_START_ON && KB_ARTIFACTS_DIR ? ` --store ${KB_ARTIFACTS_DIR} --kernel ${shq(KERNEL_NAME)}` : '') +
-        (USE_LEARNED_READ ? ` --learned ${LEARNED_DIR}` : '') +
-        (KERNEL_KNOWLEDGE_DIR ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : '') +
+        (MEGA_DESIGNS && KB_ARTIFACTS_DIR ? ` --store ${KB_ARTIFACTS_DIR} --kernel ${shq(KERNEL_NAME)}` : '') +
+        (USE_LEARNED_READ && prose ? ` --learned ${LEARNED_DIR}` : '') +
+        (KERNEL_KNOWLEDGE_DIR && prose ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : '') +
         ` --cards-out ${prose || '/dev/null'}`, 'mega:cards');
-      if (r && r.ok) { megaCards = out; megaProse = prose; }
+      if (r && r.ok) { megaCards = MEGA_DESIGNS ? out : ''; megaProse = prose; }
     }
     if (round === 1 && megaKbSeeds.length && !megaLanes.some((l) => l.seed)) {   // stored versions, verified here
       const ed = shq(megaEditable().join(','));

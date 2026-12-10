@@ -205,12 +205,12 @@ the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
   (`scripts/mega_ab.py`) re-measures up to three finalists; code installs the fastest that holds
   (`final_patch.diff`) and exports the most fused one that beats the baseline (`final_fused_patch.diff`).
 - **Experience store.** mega uses the lane's store like `optimize` does. WarmStart reads stored versions of this
-  operator (`target_language` defaults to `mega`); each becomes a seed lane `kb_*` that is verified in the run like
-  any head, so a repeated task starts at its best known version. Planner and authors may read the learned cards
-  (`knowledge/learned/`, sections `mega_moe`, `mega_attention`) and the method cards in
-  `perf_knowledge/optimization/multi_gpu_fusion/`. At the end both deliverables are written back, labelled by
-  launch count (`mega-<n>-launch`), and update_experience curates a card (`SCOPE=mega`).
-  `warm_start=off` and `use_learned_kb=false` give a cold run.
+  operator (`target_language` defaults to `mega`); each becomes a seed lane `kb_*` verified in the run like any head,
+  so a repeated task starts at its best known version and cannot deliver below it. At the end both deliverables are
+  written back, labelled by launch count (`mega-<n>-launch`), and update_experience curates a card (`SCOPE=mega`).
+  Other knowledge is off by default and opt-in: `mega_designs=on` lists other operators' stored designs (the model
+  judges which is close), `mega_cards=stuck|always` hands the learned and method cards filtered to this GPU to a
+  stalled lane or to every lane (no measured gain across four cases on two GPUs). `warm_start=off` gives a cold run.
 - **Time.** Pass `deadline_epoch`. Without it mega reads the clock at round 1 and stops after
   `mega_time_budget_s` (default 28800, 8 h), with a warning in the log.
 - **State.** With `state_dir` the lane registry is written every round; `mega_resume_state=true` continues it.

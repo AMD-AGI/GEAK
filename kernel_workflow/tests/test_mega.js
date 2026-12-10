@@ -313,7 +313,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
 
   console.log('# experience store: seed lanes, knowledge, write-back parent (D44)');
   const head = 'a'.repeat(40);
-  const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk', ws: true },
+  const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk', ws: true, mega_designs: 'on', mega_cards: 'stuck' },
     analysis: { modifiable_files: ['kernel_src/*'] },
     replies: { 'mega:calibrate': CAL, 'mega:seed kb_1': { ok: true, out: `${head}\n` }, 'mega:cards': { ok: true, out: '9' }, 'mega:seed kb_2': { ok: false, out: 'conflict' },
       'mega:verify r1 kb_1': { ...good(), launches: [{ case: 't64', base: 8, cand: 1 }] },
@@ -367,7 +367,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(rp3.directions.map((d) => d.lane.id).includes('barrier'), 'a stalled leader below the baseline gives the parked rival its slot back');
 
   console.log('# prose cards only for a stuck lane (four cases: no measured gain; TP4 misled)');
-  const ck = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk' },
+  const ck = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk', mega_designs: 'on', mega_cards: 'stuck' },
     replies: { 'mega:calibrate': CAL, 'mega:cards': { ok: true, out: '9' }, 'mega:plan': { lanes: [] },
       'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });
   await ck.MEGA_STRATEGY.beforeRound(1);
@@ -381,6 +381,11 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const [pa, pb] = ck.calls.filter((c) => c.label.startsWith('mega:author')).map((c) => c.prompt);
   ok(/"CARDS":"\/e\/cards\.md"/.test(pa) && !/"CARDS"/.test(pb) && /"KNOWLEDGE":"\/e\/knowledge\.md"/.test(pb),
     'a lane that gained under 3% since the last plan gets the cards; a moving lane gets only the code list');
+
+  const df = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk', ws: true }, replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
+  await df.MEGA_STRATEGY.beforeRound(1); await df.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
+  ok(!df.calls.some((c) => c.label === 'mega:cards') && !/KNOWLEDGE|CARDS/.test(df.calls.find((c) => c.label === 'mega:plan r1').prompt),
+    'by default only this operator\'s stored versions are used (seed lanes); other designs and prose cards are opt-in');
 
   console.log('# no deadline: the default budget, with a warning');
   const nodl = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:clock': { ok: true, out: '1000\n' } } });

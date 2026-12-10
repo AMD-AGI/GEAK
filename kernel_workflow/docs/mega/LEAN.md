@@ -50,7 +50,8 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
 - **Memory = the lane's experience store** (no second store). WarmStart reads stored versions of this operator;
   each becomes a seed lane `kb_*`, verified in the run like any head, so the ladder and the final candidates start at
   the best known version (a repeated task does not go back). The learned cards (`mega_moe`, `mega_attention`) and
-  the method cards in `perf_knowledge/optimization/multi_gpu_fusion/` are optional reading. At the end both
+  the method cards in `perf_knowledge/optimization/multi_gpu_fusion/` are opt-in (`mega_cards`), as are other
+  operators' stored designs (`mega_designs`): prose showed no measured gain across four cases on two GPUs. At the end both
   deliverables are written back labelled by launch count (`mega-<n>-launch`, so the store keeps one best entry per
   rung), and update_experience curates a card from the ladder and the board.
 - **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
