@@ -2743,10 +2743,20 @@ const megaCalOk = async () => !!megaCal && megaCalibrated(((await megaCal) || {}
 async function megaCheck(l, head, round) {
   if (!(await megaCalOk())) return;
   const out = `${EVAL_DIR}/round_${round}/${l.id}/verify_${head.slice(0, 7)}`;
-  const ver = await megaVerify(l, head, out, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
-  if (ver && megaErrArgs()) ver.accuracy = ((await megaChecked(ver.error_check_out, `${out}/err.out`, l.id)) || {})
-    .accuracy;
+  let ver;
+  if (bench && bench.ab_perf_cmd) {   // the script measures the deliverable; verify adds launches, replay, rules
+    const ab = await megaScript(l, head, out, MEGA_PAIRS, `mega:ab r${round} ${l.id}`);
+    const v = ab && ab.correctness === 'pass' &&
+      await megaVerify(l, head, out, 0, `mega:verify r${round} ${l.id}`, true);
+    ver = ab && { ...(v || {}), correctness: v ? ab.correctness : 'fail', pairs: ab.pairs, null_pairs: ab.null_pairs,
+      accuracy: ab.accuracy };
+  } else {
+    ver = await megaVerify(l, head, out, MEGA_PAIRS, `mega:verify r${round} ${l.id}`);
+    if (ver && megaErrArgs()) ver.accuracy = ((await megaChecked(ver.error_check_out, `${out}/err.out`, l.id)) || {})
+      .accuracy;
+  }
   const g = megaGate(ver, MEGA_PAIRS);
+  if (g.pass && bench && bench.ab_perf_cmd) megaAb[head] = ver;   // the final tops it up
   log(`Mega r${round}: ${l.id} ${head.slice(0, 7)} author ${l.sent}x, ` +
     `verify ${g.score ? g.score.toFixed(4) : '-'}x ${g.pass ? 'PASS' : `fail (${g.why})`}.`);
   // launches per call per rank
@@ -2766,9 +2776,9 @@ const megaErrCmd = (l, head, out) => `mkdir -p ${out} && cd ${EVAL_DIR}/baseline
   `gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/scripts/mega_ab.py --cand-tree ${l.tree} --cand-head ${head} ` +
   `--perf true --correct ${shq(bench.ab_correct_cmd)} --pairs 0 --nulls 0 --scratch ${out}/err${megaOnly()}` +
   `${megaErrArgs()} | tee ${out}/err.out`;
-function megaVerify(lane, head, outDir, pairs, label) {
+function megaVerify(lane, head, outDir, pairs, label, timed = false) {
   return agentT(roleAgent('verify_engineer', 'verify', `Measure lane ${lane.id} at ${head}.`, {
-    ...(megaErrArgs() ? { ERROR_CHECK: megaErrCmd(lane, head, outDir) } : {}),
+    ...(timed ? { TIMED_BY_SCRIPT: 'true' } : megaErrArgs() ? { ERROR_CHECK: megaErrCmd(lane, head, outDir) } : {}),
     TASK, CAND_TREE: lane.tree, CAND_HEAD: head, BASELINE_TREE: `${EVAL_DIR}/baseline`, PAIRS: pairs,
     OUTPUT_DIR: outDir, TARGET_GUARDS, BASELINE_PER_CASE, GPU_ID: megaGpus(),
     GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob), SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, EDITABLE: megaEditable(),
@@ -2776,18 +2786,28 @@ function megaVerify(lane, head, outDir, pairs, label) {
     timeout_marker: true });
 }
 
-// The finalist's numbers come from a fixed script running the task's own UT in one lease (scripts/mega_ab.py), not
-// an agent's report; a checksum guards the transcription; rules and launches passed at verify.
+// Timing comes from a fixed script running the task's own UT on the deliverable in one lease (scripts/mega_ab.py),
+// not an agent's report; a checksum guards the transcription. A head verified this way gets only its verify's pairs
+// again at the final, pooled with them (MoE 12-10: a full 2x re-measure took 1 h); a fresh half still checks the
+// pick (the best of many verifies is biased high). Without the script the final is an agent verify, 2x the pairs.
 const shq = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
-async function megaFinal(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
-  if (!(bench && bench.ab_perf_cmd)) return megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`);
+const megaAb = {};   // head -> its passing verify, timed by the script
+async function megaScript(l, head, out, pairs, label) {
   const r = await megaRun(`mkdir -p ${out} && cd ${EVAL_DIR}/baseline && GEAK_GPU_RUN_TIMEOUT=7200 ` +
     `bash ${WORKFLOW_DIR}/scripts/gpu_lock.sh ${megaGpus()} python3 ${WORKFLOW_DIR}/scripts/mega_ab.py ` +
     `--cand-tree ${l.tree} --cand-head ${head} --perf ${shq(bench.ab_perf_cmd)} ` +
-    `--correct ${shq(bench.ab_correct_cmd || '')} --pairs ${2 * MEGA_PAIRS} --scratch ${out}/ab${megaOnly()}` +
-    `${megaErrArgs()} | tee ${out}/ab.out`, `mega:final ${l.id}`);
-  const j = await megaChecked(r && r.out, `${out}/ab.out`, l.id);
-  return j && { ...j, constraints: 'pass' };
+    `--correct ${shq(bench.ab_correct_cmd || '')} --pairs ${pairs} --scratch ${out}/ab${megaOnly()}` +
+    `${megaErrArgs()} | tee ${out}/ab.out`, label);
+  return megaChecked(r && r.out, `${out}/ab.out`, l.id);
+}
+async function megaFinalGate(l, head, out = `${EVAL_DIR}/final/${l.id}_${head.slice(0, 7)}`) {
+  if (!(bench && bench.ab_perf_cmd)) {
+    return megaGate(await megaVerify(l, head, out, 2 * MEGA_PAIRS, `mega:final ${l.id}`), 2 * MEGA_PAIRS);
+  }
+  const v = megaAb[head], j = await megaScript(l, head, out, (v ? 1 : 2) * MEGA_PAIRS, `mega:final ${l.id}`);
+  const both = v && j && { ...v, ...j, pairs: [...v.pairs, ...j.pairs], null_pairs: [...v.null_pairs, ...j.null_pairs],
+    launches: v.launches, graph_replay: v.graph_replay };
+  return megaGate(v ? both : j && { ...j, constraints: 'pass' }, 2 * MEGA_PAIRS);
 }
 // The script's JSON line against its checksum; a failing relay is read again from the file (MoE 12-06 lost a 1.40x).
 async function megaChecked(o, file, id) {
@@ -3026,12 +3046,12 @@ const MEGA_STRATEGY = {
     const fu = rungs[0], ed = megaEditable().map(shq).join(' ');
     let pre = null;   // the fused rung's final measurement, when it is the main deliverable
     if (fu && !(fast[0] && fast[0].head === fu.head)) {
-      const g = megaGate(await megaFinal(fu.l, fu.head), 2 * MEGA_PAIRS);
+      const g = await megaFinalGate(fu.l, fu.head);
       if (g.pass && fast[0] && g.score >= fast[0].score * (1 - (g.noise || 0))) pre = { head: fu.head, g };
       const fp = `${EVAL_DIR}/final_fused_patch.diff`;
-      const w = g.pass && !pre && await megaRun(`git -C ${fu.l.tree} diff --binary ` +
-        `$(git -C ${CANONICAL} rev-parse HEAD) ` +
-        `${fu.head}${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:fused');
+      const w = g.pass && !pre && await megaRun(ed ? `${megaDelivDiff(`git -C ${fu.l.tree}`,
+        `$(git -C ${CANONICAL} rev-parse HEAD)`, fu.head)} > ${fp}` : `git -C ${fu.l.tree} diff --binary ` +
+        `$(git -C ${CANONICAL} rev-parse HEAD) ${fu.head} > ${fp}`, 'mega:fused');
       if (w && w.ok) megaDelivered.fused = { n: fu.n, score: g.score, patch: fp };
       log(`Mega final: most fused ${fu.l.id} ${fu.head.slice(0, 7)} (${fu.n} launches) ` +
         (pre ? `holds at ${g.score.toFixed(4)}x, the fastest within noise: the main deliverable.`
@@ -3041,7 +3061,7 @@ const MEGA_STRATEGY = {
       .filter((c, i, a) => a.findIndex((d) => d.head === c.head) === i);
     for (const { l, head } of cands.slice(0, 3)) {
       if (megaDeadline && (await megaLeft('mega-final')) < 600) break;
-      const g = pre && head === pre.head ? pre.g : megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
+      const g = pre && head === pre.head ? pre.g : await megaFinalGate(l, head);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       // Authors may return short shas; only the deliverable (the editable paths) is shipped.
       // (no `git apply --allow-empty`: git < 2.35 rejects the flag, so an empty diff is skipped instead)

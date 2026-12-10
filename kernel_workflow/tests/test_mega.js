@@ -264,6 +264,21 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(/scripts\/mega_ab\.py --cand-tree \/t --cand-head h1abcdef --perf 'python3 scripts\/task_runner\.py performance'/.test(fc.prompt) &&
     !ab.calls.some((c) => c.label.startsWith('mega:verify')) && ab.state().finalWinner && Math.abs(ab.state().cumulative - 208 / 150) < 1e-9,
     'the finalist is measured by the fixed script, not an agent report');
+  const abv = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
+    bench: { ab_perf_cmd: 'p', ab_correct_cmd: 'c' }, replies: { 'mega:calibrate': CAL, 'mega:ab': { ok: true, out: `${abj}\nSUM ${sum}` }, 'mega:final': { ok: true, out: `${abj}\nSUM ${sum}` },
+      'mega:verify': { ...good(), pairs: [] }, 'mega:author': auth([['h1', 1.003], ['h2', 1.3], ['h2', 1.3], ['h2', 1.3]]), 'mega:install': { ok: true, out: 'x' } } });
+  await abv.MEGA_STRATEGY.beforeRound(1);
+  const al = { id: 'a', tree: '/t', head: 'h0', attempts: 0 };
+  abv.lanes().push(al);
+  await abv.MEGA_STRATEGY.author(1, { lane: al, goal: 'g' });
+  const avc = abv.calls.find((c) => c.label.startsWith('mega:verify'));
+  ok(al.verified_head === 'h2' && Math.abs(al.score - 208 / 150) < 1e-9 && /"TIMED_BY_SCRIPT":"true"/.test(avc.prompt) &&
+    abv.calls.some((c) => c.label.startsWith('mega:ab') && /mega_ab\.py .*--pairs 4 /.test(c.prompt)),
+    'with the fixed script, verify is timed by it on the deliverable; the agent adds launches, replay and rules');
+  await abv.MEGA_STRATEGY.afterLoop();
+  const afc = abv.calls.filter((c) => c.label.startsWith('mega:final'));
+  ok(afc.length === 1 && /--pairs 4 /.test(afc[0].prompt) && abv.state().finalWinner && abv.state().finalWinner.id === 'a',
+    'a head the script timed at verify gets only its pairs again at the final, pooled with them (MoE 12-10: 2x took 1 h)');
   const badsum = sandbox({ bench: { ab_perf_cmd: 'p' }, replies: { 'mega:calibrate': CAL, 'mega:final': { ok: true, out: `${abj}\nSUM ${sum + 1}` },
     'mega:install': { ok: true, out: 'x' } } });
   badsum.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
@@ -406,7 +421,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 500, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 520, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');

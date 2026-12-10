@@ -6,6 +6,9 @@ own UT, following `SKILL_DIR/knowledge/mega/measure.md`. Do not edit either tree
 
 ## Steps
 
+With `TIMED_BY_SCRIPT`, a fixed script has already run correctness, the errors and every timed pair on the
+deliverable: skip steps 1 and 2 and return `correctness` `pass` with empty `pairs`.
+
 1. Correctness on the candidate head (full UT). With `ERROR_CHECK`, run it exactly once as this step (it runs the
 UT's correctness on both trees and reads every output's error) and return its last two lines verbatim in
 `error_check_out`; precision is then judged in code from them, not by you. 2. At least `PAIRS` alternating base/cand performance pairs,

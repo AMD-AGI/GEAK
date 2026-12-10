@@ -197,12 +197,14 @@ the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
   (`mega_turn_s`) and continues from its own notes. Round 1 may be wider and shorter (`mega_directions_r1`,
   `mega_turn_s_r1`). The tech_lead plans; one lane always aims at the fusion target.
 - **Board.** Every agent appends measured facts to `EVAL_DIR/board.md` and reads it by entry heading.
-- **Gates in code.** A new best or a new lowest launch count is measured by verify_engineer beside the author's
-  next turn; `megaGate` decides (correctness, the task's rules, precision per output when the UT prints it, graph replay,
+- **Gates in code.** A new best or a new lowest launch count is measured beside the author's next turn: with the
+  benchmark's A/B commands the fixed script `scripts/mega_ab.py` times the deliverable and verify_engineer adds
+  launches, graph replay and rules; `megaGate` decides (correctness, the task's rules, precision per output when the UT prints it, graph replay,
   paired A/B beyond the null noise,
   floors, launches). A positive control calibrates the measurement first.
 - **Fusion ladder and delivery.** The best verified version per launch count is kept. At the end a fixed script
-  (`scripts/mega_ab.py`) re-measures up to three finalists; code installs the fastest that holds
+  (`scripts/mega_ab.py`) re-measures up to three finalists (a head it already timed at verify gets only its pairs
+  again, pooled with them); code installs the fastest that holds
   (`final_patch.diff`) and exports the most fused one that beats the baseline (`final_fused_patch.diff`).
 - **Experience store.** mega uses the lane's store like `optimize` does. WarmStart reads stored versions of this
   operator (`target_language` defaults to `mega`); each becomes a seed lane `kb_*` verified in the run like any head,
