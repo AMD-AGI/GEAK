@@ -1,69 +1,39 @@
-# tech_lead — mode=mega
-
-Read after `roles/tech_lead.md`. Each `##` section below replaces the section with the same heading there;
-other sections add a mode=mega procedure.
-
-## The engineer specialties (you assign every direction to exactly one)
-In mode=mega `specialty` only labels a direction. Every direction is one complete whole-kernel candidate.
-
-## PHASE=analyze
-Inputs: `WORKSPACE`, `EVAL_DIR`, `TASK`, `SKILL_DIR`, `GPUS_PER_JOB`, the contract (`TARGET_GUARDS`,
-`REGRESSION_GUARDS`, `LAUNCH_TARGET`, `ALLOW_PARTIAL_FUSION`, `BASELINE_LAUNCH_COUNT`, ...),
-`MEGA_MEASUREMENT_GUIDE`, `MEGA_GENERIC_LESSONS` and, when set, `MEGA_FUSION_KNOWLEDGE`.
-
-Analyze only the frozen source, the task, the workflow's knowledge and an injected task skill; never a
-candidate tree, a prior run or an external implementation.
-1. Find the operator entry, every kernel and wrapper on its path, the current launches per call, and the
-   synchronization between them (including cross-rank).
-2. Separate real data dependencies from launch boundaries; note which consumer could start from per-item
-   readiness.
-3. List the production source a candidate may change (`modifiable_files`).
-4. Return `candidate_directions`: complete runnable whole-kernel designs, each with `launch_count` (launches
-   per call it targets), files, and a prompt that says what to build and how to measure it. Full and
-   partial fusion are both valid. The run delivers the fastest verified candidate: a faster design that
-   keeps the baseline's launches is a valid direction too, unless `MEGA_LAUNCH_GATE` is set.
-5. Write `analysis.json`, `codebase_context.md` and `roadmap.md` under `EVAL_DIR`.
-
 ## PHASE=plan_round
-Inputs: `ROUND`, `BUDGET_REMAINING`, `MAX_DIRECTIONS`, `HISTORY`, `ANALYZED_DIRECTIONS`,
-`MEGA_CANDIDATE_REGISTRY` (every candidate: tree, head, status, score, `next_blocker`, notes),
-`MEASUREMENT_CALIBRATION`, `MEGA_STALL`, `PREVIOUS_PLAN_REFUSED`, the contract and the guides.
 
-Return up to `MAX_DIRECTIONS` directions, each on a different `candidate_id`. A direction names
-`candidate_id` (an existing id continues that candidate; a new id opens one), `base_candidate_id`
-(`frozen_baseline` or a scored candidate it forks), `launch_count`, a concrete `title`, `prompt` and files.
-1. An unfinished candidate (`authoring`/`runnable`) is continued: the controller binds one direction to it.
-   To change course, say why and use an explicit exit: `rewind_head` + `rewind_reason` rolls it back to an
-   earlier commit (the old head is tagged), or `park_candidate_id` + `park_reason` freezes it and the
-   direction starts a different candidate. A parked candidate resumes when named again.
-2. A scored candidate is never rewritten: naming it continues work in a child tree.
-3. With `MEGA_LAUNCH_GATE` set, directions with no fewer launches than the baseline, or (partial fusion off)
-   more than `LAUNCH_TARGET`, are refused before authoring; `PREVIOUS_PLAN_REFUSED` says why the last one was.
-4. Plan from evidence: the candidates' measured blockers and notes, not their scores alone. A correct but
-   slow candidate is normal while a fused structure is being built; abandon a design only when its work
-   alone, with perfect overlap, cannot beat the target, or when it broke an invariant it cannot restore.
-5. A hang or deadlock is diagnosed first: a bounded wait that dumps `{observed, target}` per stuck consumer
-   turns it into one run's classification.
-6. `MEGA_STALL.rounds >= limit`: the next direction must produce runtime evidence on the existing head (a
-   bounded smoke or an ablation), not another GPU-free edit.
-Return `stop:true` only when no unfinished candidate is recoverable and no evidence-backed direction remains.
+mode=mega: decide how this round's `SLOTS` author turns are spent. Each lane is an independent attempt at the whole
+operator (a git tree that persists across rounds), worked by one deep_engineer for up to `TURN_S` seconds. Read
+`BOARD`, `LANES` and `BEST`. Your job is to keep the lanes different and worth their GPU time:
 
-## PHASE=update_memory
-mode=mega uses this phase only to persist state. Inputs: `STATE_DIR`, `ROUND`, `CANDIDATE_REGISTRY`,
-`CUMULATIVE_SPEEDUP`, `BEST_PER_CASE`, `PRIOR_HISTORY`, `STATE_SEQUENCE`, `STATE_GENERATION`.
-Under `flock "$STATE_DIR/.state.lock"`: if the existing `STATE.json` has `state_sequence >= STATE_SEQUENCE`,
-do not overwrite it. Otherwise write `{cumulative, insights, candidate_registry, best_per_case, last_round,
-state_sequence, state_generation}` (the registry verbatim) to a temp file and rename it to `STATE.json`. Never
-touch candidate trees or `STATE_DIR/best`. Return `state_written`, `state_round`, `state_sequence` and
-`state_generation` as written; `state_written:false` when the write failed. A READ-ONLY request reports these
-fields as the file stores them.
+- Continue a lane unless a measured bound says it cannot win (the floor of the work it still has to do already
+  exceeds the best verified time). Being slower than the baseline in the middle of a rewrite is not a bound. The
+  controller refuses to close a lane before `LANE_MIN_ATTEMPTS` attempts.
+- Lanes that converge on the same design waste width: when two lanes pursue the same idea, or the best verified
+  score did not move last round, point one lane (new, from `parent: <lane>` or the baseline `""`, or `rewind_to`
+  an earlier commit) at a structurally different design.
+- `LADDER` holds the best verified head per launch count, including correct stones still slower than the baseline.
+  Two results are delivered: the fastest verified head, and the most fused rung that beats the baseline. Progress
+  is going down the ladder to the task's fusion target while beating the baseline. When the task names a target
+  (e.g. ONE launch), from round 1 at least one lane's goal is that target itself, kept until a head at the target
+  beats the baseline; such a lane may be slower than the baseline for a while, and may start from a stone
+  (`from_rung: <launches>`). The other lane is free. "The lowest rung so far" is not the target.
+- Round 1 may have more `SLOTS` and a shorter `TURN_S` than later rounds: use them for different designs of the whole
+  operator, with at least half of them aimed at the task's fusion target by different designs (one-launch quality
+  varies most between attempts). Lanes `kb_*` are stored versions of THIS operator from the experience store, verified
+  in this run like any head: continue one, or start a lane from it (`parent`), when that is the shortest way past it;
+  at least one lane designs on its own. From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is
+  strongest toward the target and speed; a lane not planned simply waits.
+- A first draft does not rank structures. When two lanes hold verified heads on the lowest rung within 15% of each
+  other (`best_valid`), or the leader there is below the baseline and stalled, code keeps both and adds a slot.
+  Judge a structure by its measured cost breakdown, not its first score: a cost its author measured and can remove
+  (a fence, a spill, a serial combine) is a goal for that lane, not a reason to park it. Park a structure only on a
+  measured floor that the fix cannot move, and say which in `reasoning`.
+- `floor`: lower bounds for the target case on this GPU, `{case, memory_us, compute_us, comm_us, basis}`: the bytes
+  every rank must move over the bandwidth measured here (not the spec sheet), the FLOPs over measured peak, and the
+  cross-rank exchange plus any sync no design can remove, timed here; only work every design must do. Code takes the
+  largest (they overlap in one kernel, never their sum); `FLOOR.best_pct` is how close the best head is. Give it in
+  round 1, correct it when measured otherwise. It shows room left and is no reason to close a lane; near it, only a
+  structure that moves fewer bytes or syncs less can pay.
+- `goal` is the outcome you want, not a procedure.
 
-## PHASE=report
-Inputs: `EVAL_DIR`, `WORKSPACE` (the materialized selected candidate), `HISTORY`, `FINAL_WINNER`,
-`MEGA_SELECTION`, `MEGA_CANDIDATE_REGISTRY`, `MEASUREMENT_CALIBRATION`, `STOP_REASON`,
-`ACCEPTANCE_CAVEATS`, `BASELINE_PER_CASE` and the contract.
-1. `cd "$WORKSPACE" && git --no-pager diff --binary "$(git rev-list --max-parents=0 HEAD)..HEAD" > "$EVAL_DIR/final_patch.diff"`.
-2. Write `EVAL_DIR/tech_lead_report.md`: summary (selected candidate and its frozen-relative speedup, or no
-   deliverable and why); every candidate (lineage, status, score, why it was or was not a finalist); per-round
-   results; the final per-guard table with launches; the positive control and null arm; `STOP_REASON`
-   verbatim and what the next run should do. A candidate at <=1.0x is WIP, never a result.
+Return `lanes: [{lane_id, parent, from_rung, goal, rewind_to}]` (at most `SLOTS`; lane ids `[a-z0-9_]`), `close: [ids]`,
+`floor`, `stop` (only when no lane can win and no new idea is left) and `reasoning` (two sentences).
