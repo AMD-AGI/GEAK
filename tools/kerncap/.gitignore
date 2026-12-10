@@ -97,3 +97,7 @@ tmp/
 temp/
 
 plans/
+
+# Pair-harness share assets are generated from src/ + vendor/ by ensure_kerncap.sh
+# (do not commit the duplicate nlohmann/json.hpp or replay.cpp copies).
+kerncap/share/

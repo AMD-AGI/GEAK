@@ -8,33 +8,27 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "kerncap"
 dynamic = ["version"]
-description = "Kernel extraction and isolation tool for HIP and Triton applications on AMD GPUs"
+description = "GEAK-minimal kerncap: HIP/Triton capture + generated-persistent pair harness"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.20",
-    "jinja2>=3.0",
     "click>=8.0",
-    "libclang>=18.1",
-    "fastmcp>=2.0.0",
 ]
 
 [project.urls]
-Homepage = "https://github.com/AMDResearch/intellikit/tree/main/kerncap"
-Repository = "https://github.com/AMDResearch/intellikit/tree/main/kerncap"
-Documentation = "https://github.com/AMDResearch/intellikit/blob/main/kerncap/README.md"
+Homepage = "https://github.com/AMD-AGI/GEAK"
+Repository = "https://github.com/AMD-AGI/GEAK"
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
     "ruff",
-    "docker>=6.0",
 ]
 
 [project.scripts]
 kerncap = "kerncap.cli:main"
-kerncap-mcp = "kerncap.mcp.server:main"
 
 [tool.scikit-build]
 cmake.build-type = "Release"
@@ -47,14 +41,11 @@ CMAKE_INSTALL_LIBDIR = "lib"
 CMAKE_INSTALL_BINDIR = "bin"
 ROCM_PATH = {env="ROCM_PATH", default="/opt/rocm"}
 
-# ---- setuptools-scm versioning ----
 [tool.setuptools_scm]
 version_scheme = "post-release"
 local_scheme = "node-and-date"
 fallback_version = "0.1.0"
 root = ".."
-
-# ---- Ruff configuration ----
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
@@ -63,6 +54,5 @@ ignore = ["E501", "E701", "E731", "E741", "F841", "F401"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "docker: marks tests that require Docker (deselect with '-m \"not docker\"')",
     "gpu: marks tests that require an AMD GPU",
 ]

@@ -80,7 +80,6 @@ def test_generate_pair_harness_project(tmp_path):
         "kernarg_metadata.cpp",
         "kernarg_metadata.hpp",
         "kerncap_log.hpp",
-        "vendor/nlohmann/json.hpp",
         "CMakeLists.txt",
         "Makefile",
         "run_harness.py",

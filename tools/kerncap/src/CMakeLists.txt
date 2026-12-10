@@ -2,9 +2,7 @@ find_package(hsa-runtime64 REQUIRED HINTS ${ROCM_PATH})
 find_package(hip REQUIRED HINTS ${ROCM_PATH})
 find_package(rocprofiler-sdk REQUIRED HINTS ${ROCM_PATH})
 find_package(amd_comgr REQUIRED HINTS ${ROCM_PATH})
-
-# Vendored header-only dependencies
-set(VENDOR_DIR "${CMAKE_SOURCE_DIR}/vendor")
+find_package(nlohmann_json 3.2.0 REQUIRED)
 
 add_library(kerncap SHARED
     kerncap.hip
@@ -22,13 +20,13 @@ set_target_properties(kerncap PROPERTIES
 
 target_include_directories(kerncap PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${VENDOR_DIR}"
 )
 
 target_link_libraries(kerncap PRIVATE
     hsa-runtime64::hsa-runtime64
     rocprofiler-sdk::rocprofiler-sdk
     amd_comgr
+    nlohmann_json::nlohmann_json
 )
 
 target_compile_definitions(kerncap PRIVATE AMD_INTERNAL_BUILD)
@@ -59,13 +57,13 @@ set_target_properties(kerncap-replay PROPERTIES
 
 target_include_directories(kerncap-replay PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${VENDOR_DIR}"
 )
 
 target_link_libraries(kerncap-replay PRIVATE
     hsa-runtime64::hsa-runtime64
     hip::host
     amd_comgr
+    nlohmann_json::nlohmann_json
 )
 
 target_compile_definitions(kerncap-replay PRIVATE AMD_INTERNAL_BUILD)
@@ -85,16 +83,13 @@ install(TARGETS kerncap-replay RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 # Source assets used by ``kerncap generate-pair-harness``.  The generated
 # project compiles its own verify_hsaco binary and therefore does not depend on
-# an installed kerncap-replay executable.
+# an installed kerncap-replay executable. JSON comes from system
+# nlohmann-json3-dev (see ensure_kerncap.sh), not a vendored copy.
 install(FILES
     replay.cpp
     kernarg_metadata.cpp
     kernarg_metadata.hpp
     symbol_lookup.hpp
     kerncap_log.hpp
-    DESTINATION share/pair_harness
-)
-install(FILES
-    "${VENDOR_DIR}/nlohmann/json.hpp"
     DESTINATION share/pair_harness
 )

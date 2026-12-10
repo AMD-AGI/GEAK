@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from kerncap import (
-    Kerncap, ExtractResult, KernelStat, ReplayResult, ValidationResult,
+    Kerncap, ExtractResult, ReplayResult, ValidationResult,
     _run_replay_process,
 )
 
@@ -21,60 +21,6 @@ def test_replay_process_timeout_returns_124():
     assert result.returncode == 124
     assert "timed out" in result.stderr
 
-
-class TestKerncapProfile:
-    """Tests for Kerncap.profile()."""
-
-    @patch("kerncap.profiler.run_profile")
-    def test_profile_delegates_to_run_profile(self, mock_run_profile):
-        stats = [
-            KernelStat(
-                name="my_kernel",
-                calls=10,
-                total_duration_ns=5000000,
-                avg_duration_ns=500000,
-                percentage=80.0,
-            ),
-        ]
-        mock_run_profile.return_value = stats
-
-        kc = Kerncap()
-        result = kc.profile(["./app", "--flag"])
-
-        mock_run_profile.assert_called_once_with(
-            ["./app", "--flag"],
-            output_path=None,
-        )
-        assert result == stats
-        assert result[0].name == "my_kernel"
-
-    @patch("kerncap.profiler.run_profile")
-    def test_profile_passes_output_path(self, mock_run_profile):
-        mock_run_profile.return_value = []
-
-        kc = Kerncap()
-        kc.profile(["./app"], output_path="/tmp/profile.json")
-
-        mock_run_profile.assert_called_once_with(
-            ["./app"],
-            output_path="/tmp/profile.json",
-        )
-
-    @patch("kerncap.profiler.run_profile")
-    def test_profile_returns_empty_list(self, mock_run_profile):
-        mock_run_profile.return_value = []
-
-        kc = Kerncap()
-        result = kc.profile(["./app"])
-        assert result == []
-
-    @patch("kerncap.profiler.run_profile")
-    def test_profile_propagates_exceptions(self, mock_run_profile):
-        mock_run_profile.side_effect = FileNotFoundError("rocprofv3 not found")
-
-        kc = Kerncap()
-        with pytest.raises(FileNotFoundError, match="rocprofv3"):
-            kc.profile(["./app"])
 
 
 class TestKerncapExtract:

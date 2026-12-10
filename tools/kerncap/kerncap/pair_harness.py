@@ -29,7 +29,6 @@ _SOURCE_ASSETS = (
     ("kernarg_metadata.hpp", "kernarg_metadata.hpp"),
     ("symbol_lookup.hpp", "symbol_lookup.hpp"),
     ("kerncap_log.hpp", "kerncap_log.hpp"),
-    ("json.hpp", "vendor/nlohmann/json.hpp"),
 )
 
 
@@ -65,11 +64,6 @@ def _source_asset(name: str) -> Path:
         package.parent / "src" / name,
         package / "share" / "pair_harness" / name,
     ]
-    if name == "json.hpp":
-        candidates = [
-            package.parent / "vendor" / "nlohmann" / name,
-            package / "share" / "pair_harness" / name,
-        ]
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -101,6 +95,7 @@ set(ROCM_PATH "/opt/rocm" CACHE PATH "ROCm installation")
 find_package(hsa-runtime64 REQUIRED HINTS ${{ROCM_PATH}})
 find_package(hip REQUIRED HINTS ${{ROCM_PATH}})
 find_package(amd_comgr REQUIRED HINTS ${{ROCM_PATH}})
+find_package(nlohmann_json 3.2.0 REQUIRED)
 
 add_executable(verify_hsaco verify_hsaco.hip kernarg_metadata.cpp)
 # This is HIP host/module-API code and contains no device kernel.  Compile the
@@ -115,12 +110,12 @@ set_target_properties(verify_hsaco PROPERTIES
 )
 target_include_directories(verify_hsaco PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/vendor"
 )
 target_link_libraries(verify_hsaco PRIVATE
     hsa-runtime64::hsa-runtime64
     hip::host
     amd_comgr
+    nlohmann_json::nlohmann_json
 )
 target_compile_definitions(verify_hsaco PRIVATE AMD_INTERNAL_BUILD)
 target_compile_options(verify_hsaco PRIVATE -O2 -Wall -Wextra)
