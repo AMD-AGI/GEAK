@@ -366,6 +366,22 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const rp3 = await rv2.MEGA_STRATEGY.plan(3, 99, { left: 30000 });
   ok(rp3.directions.map((d) => d.lane.id).includes('barrier'), 'a stalled leader below the baseline gives the parked rival its slot back');
 
+  console.log('# prose cards only for a stuck lane (four cases: no measured gain; TP4 misled)');
+  const ck = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk' },
+    replies: { 'mega:calibrate': CAL, 'mega:cards': { ok: true, out: '9' }, 'mega:plan': { lanes: [] },
+      'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });
+  await ck.MEGA_STRATEGY.beforeRound(1);
+  const la = { id: 'a', tree: '/t', head: 'h0', attempts: 9, author_score: 1.0 }, lb = { id: 'b', tree: '/t2', head: 'h1', attempts: 9, author_score: 1.0 };
+  ck.lanes().push(la, lb);
+  await ck.MEGA_STRATEGY.plan(2, 99, { left: 40000 });
+  la.author_score = 1.01; lb.author_score = 1.2;
+  await ck.MEGA_STRATEGY.plan(3, 99, { left: 30000 });
+  ck.calls.length = 0;
+  await ck.MEGA_STRATEGY.author(3, { lane: la, goal: 'g' }); await ck.MEGA_STRATEGY.author(3, { lane: lb, goal: 'g' });
+  const [pa, pb] = ck.calls.filter((c) => c.label.startsWith('mega:author')).map((c) => c.prompt);
+  ok(/"CARDS":"\/e\/cards\.md"/.test(pa) && !/"CARDS"/.test(pb) && /"KNOWLEDGE":"\/e\/knowledge\.md"/.test(pb),
+    'a lane that gained under 3% since the last plan gets the cards; a moving lane gets only the code list');
+
   console.log('# no deadline: the default budget, with a warning');
   const nodl = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:clock': { ok: true, out: '1000\n' } } });
   await nodl.MEGA_STRATEGY.beforeRound(1);

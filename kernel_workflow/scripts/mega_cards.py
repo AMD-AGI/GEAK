@@ -8,6 +8,7 @@ here: same block at another shape or split is often the best start), the learned
 --gfx, and the multi-GPU fusion method cards whose `gens` include --gfx. Paths plus one line each.
 
   mega_cards.py --gfx gfx942 --out <md> [--store <kb_artifacts>] [--kernel <this operator>] [--learned <dir>] [--cards <dir>]
+               [--cards-out <md>]   (cards in their own file: mode=mega hands them only to a stuck lane)
 """
 import argparse, glob, os, re, shutil, sys
 
@@ -45,8 +46,8 @@ def yaml_fields(path):
 
 def main():
     a = argparse.ArgumentParser()
-    for k in ('gfx', 'learned', 'cards', 'out', 'store', 'kernel'):
-        a.add_argument('--' + k, default='')
+    for k in ('gfx', 'learned', 'cards', 'out', 'store', 'kernel', 'cards_out'):
+        a.add_argument('--' + k.replace('_', '-'), default='')
     a = a.parse_args()
     out = [f'# Knowledge measured on {a.gfx} (filtered by code; optional, open a card when it bears on your step)', '']
     best = {}
@@ -68,6 +69,10 @@ def main():
                     f"`{d}/patch.diff` (report `{d}/report.md`)")
     out += ['## Verified designs of other operators (adapt them; shapes, splits and rank counts may differ)', '']
     out += (rows or ['- none']) + ['']
+    if a.cards_out:   # the prose goes to its own file, handed to a lane only when it is stuck
+        open(a.out, 'w').write('\n'.join(out))
+        out = [f'# Cards measured on {a.gfx} (you are stuck: check whether one names your problem; measure before you rely '
+               'on it)', '']
     rows = []
     if a.learned and os.path.isdir(a.learned):
         for f in sorted(os.listdir(a.learned)):
@@ -87,7 +92,7 @@ def main():
                 if a.gfx in g:
                     rows.append(f'- `{os.path.join(a.cards, f)}` {title}')
     out += ['## Method cards', ''] + (rows or ['- none for this GPU']) + ['']
-    open(a.out, 'w').write('\n'.join(out))
+    open(a.cards_out or a.out, 'w').write('\n'.join(out))
     print(len(out))
 
 

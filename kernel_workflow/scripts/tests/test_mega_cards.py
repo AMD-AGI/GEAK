@@ -40,3 +40,12 @@ def test_other_operators_designs_are_listed_and_copied(tmp_path):
     assert 'me · ' not in text                                   # this operator's own versions are seed lanes instead
     assert (tmp_path / 'run' / 'designs' / 'op_a__mega-1-launch' / 'patch.diff').read_text() == 'op_a 1.4'
     assert str(store) not in text                                # the run reads only its own directory
+
+
+def test_cards_go_to_their_own_file(tmp_path):
+    out, cards = tmp_path / 'knowledge.md', tmp_path / 'cards.md'
+    subprocess.run([sys.executable, os.path.join(WF, 'scripts', 'mega_cards.py'), '--gfx', 'gfx942', '--out', str(out),
+                    '--cards-out', str(cards), '--learned', os.path.join(WF, 'knowledge', 'learned'),
+                    '--cards', os.path.join(WF, '..', 'perf_knowledge', 'optimization', 'multi_gpu_fusion')], check=True)
+    assert 'Verified designs' in out.read_text() and 'Learned cards' not in out.read_text()
+    assert 'Learned cards' in cards.read_text() and 'when_to_fuse.md' in cards.read_text()

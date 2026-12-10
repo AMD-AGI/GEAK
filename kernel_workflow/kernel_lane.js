@@ -2642,8 +2642,12 @@ const megaLeft = async (tag) => {
 // Pulled, not pushed: paths only, read when useful. One lane of round 1 gets none (against anchoring, and so a run
 // can compare lanes with and without it).
 // The list is filtered to this GPU by code (scripts/mega_cards.py), not by the prompt.
-let megaCards = '';
-const megaKnowledge = (l) => (l && l.cold ? {} : { TARGET_GFX: GFX, ...(megaCards ? { KNOWLEDGE: megaCards } : {}) });
+// Code first: stored designs from the start; prose cards (no measured gain across four cases, and the cause of a
+// misled TP4 run) only for a lane that is stuck, unless mega_cards=always|off.
+let megaCards = '', megaProse = '';
+const MEGA_CARDS = ['always', 'off'].includes(String(A.mega_cards)) ? String(A.mega_cards) : 'stuck';
+const megaKnowledge = (l) => (l && l.cold ? {} : { TARGET_GFX: GFX, ...(megaCards ? { KNOWLEDGE: megaCards } : {}),
+  ...(megaProse && (MEGA_CARDS === 'always' || (l && l.stuck)) ? { CARDS: megaProse } : {}) });
 // The store groups entries by direction; mode=mega labels them by launch count, one best entry per rung.
 const megaDirection = (n) => (n ? `mega-${n}-launch` : '');
 // The fewest launches with a verified stone.
@@ -2823,12 +2827,13 @@ const MEGA_STRATEGY = {
       return { positive_control: pool };
     })();
     if (round === 1 && !megaCards && (USE_LEARNED_READ || KERNEL_KNOWLEDGE_DIR || WARM_START_ON)) {
-      const out = `${EVAL_DIR}/knowledge.md`;
+      const out = `${EVAL_DIR}/knowledge.md`, prose = MEGA_CARDS === 'off' ? '' : `${EVAL_DIR}/cards.md`;
       const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_cards.py --gfx ${shq(GFX)} --out ${out}` +
         (WARM_START_ON && KB_ARTIFACTS_DIR ? ` --store ${KB_ARTIFACTS_DIR} --kernel ${shq(KERNEL_NAME)}` : '') +
         (USE_LEARNED_READ ? ` --learned ${LEARNED_DIR}` : '') +
-        (KERNEL_KNOWLEDGE_DIR ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : ''), 'mega:cards');
-      if (r && r.ok) megaCards = out;
+        (KERNEL_KNOWLEDGE_DIR ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : '') +
+        ` --cards-out ${prose || '/dev/null'}`, 'mega:cards');
+      if (r && r.ok) { megaCards = out; megaProse = prose; }
     }
     if (round === 1 && megaKbSeeds.length && !megaLanes.some((l) => l.seed)) {   // stored versions, verified here
       const ed = shq(megaEditable().join(','));
@@ -2869,7 +2874,11 @@ const MEGA_STRATEGY = {
     // best parked rival on that rung gets its slot back (TP4: flags 0.94x -> 0.947x while barrier waited 6 h).
     const lead = rivals[0];
     const stalled = lead && lead.valid < 1 && lead.valid_at_plan && lead.valid < lead.valid_at_plan * 1.03;
-    for (const l of megaLanes) l.valid_at_plan = l.valid;
+    for (const l of megaLanes) {
+      l.valid_at_plan = l.valid;
+      if (l.author_at_plan && !(l.author_score > l.author_at_plan * 1.03)) l.stuck = true;   // gets the cards
+      l.author_at_plan = l.author_score;
+    }
     const pair = rivals.length > 1 && (rivals[1].valid >= 0.85 * lead.valid || stalled) ? rivals.slice(0, 2) : [];
     const slots = Math.min((round === 1 ? MEGA_K1 : MEGA_K) + (pair.length ? 1 : 0), remaining);
     const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lanes.`, {
