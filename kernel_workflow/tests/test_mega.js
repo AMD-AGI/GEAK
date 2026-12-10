@@ -400,6 +400,14 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   hr.setFloor({ case: 'm64', us: 73, basis: 'bytes / 4.3 TB/s' });
   ok(hr.megaFloorPct(1.4) === 64, 'a 1.4x head on a 160 us baseline reaches 64% of a 73 us floor');
   hr.setFloor({ case: 'm8', us: 73, basis: '' });
+  const fp = sandbox({ base: [{ name: 'm64', latency_ms: 0.16 }], replies: { 'mega:plan r1': { lanes: [{ lane_id: 'a', goal: 'g' }],
+    floor: { case: 'm64', memory_us: 73, compute_us: 9, comm_us: 21, basis: 'b' } } } });
+  await fp.MEGA_STRATEGY.plan(1, 12, { left: Infinity });
+  ok(fp.logs.some((m) => /floor 73 us on m64/.test(m)), 'the floor is the largest bound, not the sum of the bounds');
+  const fx = sandbox({ base: [{ name: 'm64', latency_ms: 0.16 }], replies: { 'mega:plan r1': { lanes: [{ lane_id: 'a', goal: 'g' }],
+    floor: { case: 'm64', memory_us: 170, basis: 'b' } } } });
+  await fx.MEGA_STRATEGY.plan(1, 12, { left: Infinity });
+  ok(!fx.logs.some((m) => /floor \d/.test(m)), 'a floor at or above the baseline time is refused');
   ok(hr.megaFloorPct(1.4) === null, 'a floor on a case without a baseline time reports nothing');
 
   console.log('# no deadline: the default budget, with a warning');

@@ -2728,7 +2728,7 @@ function megaGate(ver, pairsNeeded) {
 
 const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, from_rung: NUM_N,
   goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR,
-  floor: obj({ case: STR, us: NUM_N, basis: STR }) }, ['lanes']);
+  floor: obj({ case: STR, memory_us: NUM_N, compute_us: NUM_N, comm_us: NUM_N, basis: STR }) }, ['lanes']);
 const MEGA_AUTHOR_SCHEMA = obj({ lane_id: STR, tree: STR, head: STR, correctness: STR, author_score: NUM_N,
   per_case: ROWS, launches: NUM_N, note: STR, next: STR }, ['lane_id', 'tree', 'head', 'correctness']);
 const MEGA_VERIFY_SCHEMA = obj({ correctness: STR, constraints: STR, pairs: ROWS, null_pairs: ROWS, launches: ROWS,
@@ -2917,9 +2917,13 @@ const MEGA_STRATEGY = {
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT,
       SKILL_DIR: WORKFLOW_DIR,
     }), { phase: 'Optimize', label: `mega:plan r${round}`, schema: MEGA_PLAN_SCHEMA });
+    // The floor is the largest of the lead's bounds (they overlap in one kernel, so never their sum).
     const f = reply && reply.floor, fc = f && (BASELINE_PER_CASE || []).find((r) => r && r.name === f.case);
+    const terms = f ? ['memory_us', 'compute_us', 'comm_us'].map((k) => +f[k] || 0) : [];
+    f && (f.us = Math.max(0, ...terms));
     if (fc && f.us > 0 && f.us < fc.latency_ms * 1000) {
-      megaFloor = { case: f.case, us: +f.us, basis: String(f.basis || '').slice(0, 300) };
+      megaFloor = { case: f.case, us: +f.us.toFixed(1), memory_us: terms[0], compute_us: terms[1], comm_us: terms[2],
+        basis: String(f.basis || '').slice(0, 300) };
       log(`Mega r${round}: floor ${f.us} us on ${f.case} (${megaFloor.basis}).` +
         (megaBest ? ` Best:${megaFloorNote(megaBest.score)}` : ''));
     }
