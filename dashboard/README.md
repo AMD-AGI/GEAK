@@ -98,10 +98,12 @@ click **Submit PR**. The template is an array: add more records to it to submit 
 one issue (up to GitHub's 65,536-character issue body). GitHub opens a prefilled `[Dashboard PR]`
 issue; click **Create**. Records too long to prefill are copied to the clipboard instead, to paste
 as the issue body. Each record is checked on its own. Only a
-registered member who is a record's author or co-author can submit it, from their own account.
+registered member who is a record's author or co-author can submit it, from their own account, or a
+maintainer of this repository (GitHub's `OWNER`, `MEMBER` or `COLLABORATOR` association) on the author's
+behalf. The author still has to be registered.
 To update the record, submit it again or edit the issue body; the latest version of each PR URL
 wins. Maintainers can also add records to [private-prs.json](private-prs.json), which override
-submitted ones:
+submitted ones (it is normally empty):
 
 ```json
 [

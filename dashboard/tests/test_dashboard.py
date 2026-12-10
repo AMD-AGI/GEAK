@@ -405,6 +405,19 @@ class BuildTests(unittest.TestCase):
         issues.append(issue(9, "alice", json.dumps(many), "2026-12-10T00:00:00Z", title="[Dashboard PR] 4 private PRs"))
         records = build.private_submissions(issues, ["alice", "bob", "carol"])
         self.assertEqual([r["title"] for r in records], ["Fuse MoE v2", "PR 80", "PR 81"])
+        # A maintainer can submit for a registered author, never for an unregistered one.
+        issues.append({**issue(10, "maintainer", json.dumps([
+            {**record, "url": "https://github.com/Inferact/moo/pull/90", "title": "On behalf"},
+            {**record, "url": "https://github.com/Inferact/moo/pull/92", "title": "Unregistered", "author": "mallory",
+             "co_authors": []}]), "2026-12-11T00:00:00Z"), "author_association": "MEMBER"})
+        issues.append({**issue(11, "drive-by", json.dumps([{**record, "url": "https://github.com/Inferact/moo/pull/91",
+                                                           "title": "Not a maintainer"}]), "2026-12-12T00:00:00Z"),
+                       "author_association": "NONE"})
+        records = build.private_submissions(issues, ["alice", "bob", "carol"])
+        self.assertEqual([r["title"] for r in records][-2:], ["On behalf", "Unregistered"])
+        rows = build.collect_private(records, ["alice", "bob", "carol"], {}, read=False)
+        self.assertIn("On behalf", [r["title"] for r in rows])
+        self.assertNotIn("Unregistered", [r["title"] for r in rows])  # mallory is not registered
         self.assertEqual(build.submission_issues(issues), {("ROCm/aiter", 2)})
 
 if __name__ == "__main__":

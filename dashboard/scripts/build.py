@@ -28,6 +28,8 @@ REGISTRY_REPO = "AMD-AGI/GEAK"
 REGISTRATION_ISSUE = 689
 MEMBER_LABEL = "dashboard-member"
 SUBMISSION_PREFIX = "[Dashboard PR]"
+# GitHub's author_association values for people who can submit private PR records on an author's behalf.
+MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
@@ -357,7 +359,8 @@ def read_private_prs(path):
 
 def private_submissions(issues, members):
     """Private PR records pasted into the Submit PR form, one record or an array of them per issue. Anyone can
-    open an issue, so only a registered member who is a record's author or co-author can submit it. The latest
+    open an issue, so a record counts only from a registered member who is its author or co-author, or from a
+    maintainer (a member or collaborator of this repository, who could edit private-prs.json anyway). The latest
     edit of a PR's record wins."""
     registered = {m.casefold() for m in members}
     records = {}
@@ -373,6 +376,7 @@ def private_submissions(issues, members):
             print(f"Skipping submission issue #{issue['number']}: {error}")
             continue
         user = ((issue.get("user") or {}).get("login") or "").casefold()
+        maintainer = issue.get("author_association") in MAINTAINERS
         # Each record stands on its own: a bad one does not hold back the rest of the issue.
         for entry in entries if isinstance(entries, list) else [entries]:
             try:
@@ -381,9 +385,9 @@ def private_submissions(issues, members):
                 print(f"Skipping a record in submission issue #{issue['number']}: {error}")
                 continue
             credited = {login.casefold() for login in [record["author"], *record["co_authors"]]}
-            if user not in registered or user not in credited:
+            if not maintainer and (user not in registered or user not in credited):
                 print(f"Skipping {record['url']} in submission issue #{issue['number']}: "
-                      "the submitter must be a registered author or co-author.")
+                      "the submitter must be a registered author or co-author, or a maintainer.")
                 continue
             records[record["url"]] = record
     return list(records.values())
