@@ -1,4 +1,4 @@
-"""kerncap — Kernel extraction and isolation tool for HIP and Triton on AMD GPUs."""
+"""kerncap — GEAK-minimal HIP/Triton capture + generated-persistent pair harness."""
 
 from importlib.metadata import PackageNotFoundError, version as _get_version
 
@@ -7,13 +7,13 @@ try:
 except PackageNotFoundError:
     __version__ = "0.1.0"
 
-import logging
 import json
+import logging
 import os
 import pathlib
 import re
-import signal
 import shutil
+import signal
 import site
 import subprocess
 import time
@@ -21,13 +21,11 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from kerncap.extract import ExtractResult
-from kerncap.profiler import KernelStat
 from kerncap.validator import ValidationResult
 
 __all__ = [
     "Kerncap",
     "ExtractResult",
-    "KernelStat",
     "ReplayResult",
     "ValidationResult",
 ]
@@ -98,42 +96,7 @@ class ReplayResult:
 
 
 class Kerncap:
-    """Python API for kerncap kernel extraction and isolation.
-
-    Example
-    -------
-    >>> from kerncap import Kerncap
-    >>> kc = Kerncap()
-    >>> profile = kc.profile(["./my_app", "--args"])
-    >>> for kernel in profile:
-    ...     print(f"{kernel.name}: {kernel.total_duration_ns / 1e6:.1f} ms")
-    >>> result = kc.extract("kernel_name", cmd="./my_app --args", source_dir="./src")
-    >>> validation = kc.validate(result.output_dir)
-    >>> print(validation.passed)
-    """
-
-    def profile(
-        self,
-        cmd: list[str],
-        output_path: Optional[str] = None,
-    ) -> List[KernelStat]:
-        """Profile an application and rank kernels by execution time.
-
-        Parameters
-        ----------
-        cmd : list[str]
-            Application command to profile.
-        output_path : str, optional
-            Path to write the profile JSON summary.
-
-        Returns
-        -------
-        list[KernelStat]
-            Kernel statistics sorted by total duration (descending).
-        """
-        from kerncap.profiler import run_profile
-
-        return run_profile(cmd, output_path=output_path)
+    """Python API for GEAK-minimal kerncap (capture + pair harness + replay)."""
 
     def extract(
         self,
@@ -147,37 +110,7 @@ class Kerncap:
         timeout: int = 300,
         triton_backend: str = "hsa",
     ) -> ExtractResult:
-        """Extract a kernel into a standalone reproducer.
-
-        Runs the full pipeline: capture -> find source -> generate reproducer.
-
-        Parameters
-        ----------
-        kernel_name : str
-            Kernel name (or substring) to capture.
-        cmd : str or list[str]
-            Application command to run for capture.
-        source_dir : str, optional
-            Source directory to search for kernel source.
-        output : str, optional
-            Output directory for reproducer.
-        language : str, optional
-            Kernel language ("hip" or "triton"). Auto-detected if omitted.
-        dispatch : int
-            Dispatch index to capture (-1 = first match).
-        defines : list[str], optional
-            Extra preprocessor defines for reproducer.
-        timeout : int
-            Maximum seconds to wait for the application.
-        triton_backend : str
-            ``"hsa"`` (default; recommended) or ``"python"`` (legacy).
-            Only consulted when *language* (or auto-detection) is
-            ``"triton"``.
-
-        Returns
-        -------
-        ExtractResult
-        """
+        """Capture a kernel dispatch into ``output/capture``."""
         from kerncap.extract import run_extract
 
         return run_extract(
@@ -200,25 +133,7 @@ class Kerncap:
         hsaco: Optional[str] = None,
         hip_launch: bool = False,
     ) -> ValidationResult:
-        """Validate a reproducer by comparing outputs to captured reference.
-
-        Parameters
-        ----------
-        reproducer_dir : str
-            Path to the reproducer project directory.
-        tolerance : float
-            Absolute tolerance for np.allclose.
-        rtol : float
-            Relative tolerance for np.allclose.
-        hsaco : str, optional
-            Path to an alternative HSACO to validate against the captured baseline.
-        hip_launch : bool
-            Validate through the reconstructed HIP Module ABI launch path.
-
-        Returns
-        -------
-        ValidationResult
-        """
+        """Validate a capture (or legacy reproducer dir) against reference output."""
         from kerncap.validator import validate_reproducer
 
         return validate_reproducer(
@@ -242,37 +157,7 @@ class Kerncap:
         paired_start_index: int = 0,
         timeout: float = 300.0,
     ) -> ReplayResult:
-        """Replay a captured kernel using VA-faithful HSA dispatch.
-
-        Parameters
-        ----------
-        reproducer_dir : str
-            Path to the reproducer project (containing capture/).
-        hsaco : str, optional
-            Override module A. With ``paired_hsaco``, this enables a reciprocal
-            role-swap measurement instead of using capture/kernel.hsaco as A.
-        iterations : int, optional
-            Number of kernel iterations. Defaults to 300 for paired replay and
-            1 otherwise.
-        dump_output : bool
-            Dump post-execution memory regions.
-        hip_launch : bool
-            Use HIP runtime for kernel launch.
-        paired_hsaco : str, optional
-            Candidate HSACO for persistent same-process ABBA/BAAB timing.
-        paired_blocks : int
-            Number of alternating paired blocks.
-        paired_warmup : int
-            Untimed warm-up launches for each module.
-        paired_start_index : int
-            Global paired-block index used to preserve ABBA/BAAB parity.
-        timeout : float
-            Maximum replay duration in seconds.
-
-        Returns
-        -------
-        ReplayResult
-        """
+        """Replay a captured kernel using VA-faithful HSA dispatch."""
         capture_dir = os.path.join(reproducer_dir, "capture")
         if not os.path.isdir(capture_dir):
             capture_dir = reproducer_dir
@@ -346,11 +231,7 @@ class Kerncap:
 
 
 def _get_replay_path() -> str:
-    """Return the absolute path to the installed kerncap-replay binary.
-
-    Search order mirrors _get_lib_path(): explicit environment override,
-    package bin/ dir, site-packages, then PATH.
-    """
+    """Return the absolute path to the installed kerncap-replay binary."""
     bin_name = "kerncap-replay"
     env_path = os.environ.get("KERNCAP_REPLAY_PATH")
     if env_path and os.path.isfile(env_path):
@@ -388,15 +269,7 @@ def _get_replay_path() -> str:
 
 
 def _get_lib_path() -> str:
-    """Return the absolute path to the installed libkerncap.so.
-
-    The shared library is installed alongside the Python package by
-    scikit-build-core.  We search in order:
-      1. KERNCAP_LIB_PATH environment variable (explicit override)
-      2. Relative to this file (works when importing the installed package)
-      3. Installed site-packages (works when the local source tree shadows
-         the installed package, e.g. running tests from the repo root)
-    """
+    """Return the absolute path to the installed libkerncap.so."""
     env_path = os.environ.get("KERNCAP_LIB_PATH")
     if env_path and os.path.isfile(env_path):
         return env_path

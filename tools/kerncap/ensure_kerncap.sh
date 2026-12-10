@@ -40,21 +40,26 @@ command -v "$BASE_PY" >/dev/null 2>&1 || not_ready "$BASE_PY not found"
 [ -f "$ROCM_PATH/include/hsa/hsa.h" ] || not_ready "ROCm HSA headers missing under $ROCM_PATH"
 ls "$ROCM_PATH"/lib/librocprofiler-sdk.so* >/dev/null 2>&1 \
     || not_ready "rocprofiler-sdk not found under $ROCM_PATH/lib"
+# System nlohmann JSON headers (Ubuntu/Debian: nlohmann-json3-dev). Not a ROCm package.
+[ -f /usr/include/nlohmann/json.hpp ] \
+    || not_ready "nlohmann/json.hpp missing; install nlohmann-json3-dev (or equivalent)"
 
-# 2a. The packaged pair-harness assets (share/pair_harness) duplicate src/ and
-#     vendor/. A non-editable install only ships share/, so a stale copy there
-#     silently builds harnesses from old replay code.
-asset_origin() {
-    if [ "$1" = json.hpp ]; then echo "$KERNCAP_SRC/vendor/nlohmann/json.hpp"; else echo "$KERNCAP_SRC/src/$1"; fi
+# 2a. Materialize kerncap/share/pair_harness from src/ only. share/ is generated
+#     (gitignored). JSON comes from the system nlohmann package, not a vendored copy.
+sync_pair_harness_share() {
+    local dest="$KERNCAP_SRC/kerncap/share/pair_harness"
+    mkdir -p "$dest"
+    local f
+    for f in replay.cpp kernarg_metadata.cpp kernarg_metadata.hpp symbol_lookup.hpp kerncap_log.hpp; do
+        cp -f "$KERNCAP_SRC/src/$f" "$dest/$f"
+        cmp -s "$dest/$f" "$KERNCAP_SRC/src/$f" || not_ready "failed to sync share asset $f"
+    done
 }
-for f in "$KERNCAP_SRC"/kerncap/share/pair_harness/*; do
-    o="$(asset_origin "$(basename "$f")")"
-    cmp -s "$f" "$o" || not_ready "share asset $f is not byte-identical to $o"
-done
+sync_pair_harness_share
 
 # 2b. Fingerprint of every installed input; a mismatch with the stamp written at
 #     install time means the sources changed and kerncap must be reinstalled.
-SRC_STAMP="$(cd "$KERNCAP_SRC" && find src vendor kerncap CMakeLists.txt pyproject.toml -type f \
+SRC_STAMP="$(cd "$KERNCAP_SRC" && find src kerncap CMakeLists.txt pyproject.toml -type f \
     ! -path '*/__pycache__/*' ! -name '*.py[co]' ! -path 'kerncap/bin/*' ! -path 'kerncap/lib/*' -print0 \
     | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
 STAMP_FILE="$KERNCAP_VENV/.kerncap_source_stamp"
@@ -73,7 +78,7 @@ if not os.path.realpath(kerncap.__file__).startswith(venv + os.sep):
     sys.exit(f"kerncap resolves outside the venv: {kerncap.__file__}")
 for name, _ in ph._SOURCE_ASSETS:
     used = ph._source_asset(name)
-    want = os.path.join(src, "vendor", "nlohmann", name) if name == "json.hpp" else os.path.join(src, "src", name)
+    want = os.path.join(src, "src", name)
     if not filecmp.cmp(used, want, shallow=False):
         print(f"installed pair-harness asset {used} differs from {want}")
         sys.exit(4)
