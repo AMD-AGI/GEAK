@@ -4,12 +4,13 @@ This public dashboard tracks PR contributions by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, lightseekorg/tokenspeed, ROCm/ATOM, ROCm/aiter,
 ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
 The top of the page shows the overall status, a summary of the last 7 days (new and merged PRs,
-PRs currently submitted and the best end-to-end gain), and separate totals for community projects and AKLR.
+PRs submitted this week that are still open, and the best end-to-end gain), and separate totals for community projects and AKLR.
 The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role. Repository, author and status filters each accept several values.
-The status dropdown matches the status cards and defaults to All PRs. The date range keeps PRs
-merged within a range of UTC days, inclusive, when Merged is selected, and PRs submitted within it otherwise.
+The status dropdown matches the status cards and defaults to All PRs. The date range is whole UTC days,
+inclusive: Merged keeps PRs merged in it, Submitted and Draft keep PRs submitted in it, and All PRs keeps
+PRs submitted or merged in it.
 Rows show the model name, kernel gain, model gain, and GitHub's submitted, merged
 and updated timestamps in UTC. The merge timestamp appears only for merged PRs.
 Registration makes the member's association with this dashboard public. The linked

@@ -354,11 +354,15 @@ function updateUrl() {
 }
 
 function inRange(pr) {
-  // Whole UTC days, inclusive at both ends. Only Merged ranges by merge time; every other status by submit time.
+  // Whole UTC days, inclusive at both ends. Merged ranges by merge time, Submitted and Draft by submit time,
+  // and All PRs keeps a PR submitted or merged in the range, like the 7-day summary.
   if (!$("from").value && !$("to").value) return true;
-  const mergedOnly = states.size === 1 && states.has("merged");
-  const day = (pr[mergedOnly ? "merged_at" : "created_at"] || "").slice(0, 10);
-  return Boolean(day) && (!$("from").value || day >= $("from").value) && (!$("to").value || day <= $("to").value);
+  const fields = states.size === 1 && states.has("merged") ? ["merged_at"] :
+    states.size && !states.has("merged") ? ["created_at"] : ["created_at", "merged_at"];
+  return fields.some(field => {
+    const day = (pr[field] || "").slice(0, 10);
+    return Boolean(day) && (!$("from").value || day >= $("from").value) && (!$("to").value || day <= $("to").value);
+  });
 }
 
 function render() {
@@ -427,8 +431,7 @@ function renderWeek() {
   const merged = recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart);
   $("week-range").textContent = weekStart.toISOString().slice(0, 10) + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
   $("week-stats").replaceChildren(miniStat("New PRs", submitted.length, "", "all"), miniStat("Merged", merged.length, "", "merged"),
-    // Submitted is a current state: every open PR that is not a draft, whenever it was submitted.
-    miniStat("Submitted", snapshot.prs.filter(pr => pr.state === "submitted").length, "open, not draft", "submitted"),
+    miniStat("Submitted", submitted.filter(pr => pr.state === "submitted").length, "this week, still open", "submitted"),
     miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
   const items = recent.map(pr => {
     const item = element("li");
