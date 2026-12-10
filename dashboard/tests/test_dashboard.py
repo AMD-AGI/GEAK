@@ -22,7 +22,7 @@ def llm_reply(**fields):
 
 
 def gain(**fields):
-    return {"metric": "P90 interactivity", "reported": "+13.5%", "speedup_low": 1.135, "speedup_high": 1.135, "workload": "c1024",
+    return {"metric": "P90 interactivity", "reported": "+13.5%", "form": "change", "lower_is_better": False, "low": 13.5, "high": 13.5, "versus": "", "workload": "c1024",
             "quote": "+13.5% P90 interactivity at c1024", "source": 0, "family": "Interactivity", **fields}
 
 
@@ -31,9 +31,9 @@ class LlmTests(unittest.TestCase):
         body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
         reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
             gain(),
-            gain(metric="TPOT p90 (calculated)", reported="−11.9%", values="31.75 → 27.98 ms", speedup_low=1.135, speedup_high=1.135,
+            gain(metric="TPOT p90 (calculated)", reported="−11.9%", values="31.75 → 27.98 ms", lower_is_better=True, low=-11.9, high=-11.9,
                  quote="TPOT p90 31.75 → 27.98 ms", family="TPOT"),
-            gain(reported="+40%", speedup_low=1.4, speedup_high=1.4, quote="+40% interactivity"),  # not in the source
+            gain(reported="+40%", low=40, high=40, quote="+40% interactivity"),  # not in the source
             gain(quote="+13.5% P90 interactivity", source=3)])  # no such source
         sent = []
         d = llm.extract("MegaMoE", [(PR, body)], request=lambda payload: sent.append(payload) or reply)
@@ -53,7 +53,7 @@ class LlmTests(unittest.TestCase):
         self.assertIsNone(llm.e2e_uplift([{"family": "Other", "context": "server launch time", "uplift": 900.0}]))
 
     def test_quotes_must_come_from_the_cited_comment(self):
-        reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", speedup_low=1.3, speedup_high=1.3, quote="1.3x faster", source=1)])
+        reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", form="speedup", low=1.3, high=1.3, quote="1.3x faster", source=1)])
         d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is **1.3x faster** on MI355X.")], request=lambda _: reply)
         self.assertEqual(d["kernel_gain"][0]["url"], COMMENT)
         d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is faster.")], request=lambda _: reply)
@@ -63,9 +63,28 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(llm.shown(1.28, 1.444, True), "1.28–1.44×")
         self.assertEqual(llm.shown(1.117, 1.117, False), "11.7%")
         self.assertEqual(llm.shown(0.97, 1.065, False), "−3.0–6.5%")
-        reply = llm_reply(kernel_gains=[gain(metric="latency", speedup_low=1.44, speedup_high=1.28, quote="1.28x to 1.44x")])
+        reply = llm_reply(kernel_gains=[gain(metric="latency", form="speedup", low=1.44, high=1.28, quote="1.28x to 1.44x")])
         d = llm.extract("t", [(PR, "1.28x to 1.44x")], request=lambda _: reply)
         self.assertEqual((d["kernel_gain"][0]["text"], d["kernel_gain"][0]["uplift"]), ("1.28–1.44×", 44.0))
+
+    def test_author_wording_sets_the_direction(self):
+        # "63-64% ITL improvement" is already larger-is-better; "TTFT −50%" on a time metric is 2× faster.
+        self.assertAlmostEqual(llm.speedup("improvement", 63, True), 1.63)
+        self.assertAlmostEqual(llm.speedup("change", -50, True), 2.0)
+        self.assertAlmostEqual(llm.speedup("change", 13.5, False), 1.135)
+        self.assertAlmostEqual(llm.speedup("change", 10, True), 1 / 1.1)
+        self.assertAlmostEqual(llm.speedup("speedup", 0.75, True), 0.75)
+        reply = llm_reply(model_gains=[gain(metric="ITL", form="improvement", lower_is_better=True, low=63, high=64,
+                                            family="Inter-token latency", quote="63-64% ITL improvement")])
+        d = llm.extract("t", [(PR, "we see 63-64% ITL improvement")], request=lambda _: reply)
+        self.assertEqual(d["model_gain"][0]["text"], "63.0–64.0%")
+
+    def test_one_chip_per_model_and_baseline_kept(self):
+        reply = llm_reply(models=["DeepSeek-V4", "DeepSeek-V4-Pro", "GLM-5.2-MXFP4", "GLM-5.2", "Qwen3.5-397B-A17B-FP8"],
+                          model_gains=[gain(versus="spec decoding off")])
+        d = llm.extract("t", [(PR, "+13.5% P90 interactivity at c1024")], request=lambda _: reply)
+        self.assertEqual([m["text"] for m in d["models"]], ["DeepSeek-V4-Pro", "GLM-5.2", "Qwen3.5-397B-A17B"])
+        self.assertEqual(d["model_gain"][0]["versus"], "spec decoding off")
 
     def test_missing_or_truncated_tool_call_fails_the_scan(self):
         with self.assertRaises(llm.ExtractionError):
