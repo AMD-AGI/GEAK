@@ -109,7 +109,9 @@ by `min(pipe headroom, e2e − critical_path)`. Two directions on the same pipe 
   is satisfied, without waiting for other shards. Invariants: sharded queue heads; "my shard is
   empty" is never evidence the grid drained; startup-role CTAs join the compute queues; each item
   waits on its own producer with an acquire; no global "stage done" barrier; the whole grid resident.
-  The static `max(A/f, B/(1-f))` argument rejects a fixed CU split, not this schedule.
+  The static `max(A/f, B/(1-f))` argument rejects a fixed CU split, not this schedule. A phase-by-phase
+  kernel with cheap grid barriers is the other one-launch structure (fence-free barriers won on a gfx942
+  attention block; per-phase counters won on a gfx950 one); keep both until their cost breakdowns decide.
 - **Claim order is a tuning surface.** The persistent scheduler replaces the original grid's
   block→tile map and its cache reuse; group concurrent claims to share an operand slice, keep the map
   a bijection, and re-check on skewed routes (a reuse-friendly order can put all traffic on one link).

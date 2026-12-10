@@ -33,5 +33,5 @@ verified_on: 2026-11-02
 - verify: Graph replay x256 per case, paired A/B with a null arm, launches per call counted from a trace.
 - pitfall: Whole-grid barrier with system-scope tickets measured 0.84x -> every block paid the slowest producer -> per-expert fan-in.
 Two instances with different modes in one process faulted -> they shared counter buffers -> one counter set per instance.
-- caution: Also verify finer or weighted tail units and 2 waves/SIMD: both were slower here, but the result depends on the tile shape.
+- caution: Also verify finer or weighted tail units and 2 waves/SIMD: both were slower here, but the result depends on the tile shape. Also verify what the barrier cost: its tickets were system-scope, and on gfx942 the fences (whole-L2 writeback per workgroup), not the wait, can be most of a barrier's cost; a fence-free barrier may be cheap.
 - source: GEAK mode=mega run from a scratch baseline, 8x MI300X, 2026-11-02

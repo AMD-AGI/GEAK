@@ -96,10 +96,11 @@ bought; `T4 → T5` is what the fused kernel itself is worth.
   both arms ran in the same rep.
 
 ## Three ways a fused result gets accepted for the wrong reason
-1. **A whole-grid-join arm is a control, not a candidate.** "All blocks finish A, grid barrier, then
-   B" has the multi-launch order by construction. It measures the cost of unifying the roles (one
-   VGPR/LDS budget sized by the larger role, the join). It tends to win on imbalanced routes (idle
-   time absorbs the cost) and lose on balanced ones; that asymmetry identifies it.
+1. **A whole-grid-join arm has no overlap.** "All blocks finish A, grid barrier, then B" keeps the
+   multi-launch order, so its gain is never evidence of overlap. As a structure it is judged by its own
+   costs (the barrier's fences, one VGPR/LDS budget sized by the larger role): on gfx950 EP8 MoE the
+   join version won on imbalanced routes and lost on balanced ones; on a gfx942 attention block a
+   fence-free barrier version was the fastest one-launch structure. Do not drop it on its first number.
 2. **Attribute before claiming a mechanism.** A grid join can act as an unintended cross-rank
    synchronizer that shortens a downstream peer wait. Real, maybe shippable, but not overlap. Toggle
    only the fusion flag on the same tree (A,B,A,B) to attribute; comparing to the frozen baseline also

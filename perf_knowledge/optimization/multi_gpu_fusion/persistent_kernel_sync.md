@@ -1,5 +1,5 @@
 ---
-title: synchronization and liveness in a persistent multi-rank kernel (gfx950 lowerings)
+title: synchronization and liveness in a persistent multi-rank kernel (gfx950 lowerings, gfx942 fence costs)
 kind: technique
 gens: [gfx942, gfx950]
 regimes: [prefill, decode, both]
@@ -20,14 +20,23 @@ can change them, so re-dump before relying on one.
   the max over all producers, which is where load skew shows. Publish per destination item
   (token/tile) and wait only on what you read.
 - **But price the publication first.** On an 8-XCD part a per-item system-scope atomic or release
-  lowers to a cross-die writeback. Measured: `fence_system_release` per block over ~200 blocks cost
-  **+0.411 ms**, more than the wait it removed. Rank per-item readiness first only if the exposed
+  lowers to a cross-die writeback. Measured on gfx950: `fence_system_release` per block over ~200 blocks
+  cost **+0.411 ms**, more than the wait it removed. Rank per-item readiness first only if the exposed
   wait exceeds the publication cost at the scope you actually need; otherwise the gain is in the CU
   partition and launch structure (`[[optimization/multi_gpu_fusion/dependency_and_resources.md]]`).
 - **Removing a barrier needs buffering.** A single-buffered staging buffer is why the barrier existed
   (it stops iteration N+1 overwriting rows N has not consumed). Use parity double-buffering or per-slot
   completion counters first, or the kernel is correct once and wrong in a loop.
 - Keep the old barrier behind a compile-time fallback switch: an honest control and an escape hatch.
+
+## On gfx942 (MI300X): the fence is the cost, not the barrier
+- `__threadfence()` at agent or system scope lowers to `buffer_wbl2` (+ `buffer_inv`): a whole-L2 writeback /
+  invalidate. Four grid barriers with a fence per workgroup were 29% of an attention call at 64 tokens; one fence per
+  XCD (the last workgroup of each) cut that by 35%, and write-through (sc1) or uncached stores + `vmcnt(0)` before the
+  flag store need none.
+- Spinning with acquire loads made the call ~2x slower (each acquire invalidates L2): spin relaxed, acquire once.
+- With these, a device-wide barrier is cheap and a phase-by-phase persistent kernel is a valid one-launch structure.
+  Measured in GEAK mode=mega runs on MI300X (attention TP4, EP8 MoE), 2026-12.
 
 ## Scope
 | edge | scope |
@@ -42,7 +51,7 @@ can change them, so re-dump before relying on one.
   `s_waitcnt vmcnt(0)`, then the completion atomic. Measured cheaper than the fence on the same edge.
   Check for an existing `out_cache_modifier`-style hook first.
 
-## What gfx950 emits
+## What gfx950 emits (measured on MI355X)
 | source | ISA | trap |
 |---|---|---|
 | workgroup barrier | `s_waitcnt lgkmcnt(0); s_barrier` | does **not** drain `vmcnt`: other waves' `buffer_store`s are still in flight |
