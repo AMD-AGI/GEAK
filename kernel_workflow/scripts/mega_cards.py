@@ -2,12 +2,14 @@
 """The knowledge a mode=mega run may read, filtered by code to its GPU (a prompt filter was not followed: attn TP4
 12-10, the lead read a gfx950 card and steered both one-launch lanes away from grid barriers on gfx942).
 
-Writes one short markdown list: the learned cards of a mega_* class measured on --gfx, then the multi-GPU fusion
-method cards whose `gens` include --gfx. Paths only plus one line each; the cards are opened when useful.
+Writes one short markdown list: verified designs of OTHER operators in the experience store (--store, best entry
+per operator and launch count; which one, if any, is close enough to start from is the reader's call, not a rule
+here: same block at another shape or split is often the best start), the learned cards of a mega_* class measured on
+--gfx, and the multi-GPU fusion method cards whose `gens` include --gfx. Paths plus one line each.
 
-  mega_cards.py --gfx gfx942 --learned <knowledge/learned> --cards <perf_knowledge/.../multi_gpu_fusion> --out <md>
+  mega_cards.py --gfx gfx942 --out <md> [--store <kb_artifacts>] [--kernel <this operator>] [--learned <dir>] [--cards <dir>]
 """
-import argparse, os, re, sys
+import argparse, glob, os, re, shutil, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kb import read_card  # noqa: E402
@@ -20,12 +22,52 @@ def gens(path):
     return ([g.strip() for g in m.group(1).split(',')] if m else []), (t.group(1).strip() if t else os.path.basename(path))
 
 
+def yaml_fields(path):
+    """The few meta.yaml fields this list needs (flat keys; speedup under metric:, case names under case_names:)."""
+    m, cases, in_cases = {}, [], False
+    for line in open(path, errors='ignore'):
+        k = re.match(r'^(\w+):\s*(.*)$', line)
+        if k:
+            in_cases = False
+            if k.group(2):
+                m[k.group(1)] = k.group(2).strip().strip("'")
+        sp = re.match(r'^\s+speedup:\s*([0-9.]+)', line)
+        if sp:
+            m['speedup'] = float(sp.group(1))
+        if re.match(r'^\s+case_names:', line):
+            in_cases = True
+        elif in_cases and re.match(r'^\s+-\s', line):
+            cases.append(line.strip()[2:])
+    m['cases'] = ', '.join(cases)
+    m.setdefault('speedup', 0.0)
+    return m
+
+
 def main():
     a = argparse.ArgumentParser()
-    for k in ('gfx', 'learned', 'cards', 'out'):
+    for k in ('gfx', 'learned', 'cards', 'out', 'store', 'kernel'):
         a.add_argument('--' + k, default='')
     a = a.parse_args()
     out = [f'# Knowledge measured on {a.gfx} (filtered by code; optional, open a card when it bears on your step)', '']
+    best = {}
+    for meta in glob.glob(os.path.join(a.store or '/nonexistent', a.gfx, '*', '*', '*', 'meta.yaml')):
+        m = yaml_fields(meta)
+        if m.get('language') != 'mega' or m.get('kernel_name') in ('', a.kernel) or m.get('lifecycle') == 'retired':
+            continue
+        key = (m['kernel_name'], m.get('direction', ''))
+        if key not in best or m['speedup'] > best[key]['speedup']:
+            best[key] = {**m, 'dir': os.path.dirname(meta)}
+    rows = []
+    for k, v in sorted(best.items()):   # copied next to the list, so the run reads only its own directory
+        d = os.path.join(os.path.dirname(os.path.abspath(a.out)), 'designs', f'{k[0]}__{k[1] or "x"}')
+        os.makedirs(d, exist_ok=True)
+        for f in ('patch.diff', 'report.md'):
+            if os.path.isfile(os.path.join(v['dir'], f)):
+                shutil.copy2(os.path.join(v['dir'], f), d)
+        rows.append(f"- {k[0]} · {k[1] or '?'} · {v['speedup']:.3f}x over its own stock ({v.get('cases', '')}): "
+                    f"`{d}/patch.diff` (report `{d}/report.md`)")
+    out += ['## Verified designs of other operators (adapt them; shapes, splits and rank counts may differ)', '']
+    out += (rows or ['- none']) + ['']
     rows = []
     if a.learned and os.path.isdir(a.learned):
         for f in sorted(os.listdir(a.learned)):

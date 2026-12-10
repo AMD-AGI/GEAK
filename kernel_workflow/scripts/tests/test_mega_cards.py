@@ -21,3 +21,22 @@ def test_filtered_by_gpu(tmp_path):
     assert barrier950 in b and fences942 not in b
     assert 'mega-moe-gfx950' not in a and 'when_to_fuse.md' in a      # method cards tagged with both GPUs stay
     assert 'mega_moe' in a and '-method-' not in a                     # only mega_* learned cards
+
+
+def test_other_operators_designs_are_listed_and_copied(tmp_path):
+    store = tmp_path / 'kb'
+    for name, direction, sp in [('op_a', 'mega-1-launch', 1.4), ('op_a', 'mega-1-launch', 1.2), ('op_b', 'mega-3-launch', 1.6),
+                                ('me', 'mega-1-launch', 1.5)]:
+        d = store / 'gfx942' / 'cls' / f'{name}__mega__gfx942' / f'e{sp}'
+        d.mkdir(parents=True)
+        (d / 'meta.yaml').write_text(f'language: mega\nkernel_name: {name}\ndirection: {direction}\nmetric:\n  speedup: {sp}\n')
+        (d / 'patch.diff').write_text(f'{name} {sp}')
+    out = tmp_path / 'run' / 'knowledge.md'
+    out.parent.mkdir()
+    subprocess.run([sys.executable, os.path.join(WF, 'scripts', 'mega_cards.py'), '--gfx', 'gfx942', '--out', str(out),
+                    '--store', str(store), '--kernel', 'me'], check=True)
+    text = out.read_text()
+    assert 'op_a · mega-1-launch · 1.400x' in text and '1.200x' not in text and 'op_b · mega-3-launch' in text
+    assert 'me · ' not in text                                   # this operator's own versions are seed lanes instead
+    assert (tmp_path / 'run' / 'designs' / 'op_a__mega-1-launch' / 'patch.diff').read_text() == 'op_a 1.4'
+    assert str(store) not in text                                # the run reads only its own directory

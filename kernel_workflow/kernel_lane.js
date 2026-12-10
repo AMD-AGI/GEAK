@@ -2822,9 +2822,10 @@ const MEGA_STRATEGY = {
       }
       return { positive_control: pool };
     })();
-    if (round === 1 && !megaCards && (USE_LEARNED_READ || KERNEL_KNOWLEDGE_DIR)) {
+    if (round === 1 && !megaCards && (USE_LEARNED_READ || KERNEL_KNOWLEDGE_DIR || WARM_START_ON)) {
       const out = `${EVAL_DIR}/knowledge.md`;
       const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_cards.py --gfx ${shq(GFX)} --out ${out}` +
+        (WARM_START_ON && KB_ARTIFACTS_DIR ? ` --store ${KB_ARTIFACTS_DIR} --kernel ${shq(KERNEL_NAME)}` : '') +
         (USE_LEARNED_READ ? ` --learned ${LEARNED_DIR}` : '') +
         (KERNEL_KNOWLEDGE_DIR ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : ''), 'mega:cards');
       if (r && r.ok) megaCards = out;

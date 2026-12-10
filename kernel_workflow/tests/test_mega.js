@@ -29,6 +29,7 @@ function sandbox(opts = {}) {
     const DEADLINE_EPOCH = opts.deadline || 0;
     const USE_LEARNED_READ = !!A.learned, LEARNED_DIR = '/wf/knowledge/learned', KERNEL_KNOWLEDGE_DIR = A.pk || '';
     const EXPERIENCE_STORE = '/wf/scripts/experience_store.py', warm_start = {}, GFX = 'gfx942';
+    const WARM_START_ON = !!A.ws, KB_ARTIFACTS_DIR = '/kb', KERNEL_NAME = 'case';
     const GPU_JOB = 'group:0,1', GPU_SINGLE = '0', GPU_LIST = ['0', '1'], GPU_RESOURCE = { gpusPerJob: 2 };
     let cumulative = 1, finalWinner = null, noImprove = 0, bestPerCase = [];
     const history = { rounds: [] };
@@ -312,7 +313,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
 
   console.log('# experience store: seed lanes, knowledge, write-back parent (D44)');
   const head = 'a'.repeat(40);
-  const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk' },
+  const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk', ws: true },
     analysis: { modifiable_files: ['kernel_src/*'] },
     replies: { 'mega:calibrate': CAL, 'mega:seed kb_1': { ok: true, out: `${head}\n` }, 'mega:cards': { ok: true, out: '9' }, 'mega:seed kb_2': { ok: false, out: 'conflict' },
       'mega:verify r1 kb_1': { ...good(), launches: [{ case: 't64', base: 8, cand: 1 }] },
@@ -327,9 +328,9 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await kb.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   const kp = kb.calls.find((c) => c.label === 'mega:plan r1');
   const kc = kb.calls.find((c) => c.label === 'mega:cards');
-  ok(kc && /mega_cards\.py --gfx 'gfx942' --out \/e\/knowledge\.md --learned \/wf\/knowledge\/learned --cards \/pk\/optimization\/multi_gpu_fusion/.test(kc.prompt) &&
+  ok(kc && /mega_cards\.py --gfx 'gfx942' --out \/e\/knowledge\.md --store \/kb --kernel 'case' --learned \/wf\/knowledge\/learned --cards \/pk\/optimization\/multi_gpu_fusion/.test(kc.prompt) &&
     /"KNOWLEDGE":"\/e\/knowledge\.md"/.test(kp.prompt) && !/LEARNED_DIR|FUSION_CARDS/.test(kp.prompt),
-    'the knowledge is one list filtered to this GPU by code, offered to the plan');
+    'the knowledge is one list filtered to this GPU by code (other operators\' stored designs included), offered to the plan');
   ok(kb.lanes().find((l) => l.id === 'n').cold === true, 'the first new round-1 lane from the baseline gets no knowledge');
   const solo = sandbox({ args: { target_guards: 't64', mega_directions: 1, learned: true },
     replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'only', goal: 'g' }] } } });

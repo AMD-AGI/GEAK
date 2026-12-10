@@ -22,7 +22,8 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   stored versions of THIS operator from the experience store, verified in this run like any head: continue one, or start
   a lane from it (`parent`), when that is the shortest way past it; at least one lane designs on its own.
   From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is strongest toward the target and speed;
-  a lane not planned simply waits. `KNOWLEDGE`, when given, is optional reading filtered to this GPU; a lane with
+  a lane not planned simply waits. `KNOWLEDGE`, when given, is optional reading filtered to this GPU; it lists
+  verified designs of other operators, and a lane may start by adapting one you judge close (say which in its goal); a lane with
   `knowledge: none` was given none (keep it while its evidence holds up: it is the run's check on anchoring).
 - A first draft does not rank structures. When two lanes hold verified heads on the lowest rung within 15% of each
   other (`best_valid`), or the leader there is below the baseline and stalled, code keeps both and adds a slot.
