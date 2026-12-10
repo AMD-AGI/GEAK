@@ -99,6 +99,10 @@ function uplift(pr) {
   return pr.e2e_uplift == null ? "" : pr.e2e_uplift.toFixed(1).replace("-", "−") + "% E2E";
 }
 
+function label(entry) {
+  return [entry.context, entry.versus && "vs " + entry.versus].filter(Boolean).join(" · ");
+}
+
 function ranked(entries = []) {
   // Best measurement first: it is the one that ranks the PR.
   return [...entries].sort((a, b) => (b.uplift ?? -Infinity) - (a.uplift ?? -Infinity));
@@ -119,7 +123,7 @@ function gainCell(label, entries = [], pick = e => ranked(e).slice(0, 1)) {
   if (shown.length) {
     for (const entry of shown) {
       cell.append(element("strong", "", entry.text));
-      if (entry.context) cell.append(element("span", "gain-context", [entry.context, entry.benchmark].filter(Boolean).join(" · ")));
+      if (entry.context) cell.append(element("span", "gain-context", [label(entry), entry.benchmark].filter(Boolean).join(" · ")));
     }
     cell.title = shown.map(e => [e.context, e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
     if (entries.length > shown.length) cell.append(element("span", "gain-count", "of " + entries.length + " measurements"));
@@ -169,7 +173,7 @@ function performancePanel(details) {
     const first = gains[0];
     tile.append(element("span", "metric-label", family));
     tile.append(link(first.text, first.url));
-    for (const note of [first.context, first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
+    for (const note of [label(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
       if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
     }
     if (gains.length > 1) {
@@ -177,7 +181,7 @@ function performancePanel(details) {
       rest.append(element("summary", "", "All " + gains.length + " measurements"));
       for (const g of gains) {
         const line = element("div");
-        line.append(link(g.text, g.url), element("small", "", [g.context, g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
+        line.append(link(g.text, g.url), element("small", "", [label(g), g.values, g.reported && "reported " + g.reported, g.benchmark].filter(Boolean).join(" · ")));
         rest.append(line);
       }
       tile.append(rest);
@@ -200,7 +204,7 @@ function evidencePanel(details) {
     group.append(element("dt", "", label));
     for (const entry of entries) {
       const item = element("dd");
-      item.append(link([entry.text, entry.context, entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
+      item.append(link([entry.text, entry.context && label(entry), entry.values, entry.benchmark].filter(Boolean).join(" · "), entry.url));
       if (entry.evidence && entry.evidence !== entry.context) {
         item.append(element("small", "benchmark-cases", entry.evidence));
       }
