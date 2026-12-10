@@ -387,6 +387,7 @@ async function main() {
     process.stdout.write(`WORKFLOW_RESULT ${resultJson}\nWORKFLOW_METRICS ${JSON.stringify(metrics)}\n`, resolve);
   });
   rt.log(`runtime done: combo=${combo} ok=${ok} ${rt.state.spawned} agent(s), ${rt.state.schemaFails} schema-fail, ${Math.round(wallMs / 1000)}s`);
+  await new Promise((resolve) => process.stderr.write('', resolve));
   process.exit(ok ? 0 : 1);
 }
 

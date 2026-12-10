@@ -3226,6 +3226,8 @@ async function tryCorrectiveReauthor(spec) {
 // --- FAST-MODE wall-clock control (no-op unless FAST_MODE) ----
 // Date.now() is unavailable here (it would break resume), so budgets use setTimeout: a one-shot flag
 // stops the head loop STARTING new ops, and fastBoundedWorkflow() caps each nested kernel workflow.
+// Keep `if (t && t.unref) t.unref();` immediately after each deadline/interval timer below
+// (checked by interface/runtime/engine/selftest.mjs:testCliExitsWithActiveTimers).
 let FAST_DEADLINE_HIT = false;
 if (FAST_MODE && typeof setTimeout === 'function' && FAST_HEAD_DEADLINE_MS > 0) {
   const t = setTimeout(() => {

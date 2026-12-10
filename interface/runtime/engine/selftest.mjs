@@ -464,19 +464,22 @@ async function testCliExitsWithActiveTimers() {
     const resultFile = join(dir, 'result.json');
     await writeFile(wfPath, 'setTimeout(() => {}, 60000);\nreturn { done: true };\n');
     const runnerPath = fileURLToPath(new URL('./run_workflow.mjs', import.meta.url));
-    const { code, stdout } = await new Promise((resolve) => {
+    const { code, stdout, stderr } = await new Promise((resolve) => {
       execFile(
         process.execPath,
         [runnerPath, wfPath, '--agent', 'claude', '--result-file', resultFile],
         { timeout: 5000 },
-        (err, out) => resolve({ code: err ? (err.code ?? 1) : 0, stdout: out || '' }),
+        (err, out, errOut) => resolve({ code: err ? (err.code ?? 1) : 0, stdout: out || '', stderr: errOut || '' }),
       );
     });
     eq(code, 0, 'run_workflow.mjs exits 0 promptly even if workflow leaves a ref\'d setTimeout');
     ok(stdout.includes('WORKFLOW_RESULT {"done":true}'), 'run_workflow.mjs flushes WORKFLOW_RESULT before exit');
     ok(stdout.includes('WORKFLOW_METRICS '), 'run_workflow.mjs flushes WORKFLOW_METRICS before exit');
+    ok(stderr.includes('runtime done:'), 'run_workflow.mjs flushes final stderr log line before exit');
     eq(JSON.parse(await readFile(resultFile, 'utf8')), { done: true }, 'run_workflow.mjs writes --result-file before exit');
 
+    // Source-text regression guard: expects `if (t && t.unref) t.unref();` immediately after
+    // each one-shot budget/interval setTimeout in e2e_workflow/e2e_workflow.js.
     const e2ePath = join(dirname(runnerPath), '..', '..', '..', 'e2e_workflow', 'e2e_workflow.js');
     const e2eSrc = await readFile(e2ePath, 'utf8');
     for (const name of [
