@@ -40,7 +40,7 @@ function sandbox(opts = {}) {
     const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
     const bench = opts.bench || null, analysis = opts.analysis || null;
     ${block}
-    return { MEGA_STRATEGY, warm_start, deadline: () => megaDeadline, setSeeds: (x) => { megaKbSeeds = x; }, megaGate, megaCalibrated, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
+    return { MEGA_STRATEGY, warm_start, deadline: () => megaDeadline, setSeeds: (x) => { megaKbSeeds = x; }, megaGate, megaEditable, megaDelivDiff, megaCalibrated, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
@@ -279,8 +279,13 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const efc = ed.calls.find((c) => c.label === 'mega:final a'), ein = ed.calls.find((c) => c.label === 'mega:install a');
   ok(/--base-rev \$\(git -C \/e\/workspace rev-parse HEAD\) --only 'kernel_src\/region\.py,kernel_src'/.test(efc.prompt),
     'the finalist is measured as the base plus its editable-path changes only (dev/ scripts in the lane tree do not count)');
-  ok(/diff --binary HEAD "\$H" -- 'kernel_src\/region\.py' 'kernel_src' \| git -C \/e\/workspace apply --index/.test(ein.prompt) && !/merge -q --ff-only/.test(ein.prompt),
+  ok(/diff --no-renames --binary HEAD "\$H" -- 'kernel_src\/region\.py' 'kernel_src'; .*\} > \$D && \{ \[ ! -s \$D \] \|\| git -C \/e\/workspace apply --index \$D; \}/.test(ein.prompt) && !/--allow-empty &&/.test(ein.prompt) && !/merge -q --ff-only/.test(ein.prompt),
     'only the deliverable is installed, so the final patch carries no dev files');
+  const ph = sandbox({ analysis: { modifiable_files: ['muse_attn/scratch.py', 'muse_attn/<new kernel modules: *.py / *.hip>', 'k/a.py'] } });
+  ok(JSON.stringify(ph.megaEditable()) === '["muse_attn/scratch.py","muse_attn","k/a.py"]',
+    'a placeholder entry ("pkg/<new modules>") is cut to its directory, not kept as a literal path (attn 12-10)');
+  ok(/--diff-filter=A HEAD "\$H" -- 'muse_attn' 'k' ':\(exclude\)muse_attn\/scratch\.py'/.test(ph.megaDelivDiff('git', 'HEAD', '"$H"')),
+    'files a head adds beside an editable file are part of the deliverable');
   const lc = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:verify': () => ({ ...good(), launches: [{ case: 't64', base: '13 kernels', cand: '6 kernels + 1 DtoD memcpy (both ranks)' }] }) } });
   ok(lc.megaGate({ ...good(), launches: [{ case: 't64', base: '8', cand: '9 (+1 memcpy)' }] }, 4).why === 't64: 9 (+1 memcpy) launches',
     'a launch count written as text is still read (first integer) and judged');

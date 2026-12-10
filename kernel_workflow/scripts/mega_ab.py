@@ -8,7 +8,8 @@ Run from the frozen baseline directory, inside ONE GPU lease (gpu_lock.sh wraps 
         --pairs 8 --nulls 4 --scratch DIR
 
 It checks out the candidate head into a scratch clone (with --base-rev/--only: the base plus the head's changes
-under the editable paths, i.e. exactly the deliverable; other changed files are listed, not measured), runs the correctness command there (exit code 0 = pass),
+under the editable paths, i.e. exactly the deliverable, plus files the head adds next to an editable file; other
+changed files are listed, not measured), runs the correctness command there (exit code 0 = pass),
 then alternates base/cand performance runs in ABBA order plus base/base null pairs, parses every timing line of
 the UT's own output with --regex (default: the region UT's 'Perf: <ms> ms (<case>)'), and prints one JSON line
 followed by 'SUM <n>', a checksum of that line the lane recomputes, so a transcription can not alter a number.
@@ -73,10 +74,16 @@ def main():
     head = subprocess.run(['git', '-C', a.scratch, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
     outside = []
     if a.only and a.base_rev:   # measure the deliverable: base-rev plus the head's changes under the editable paths only
-        only = [x for x in a.only.split(',') if x]
-        outside = [f for f in subprocess.run(['git', '-C', a.scratch, 'diff', '--name-only', a.base_rev, head], capture_output=True,
-                   text=True, check=True).stdout.split() if not any(f == o or f.startswith(o.rstrip('/') + '/') for o in only)]
-        d = subprocess.run(['git', '-C', a.scratch, 'diff', '--binary', a.base_rev, head, '--', *only], capture_output=True, check=True).stdout
+        only = [x.rstrip('/') for x in a.only.split(',') if x]
+        dirs = {os.path.dirname(o) for o in only} - {''}   # a new module beside an editable file is part of the deliverable
+        under = lambda f, ps: any(f == p or f.startswith(p + '/') for p in ps)
+        keep = []
+        for ln in subprocess.run(['git', '-C', a.scratch, 'diff', '--no-renames', '--name-status', a.base_rev, head],
+                                 capture_output=True, text=True, check=True).stdout.splitlines():
+            st, f = ln.split('\t', 1)
+            (keep if under(f, only) or (st == 'A' and under(f, dirs)) else outside).append(f)
+        d = subprocess.run(['git', '-C', a.scratch, 'diff', '--no-renames', '--binary', a.base_rev, head, '--', *keep],
+                           capture_output=True, check=True).stdout if keep else b''
         subprocess.run(['git', '-C', a.scratch, 'checkout', '-q', a.base_rev], check=True)
         if d:
             subprocess.run(['git', '-C', a.scratch, 'apply', '--index', '-'], input=d, check=True)

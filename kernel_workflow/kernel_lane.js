@@ -2613,11 +2613,20 @@ const megaBoard = () => `${EVAL_DIR}/board.md`;
 const megaGpus = () => GPU_JOB || GPU_SINGLE;
 const megaNum = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : null);
 const megaLaunch = (x) => megaNum((String(x ?? '').match(/\d+/) || [])[0]);   // verify may write "7 (+1 memcpy)"
-// The deliverable = the editable paths (Analyze's modifiable_files, globs cut to their directory); dev files
-// elsewhere are not judged or shipped.
+// The deliverable = the editable paths (Analyze's modifiable_files, globs and placeholders such as
+// "pkg/<new modules>" cut to their directory) plus files a head adds beside an editable file (a new kernel
+// module; attn 12-10: all three finalists failed the final import without theirs); dev files elsewhere are
+// not judged or shipped. mega_ab.py --only applies the same rule.
 const megaEditable = () => [...new Set(((analysis && analysis.modifiable_files) || [])
-  .map((x) => String(x).split(/\s/)[0].split('*')[0].replace(/\/+$/, ''))
+  .map((x) => String(x).split(/\s/)[0])
+  .map((x) => (/[*?[<{]/.test(x) ? x.slice(0, x.search(/[*?[<{]/)).replace(/[^/]*$/, '') : x).replace(/\/+$/, ''))
   .filter((x) => x && !/^\.*$/.test(x) && !x.startsWith('/') && !x.includes('..')))];
+const megaNear = () => [...new Set(megaEditable().map((x) => x.replace(/\/?[^/]*$/, '')).filter(Boolean))];
+// Shell: the deliverable diff a..b (editable paths, then files added beside them).
+const megaDelivDiff = (git, a, b) => { const ed = megaEditable().map(shq).join(' ');
+  const near = megaNear().map(shq).join(' '), ex = megaEditable().map((x) => shq(`:(exclude)${x}`)).join(' ');
+  return `{ ${git} diff --no-renames --binary ${a} ${b} -- ${ed}; ${near ? `${git} diff --no-renames --binary ` +
+    `--diff-filter=A ${a} ${b} -- ${near} ${ex}; ` : ''}}`; };
 const megaMedian = (v) => {
   const s = [...v].sort((a, b) => a - b), m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
@@ -3035,8 +3044,9 @@ const MEGA_STRATEGY = {
       const g = pre && head === pre.head ? pre.g : megaGate(await megaFinal(l, head), 2 * MEGA_PAIRS);
       if (!g.pass) { log(`Mega final: ${l.id} ${head.slice(0, 7)} fails (${g.why}).`); continue; }
       // Authors may return short shas; only the deliverable (the editable paths) is shipped.
-      const ship = ed ? `git -C ${CANONICAL} diff --binary HEAD "$H" -- ${ed} | ` +
-        `git -C ${CANONICAL} apply --index --allow-empty && ` +
+      // (no `git apply --allow-empty`: git < 2.35 rejects the flag, so an empty diff is skipped instead)
+      const ship = ed ? `D=$(mktemp) && ${megaDelivDiff(`git -C ${CANONICAL}`, 'HEAD', '"$H"')} > $D && ` +
+        `{ [ ! -s $D ] || git -C ${CANONICAL} apply --index $D; } && ` +
         `git -C ${CANONICAL} commit -q --allow-empty -m "mega: ${l.id} $H (editable paths)"`
         : `git -C ${CANONICAL} merge -q --ff-only "$H"`;
       const r = await megaRun(`H=$(git -C ${l.tree} rev-parse --verify ${head}^{commit}) && ` +
@@ -4622,7 +4632,8 @@ const report = await agentT(
 if (MEGA && report) {
   const fp = `${EVAL_DIR}/final_patch.diff`, ed = megaEditable().map(shq).join(' ');
   const root = `$(git -C ${CANONICAL} rev-list --max-parents=0 HEAD | tail -n 1)`;
-  await megaRun(`git -C ${CANONICAL} diff --binary ${root} HEAD${ed ? ` -- ${ed}` : ''} > ${fp}`, 'mega:patch');
+  await megaRun(`${ed ? megaDelivDiff(`git -C ${CANONICAL}`, root, 'HEAD') : `git -C ${CANONICAL} diff --binary ${root} HEAD`} > ${fp}`,
+    'mega:patch');
   Object.assign(report, { final_patch: fp, final_speedup_geomean: cumulative });
 }
 phase('Validate');
