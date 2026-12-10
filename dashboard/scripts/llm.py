@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 DEFAULT_MODEL = "claude-opus-5-5"
 # Bump when the recorded fields change so every PR is read again.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_SOURCE_CHARS = 60000
 FAMILIES = ("Token throughput", "Request throughput", "Interactivity", "End-to-end latency", "TTFT", "TPOT",
             "Inter-token latency", "Other")
@@ -17,14 +17,21 @@ GAIN = {
     "properties": {
         "metric": {"type": "string", "description": "Metric exactly as the author names it, e.g. 'P90 interactivity (tok/s/user)'."},
         "reported": {"type": "string", "description": "The relative change exactly as the author states it, e.g. '−10.5%', '1.28×–1.44×', '+13.5%'."},
-        "speedup_low": {"type": "number", "description": "Smallest speedup ratio among the cases in this entry. Time-like metrics (latency, TTFT, TPOT, ITL, µs): baseline / optimized. Rate-like metrics (tok/s, interactivity, TFLOPS): optimized / baseline. Above 1 is better, so −10.5% TTFT is 1.117 and +13.5% throughput is 1.135."},
-        "speedup_high": {"type": "number", "description": "Largest speedup ratio among the cases in this entry, same convention. Equal to speedup_low for a single case."},
+        "form": {"type": "string", "enum": ["improvement", "change", "speedup"], "description": (
+            "How the author states the number. 'improvement': a percent the author calls an improvement, gain, "
+            "uplift, boost or 'faster', where larger is better whatever the metric (e.g. '63% ITL improvement'). "
+            "'change': the signed percent change of the metric's own value (e.g. 'TTFT −10.5%', 'tok/s +3.3%', "
+            "'latency reduced by 20%' is −20), or one computed from baseline and optimized values. "
+            "'speedup': a ratio such as '1.3×' or '0.75x' where above 1 is better.")},
+        "lower_is_better": {"type": "boolean", "description": "True for time-like metrics: latency, TTFT, TPOT, ITL, step or kernel time. False for rates: throughput, tok/s, TTT, interactivity, TFLOPS."},
+        "low": {"type": "number", "description": "Smallest stated number among the cases, in the unit of form: percent for improvement and change (keep the sign for change), ratio for speedup."},
+        "high": {"type": "number", "description": "Largest stated number among the cases, same unit. Equal to low for a single case."},
         "values": {"type": "string", "description": "Baseline → optimized absolute values with unit when given, e.g. '17.35 → 16.14 ms'. Empty otherwise."},
         "workload": {"type": "string", "description": "Benchmark conditions: hardware, parallelism, concurrency, ISL/OSL, shapes. Empty if not stated."},
         "quote": {"type": "string", "description": "Shortest verbatim excerpt (≤ 300 characters) of the source that states this result, including its numbers."},
         "source": {"type": "integer", "description": "Index of the source the quote comes from."},
     },
-    "required": ["metric", "reported", "speedup_low", "speedup_high", "workload", "quote", "source"],
+    "required": ["metric", "reported", "form", "lower_is_better", "low", "high", "workload", "quote", "source"],
 }
 SCHEMA = {
     "type": "object",
@@ -46,7 +53,8 @@ Rules:
 - Record every distinct measured result of this PR against its baseline. Each metric at each workload is its own entry; keep all of them.
 - Only results that were actually measured. Skip projections, targets, estimates, theoretical bounds, accuracy or correctness numbers, and percentages of time or instructions.
 - Results of a previous revision or of a different PR are not this PR's results, unless the author presents them as current.
-- When a table gives baseline and optimized values without a delta, compute the speedup from them and say so in the metric, e.g. 'TPOT p50 (calculated)'.
+- Record numbers as the author states them and choose form accordingly; do not convert between forms. When a table gives only baseline and optimized values, record the signed percent change (optimized / baseline − 1) with form 'change' and say so in the metric, e.g. 'TPOT p50 (calculated)'.
+- Total token throughput (TTT), TPUT and output or total tok/s are family 'Token throughput'.
 - Kernel-level (microbenchmarks, operator or layer latency) goes in kernel_gains; end-to-end serving or model metrics go in model_gains.
 - Startup, compile or graph-capture time, memory or KV-cache capacity, and acceptance length are not serving performance: give them family 'Other'.
 - Explicit author lines such as 'Model:', 'Kernel:', 'Kernel gain:' or 'Model gain:' take precedence.
@@ -125,8 +133,23 @@ def shown(low, high, kernel):
     return (low if low == high else low + "–" + high) + "%"
 
 
+def speedup(form, number, lower_is_better):
+    """One stated number as a ratio where above 1 is better."""
+    if form == "speedup":
+        return number
+    if form == "improvement":
+        return 1 + abs(number) / 100
+    if form == "change":
+        if lower_is_better:
+            # A time-like value that drops by 50% is twice as fast.
+            return 1 / (1 + number / 100) if number > -100 else 0
+        return 1 + number / 100
+    raise ValueError(f"unknown form {form!r}")
+
+
 def gain_entry(item, sources, kernel):
-    low, high = sorted(float(item[k]) for k in ("speedup_low", "speedup_high"))
+    ratios = [speedup(item["form"], float(item[k]), bool(item["lower_is_better"])) for k in ("low", "high")]
+    low, high = sorted(ratios)
     if low <= 0:
         raise ValueError("speedup must be positive")
     entry = {"text": shown(low, high, kernel), "context": item["metric"].strip(), "evidence": item["quote"].strip(),
