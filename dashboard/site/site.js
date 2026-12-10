@@ -14,8 +14,7 @@ let page = 0;
 const pageSize = 25;
 const week = 7 * 24 * 3600 * 1000;
 const weekStart = new Date(new Date(snapshot.generated_at) - week);
-const dateFields = {"": "created_at", merged: "merged_at", updated: "updated_at"};
-const dateInputs = ["date", "from", "to"];
+const dateInputs = ["from", "to"];
 const sorts = {
   updated: (a, b) => b.updated_at.localeCompare(a.updated_at),
   submitted: (a, b) => b.created_at.localeCompare(a.created_at)
@@ -117,8 +116,8 @@ function headlines(entries) {
   return picks.length ? picks : ranked(entries.filter(g => g.family !== "Other")).slice(0, 1);
 }
 
-function gainCell(label, entries = [], pick = e => ranked(e).slice(0, 1)) {
-  const cell = labeledCell(label, "gain");
+function gainCell(heading, entries = [], pick = e => ranked(e).slice(0, 1)) {
+  const cell = labeledCell(heading, "gain");
   const shown = pick(entries);
   if (shown.length) {
     for (const entry of shown) {
@@ -350,9 +349,10 @@ function updateUrl() {
 }
 
 function inRange(pr) {
-  // Whole UTC days, inclusive at both ends. A PR without the chosen date (an unmerged PR) is out of range.
+  // Whole UTC days, inclusive at both ends. Only Merged ranges by merge time; every other status by submit time.
   if (!$("from").value && !$("to").value) return true;
-  const day = (pr[dateFields[$("date").value]] || "").slice(0, 10);
+  const mergedOnly = states.size === 1 && states.has("merged");
+  const day = (pr[mergedOnly ? "merged_at" : "created_at"] || "").slice(0, 10);
   return Boolean(day) && (!$("from").value || day >= $("from").value) && (!$("to").value || day <= $("to").value);
 }
 
@@ -371,6 +371,8 @@ function render() {
     button.querySelector("strong").textContent = count.toLocaleString();
     button.setAttribute("aria-pressed", String(s === "all" ? !states.size : states.has(s)));
   }
+  // The dropdown mirrors the status cards; several toggled cards show as "Several statuses".
+  $("status").value = states.size > 1 ? "several" : [...states][0] || "";
   const matches = filtered.filter(p => !states.size || states.has(p.state));
   // The snapshot arrives ranked by E2E uplift.
   if (sorts[$("sort").value]) matches.sort(sorts[$("sort").value]);
@@ -476,7 +478,6 @@ document.addEventListener("click", event => {
   }
 });
 if (Object.hasOwn(sorts, params.get("sort"))) $("sort").value = params.get("sort");
-if (Object.hasOwn(dateFields, params.get("date") || "")) $("date").value = params.get("date") || "";
 for (const id of ["from", "to"]) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(params.get(id) || "")) $(id).value = params.get(id);
 }
@@ -499,6 +500,12 @@ for (const [key, label] of Object.entries(statuses)) {
 for (const id of ["search", "sort", ...dateInputs]) {
   $(id).addEventListener(id === "search" ? "input" : "change", () => { page = 0; render(); });
 }
+$("status").addEventListener("change", () => {
+  states.clear();
+  if ($("status").value) states.add($("status").value);
+  page = 0;
+  render();
+});
 $("reset").addEventListener("click", () => {
   for (const id of ["search", "sort", ...dateInputs]) $(id).value = "";
   for (const id of ["repo", "author"]) {
