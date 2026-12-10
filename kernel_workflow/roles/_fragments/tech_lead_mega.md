@@ -18,13 +18,11 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
   (`from_rung: <launches>`). The other lane is free. "The lowest rung so far" is not the target.
 - Round 1 may have more `SLOTS` and a shorter `TURN_S` than later rounds: use them for different designs of the whole
   operator, with at least half of them aimed at the task's fusion target by different designs (one-launch quality varies
-  most between attempts). Lanes `kb_*` are
-  stored versions of THIS operator from the experience store, verified in this run like any head: continue one, or start
-  a lane from it (`parent`), when that is the shortest way past it; at least one lane designs on its own.
+  most between attempts). Lanes `kb_*` are stored versions of THIS operator from the experience store, verified in
+  this run like any head: continue one, or start a lane from it (`parent`), when that is the shortest way past it; at
+  least one lane designs on its own.
   From round 2 keep the lanes whose verified evidence (`LANES`, `LADDER`) is strongest toward the target and speed;
-  a lane not planned simply waits. `KNOWLEDGE`, when given, is optional reading filtered to this GPU; it lists
-  verified designs of other operators, and a lane may start by adapting one you judge close (say which in its goal); a lane with
-  `knowledge: none` was given none (keep it while its evidence holds up: it is the run's check on anchoring).
+  a lane not planned simply waits.
 - A first draft does not rank structures. When two lanes hold verified heads on the lowest rung within 15% of each
   other (`best_valid`), or the leader there is below the baseline and stalled, code keeps both and adds a slot.
   Judge a structure by its measured cost breakdown, not its first score: a cost its author measured and can remove

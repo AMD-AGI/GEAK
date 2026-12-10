@@ -46,7 +46,6 @@ operator cards; for raw hardware numbers see `[[hardware/cdna3_mi300/arch.md]]` 
 | `[[optimization/autotuning_methodology.md]]` | triton autotune, hipBLASLt bench, aiter `AITER_TUNE_GEMM`→gradlib `err_ratio<0.05`→`AITER_CONFIG_GEMM_BF16`, search-space pruning, config caching |
 | `[[optimization/roofline_and_bottlenecks.md]]` | compute vs bandwidth bound, ~45% sustained-of-peak reality, arithmetic intensity, classifying a kernel |
 | `[[optimization/kernel_fusion_strategy.md]]` | when to fuse (epilogue/prologue, norm+quant, rope+cache, comm+norm), fusion donors, when NOT to fuse |
-| `[[optimization/multi_gpu_fusion/README.md]]` | multi-rank operator → persistent kernel: when it pays, tile dependency graph, CU partition, sync/liveness, debugging, rank-max A/B and JIT arm isolation |
 | `[[optimization/numerical_stability.md]]` | fp32 accumulate, online softmax, Welford, fp8 FNUZ vs OCP 2× trap, scaling |
 
 ## On-box validated facts referenced throughout

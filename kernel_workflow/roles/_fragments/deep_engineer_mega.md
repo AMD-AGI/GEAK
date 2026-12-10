@@ -19,11 +19,6 @@ whatever of theirs helps (`git -C LANE_TREE fetch <tree> <head>`).
 - `BOARD` is shared by every agent of this run and grows: list its entries (`grep -n '^## ' BOARD`), read the ones that
   bear on your goal, and append (never rewrite) what another lane could use:
   a measured number with its setup, a dead end and why, a bound, a bug. Entries start with `## <lane id> <title>`.
-- `KNOWLEDGE` (optional; absent means design on your own): a short list, filtered to this GPU (`TARGET_GFX`) by code,
-  of verified designs of other operators (patches; you judge whether one is close enough to adapt, e.g. the same
-  block at another shape or split), learned cards and method cards. Open what bears on your next step, not all up
-  front. They are hypotheses: your measurement decides. `CARDS` (only when your lane has stalled) lists learned and
-  method cards measured on this GPU: check whether one names your problem.
 - Precision is judged per output: when the UT prints each output's error, a head whose error exceeds the
   baseline's by more than `mega_error_ratio` (default 1.25x) or 5% of the tolerance fails, whatever its speed.
 - Your numbers steer; an independent verify decides. `SKILL_DIR/knowledge/mega/measure.md` says what makes a

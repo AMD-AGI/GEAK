@@ -346,7 +346,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
 
   console.log('# experience store: seed lanes, knowledge, write-back parent (D44)');
   const head = 'a'.repeat(40);
-  const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk', ws: true, mega_designs: 'on', mega_cards: 'stuck' },
+  const kb = sandbox({ args: { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 }, learned: true, pk: '/pk', ws: true },
     analysis: { modifiable_files: ['kernel_src/*'] },
     replies: { 'mega:calibrate': CAL, 'mega:seed kb_1': { ok: true, out: `${head}\n` }, 'mega:cards': { ok: true, out: '9' }, 'mega:seed kb_2': { ok: false, out: 'conflict' },
       'mega:verify r1 kb_1': { ...good(), launches: [{ case: 't64', base: 8, cand: 1 }] },
@@ -360,19 +360,8 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     kb.lanes().map((l) => `${l.id}:${l.seed}`).join() === 'kb_1:/kb/e1', 'a stored version becomes a seed lane; one that does not apply is skipped');
   await kb.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   const kp = kb.calls.find((c) => c.label === 'mega:plan r1');
-  const kc = kb.calls.find((c) => c.label === 'mega:cards');
-  ok(kc && /mega_cards\.py --gfx 'gfx942' --out \/e\/knowledge\.md --store \/kb --kernel 'case' --learned \/wf\/knowledge\/learned --cards \/pk\/optimization\/multi_gpu_fusion/.test(kc.prompt) &&
-    /"KNOWLEDGE":"\/e\/knowledge\.md"/.test(kp.prompt) && !/LEARNED_DIR|FUSION_CARDS/.test(kp.prompt),
-    'the knowledge is one list filtered to this GPU by code (other operators\' stored designs included), offered to the plan');
-  ok(kb.lanes().find((l) => l.id === 'n').cold === true, 'the first new round-1 lane from the baseline gets no knowledge');
-  const solo = sandbox({ args: { target_guards: 't64', mega_directions: 1, learned: true },
-    replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'only', goal: 'g' }] } } });
-  await solo.MEGA_STRATEGY.beforeRound(1); await solo.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
-  ok(!solo.lanes()[0].cold, 'with one lane per round there is no control lane: the only lane gets the knowledge');
-  kb.calls.length = 0;
-  await kb.MEGA_STRATEGY.author(1, { lane: kb.lanes().find((l) => l.id === 'n'), goal: 'g' });
-  const ap = kb.calls.find((c) => c.label === 'mega:author r1 n');
-  ok(ap && !/LEARNED_DIR|FUSION_CARDS/.test(ap.prompt), 'its author is given neither the cards nor the method cards');
+  ok(!kb.calls.some((c) => c.label === 'mega:cards') && !/KNOWLEDGE|CARDS|LEARNED_DIR/.test(kp.prompt),
+    'no prose knowledge is offered: only this operator\'s stored versions, as seed lanes');
   await kb.MEGA_STRATEGY.afterLoop();
   ok(JSON.stringify(kb.ladder()).includes(`"head":"${head}"`) && kb.state().finalWinner && kb.state().finalWinner.id === 'kb_1' && kb.warm_start.exp_dir === '/kb/e1',
     'the seed is verified, can be delivered (a repeated task does not go back), and is the write-back parent');
@@ -399,26 +388,10 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const rp3 = await rv2.MEGA_STRATEGY.plan(3, 99, { left: 30000 });
   ok(rp3.directions.map((d) => d.lane.id).includes('barrier'), 'a stalled leader below the baseline gives the parked rival its slot back');
 
-  console.log('# prose cards only for a stuck lane (four cases: no measured gain; TP4 misled)');
-  const ck = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk', mega_designs: 'on', mega_cards: 'stuck' },
-    replies: { 'mega:calibrate': CAL, 'mega:cards': { ok: true, out: '9' }, 'mega:plan': { lanes: [] },
-      'mega:author': { lane_id: 'a', tree: '/t', head: 'h', correctness: 'pass', author_score: 1.1 } } });
-  await ck.MEGA_STRATEGY.beforeRound(1);
-  const la = { id: 'a', tree: '/t', head: 'h0', attempts: 9, author_score: 1.0 }, lb = { id: 'b', tree: '/t2', head: 'h1', attempts: 9, author_score: 1.0 };
-  ck.lanes().push(la, lb);
-  await ck.MEGA_STRATEGY.plan(2, 99, { left: 40000 });
-  la.author_score = 1.01; lb.author_score = 1.2;
-  await ck.MEGA_STRATEGY.plan(3, 99, { left: 30000 });
-  ck.calls.length = 0;
-  await ck.MEGA_STRATEGY.author(3, { lane: la, goal: 'g' }); await ck.MEGA_STRATEGY.author(3, { lane: lb, goal: 'g' });
-  const [pa, pb] = ck.calls.filter((c) => c.label.startsWith('mega:author')).map((c) => c.prompt);
-  ok(/"CARDS":"\/e\/cards\.md"/.test(pa) && !/"CARDS"/.test(pb) && /"KNOWLEDGE":"\/e\/knowledge\.md"/.test(pb),
-    'a lane that gained under 3% since the last plan gets the cards; a moving lane gets only the code list');
-
   const df = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk', ws: true }, replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
   await df.MEGA_STRATEGY.beforeRound(1); await df.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   ok(!df.calls.some((c) => c.label === 'mega:cards') && !/KNOWLEDGE|CARDS/.test(df.calls.find((c) => c.label === 'mega:plan r1').prompt),
-    'by default only this operator\'s stored versions are used (seed lanes); other designs and prose cards are opt-in');
+    'only this operator\'s stored versions are used (seed lanes); no prose knowledge is passed');
 
   console.log('# no deadline: the default budget, with a warning');
   const nodl = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:clock': { ok: true, out: '1000\n' } } });

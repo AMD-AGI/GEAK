@@ -2632,9 +2632,9 @@ const megaMedian = (v) => {
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
 };
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed,
-  note, next, cold, valid, valid_n }) => ({ lane_id: id, parent, tree, head, attempts, author_score,
+  note, next, valid, valid_n }) => ({ lane_id: id, parent, tree, head, attempts, author_score,
   verified_score: score, launches, closed: !!closed, note, next,
-  best_valid: valid ? { score: valid, launches: valid_n } : null, ...(cold ? { knowledge: 'none' } : {}) }));
+  best_valid: valid ? { score: valid, launches: valid_n } : null }));
 // Memory is the lane's experience store (WarmStart read, update_experience + experience write at the end):
 // stored versions of this operator become seed lanes verified here like any head, so a repeated task starts at
 // its best known version; the learned cards and the multi-GPU fusion method cards are optional reading.
@@ -2648,17 +2648,8 @@ const megaLeft = async (tag) => {
   const t = megaDeadline ? await megaEpoch(`clock ${tag}`) : 0;
   return t ? megaDeadline - t : Infinity;
 };
-// Pulled, not pushed: paths only, read when useful. One lane of round 1 gets none (against anchoring, and so a run
-// can compare lanes with and without it).
-// The list is filtered to this GPU by code (scripts/mega_cards.py), not by the prompt.
-// Default knowledge = this operator's own stored versions (seed lanes, verified here; they cannot lower the delivery).
-// Off by default, on request: other operators' stored designs (mega_designs=on, unproven) and prose cards
-// (mega_cards=stuck|always; no measured gain across four cases on two GPUs, and a misled TP4 run).
-let megaCards = '', megaProse = '';
-const MEGA_CARDS = ['always', 'stuck'].includes(String(A.mega_cards)) ? String(A.mega_cards) : 'off';
-const MEGA_DESIGNS = String(A.mega_designs) === 'on';
-const megaKnowledge = (l) => (l && l.cold ? {} : { TARGET_GFX: GFX, ...(megaCards ? { KNOWLEDGE: megaCards } : {}),
-  ...(megaProse && (MEGA_CARDS === 'always' || (l && l.stuck)) ? { CARDS: megaProse } : {}) });
+// Knowledge = this operator's own stored versions only (seed lanes, verified in the run, so they cannot lower the
+// delivery); prose cards showed no measured gain across four cases on two GPUs and are not given.
 // The store groups entries by direction; mode=mega labels them by launch count, one best entry per rung.
 const megaDirection = (n) => (n ? `mega-${n}-launch` : '');
 // The fewest launches with a verified stone.
@@ -2864,15 +2855,6 @@ const MEGA_STRATEGY = {
       }
       return { positive_control: pool };
     })();
-    if (round === 1 && !megaCards && (MEGA_DESIGNS || MEGA_CARDS !== 'off')) {
-      const out = `${EVAL_DIR}/knowledge.md`, prose = MEGA_CARDS === 'off' ? '' : `${EVAL_DIR}/cards.md`;
-      const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_cards.py --gfx ${shq(GFX)} --out ${out}` +
-        (MEGA_DESIGNS && KB_ARTIFACTS_DIR ? ` --store ${KB_ARTIFACTS_DIR} --kernel ${shq(KERNEL_NAME)}` : '') +
-        (USE_LEARNED_READ && prose ? ` --learned ${LEARNED_DIR}` : '') +
-        (KERNEL_KNOWLEDGE_DIR && prose ? ` --cards ${KERNEL_KNOWLEDGE_DIR}/optimization/multi_gpu_fusion` : '') +
-        ` --cards-out ${prose || '/dev/null'}`, 'mega:cards');
-      if (r && r.ok) { megaCards = MEGA_DESIGNS ? out : ''; megaProse = prose; }
-    }
     if (round === 1 && megaKbSeeds.length && !megaLanes.some((l) => l.seed)) {   // stored versions, verified here
       const ed = shq(megaEditable().join(','));
       for (const k of megaKbSeeds) {
@@ -2912,11 +2894,7 @@ const MEGA_STRATEGY = {
     // best parked rival on that rung gets its slot back (TP4: flags 0.94x -> 0.947x while barrier waited 6 h).
     const lead = rivals[0];
     const stalled = lead && lead.valid < 1 && lead.valid_at_plan && lead.valid < lead.valid_at_plan * 1.03;
-    for (const l of megaLanes) {
-      l.valid_at_plan = l.valid;
-      if (l.author_at_plan && !(l.author_score > l.author_at_plan * 1.03)) l.stuck = true;   // gets the cards
-      l.author_at_plan = l.author_score;
-    }
+    for (const l of megaLanes) l.valid_at_plan = l.valid;
     const pair = rivals.length > 1 && (rivals[1].valid >= 0.85 * lead.valid || stalled) ? rivals.slice(0, 2) : [];
     const slots = Math.min((round === 1 ? MEGA_K1 : MEGA_K) + (pair.length ? 1 : 0), remaining);
     const reply = await agentT(roleAgent('tech_lead', 'plan_round', `Round ${round}: assign up to ${slots} lanes.`, {
@@ -2925,7 +2903,7 @@ const MEGA_STRATEGY = {
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT,
-      SKILL_DIR: WORKFLOW_DIR, ...megaKnowledge(),
+      SKILL_DIR: WORKFLOW_DIR,
     }), { phase: 'Optimize', label: `mega:plan r${round}`, schema: MEGA_PLAN_SCHEMA });
     const live = (id) => megaLanes.find((l) => l.id === id && !l.closed);
     for (const id of (reply && reply.close) || []) {
@@ -2948,8 +2926,6 @@ const MEGA_STRATEGY = {
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
           parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '',
           attempts: 0, score: null, seed: p ? p.seed : '' };
-        // With two or more round-1 slots, the first new lane from the baseline is the no-knowledge control.
-        lane.cold = round === 1 && slots >= 2 && !p && !megaLanes.some((x) => x.cold);
         if (picked.length < slots - held) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
@@ -2978,7 +2954,7 @@ const MEGA_STRATEGY = {
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
         LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree,
         PARENT_HEAD: l.parent_head, REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '',
-        BOARD: megaBoard(), TURN_S: turnS, ...megaKnowledge(l),
+        BOARD: megaBoard(), TURN_S: turnS,
         BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score }, LADDER: megaLadder, TARGET_GUARDS,
         REGRESSION_FLOORS: MEGA_FLOORS, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
         SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`,
