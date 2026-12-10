@@ -524,7 +524,7 @@ def generate_for(task, meta, rank, device):
     info = {"rank": int(rank), "vehicle": dict(veh.seconds), "vehicle_s": round(t1 - t0, 2),
             "generate_s": round(t2 - t1, 2), "cases": timing.get("timing"), "model_dir": model_dir, "keep_layers": k,
             "prefill_chunk": timing.get("chunk"), "canonicalised_layers": timing.get("canonicalised_layers"),
-            "path": veh.path, "prefix": veh.prefix,
+            "ple_short_conv": timing.get("ple_short_conv"), "path": veh.path, "prefix": veh.prefix,
             "prefix_registered": bool(getattr(veh, "prefix_registered", False)), "index": veh.L,
             "n_steps": len(ref["steps"]), "max_mem_gib": round(torch.cuda.max_memory_allocated(device) / 2 ** 30, 2)}
     path = sr.save(task, rank, ref, meta)
@@ -587,6 +587,9 @@ VLLM_READS_ENGINE = {
     # optional probe: the served block size (Engine.__init__, as cases_vllm.LayerEnv)
     "vllm.platforms.interface": [("Platform.update_block_size_for_backend", None)],
 }
+
+# Engine.ple_hits keys: a call's kind (Engine.run)
+PLE_HIT_KINDS = ("prefill_first", "prefill_cont", "decode", "verify")
 
 
 class Engine:
@@ -667,7 +670,26 @@ class Engine:
         nxt = next((m for p, m in veh.model.named_modules() if p.endswith(f"layers.{L + 1}")
                     and not type(m).__name__ == "PPMissingLayer"), None)
         self._stop = nxt.register_forward_pre_hook(self._raise) if nxt is not None else None
+        # Qwen4Exp PLE short conv returns silently without its metadata entry: count the real dispatches per call
+        self._ple, self.ple_hits = [], dict.fromkeys(PLE_HIT_KINDS, 0)
+        cached = {id(c.module) for c in self.caches}
+        for p, m in veh.model.named_modules():
+            if (type(m).__module__, type(m).__name__) != ("vllm.models.qwen4_exp.amd.ple_layer", "Qwen4ExpPLELayer"):
+                continue
+            if _layer_no(p) is None or _layer_no(p) > L:
+                continue
+            if id(m) not in cached:
+                raise PrefixError(f"PLE layer {p} has no KV cache in the engine (its short conv would be skipped)")
+            self._ple.append(m)
+            m._short_conv_dilated_dispatch = self._counted(m._short_conv_dilated_dispatch)
+        self._ple_calls = 0
         del torch
+
+    def _counted(self, fn):
+        def wrapper(*a, **k):
+            self._ple_calls += 1
+            return fn(*a, **k)
+        return wrapper
 
     @staticmethod
     def _raise(*_a, **_k):
@@ -799,11 +821,13 @@ class Engine:
                     pass
             t2r = getattr(cm, "_token_to_req_indices_cache", None)
             slots[c.name] = slot
-        return md, slots, pos_dev
+        return md, slots, pos_dev, qsl_dev
 
-    def run(self, ids, starts, accepted=None):
+    def run(self, ids, starts, accepted=None, *, sequences=None):
         """One forward of the truncated model (embedding .. layer L) on ``ids`` ([R] tensors, sequence r's new
-        tokens at positions starts[r] ..). ``accepted``: a speculative-decode verify step (``metadata``)."""
+        tokens at positions starts[r] ..). ``accepted``: a speculative-decode verify step (``metadata``).
+        ``sequences``: [R, >= starts[r]] token ids, row r = the full sequence of ``ids[r]`` (a Qwen4Exp PLE model
+        reads the ``ngram_size - 1`` tokens before starts[r] from it)."""
         import torch
         from vllm.config import set_current_vllm_config
         from vllm.forward_context import set_forward_context
@@ -812,17 +836,42 @@ class Engine:
             raise PrefixError(f"one call mixes query lengths {q}")
         if accepted is not None and (q[0] < 2 or len(accepted) != len(q)):
             raise PrefixError(f"a verify step needs q >= 2 tokens and one accepted count per request ({q}, {accepted})")
-        md, slots, pos = self.metadata(starts, q, accepted)
+        md, slots, pos, qsl = self.metadata(starts, q, accepted)
         input_ids = torch.cat([x.reshape(-1) for x in ids]).to(device=self.device, dtype=torch.int32)
+        cfg = self.veh.vcfg.model_config.hf_text_config
+        kwargs = {}
+        if (type(self.veh.model).__module__ == "vllm.models.qwen4_exp.amd.model"
+                and getattr(cfg, "ple_layer_ids", None)):
+            if sequences is None or len(sequences) != len(ids):
+                raise PrefixError(f"a PLE model needs the full sequence of every request ({len(ids)} rows), got "
+                                  f"{None if sequences is None else len(sequences)}")
+            n = int(cfg.ngram_size) - 1
+            context = torch.full((len(ids), n), int(cfg.eos_token_id), dtype=torch.int32)
+            for row, (seq, start) in enumerate(zip(sequences, starts)):
+                count = min(start, n)
+                context[row, n - count:] = seq[start - count:start]
+            kwargs = dict(query_start_loc=qsl, ngram_context=context.to(self.device))
+        before = self._ple_calls
         with set_current_vllm_config(self.veh.vcfg), torch.no_grad():
             with set_forward_context(md, self.veh.vcfg, num_tokens=sum(q), slot_mapping=slots):
                 try:
-                    self.veh.model(input_ids, pos)
+                    self.veh.model(input_ids, pos, **kwargs)
                 except _Stop:
                     pass
+        if self._ple:
+            ran = self._ple_calls - before
+            if ran != len(self._ple):
+                raise PrefixError(f"PLE short conv ran {ran} times for {len(self._ple)} PLE layers "
+                                  f"(starts {list(starts)[:4]}, query {q[0]})")
+            kind = ("verify" if accepted is not None else "decode" if q[0] == 1
+                    else "prefill_first" if all(int(s) == 0 for s in starts) else "prefill_cont")
+            self.ple_hits[kind] += ran
 
     def close(self):
         self.free()
+        for m in self._ple:
+            m.__dict__.pop("_short_conv_dilated_dispatch", None)
+        self._ple = []
         for i in list(self._iset):
             self._canon(i, False)
         if self._stop is not None:
@@ -980,7 +1029,7 @@ def generate(veh, meta, man, *, log=None):
             rec.install()
             try:
                 for t in range(steps):
-                    eng.run([ids[i, ctx + t:ctx + t + 1] for i in range(w)], [ctx + t] * w)
+                    eng.run([ids[i, ctx + t:ctx + t + 1] for i in range(w)], [ctx + t] * w, sequences=ids)
                 torch.cuda.synchronize(veh.device)
             finally:
                 rec.remove()
@@ -990,6 +1039,7 @@ def generate(veh, meta, man, *, log=None):
             log(f"case {case['sig']} seed {seed}: prefill {w}x{ctx} tokens {t1 - t0:.1f}s, {steps} steps "
                 f"{time.time() - t1:.1f}s")
     finally:
+        ple_hits = dict(eng.ple_hits) if eng._ple else None
         eng.close()
     ref = rec.payload()
     if len(ref["steps"]) != total:
@@ -1002,7 +1052,7 @@ def generate(veh, meta, man, *, log=None):
         ex = ref["steps"][bad[0]].get("extra") or {}
         raise PrefixError(f"KV record errors on steps {bad[:6]}: {ex.get('_error') or [e.get('_error') for e in ex.get('kv_caches') or []]}")
     ref["_prefix"] = {"timing": timing, "tokens": src, "version": VERSION, "chunk": chunk,
-                      "canonicalised_layers": eng.canonicalised_layers}
+                      "canonicalised_layers": eng.canonicalised_layers, "ple_short_conv": ple_hits}
     return ref
 
 
@@ -1051,7 +1101,7 @@ def _prefill_each(eng, ids, ctx, chunk):
     R = int(ids.shape[0])
     if R == 1:
         for a, b in chunks(ctx, chunk):
-            eng.run([ids[0, a:b]], [a])
+            eng.run([ids[0, a:b]], [a], sequences=ids[0:1])
         return
     full = {c.name: c.bt for c in eng.caches}
     try:
@@ -1059,7 +1109,7 @@ def _prefill_each(eng, ids, ctx, chunk):
             for c in eng.caches:
                 c.bt = full[c.name][r:r + 1]
             for a, b in chunks(ctx, chunk):
-                eng.run([ids[r, a:b]], [a])
+                eng.run([ids[r, a:b]], [a], sequences=ids[r:r + 1])
     finally:
         for c in eng.caches:
             c.bt = full[c.name]
@@ -1101,7 +1151,7 @@ def _verify_case(veh, eng, rec, case, seed, src, vocab, chunk, log):
                 a = int(sched[t][r])
                 x[a + 1:] = drafts[t, r, a + 1:]
                 qids.append(x)
-            eng.run(qids, starts, accepted=acc)
+            eng.run(qids, starts, accepted=acc, sequences=ids)
         torch.cuda.synchronize(veh.device)
     finally:
         rec.remove()
