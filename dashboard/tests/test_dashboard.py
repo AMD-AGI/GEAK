@@ -385,6 +385,13 @@ class BuildTests(unittest.TestCase):
         ]
         records = build.private_submissions(issues, ["alice", "bob", "carol"])
         self.assertEqual([r["title"] for r in records], ["Fuse MoE v2"])
+        # One issue can carry many records; each is checked on its own.
+        many = [{**record, "url": f"https://github.com/Inferact/moo/pull/{n}", "title": f"PR {n}"} for n in (80, 81)]
+        many.append({**record, "url": "https://github.com/Inferact/moo/pull/82", "author": "mallory", "co_authors": []})
+        many.append({**record, "url": "https://github.com/Inferact/moo/pull/83", "state": "open"})
+        issues.append(issue(9, "alice", json.dumps(many), "2026-12-10T00:00:00Z", title="[Dashboard PR] 4 private PRs"))
+        records = build.private_submissions(issues, ["alice", "bob", "carol"])
+        self.assertEqual([r["title"] for r in records], ["Fuse MoE v2", "PR 80", "PR 81"])
         self.assertEqual(build.submission_issues(issues), {("ROCm/aiter", 2)})
 
 if __name__ == "__main__":

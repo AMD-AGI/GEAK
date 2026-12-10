@@ -532,21 +532,16 @@ const privateTemplate = {
   state: "merged", created_at: "2026-12-01T08:00:00Z", merged_at: "2026-12-05T08:00:00Z", base_branch: "main",
   description: "PR description in Markdown, including the benchmark results, models and kernels"
 };
-// GitHub rejects very long prefilled issue URLs; a longer record goes through the clipboard instead.
+// GitHub rejects very long prefilled issue URLs; longer records go through the clipboard instead.
 const maxIssueUrl = 8000;
+const maxIssueBody = 65536;
 
-function privateRecord(text) {
+function checkRecord(record) {
   // Mirrors private_record in build.py, so mistakes surface before the issue is opened.
-  let record;
-  try {
-    record = JSON.parse(text);
-  } catch {
-    return {error: "The private PR record is not valid JSON."};
-  }
   const match = typeof record?.url === "string" && prUrl.exec(record.url.trim());
-  if (!match) return {error: "The record needs a GitHub pull request url."};
+  if (!match) return {error: "needs a GitHub pull request url"};
   if (snapshot.repositories.some(name => name.toLowerCase() === match[1].toLowerCase()))
-    return {error: match[1] + " is public: submit just the PR URL."};
+    return {error: match[1] + " is public: submit just the PR URL"};
   const login = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
   const time = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
   const missing = [
@@ -558,8 +553,32 @@ function privateRecord(text) {
     record.state === "merged" && !time.test(record.merged_at) && "merged_at",
     record.state !== "merged" && record.merged_at && "no merged_at unless merged"
   ].filter(Boolean);
-  if (missing.length) return {error: "Check the record: " + missing.join(", ") + "."};
-  return {record, reference: match[1] + "#" + match[2]};
+  if (missing.length) return {error: "check " + missing.join(", ")};
+  return {reference: match[1] + "#" + match[2]};
+}
+
+function privateRecords(text) {
+  // One record, or an array of them to add or update several PRs in one issue.
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {error: "The private PR record is not valid JSON."};
+  }
+  const records = Array.isArray(parsed) ? parsed : [parsed];
+  if (!records.length) return {error: "Add at least one private PR record."};
+  const references = [];
+  for (const [index, record] of records.entries()) {
+    const checked = checkRecord(record);
+    const name = records.length > 1 ? "Record " + (index + 1) + (checked.reference ? " (" + checked.reference + ")" : "") : "The record";
+    if (checked.error) return {error: name + ": " + checked.error + "."};
+    if (references.includes(checked.reference.toLowerCase())) return {error: name + " repeats an earlier record."};
+    references.push(checked.reference.toLowerCase());
+  }
+  const body = JSON.stringify(records.length === 1 ? records[0] : records, null, 2);
+  if (body.length > maxIssueBody) return {error: "These records are longer than a GitHub issue allows: split them into several submissions."};
+  const reference = records.length === 1 ? checkRecord(records[0]).reference : records.length + " private PRs";
+  return {body, reference};
 }
 
 function fitField() {
@@ -573,13 +592,14 @@ $("pr-url").addEventListener("input", () => {
 });
 $("pr-url").addEventListener("keydown", event => {
   // A URL submits on Enter like the old one-line field; a record needs new lines.
-  if (event.key === "Enter" && !$("pr-url").value.trim().startsWith("{")) {
+  if (event.key === "Enter" && !/^[[{]/.test($("pr-url").value.trim())) {
     event.preventDefault();
     $("submit-pr").requestSubmit();
   }
 });
 $("private-template").addEventListener("click", () => {
-  $("pr-url").value = JSON.stringify(privateTemplate, null, 2);
+  // An array, so further PRs can be added as more records.
+  $("pr-url").value = JSON.stringify([privateTemplate], null, 2);
   $("pr-url").setCustomValidity("");
   fitField();
   $("pr-url").focus();
@@ -589,8 +609,8 @@ $("submit-pr").addEventListener("submit", event => {
   const text = field.value.trim();
   const title = $("submit-title");
   $("submit-note").hidden = true;
-  if (text.startsWith("{")) {
-    const parsed = privateRecord(text);
+  if (/^[[{]/.test(text)) {
+    const parsed = privateRecords(text);
     if (parsed.error) {
       event.preventDefault();
       field.setCustomValidity(parsed.error);
@@ -598,17 +618,17 @@ $("submit-pr").addEventListener("submit", event => {
       return;
     }
     title.value = title.dataset.prefix + " " + parsed.reference;
-    field.value = JSON.stringify(parsed.record, null, 2);
+    field.value = parsed.body;
     const query = new URLSearchParams({body: field.value, title: title.value});
     if ($("submit-pr").action.length + query.toString().length > maxIssueUrl) {
       event.preventDefault();
       const open = () => { location.href = $("submit-pr").action + "?" + new URLSearchParams({title: title.value}); };
       navigator.clipboard.writeText(field.value).then(() => {
-        $("submit-note").textContent = "The record is too long to prefill. It is on your clipboard: paste it as the issue body.";
+        $("submit-note").textContent = "Too long to prefill. The records are on your clipboard: paste them as the issue body.";
         $("submit-note").hidden = false;
         setTimeout(open, 1500);
       }, () => {
-        field.setCustomValidity("The record is too long to prefill. Open a new issue titled \"" + title.value + "\" and paste the record as its body.");
+        field.setCustomValidity("Too long to prefill. Open a new issue titled \"" + title.value + "\" and paste the records as its body.");
         field.reportValidity();
       });
     }

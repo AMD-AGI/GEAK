@@ -344,27 +344,36 @@ def read_private_prs(path):
 
 
 def private_submissions(issues, members):
-    """Private PR records pasted into the Submit PR form. Anyone can open an issue, so only a registered
-    member who is the record's author or co-author can submit one. The latest edit of a PR's record wins."""
+    """Private PR records pasted into the Submit PR form, one record or an array of them per issue. Anyone can
+    open an issue, so only a registered member who is a record's author or co-author can submit it. The latest
+    edit of a PR's record wins."""
     registered = {m.casefold() for m in members}
     records = {}
     for issue in sorted(issues, key=lambda i: i["updated_at"]):
         if "pull_request" in issue or not issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()):
             continue
         text = re.sub(r"^```\w*\n|\n?```$", "", (issue.get("body") or "").strip()).strip()
-        if not text.startswith("{"):
+        if not text.startswith(("{", "[")):
             continue
         try:
-            record = private_record(json.loads(text))
-        except (ValueError, TypeError) as error:
+            entries = json.loads(text)
+        except ValueError as error:
             print(f"Skipping submission issue #{issue['number']}: {error}")
             continue
         user = ((issue.get("user") or {}).get("login") or "").casefold()
-        credited = {login.casefold() for login in [record["author"], *record["co_authors"]]}
-        if user not in registered or user not in credited:
-            print(f"Skipping submission issue #{issue['number']}: the submitter must be a registered author or co-author.")
-            continue
-        records[record["url"]] = record
+        # Each record stands on its own: a bad one does not hold back the rest of the issue.
+        for entry in entries if isinstance(entries, list) else [entries]:
+            try:
+                record = private_record(entry)
+            except (ValueError, TypeError) as error:
+                print(f"Skipping a record in submission issue #{issue['number']}: {error}")
+                continue
+            credited = {login.casefold() for login in [record["author"], *record["co_authors"]]}
+            if user not in registered or user not in credited:
+                print(f"Skipping {record['url']} in submission issue #{issue['number']}: "
+                      "the submitter must be a registered author or co-author.")
+                continue
+            records[record["url"]] = record
     return list(records.values())
 
 
