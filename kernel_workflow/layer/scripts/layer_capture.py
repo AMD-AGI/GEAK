@@ -1830,10 +1830,14 @@ def vllm_postprocess(layer):
     model_level_postprocess(layer, model_config)
 
 
-def _delegating_standin(model_cls, layer, torch):
+def _delegating_standin(model_cls, layer, torch, *, model_config=None):
     """``model_cls`` -> ``.language_model`` (<P>ForCausalLM) -> ``.model`` (<P>Model) stand-ins built
     with ``cls.__new__`` + ``nn.Module.__init__`` (no constructor runs), the innermost holding only ``layer`` as
-    ``layers`` / ``_active_layers``; None when the classes are not found."""
+    ``layers`` / ``_active_layers``; None when the classes are not found.
+
+    A wrapper whose hook reads ``self.use_deepstack`` (Qwen4Exp) gets it as its constructor sets it:
+    ``not language_model_only and bool(vision_config.deepstack_visual_indexes)`` (with the language model only
+    the vision tower is a ``StageMissingLayer``). True raises: the stand-in has no deepstack buffers."""
     import sys
     name = model_cls.__name__
     mod = sys.modules.get(model_cls.__module__)
@@ -1855,7 +1859,21 @@ def _delegating_standin(model_cls, layer, torch):
     base = standin(base_cls, layers=layers)
     base._active_layers = list(layers)
     lm = standin(lm_cls, model=base)
-    return lm if model_cls is lm_cls else standin(model_cls, language_model=lm)
+    if model_cls is lm_cls:
+        return lm
+    wrapper = standin(model_cls, language_model=lm)
+    hook = getattr(model_cls, "process_weights_after_loading", None)
+    if "use_deepstack" in getattr(getattr(hook, "__code__", None), "co_names", ()):
+        mm = getattr(model_config, "multimodal_config", None)
+        lmo = True if mm is None else bool(mm.language_model_only)
+        vision = getattr(getattr(model_config, "hf_config", None), "vision_config", None)
+        wrapper.use_deepstack = (not lmo) and bool(getattr(vision, "deepstack_visual_indexes", None))
+        if wrapper.use_deepstack:
+            raise NotImplementedError(
+                f"{name}.process_weights_after_loading needs deepstack buffers (use_deepstack=True: "
+                f"language_model_only=False, deepstack_visual_indexes non-empty) that a stand-in holding "
+                f"only the layer cannot provide")
+    return wrapper
 
 
 def model_level_postprocess(layer, model_config, model_cls=None):
@@ -1883,7 +1901,7 @@ def model_level_postprocess(layer, model_config, model_cls=None):
             # ``self.language_model.process_weights_after_loading()`` -> ``self.model.split_mhc_fns()``, which walks
             # ``self._active_layers``). Retry on a stand-in chain of the real classes (wrapper -> <P>ForCausalLM ->
             # <P>Model, found by name in the wrapper's module) holding only this layer.
-            chain = _delegating_standin(model_cls, layer, torch)
+            chain = _delegating_standin(model_cls, layer, torch, model_config=model_config)
             if chain is None:
                 raise first
             hook(chain)
