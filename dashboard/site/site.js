@@ -465,7 +465,7 @@ function renderGroups(shown) {
     stats.append(
       miniStat("All PRs", prs.length, "+" + recent.filter(pr => new Date(pr.created_at) > weekStart).length + " this week", "all"),
       miniStat("Merged", count("merged"), "+" + recent.filter(pr => pr.merged_at && new Date(pr.merged_at) > weekStart).length + " this week", "merged"),
-      miniStat("Submitted", count("submitted"), "open, not draft", "submitted"),
+      miniStat("Submitted", count("submitted"), "open, in review", "submitted"),
       miniStat("Draft", count("draft"), "", "draft"));
     const repos = element("p", "group-repos");
     for (const repo of filterRepositories.filter(r => member({repo: r}))) {
