@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+
+[build-system]
+requires = ["scikit-build-core>=0.5", "setuptools-scm>=8"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "kerncap"
+dynamic = ["version"]
+description = "GEAK-minimal kerncap: HIP/Triton capture + generated-persistent pair harness"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.20",
+    "click>=8.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/AMD-AGI/GEAK"
+Repository = "https://github.com/AMD-AGI/GEAK"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "ruff",
+]
+
+[project.scripts]
+kerncap = "kerncap.cli:main"
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+wheel.packages = ["kerncap"]
+wheel.install-dir = "kerncap"
+metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
+
+[tool.scikit-build.cmake.define]
+CMAKE_INSTALL_LIBDIR = "lib"
+CMAKE_INSTALL_BINDIR = "bin"
+ROCM_PATH = {env="ROCM_PATH", default="/opt/rocm"}
+
+[tool.setuptools_scm]
+version_scheme = "post-release"
+local_scheme = "node-and-date"
+fallback_version = "0.1.0"
+root = "../../.."
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E701", "E731", "E741", "F841", "F401"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: marks tests that require an AMD GPU",
+]

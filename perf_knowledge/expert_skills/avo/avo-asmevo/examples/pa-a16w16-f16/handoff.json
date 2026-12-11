@@ -1,0 +1,13 @@
+{
+  "target_language": "binary",
+  "k0_name": "pa_a16w16_f16.co",
+  "k0_sha256": "5e754a6a499b44312437df61a8a1e68c6d3d6f00ee0f6e4269c981e890ef7c3c",
+  "kernel_symbol": "pa_kernel_func",
+  "exp_root": "runs",
+  "budget_s": 3600,
+  "gpu_ids": "0",
+  "task": "AsmEvo: optimize the aiter paged-attention a16w16 fp16 code object (pa_kernel_func, gfx942) on its captured dispatch (B=64 ctx=2048 H=8 HKV=1 D=128). Keep the ABI (symbol, kernarg layout, launch geometry) unchanged.",
+  "apply_to_original": "false",
+  "operator": "team",
+  "start_policy": "diverse"
+}
