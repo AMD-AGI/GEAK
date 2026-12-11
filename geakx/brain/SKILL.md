@@ -158,10 +158,11 @@ owner and hold only affected work. Changed test boundaries return to UT; healthy
 Wait only for needed inputs/qualification, shared resources or explicit user sequencing;
 do not invent success gates between otherwise independent candidates.
 
-After native materialization or resource isolation, resolve the call's actual output,
-workspace, dependencies and execution context, including entry/bootstrap settings, and
-inspect access from the context that will retain evidence or resume it. Record these
-with the continuation; configured paths or container metadata alone do not establish recoverability.
+After moving or isolating a task, resolve the native entry's dependencies in its new
+runtime, including files loaded through configuration. Reuse a matching startup receipt
+or exercise the relevant loader during setup. If setup fails before the candidate runs,
+retain that candidate for the retry. Record the bootstrap settings, workspace and outputs
+as seen by the worker that must preserve evidence or resume the call.
 Keep writable native workspaces and output trees outside input trees that will be copied.
 
 Aim to keep campaign-generated disk usage around 200 GB or less where practical.
