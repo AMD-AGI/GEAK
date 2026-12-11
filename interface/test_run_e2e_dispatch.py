@@ -3969,5 +3969,84 @@ class TestLiveLogTee(_RunE2ECase):
         self.assertTrue(rx._LIVE_LOG_BROKEN)
 
 
+class TestRooflineAndHeadControls(unittest.TestCase):
+    """Coverage for --max-heads, --head-budget-s, and roofline de-weighting controls."""
+
+    @staticmethod
+    def _base_handoff(tmp: str, **extra) -> dict:
+        h = {
+            "model_path": "/models/Qwen2.5-7B-Instruct",
+            "exp_root": tmp,
+            "framework": "vllm",
+            "tp": 1,
+            "gpu_ids": "0",
+            "workload": {"isl": 1024, "osl": 128, "conc": 4},
+            "expected_gfx": "gfx1201",
+            "expected_target": "r9700",
+            "expected_cu_count": 64,
+        }
+        h.update(extra)
+        return h
+
+    def test_cli_parsing_all_forms(self):
+        pos, flags, timeout_s, opts = rx._resolve_cli_options([
+            "h.json", "r.json", "--timeout-s", "7200",
+            "--max-heads", "4", "--head-budget-s=1800",
+            "--no-roofline-deweight", "--roofline-sat-threshold", "90", "--dry-run",
+        ])
+        self.assertEqual(pos, ["h.json", "r.json"])
+        self.assertIn("--dry-run", flags)
+        self.assertEqual(timeout_s, 7200)
+        self.assertEqual(opts["max_heads"], 4)
+        self.assertEqual(opts["head_budget_s"], 1800)
+        self.assertIs(opts["roofline_deweight"], False)
+        self.assertEqual(opts["roofline_sat_threshold_pct"], 90.0)
+
+        _, _, _, opts_on = rx._resolve_cli_options([
+            "h.json", "r.json", "--roofline-deweight", "--roofline-sat-threshold=85.5",
+        ])
+        self.assertIs(opts_on["roofline_deweight"], True)
+        self.assertEqual(opts_on["roofline_sat_threshold_pct"], 85.5)
+
+    def test_map_args_omits_by_default_and_forwards_from_cli_handoff_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps_default = rx.map_args(self._base_handoff(tmp), 3600, dry_run=True)
+            for k in ("head_budget", "head_budget_s", "roofline_deweight", "roofline_sat_threshold_pct"):
+                self.assertNotIn(k, ps_default)
+
+            ps_cli = rx.map_args(
+                self._base_handoff(tmp), 14400, dry_run=True,
+                cli_opts={
+                    "max_heads": 5, "head_budget_s": 2400,
+                    "roofline_deweight": True, "roofline_sat_threshold_pct": 88.0,
+                },
+            )
+            self.assertEqual(ps_cli["head_budget"], 5)
+            self.assertEqual(ps_cli["head_budget_s"], 2400)
+            self.assertEqual(ps_cli["roofline_deweight"], "true")
+            self.assertEqual(ps_cli["roofline_sat_threshold_pct"], 88.0)
+
+            saved = {k: os.environ.get(k) for k in (
+                "GEAK_MAX_HEADS", "GEAK_HEAD_BUDGET_S",
+                "GEAK_ROOFLINE_DEWEIGHT", "GEAK_ROOFLINE_SAT_THRESHOLD_PCT",
+            )}
+            try:
+                os.environ["GEAK_MAX_HEADS"] = "3"
+                os.environ["GEAK_HEAD_BUDGET_S"] = "900"
+                os.environ["GEAK_ROOFLINE_DEWEIGHT"] = "false"
+                os.environ["GEAK_ROOFLINE_SAT_THRESHOLD_PCT"] = "92.5"
+                ps_env = rx.map_args(self._base_handoff(tmp), 3600, dry_run=True)
+                self.assertEqual(ps_env["head_budget"], 3)
+                self.assertEqual(ps_env["head_budget_s"], 900)
+                self.assertEqual(ps_env["roofline_deweight"], "false")
+                self.assertEqual(ps_env["roofline_sat_threshold_pct"], 92.5)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+
 if __name__ == "__main__":
     raise SystemExit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

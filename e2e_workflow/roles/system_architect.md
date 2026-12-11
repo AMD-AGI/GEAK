@@ -293,7 +293,7 @@ Return JSON:
      "source_hint": "<TraceLens source_file/source_path if any, else ''>",
      "launcher_hint": "<TraceLens kernel_path/launcher_source_file if any, else ''>",
      "bound_type": "<memory|compute|'' from TraceLens or the roofline prior>",
-     "roofline_pct": 0.0, "attainable_speedup": 0.0, "expected_e2e_gain_pct": 0.0,
+     "roofline_pct": 0.0, "attainable_speedup": 0.0, "expected_e2e_gain_pct": 0.0, // copy actual non-zero numbers from profile_roofline.json (including Stage-A low-confidence entries); do not zero them out
      "headroom_class": "<underperforming|moderate|saturated|unknown|'' if no roofline prior>",
      "roofline_confidence": "<low|medium|high|'' if none>",
      "byte_reduction_levers": ["only when headroom_class=saturated; see step 1d"]}

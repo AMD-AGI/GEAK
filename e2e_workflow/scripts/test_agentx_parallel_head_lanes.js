@@ -40,7 +40,7 @@ const FREE = [
   'ablCandId', 'ABL_IMPL_MS', 'ABL', 'ablHeadReady', 'ABL_PREP_MS', 'ablDraw', 'ABL_AUDIT_P', 'ablEvent',
   'ABL_AUDIT_MS', 'laneWindowShort', 'A', 'fastBoundedWorkflow', 'KERNEL_WF_SCRIPT', 'KERNEL_KNOWLEDGE_DIR',
   'USE_EXPERT_SKILLS', 'EXPERT_SKILLS_DIR', 'KB_ARGS', 'FP8_MMA', 'GRAPH_REQ', 'TASK', 'parallel', '__integrate',
-  'engineGpu', 'engineWorkload', 'engineRegimes', 'want', 'kernelQueue',
+  'engineGpu', 'engineWorkload', 'engineRegimes', 'want', 'kernelQueue', 'HEAD_BUDGET_MS',
 ];
 const body = `${helpersSrc.join('')}
 let headDispatched = 0, ABL_NESTED_CAP_MS = null;
@@ -95,7 +95,7 @@ async function run({ extractOn = true, arm = '', gpus = EIGHT, nHeads = 3, langs
     },
     EVAL_DIR: '/eval', MODEL_PATH: '/model', WORKLOAD: {}, gemmSynthFor: () => null, profile: null,
     curOverlay: '', curFlags: '', curEnv: '', WORKFLOW_DIR: '/wf', CONC: 32, EXTRACT_OP_SCHEMA: {},
-    HEAD_PROTECT_PCT: 30, extractFailWhy: () => 'x', flaggedHeads: [], history,
+    HEAD_PROTECT_PCT: 30, HEAD_BUDGET_MS: null, extractFailWhy: () => 'x', flaggedHeads: [], history,
     roleAgent: (role, task, desc, inputs) => ({ desc, inputs }),
     safeAgent: async (p, opts) => {
       const head = opts.label.split(' ')[1];
