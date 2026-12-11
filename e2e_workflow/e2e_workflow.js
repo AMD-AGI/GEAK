@@ -479,6 +479,9 @@ const MIN_KERNEL_TASKS = Math.min(parseInt(A.min_kernel_tasks != null ? A.min_ke
 // band). Overrides MIN_KERNEL_TASKS: if no candidate clears it, Milestone stops.
 const MILESTONE_MIN_PCT = parseFloat(A.milestone_min_pct != null ? A.milestone_min_pct : 5);
 const KERNEL_BUDGET = parseInt(A.kernel_budget != null ? A.kernel_budget : (FAST_MODE ? 3 : 6), 10); // budget passed DOWN per kernel (fewer rounds in fast mode)
+// A window lane still stops after this many rounds without a new best, and its TechLead may end it
+// (0 = search to the deadline, TechLead stops refused).
+const WINDOW_MAX_NO_IMPROVE = Math.max(0, parseInt(A.window_max_no_improve != null ? A.window_max_no_improve : 2, 10) || 0);
 const CONFIG_TUNE_ENABLED = String(A.config_tune != null ? A.config_tune : 'true') === 'true';
 // ---- TUNING SKILLSET phase (default ON) ----
 // The vendored tuning skillset (hash-pinned whole by scripts/tuning_skillset_sync.py) is run by one
@@ -3315,10 +3318,12 @@ async function laneDeadlineArgs(label, phaseName, windowAbs = 0) {
     return {};
   }
   if (windowRounds >= 2) {
+    const plateau = WINDOW_MAX_NO_IMPROVE > 0 ? Math.min(windowRounds, WINDOW_MAX_NO_IMPROVE) : windowRounds;
     log(`  [time-budget] ${label}: window lane, rounds until ~${Math.round(stopInS / 60)}min ` +
-      `(${windowAbs} A/B(s) and one round before the final reserve).`);
-    return { deadline_epoch: now + stopInS, no_stop_s: AGENTX_LANE_ROUND_S, round_tail_s: AGENTX_LANE_ROUND_S,
-      budget: windowRounds * KERNEL_BUDGET, max_no_improve: windowRounds };
+      `(${windowAbs} A/B(s) and one round before the final reserve); stops after ${plateau} round(s) without a new best.`);
+    return { deadline_epoch: now + stopInS, round_tail_s: AGENTX_LANE_ROUND_S,
+      no_stop_s: WINDOW_MAX_NO_IMPROVE > 0 ? stopInS + 86400 : AGENTX_LANE_ROUND_S,
+      budget: windowRounds * KERNEL_BUDGET, max_no_improve: plateau };
   }
   log(`  [time-budget] ${label}: no new round after ~${Math.round(stopInS / 60)}min ` +
     `(${Math.round(agentxLaneTailMs() / 60000)}min before the final reserve).`);
