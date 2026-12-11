@@ -138,7 +138,7 @@ Your target may be expressed as "% of roofline". Estimate the ceiling, then driv
 2. **Plan a stack**: pick a primary lever from the dominant bottleneck, plus 1–2 compounding levers
    from other categories (e.g. warp-cooperative rewrite + native output layout + dispatch fusion).
 3. **Implement → correctness → benchmark** the change. Keep it only if correct AND faster than your
-   current best. Save `best_patch.diff` (`cd $KERNEL_PATH && git diff > $OUTPUT_DIR/best_patch.diff`)
+   current best. Save `best_patch.diff` (`cd $KERNEL_PATH && git diff $(cat $OUTPUT_DIR/.canonical_base 2>/dev/null) > $OUTPUT_DIR/best_patch.diff`)
    the MOMENT you set a new best with geomean > 1.0 — not at the end. It is the RECOVERY artifact: if
    your final return is lost (timeout/crash/mis-formatted StructuredOutput), the lane falls back to
    re-measuring whatever >1.0x patch it finds on disk. A patch on disk still counts; a result that only
