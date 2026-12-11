@@ -3969,5 +3969,113 @@ class TestLiveLogTee(_RunE2ECase):
         self.assertTrue(rx._LIVE_LOG_BROKEN)
 
 
+class TestStagedPhaseAndSharedKbPrior(unittest.TestCase):
+    """Coverage for --phase extract/integrate, extract_manifest.json, and SHARED_KB prior."""
+
+    @staticmethod
+    def _base_handoff(tmp: str, **extra) -> dict:
+        h = {
+            "model_path": "/models/Qwen2.5-0.5B-Instruct",
+            "exp_root": tmp,
+            "framework": "vllm",
+            "tp": 1,
+            "gpu_ids": "0",
+            "workload": {"isl": 1024, "osl": 128, "conc": 4},
+            "expected_gfx": "gfx1201",
+            "expected_target": "r9700",
+            "expected_cu_count": 64,
+        }
+        h.update(extra)
+        return h
+
+    def test_cli_parsing_and_default_omission(self):
+        pos, flags, _, opts = rx._resolve_cli_options([
+            "h.json", "r.json", "--phase", "extract",
+            "--shared-kb-prior=/tmp/p.md", "--candidates-json", "/tmp/c.json", "--dry-run",
+        ])
+        self.assertEqual(pos, ["h.json", "r.json"])
+        self.assertIn("--dry-run", flags)
+        self.assertEqual(opts["phase"], "extract")
+        self.assertEqual(opts["shared_kb_prior_path"], "/tmp/p.md")
+        self.assertEqual(opts["candidates_json"], "/tmp/c.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            ps = rx.map_args(self._base_handoff(tmp), 3600, dry_run=True)
+            for k in ("phases", "shared_kb_prior", "external_candidates"):
+                self.assertNotIn(k, ps)
+
+    def test_seed_shared_kb_all_branches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = Path(tmp) / "SHARED_KB.md"
+            self.assertIsNone(rx.seed_shared_kb(kb, prior_text="   "))
+            prior_file = Path(tmp) / "prior.md"
+            prior_file.write_text("- from file\n", encoding="utf-8")
+            self.assertEqual(rx.seed_shared_kb(kb, prior_path=prior_file), kb)
+            self.assertIn("from file", kb.read_text(encoding="utf-8"))
+            kb2 = Path(tmp) / "existing.md"
+            kb2.write_text("## Local\n- tile 64x64\n", encoding="utf-8")
+            rx.seed_shared_kb(kb2, prior_text="- prior v1")
+            rx.seed_shared_kb(kb2, prior_text="- prior v2")
+            txt = kb2.read_text(encoding="utf-8")
+            self.assertEqual(txt.count(rx.SHARED_KB_PRIOR_BEGIN), 1)
+            self.assertIn("prior v2", txt)
+            self.assertIn("tile 64x64", txt)
+
+    def test_resolve_shared_kb_prior_and_external_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eval_dir = Path(tmp) / "eval"
+            prior_file = Path(tmp) / "p.md"
+            prior_file.write_text("- hint\n", encoding="utf-8")
+            got = rx._resolve_shared_kb_prior(
+                {"shared_kb_prior_path": str(prior_file)}, str(eval_dir), dry_run=False
+            )
+            self.assertEqual(got, str(prior_file))
+            self.assertTrue((eval_dir / "deep_head" / "GLOBAL_KB.md").is_file())
+
+            eval_dir2 = Path(tmp) / "eval2"
+            got2 = rx._resolve_shared_kb_prior(
+                {"shared_kb_prior_text": "- inline hint"}, str(eval_dir2), dry_run=False
+            )
+            self.assertTrue(Path(got2).is_file())
+            self.assertTrue((eval_dir2 / "deep_head" / "GLOBAL_KB.md").is_file())
+
+            cands_dict = Path(tmp) / "cands_dict.json"
+            cands_dict.write_text(json.dumps({"candidates": [{"short_name": "k1"}, "bad"]}), encoding="utf-8")
+            self.assertEqual(
+                rx._load_external_candidates({}, {"candidates_json": str(cands_dict)}),
+                [{"short_name": "k1"}],
+            )
+            self.assertEqual(rx._load_external_candidates({"external_candidates": "not-a-list"}), [])
+
+    def test_manifest_round_trip_integrate_autoload_and_normalize_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eval_dir = Path(tmp) / "run_staged"
+            eval_dir.mkdir(parents=True, exist_ok=True)
+            self.assertEqual(rx._write_extract_manifest(eval_dir, {}), "")
+            wf = {
+                "eval_dir": str(eval_dir),
+                "model_name": "Qwen2.5-0.5B-Instruct",
+                "extracted_heads": [{"short_name": "paged_attn", "task_dir": "/tmp/task"}],
+                "shared_kb_prior": "/tmp/prior.md",
+                "state": {"eval_dir": str(eval_dir), "baseline_throughput_tok_s": 908.28},
+            }
+            mpath = rx._write_extract_manifest(eval_dir, wf)
+            self.assertTrue(Path(mpath).is_file())
+            cands = Path(tmp) / "cands.json"
+            cands.write_text(json.dumps([{"short_name": "paged_attn", "isolated_speedup": 1.3}]), encoding="utf-8")
+            ps = rx.map_args(
+                self._base_handoff(tmp, eval_dir=str(eval_dir)),
+                3600, dry_run=True,
+                cli_opts={"phase": "integrate", "candidates_json": str(cands)},
+            )
+            self.assertEqual(ps["phases"], "integrate")
+            self.assertEqual(ps["state"]["baseline_throughput_tok_s"], 908.28)
+            self.assertEqual(len(ps["external_candidates"]), 1)
+
+            norm = rx.normalize_result(self._base_handoff(tmp, eval_dir=str(eval_dir)), wf)
+            self.assertEqual(norm["extracted_heads"], wf["extracted_heads"])
+            self.assertTrue(Path(norm["extract_manifest_path"]).is_file())
+            self.assertEqual(norm["shared_kb_prior"], "/tmp/prior.md")
+
+
 if __name__ == "__main__":
     raise SystemExit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

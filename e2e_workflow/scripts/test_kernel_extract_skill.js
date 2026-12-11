@@ -22,7 +22,7 @@ const carryFor = new Function('WORKLOAD_KIND', 'WORKLOAD_SPEC', `
   const BACKEND = 'sglang', EVAL_DIR = '/eval', MODEL_NAME = 'model', BASELINE_TPUT = 100;
   const NOISE_BAND = 0.5, curFlags = '', curEnv = '', curOverlay = '', curTput = 100;
   const profile = null, strategy = null, tuning = null, history = {};
-  const headQueue = [], kernelQueue = [], acceptedHeads = [], flaggedHeads = [];
+  const headQueue = [], kernelQueue = [], acceptedHeads = [], flaggedHeads = [], extractedHeads = [];
   const acceptedKernels = [], pendingIntegrations = [];
   const MN_SPEC = null, IS_PD = false, pdOut = () => ({});
   ${carry}
