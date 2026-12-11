@@ -138,7 +138,7 @@ const lanesOf = (trace) => trace.lanes.map((l) => `${l.lang}:${l.mode}`).sort().
     await run();
     const c = trace.workflowCalls[0];
     ok(trace.workflowCalls.length === 1, 'exactly one workflow() call', `n=${trace.workflowCalls.length}`);
-    ok(String(c.scriptPath).endsWith(path.sep + 'kernel_lane.js'), 'scriptPath = kernel_lane.js', c.scriptPath);
+    ok(path.normalize(c.scriptPath) === path.join(WF_DIR, 'kernel_lane.js'), 'scriptPath = kernel_lane.js', c.scriptPath);
     for (const k of ['mode', 'target_language', 'budget', 'gpu_ids', 'task', 'kernel_path']) {
       ok(JSON.stringify(c.args[k]) === JSON.stringify(a[k]), `forwards ${k}`, JSON.stringify(c.args[k]));
     }
@@ -166,13 +166,16 @@ const lanesOf = (trace) => trace.lanes.map((l) => `${l.lang}:${l.mode}`).sort().
   // -------------------------------------------------------------------------
   console.log('\n# E. auto-discovery: live language optimizes, others follow author_plan.route');
   {
-    const { run, trace } = build({ ...BASE, mode: 'bakeoff', gpu_ids: '0,1,2,3' }, {
+    const { run, trace } = build({ ...BASE, mode: 'bakeoff', gpu_ids: '0,1,2,3',
+      config_aware: 'off', stop_after: 'benchmark', family_config: { id: 'm4' }, family_siblings: [], family_repeats: 5 }, {
       agent: healthy('triton', [{ language: 'hip', route: 'author' },
                                 { language: 'ck', route: 'rewrite' },
                                 { language: 'flydsl', route: 'author' }]),
     });
     await run();
     ok(trace.lanes.length === 4, 'opens 4 lanes', lanesOf(trace));
+    const familyKeys = ['config_aware', 'stop_after', 'family_config', 'family_siblings', 'family_repeats'];
+    ok(trace.workflowCalls.every(c => familyKeys.every(k => !(k in c.args))), 'bakeoff keeps family options out of every lane');
     ok(trace.lanes.some((l) => l.lang === 'triton' && l.mode === 'optimize'), 'live triton -> optimize', lanesOf(trace));
     ok(trace.lanes.some((l) => l.lang === 'hip' && l.mode === 'author'), 'route=author -> hip:author', lanesOf(trace));
     ok(trace.lanes.some((l) => l.lang === 'ck' && l.mode === 'optimize'), 'route=rewrite -> ck:optimize', lanesOf(trace));

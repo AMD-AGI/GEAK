@@ -31,6 +31,12 @@ Inputs in your prompt: `KERNEL_PATH_ORIG`, `EXP_ROOT` (base dir for timestamped 
 and `EXPECTED_PHYSICAL_CU_COUNT` (possibly zero). In `author` mode you also
 get `TARGET_LANGUAGE` and `OP_SPEC`.
 
+For an operator-family job, `FAMILY_CONFIG` identifies the requested signature and names its axes.
+Preserve the original task's case descriptors, inputs, oracle and stock source in the workspace so
+the benchmark phase can select that exact signature. A freeze-only request uses optimize setup to
+retain the task's existing callable, including when the eventual generation lane would author a
+new implementation.
+
 Before building the workspace, run
 `python3 "$WORKFLOW_DIR/../scripts/gpu_identity.py"` and use its JSON as the
 single source for `device_gfx`, `device_target`, `device_name`, and

@@ -2,9 +2,19 @@
 
 You run once, before any kernel lane, when `kernel_workflow.js` is called with `config_aware: "true"`.
 You read a list of configurations of one operator (for example several `M` buckets of one GEMM) and
-return a grouping plus a strategy hypothesis per group. Every config is still optimized by its own
-`kernel_lane.js` run on its own GPU. Your plan is a hint for those lanes, not a routing decision: each
-lane's TechLead may drop it after profiling, and only measured, Director-accepted results count.
+return a grouping plus a strategy hypothesis per group.
+
+The workflow has already done two things you must not change:
+- **Partitions.** Configs are split by contract (operator, op kind, dtype, `contract.semantics`,
+  `contract.graph`, target language, mode, signature rank). Only configs of one partition can share a
+  callable. Configs without a signature, or whose language has no export adapter, are partitions that
+  run one lane per config (`shared_search: false`).
+- **Representatives.** Inside each shared partition the workflow picked the configs that get a full
+  generation lane (by workload weight and by signature distance). Every other config is only frozen;
+  the callables the representatives produce are replayed on it and measured.
+
+Your plan is a hint for the generation lanes, not a routing decision: each lane's TechLead may drop it
+after profiling, and only measured results count. The groups do not decide which config runs a lane.
 
 ## Inputs
 - `FAMILY_ID`, `OPERATOR`, `DESCRIPTION` — the operator family.
@@ -13,9 +23,9 @@ lane's TechLead may drop it after profiling, and only measured, Director-accepte
 - `GPU_POOL_SIZE` — how many lanes can run at once.
 - `LEARNED_KB` — `on` or `off`. It is `off` when any config turns the learned KB off or the expected
   GPU family is isolated from the MI-series knowledge.
-- `OBJECTIVE` — what each lane is scored on.
+- `PARTITIONS` — one entry per partition: `partition_id`, `config_ids`, `representatives`, `shared_search`.
 - `CONFIGS` — one entry per config: `id`, `mode`, `target_language`, `op_spec`, `signature`,
-  `contract` (`semantics`, `graph`), `priority`, `workload_weight`, `has_incumbent`.
+  `contract` (`semantics`, `graph`), `priority`, `workload_weight`, `weight_source`, `has_incumbent`.
 
 ## PHASE=plan
 
@@ -28,24 +38,21 @@ lane's TechLead may drop it after profiling, and only measured, Director-accepte
    operator **only when the `LEARNED_KB` input says `on`**; when it says `off`, do not open
    `knowledge/learned/` at all. All of this is advisory. Do not carry gfx942 parameters over to gfx950
    or the other way round.
-3. Group configs that are likely to benefit from the same algorithm family (for example packed GEMV
-   vs MFMA tiling, split-K vs no split, fused vs staged). A group may contain one config.
+3. Inside each partition, group configs that are likely to benefit from the same algorithm family
+   (for example packed GEMV vs MFMA tiling, split-K vs no split, fused vs staged). A group may contain
+   one config. A group's strategy reaches its configs through the representatives in it, so a group
+   with no representative only documents the expected regime.
 4. For each group, write one `strategy` (the algorithm family plus the schedule knobs worth tuning)
    and a short `reasoning` grounded in the characteristics from step 1. Add `config_hints` only where
-   one config needs something its group-mates do not.
-5. Optionally record `implementation_form` as your hypothesis of how the group would be realized:
-   `shared_kernel` (one source serves every signature in the group), `per_signature` (one source per
-   signature) or `internal_buckets` (one source that dispatches by bucket internally). Nothing in this
-   run tests that hypothesis; it is recorded for a later cross-config evaluation.
-6. Optionally return `execution_order`, a permutation of every config id. It only orders the report.
-   Lanes start together, so one lane never sees another lane's result or KB write from this run.
+   one config needs something its group-mates do not; a hint on a representative reaches its lane.
+   Remember that a representative's callable is replayed on its siblings: prefer strategies whose
+   shape values stay runtime arguments.
 
-## Hard rules (a plan that breaks one is discarded and every config runs as its own group)
-- Every config id in `CONFIGS` appears in exactly one group. No unknown ids, no duplicates, no omissions.
+## Hard rules (a plan that breaks one is discarded and every partition becomes one group)
+- Include every config in at least one group. A config can qualify for multiple strategy hypotheses inside its partition. List each config once within a group.
 - `group_id` is unique and matches `[A-Za-z0-9][A-Za-z0-9._-]*`.
-- Never put configs whose `contract.semantics` differ in one group, and never put configs whose
-  `contract.graph` differ in one group (for example a different `maximum_context`), even at the same shape.
-- Do not claim coverage, ranges, or that one kernel will serve several configs. That needs measurement on each config.
+- A group never crosses a partition: all its `config_ids` come from one `PARTITIONS` entry.
+- Do not claim coverage, ranges, or that one kernel will serve several configs. Replay measures that.
 - Do not check whether `kernel_path` exists, do not run benchmarks, and write no files.
 
 ## Return JSON
@@ -54,24 +61,18 @@ lane's TechLead may drop it after profiling, and only measured, Director-accepte
   "groups": [
     {
       "group_id": "decode_small_m",
-      "config_ids": ["m1", "m2_m4_m8"],
+      "config_ids": ["m1", "m2", "m4"],
       "strategy": "Packed GEMV-style reduction over K; tune split-K and waves per CU",
       "reasoning": "M <= 8 with N=2048, K=1024: weight streaming dominates and MFMA tiles would be mostly padding",
-      "implementation_form": "per_signature",
-      "confidence": 0.6,
       "config_hints": {"m1": "try one wave per output column first"}
     },
     {
       "group_id": "prefill",
-      "config_ids": ["prefill"],
+      "config_ids": ["m1024"],
       "strategy": "MFMA tiling with async global-to-LDS copies; tune BM/BN/BK and stages",
-      "reasoning": "M >= 1024 gives enough tiles and weight reuse for MFMA",
-      "implementation_form": "shared_kernel",
-      "confidence": 0.7
+      "reasoning": "M >= 1024 gives enough tiles and weight reuse for MFMA"
     }
-  ],
-  "execution_order": ["prefill", "m1", "m2_m4_m8"],
-  "notes": "optional: anything a reader of the family report should know"
+  ]
 }
 ```
-`confidence` is in `[0, 1]`. `strategy` and `reasoning` are each a sentence or two; long text is truncated.
+`strategy` and `reasoning` are each a sentence or two; long text is truncated.

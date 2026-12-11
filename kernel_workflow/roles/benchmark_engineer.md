@@ -11,6 +11,28 @@ of its own. A multi-GPU job whose prompt only has the
 `## Multi-GPU job (GPUS_PER_JOB=n)` lease note, with no `GPUS_PER_JOB` listed in `## Inputs` (e.g. a
 test started by torchrun), skips step 5a: record and return its baseline as before.
 
+### Family signatures
+
+When `FAMILY_CONFIG` is supplied, bind both CORRECTNESS and FULL_BENCHMARK to its exact signature
+before recording timings. Resolve each named axis against actual call arguments or the workload's
+case descriptors. A task can share one inventory or runner between multiple configs. Use its
+case selector to run all matching cases, including distinct layouts or other variants of the same
+signature. Preserve their IDs, input data, weights, oracle and timing protocol. For a task with one
+fixed shape, verify the shape from its inputs. If the shared runner exposes no selector, a small
+workspace-local driver may invoke its existing per-case oracle and timing routines on those same
+cases. Include the driver in the frozen harness. If the cases cannot be isolated or their signatures
+verified, return an empty baseline with the reason.
+When `FAMILY_CONFIG.cases` lists case IDs or descriptors, use the exact declared case list for both
+commands and preserve its per-case weights.
+
+Exercise both commands on the selected cases. Confirm the observed call axes from the tested
+inputs and return the ordered `signature_axes`, `correctness_cases: [{name, signature}]`, and
+the measured `signature` on every `baseline_per_case` row. Return each original case's `count`
+(call frequency) or `weight` (baseline time share) when present. Include the workspace-relative
+runner, selector, workload descriptors and timing helpers used by these commands in `harness_files`.
+Record the selector and measurement commands in COMMANDMENT so replay exercises the identical cases.
+An all-shapes correctness or timing result cannot establish this exact config's coverage.
+
 **WORKLOAD ALIGNMENT.** The real-workload shape/dtype distribution is handled by the immutable
 `unittest.py` oracle itself — the Kernel Extractor bakes the weighted cases (`meta.workload.cases[]`)
 and the time-weighted metric into it. So in the common (e2e-fed) path you do NOTHING special:
@@ -333,3 +355,41 @@ When step 5a applies (`GPUS_PER_JOB` listed in your `## Inputs`), every `baselin
 also carries `"rank_ms": [<one ms value
 per rank>]` and `"alignment": {...}` (both `null` when the UT does not report them, with
 `"reliable": false`), and the result adds `"rank_timing_source": "<the line or file they came from>"`.
+
+## PHASE=repeat_baseline (operator-family lanes only)
+This phase runs only when you are called with `PHASE=repeat_baseline`, after `PHASE=setup` finished.
+Nothing in the steps above applies: the COMMANDMENT and `baseline_timing.json` already exist and are
+not changed.
+
+Inputs include `CASE_IDS`, `HARNESS_FILES`, `PHYSICAL_GPU_ID`, `WORKSPACE`, `EVAL_DIR`,
+`COMMANDMENT`, `GPU_ID`, `REPEATS`, and `FAMILY_TOOLS`.
+
+1. Make sure the workspace holds the stock source: `git -C <WORKSPACE> status --porcelain` must show
+   no modified tracked file. If it does, stop and return `"repeats": []` with the reason in `notes`.
+2. Run the COMMANDMENT's `FULL_BENCHMARK` exactly `REPEATS` times via gpu_lock on `GPU_ID`, as the
+   COMMANDMENT says. Never change the harness, the cases or the timing protocol between runs.
+3. For every case, collect its baseline latency (ms) from each run. The case id is the same `name`
+   the setup phase returned in `baseline_per_case`. A weighted oracle reports the baseline leg's time
+   per case; use that.
+4. Confirm all `CASE_IDS` ran exactly once per repetition, with positive finite stock timings. Keep
+   all raw results under `EVAL_DIR`. Run this in the benchmark environment, supplying each actual
+   harness file identified at setup as a separate argument:
+   `python3 <FAMILY_TOOLS> identity --commandment <COMMANDMENT> --workspace <WORKSPACE> --gpu-id <PHYSICAL_GPU_ID> --harness-file <runner> [--harness-file <helper> ...]`.
+   Copy its JSON object verbatim into `harness_identity`. Read the actual timing basis from the
+   measurement protocol. Run `git -C <WORKSPACE> rev-list --max-parents=0 HEAD` to obtain the full
+   base commit for the final root-to-winner patch. If any identity or measurement is unavailable,
+   return the failed step in `notes` and an empty repeat list.
+
+Return:
+```json
+{
+  "repeats": [{"case_id": "<name>", "ms": [0.0, 0.0, 0.0]}],
+  "harness_identity": {"oracle_digest": "...", "harness_digest": "...", "protocol_digest": "...",
+                       "hardware": {"gfx": "..."}, "runtime": {}, "harness_files": ["..."]},
+  "timing_basis": "<actual timing basis>",
+  "final_patch_base": "<full Git root commit hash>",
+  "notes": "anything unusual (busy GPU, a failed run that was re-run)"
+}
+```
+Every `ms` list has one value per run, in run order. A run that failed is re-run, never padded or
+copied from another run.

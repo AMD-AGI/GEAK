@@ -255,6 +255,41 @@ let UT_MR = false;
 let UT_TOTAL_S = 0;
 const TASK = A.task || '';
 const EVAL_DIR_OVERRIDE = A.eval_dir || '';
+// Standalone optimize and author forward caller arguments, including unused family settings.
+const familyArgs = ['true', 'on'].includes(String(A.config_aware).trim().toLowerCase()) ? A : {};
+const STOP_AFTER = String(familyArgs.stop_after ?? '').trim().toLowerCase();
+if (STOP_AFTER && STOP_AFTER !== 'benchmark') throw new Error(`stop_after='${familyArgs.stop_after}' is not supported; only 'benchmark'.`);
+const FAMILY_CONFIG = familyArgs.family_config || null;
+const FAMILY_SIBLINGS = Array.isArray(familyArgs.family_siblings) ? familyArgs.family_siblings : null;
+const FAMILY_LANE = !!FAMILY_CONFIG || !!FAMILY_SIBLINGS || STOP_AFTER === 'benchmark';
+const FAMILY_INPUT = FAMILY_CONFIG ? { FAMILY_CONFIG } : {};
+const FAMILY_REPEATS = (() => {
+  const v = Number(familyArgs.family_repeats ?? 3);
+  return Number.isSafeInteger(v) && v >= 2 ? v : 3;
+})();
+let perCaseCandidates = [];
+const caseWins = (pc) => (Array.isArray(pc) ? pc : [])
+  .filter(x => x && x.name && Number.isFinite(x.speedup) && x.speedup > 1 / (1 - MIN_IMPROVE)).map(x => x.name);
+
+// Bound exports by the additional per-case benefit of each verified implementation.
+function retainFamilyCases(pool, limit) {
+  const chosen = [];
+  const best = new Map();
+  const remaining = pool.slice().sort((a, b) => a.id.localeCompare(b.id));
+  while (chosen.length < limit && remaining.length) {
+    let index = -1, bestGain = 0;
+    for (const [i, candidate] of remaining.entries()) {
+      const gain = candidate.per_case.reduce((sum, row) =>
+        sum + Math.max(0, Math.log(row.speedup / (best.get(row.name) || 1))), 0);
+      if (gain > bestGain) { index = i; bestGain = gain; }
+    }
+    if (index < 0) break;
+    const [next] = remaining.splice(index, 1);
+    chosen.push(next);
+    for (const row of next.per_case) best.set(row.name, Math.max(best.get(row.name) || 1, row.speedup));
+  }
+  return chosen;
+}
 const APPLY_TO_ORIGINAL = String(A.apply_to_original != null ? A.apply_to_original : 'false');
 const KERNEL_NAME_HINT = KERNEL_PATH_ORIG.replace(/\/+$/, '').split('/').pop();
 
@@ -2566,7 +2601,8 @@ const setup = await agentT(
   roleAgent('director', 'setup', 'Build the isolated evaluation environment.', {
     KERNEL_PATH_ORIG, EXP_ROOT, EVAL_DIR_OVERRIDE, KERNEL_NAME_HINT, TASK,
     WORKFLOW_DIR, SKILL_DIR: WORKFLOW_DIR,
-    MODE, TARGET_LANGUAGE, OP_SPEC, EXPECTED_GFX, EXPECTED_TARGET,
+    MODE: STOP_AFTER ? 'optimize' : MODE, TARGET_LANGUAGE, OP_SPEC, EXPECTED_GFX, EXPECTED_TARGET,
+    ...FAMILY_INPUT,
     EXPECTED_DEVICE_NAME, EXPECTED_PHYSICAL_CU_COUNT,
     ...(STATE_DIR ? { STATE_DIR } : {}),
   }),
@@ -2731,7 +2767,7 @@ if (!hasBaseline) {
 // On failure (no correct seed), abort early with a structured result so the
 // e2e caller drops this language.
 // ===========================================================================
-if (MODE === 'author') {
+if (MODE === 'author' && !STOP_AFTER) {
   phase('Author');
   const authored = await agentT(
     roleAgent('author_engineer', 'author', 'Write the simplest correct baseline in the target language.', {
@@ -2759,7 +2795,7 @@ if (MODE === 'author') {
 // PHASE: Analyze + Roadmap (TechLead)
 // ===========================================================================
 phase('Analyze');
-const analysis = await agentT(
+const analysis = STOP_AFTER ? { kernel_type: 'unknown', notes: `freeze-only family config; task: ${TASK || 'none'}` } : await agentT(
   roleAgent('tech_lead', 'analyze', 'Analyze the kernel and write the roadmap.', {
     WORKSPACE: CANONICAL, EVAL_DIR, TASK, SKILL_DIR: WORKFLOW_DIR,
     KERNEL_KNOWLEDGE_DIR, GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
@@ -2783,7 +2819,7 @@ phase('Benchmark');
 const bench = await agentT(
   roleAgent('benchmark_engineer', 'setup', 'Build the COMMANDMENT and record a reliable baseline.', {
     WORKSPACE: CANONICAL, EVAL_DIR, SKILL_DIR: WORKFLOW_DIR, GPU_ID: GPU_POOL,
-    ANALYSIS: analysis, PROFILING: PROFILE_ON ? 'on' : 'off',
+    ANALYSIS: analysis, PROFILING: PROFILE_ON ? 'on' : 'off', ...FAMILY_INPUT,
     ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
     ...(WORKLOAD_SPEC_PATH ? { WORKLOAD_SPEC_PATH } : {}),
     ...(WORKLOAD_SPEC ? { WORKLOAD_SPEC } : {}),
@@ -2795,6 +2831,24 @@ if (!bench || !bench.baseline_per_case) {
   throw new Error('Benchmark setup failed: no baseline recorded');
 }
 const BASELINE_PER_CASE = bench.baseline_per_case;
+if (FAMILY_CONFIG) {
+  const same = (a, b) => Array.isArray(a) && Array.isArray(b) &&
+    a.length === b.length && a.every((value, index) => value === b[index]);
+  const expected = FAMILY_CONFIG.signature;
+  const checked = bench.correctness_cases;
+  const ids = BASELINE_PER_CASE.map(row => row && row.name);
+  const requestedCases = Array.isArray(FAMILY_CONFIG.cases) ? FAMILY_CONFIG.cases.map(row =>
+    typeof row === 'string' ? row : row && (row.case_id || row.name || row.id)) : null;
+  if (!bench.reliable || !Array.isArray(expected) || !expected.length ||
+      !same(bench.signature_axes, FAMILY_CONFIG.signature_axes) ||
+      !ids.length || new Set(ids).size !== ids.length ||
+      (requestedCases && (requestedCases.length !== ids.length || !ids.every(id => requestedCases.includes(id)))) ||
+      !BASELINE_PER_CASE.every(row => row && row.name && Number.isFinite(row.latency_ms) && row.latency_ms > 0 && same(row.signature, expected)) ||
+      !Array.isArray(checked) || checked.length !== ids.length ||
+      !ids.every(id => checked.some(row => row && row.name === id && same(row.signature, expected)))) {
+    throw new Error('Family benchmark failed to verify correctness and timing on the same exact signature and cases');
+  }
+}
 const BASELINE_GEOMEAN_MS = bench.baseline_geomean_ms;
 // A multi-rank baseline needs a merged time per case; each rank's time and the alignment method are
 // kept when the UT reports them, and their absence is only noted (the merged time is the baseline).
@@ -2811,6 +2865,48 @@ if (BENCH_RANK_GAP) {
   log(`Benchmark note: ${RANKS}-GPU job, ${BENCH_RANK_NOTE}; merged times used.`);
 }
 log(`Benchmark done. ${bench.num_test_cases || BASELINE_PER_CASE.length} cases, baseline geomean ${BASELINE_GEOMEAN_MS} ms, reliable=${bench.reliable}`);
+
+// Family lanes: re-time the baseline (the config's noise band) and digest the frozen oracle for replays.
+let FAMILY_FREEZE = null;
+if (FAMILY_LANE) {
+  const rep = await agentT(
+    roleAgent('benchmark_engineer', 'repeat_baseline', 'Re-time the stock baseline and digest the frozen oracle.', {
+      WORKSPACE: CANONICAL, EVAL_DIR, COMMANDMENT, GPU_ID: GPU_POOL, REPEATS: FAMILY_REPEATS,
+      FAMILY_TOOLS: `${WORKFLOW_DIR}/scripts/family_tools.py`, PHYSICAL_GPU_ID: GPU_LIST[0],
+      CASE_IDS: BASELINE_PER_CASE.map(row => row.name), HARNESS_FILES: bench.harness_files || [], ...FAMILY_INPUT,
+    }),
+    { phase: 'Benchmark', label: 'benchmark_engineer:repeat_baseline', schema: obj({
+      repeats: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      harness_identity: { type: 'object', additionalProperties: true }, timing_basis: { type: 'string' },
+      final_patch_base: { type: 'string' },
+    }, ['repeats', 'harness_identity', 'timing_basis', 'final_patch_base']) });
+  const identity = rep && rep.harness_identity;
+  const repeats = (rep && Array.isArray(rep.repeats)) ? rep.repeats : [];
+  const sha256 = digest => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest);
+  if (!identity || ![identity.oracle_digest, identity.harness_digest, identity.protocol_digest].every(sha256) ||
+      !identity.hardware || identity.hardware.gfx !== GFX || !identity.runtime || !Object.keys(identity.runtime).length ||
+      !rep.timing_basis || rep.timing_basis === 'unknown' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(rep.final_patch_base) ||
+      repeats.length !== BASELINE_PER_CASE.length || !BASELINE_PER_CASE.every(c => repeats.some(r =>
+        r && r.case_id === c.name && Array.isArray(r.ms) && r.ms.length >= FAMILY_REPEATS &&
+        r.ms.every(v => Number.isFinite(v) && v > 0)))) {
+    throw new Error('Family freeze failed to establish the harness identity, timing basis, Git base or repeated stock timings for every case');
+  }
+  FAMILY_FREEZE = {
+    workspace: CANONICAL, commandment_path: COMMANDMENT, baseline_per_case: BASELINE_PER_CASE,
+    baseline_geomean_ms: BASELINE_GEOMEAN_MS, baseline_repeats: repeats, harness_identity: identity,
+    oracle_digest: identity.oracle_digest, timing_basis: rep.timing_basis, final_patch_base: rep.final_patch_base,
+    ...(FAMILY_CONFIG ? { family_config: FAMILY_CONFIG, family_signature: BASELINE_PER_CASE[0].signature,
+      signature_axes: bench.signature_axes } : {}),
+  };
+}
+if (STOP_AFTER === 'benchmark') {
+  return {
+    mode: MODE, validation_status: 'frozen', eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
+    ...FAMILY_FREEZE, reliable: bench.reliable,
+    final_geomean: 0, final_patch: '',
+  };
+}
 
 // ===========================================================================
 // PHASE: Baseline profile (Profile Engineer) — only with args.profile='on' (see PROFILE_ON).
@@ -3409,7 +3505,7 @@ bash ${WORKFLOW_DIR}/scripts/materialize_workspace.sh \\
 KERNEL_KNOWLEDGE_DIR per your role's "operator/language SOTA knowledge (REFERENCE ONLY)" section
 (facts/how-to only; measure everything; never go below baseline).
 Save best_patch.diff via \`cd <KERNEL_PATH> && git diff > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
-
+${FAMILY_LANE ? `Operator family: before editing the materialized workspace, attach a private Git index at its canonical base: run git clone --quiet --bare --shared "${CANONICAL}" "${d.out_dir}/workspace/.git" && git -C "${d.out_dir}/workspace" config core.bare false && git -C "${d.out_dir}/workspace" read-tree HEAD. For new source files use git add -N. Save the diff limited to the source files you actually changed (materialization deliberately excludes build outputs). Also save a correct patch if ANY case reduces baseline latency by more than ${MIN_IMPROVE}, regardless of aggregate, and report every case in per_case. Keep the entrypoint unchanged and use runtime shape arguments.\n` : ''}
 ## Inputs
 ${cfg({
         ...(EVO ? { EVOLUTION: EVO.engineerInput(d) } : {}),
@@ -3428,6 +3524,7 @@ ${cfg({
         KK_REFS: (d.kk_refs && d.kk_refs.length ? d.kk_refs : KK_REFS),
         GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
         ...KB_INPUTS,
+        ...(FAMILY_SIBLINGS ? { FAMILY_SIBLINGS, FAMILY_TASK: TASK } : {}),
       })}
 
 Return ONLY the worker_result.json structure as StructuredOutput.` +
@@ -3463,7 +3560,8 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
       // An invalid/missing source verdict must reach Verify, even after an empty-patch return.
       const trustworthyBelowBaseline = eng && eng.status !== 'failed' && !(primSpeedup(eng) > CANDIDATE_FLOOR) &&
         eng.status !== 'invalid_measurement' && eng.measurement_valid === true;
-      if (trustworthyBelowBaseline) {
+      const familyCaseWin = FAMILY_LANE && !!eng && caseWins(eng.per_case).length > 0;
+      if (trustworthyBelowBaseline && !familyCaseWin) {
         return { d, eng, ver: null, route };
       }
       if (EVO) {
@@ -3482,6 +3580,7 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
         roleAgent('verify_engineer', 'verify', 'Independently re-measure this candidate patch.', {
           CANONICAL, PATCH: patch, VERIFY_DIR: `${d.out_dir}/verify`,
           ENGINEER_WORKSPACE: `${d.out_dir}/workspace`,
+          ...(FAMILY_LANE ? { FAMILY_RETENTION: true } : {}),
           EVAL_DIR, WORKFLOW_DIR, GPU_ID: d.gpu_id, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE,
           ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
           ...(REQUIRE_GRAPH_CAPTURE ? { REQUIRE_GRAPH_CAPTURE: '1' } : {}),
@@ -3520,6 +3619,20 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   if (EVO) await EVO.recordBatch(clean);
   const verified = clean.filter(r => r.ver && says(r.ver.status, 'verified') &&
     says(r.ver.correctness, 'pass') && primSpeedup(r.ver) > CANDIDATE_FLOOR);
+  if (FAMILY_LANE) {
+    const pool = perCaseCandidates.slice();
+    for (const r of clean) {
+      if (!r.ver || !r.patch || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(r.ver.base_commit) || !says(r.ver.status, 'verified') ||
+        !says(r.ver.correctness, 'pass')) continue;
+      const pc = r.ver.per_case;
+      if (!Array.isArray(pc) || pc.length !== BASELINE_PER_CASE.length || !BASELINE_PER_CASE.every(b =>
+        pc.some(c => c && c.name === b.name && Number.isFinite(c.speedup) && c.speedup > 0))) continue;
+      const wins = caseWins(pc);
+      if (wins.length) pool.push({ id: `r${round}.${r.d.id}`, patch: r.patch, base_commit: r.ver.base_commit,
+        round, wins, per_case: pc });
+    }
+    perCaseCandidates = retainFamilyCases(pool, 3);
+  }
   // Routing: a direction that did not produce a verified, correct, above-floor patch is a failed cycle
   // for its lane. Honest below-floor counts too — the task was the speedup, not a clean return.
   if (ROUTING_ON) for (const r of clean) {
@@ -4388,6 +4501,7 @@ return {
     candidates: warm_start.candidates,
   },
   kb_written: kb_written && kb_written.written ? { slug: kb_written.slug, dir: kb_written.dir } : null,
+  ...(FAMILY_LANE ? { ...FAMILY_FREEZE, per_case_candidates: perCaseCandidates } : {}),
 };
 
 function createEvolution() {

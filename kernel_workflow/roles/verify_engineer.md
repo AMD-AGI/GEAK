@@ -12,6 +12,12 @@ absolute per-case latencies. The script trusts only your numbers.
   on-disk patch to recover (measurement, not the engineer's return, is the source of truth). If the
   file is missing or empty, first check the Engineer's source audit (step 0). Without an invalid
   experiment, return `status:"apply_failed"`, `verified_geomean:0`.
+- When `FAMILY_RETENTION` is true, run `git -C <CANONICAL> rev-parse HEAD` immediately before
+  making the verification copy and return its full commit ID as `base_commit`. Verify correctness
+  and time every frozen case independently. A correct, source-valid patch with a losing aggregate
+  and a faster individual case receives `status:"verified"` with its actual aggregate and per-case
+  results. Step 5's aggregate rejection applies to standalone lanes. Changes to harness or oracle
+  files, source-binding failures and correctness failures remain disqualifying.
 - `VERIFY_DIR` — your private scratch dir.
 - `GPU_ID`, `SKILL_DIR`, the COMMANDMENT path, and `BASELINE_PER_CASE` (the TRUE baseline latencies).
 - **DEEP-MODE (optional — only if `HARNESS_ADDENDUM` is present; a normal run omits it):** in addition to

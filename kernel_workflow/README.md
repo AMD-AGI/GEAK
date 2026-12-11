@@ -254,17 +254,46 @@ in the sibling **`kernel_lane.js` worker**:
 
 ### Config-aware operator family (opt-in)
 `config_aware: "true"` (or `"on"`) optimizes several configurations of one operator, such as the
-`M` buckets of one GEMM, in one call. Every other value, including absent, leaves the optimize,
-author and bakeoff paths above unchanged, including the `kernel_path` requirement.
+`M` buckets of one GEMM, in one call, and searches them together: callables found on a few
+representative configs are measured on the others, and each config keeps the fastest measured one.
+Every other value, including absent, leaves the optimize, author and bakeoff paths above unchanged,
+including the `kernel_path` requirement. The design is in
+[docs/config_aware_shared_strategies.md](docs/config_aware_shared_strategies.md).
 
-Pass the family as `args.family_spec`, an already-parsed object (not a path or a JSON string). The
-dispatcher validates it before starting anything, asks `roles/operator_family_planner.md` once for
-groups and a strategy hint per group, then runs **one unchanged `kernel_lane.js` per config**. All
-lanes start together over `gpu_ids` (one GPU id per lane, concurrency `min(configs, gpu_ids)`; one id
-serializes them), exactly like bake-off lanes. A group is a hint in each lane's `task`; it never
-merges configs into one kernel, and the TechLead may drop it after profiling. An invalid plan falls
-back to one group per config. A lane that throws or returns a malformed result is recorded and its
-siblings finish.
+Pass the family as `args.family_spec`, an already-parsed object (not a path or a JSON string). Every
+decision below is made by `scripts/family_search.py step`: each round the dispatcher writes
+`family_state.json`, runs the step and executes the lanes and agents it returns. The first step
+validates the spec before any lane starts, then the search:
+
+1. **Partitions** configs by their resolved operator interface, precision, layout, semantics, graph
+   contract, backend, mode and signature rank. The scheduler reads caller descriptors and task metadata.
+   A config with unresolved requirements gets an isolated lane and a reason in the plan.
+2. **Picks representatives** in each partition: `initial_lanes` (default 1) configs, by highest
+   `workload_weight` first when the weights are informative (at least two distinct values, each with
+   a `weight_source`), else the medoid for one slot or the farthest pair for two, then the config
+   farthest from those already picked. Distance is the mean min-max-scaled `log2(x)` (or `log2(x+1)`
+   for an axis holding 0) over the varying signature axes.
+3. **Runs lanes** over `gpu_ids` (one GPU id each): an unchanged `kernel_lane.js` generation lane on
+   every representative (it gets `family_siblings`, so a patch that wins on any case is kept for
+   replay), and a freeze-only lane (`stop_after: "benchmark"`: Setup, Benchmark and a repeated stock
+   baseline, nothing else) on every other config. `roles/operator_family_planner.md` adds strategy
+   hints inside partitions; an invalid plan falls back to one group per partition.
+4. **Exports** each candidate (`roles/family_exporter.md`, `scripts/family_tools.py export`): one
+   self-contained source file plus its sha256, checked for correctness on the frozen sibling farthest
+   from its origin. A candidate that fails there is `shape_specialized` and serves only its own config.
+5. **Replays** run correctness and timing in disposable copies of each frozen workspace.
+   `family_tools.py run-bound` records the entrypoint and source bytes executed. Each timing
+   repetition also identifies its benchmark callsite. The scheduler reads these receipts before
+   accepting a replay. It starts with the representative and boundary configs and expands a
+   candidate that beats stock to other eligible configs. Each config runs one replay at a time.
+6. **Selects** per config with a noise band ε = max(`min_improve`, k·CV of the repeated baseline),
+   k = `noise_k` (default 2) over `noise_repeats` (default 3) runs: a candidate wins only when its
+   speedup is above 1/(1−ε), and among candidates within ε of the fastest the one that serves the
+   most configs is preferred. Ranking uses absolute case times and the frozen workload counts.
+   A noise band of 100% or greater admits no winner. Uncovered configs get more generation lanes by `priority` while
+   `max_lanes` and `replay_budget` allow (gap filling). When different candidates win different cases
+   of one config, `roles/strategy_composer.md` may write one guarded file; it is kept only if it beats
+   every single strategy by ε.
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
@@ -272,23 +301,28 @@ Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
   config_aware: "true",
   gpu_ids: "0,1,2",
   eval_dir: "/abs/exp/family_gemm_n2048_k1024",   // optional; default <exp_root>/family_<family_id>_<time>_<pid>
+  prior_manifest: { ... },                        // optional: a previous dispatch_manifest.json, parsed
   family_spec: {
-    schema_version: 1,
     family_id: "gemm_n2048_k1024",
     operator: "gemm",
     deployment: { architecture: "Qwen3NextForCausalLM", tensor_parallel_size: 4, signature_axes: ["M", "N", "K"] },
     target: { expected_gfx: "gfx950", expected_target: "unknown" },   // optional expectation; each lane still detects on-box
     defaults: { mode: "optimize", target_language: "triton", budget: 6 },
+    initial_lanes: 1,          // generation lanes per partition at the start
+    max_lanes: 4,              // default 2 x the initial lanes; caps every full kernel_lane run
+    replay_budget: 30,         // default 3 x configs; caps replay jobs (one candidate on one config)
+    fallback: { callable: "aiter.ops:gemm_a16w16", contract: {} },   // optional; what an unlisted signature calls
     configs: [
       { id: "m1", kernel_path: "/abs/tasks/gemm_m1",
-        op_spec: { op_kind: "gemm", dtype: "bf16", shapes: { M: 1, N: 2048, K: 1024 } },
-        signature: [1, 2048, 1024],
+        op_spec: { op_kind: "gemm", dtype: "bf16", abi: "gemm(a,b)", layout: "row_major", shapes: { M: 1, N: 2048, K: 1024 } },
+        signature: [1, 2048, 1024], workload_weight: 0.6, weight_source: "trace",
         contract: { semantics: { precision: "bf16" }, graph: { capture_safe: true } } },
       { id: "m16", kernel_path: "/abs/tasks/gemm_m16",
-        op_spec: { op_kind: "gemm", dtype: "bf16", shapes: { M: 16, N: 2048, K: 1024 } },
-        signature: [16, 2048, 1024],
+        op_spec: { op_kind: "gemm", dtype: "bf16", abi: "gemm(a,b)", layout: "row_major", shapes: { M: 16, N: 2048, K: 1024 } },
+        signature: [16, 2048, 1024], workload_weight: 0.3, weight_source: "trace", priority: 1,
         contract: { semantics: { precision: "bf16" }, graph: { capture_safe: true } },
-        incumbent: { source_file: "gemm_n2048_k1024_m16.py" } },
+        incumbent: { adapter: "python_single_file", file: "/abs/deployed/gemm.py", source_path: "kernel_src/gemm.py",
+                     entrypoint: "gemm", source_digest: "<sha256 of the deployed file>" } },
       { id: "prefill", kernel_path: "/abs/tasks/gemm_prefill",
         op_spec: { op_kind: "gemm", dtype: "bf16", shapes: { M: 4096, N: 2048, K: 1024 } },
         signature: [4096, 2048, 1024],
@@ -303,36 +337,46 @@ Rules the dispatcher enforces:
   `mode`, `target_language`, `budget`, `gpu_mode`, `task`, `use_learned_kb`, `update_experience`,
   `warm_start` and `apply_to_original` are accepted there (`defaults` may also carry `gpu_ids`, used
   when the call has none). Parent `mode`, `target_language`, `budget`, `task` and the KB switches are
-  ignored on this path and logged. `target_language` must resolve for every config: it selects the
-  warm-start KB page, so the lane's `triton` default is not inherited.
+  ignored on this path. `target_language` must resolve for every config: it selects the warm-start KB
+  page and the export adapter.
 - `mode` is `optimize` or `author` per config. Parent `mode: "bakeoff"` is rejected.
-- `apply_to_original` is always `"false"`; any other value is rejected. Each lane writes only to
-  `<eval_dir>/configs/<id>`.
-- `signature` (when given) must match `deployment.signature_axes` in rank. The planner may not group
-  configs whose `contract.semantics` or `contract.graph` differ.
-- Budget is per config: N configs cost about N lane budgets. `family_plan.json` records the
-  per-config budgets and their total.
-- The planner reads the learned KB only when no config sets `use_learned_kb: "false"` and the
-  expected GPU family is not isolated (it receives `LEARNED_KB: on|off`, like the lane roles).
+- `apply_to_original` is always `"false"`. Each job writes only to `<eval_dir>/configs/<id>/lane` or
+  `<eval_dir>/configs/<id>/freeze`; artifacts go to `<eval_dir>/artifacts/`, replay logs to `<eval_dir>/replay/`.
+- Supply `configs` or an `inventory` containing `records` or an absolute JSON/JSONL `path`. An
+  inventory can also declare a shared `config`, `source` and `scope`. For example, records
+  `[{"M":1,"N":8,"K":8},{"M":2,"N":8,"K":8}]` can share one kernel path and contract.
+  Missing IDs are derived from the workload identity, target, contract and signature.
+- Declare named `deployment.signature_axes` and list any categorical axes in
+  `deployment.categorical_axes`. Optional `signature_ranges` are recorded as metadata. Dispatch
+  uses the exact observed signature, actual GPU target and resolved contract stored in the manifest.
+- The initial generation lanes must fit in `max_lanes`. Freeze jobs and cached or reused measurements
+  are outside both caps; cells the replay budget cannot reach are reported as `untested`.
+- With `prior_manifest`, its artifacts are candidates for partitions with the same contract and
+  language, and a partition they cover starts without a generation lane. Prior evidence measured on
+  identical artifact bytes, build, cases, oracle, harness, timing protocol, hardware, runtime and
+  repeat count can be reused. Set `prior_manifest_dir` when the prior snapshot has moved. Each
+  revision contains its selected artifact bytes under `published/<sha256>/`. The new manifest's
+  `revision` is the prior one plus 1, and `family_results.json` gets an `inventory_diff`.
 
-A config is `optimized` only when its lane returns `validation_status: "accepted"` and a primary
-speedup above 1.0. Other statuses are `accepted_no_improvement`, the lane's own terminal statuses
-(`flagged`, `author_failed`, `no_baseline`, `failed`), `not_accepted` (any other lane status),
-`lane_failed` (the lane threw) and `invalid_result` (malformed return). The run writes, and returns
-as the same objects:
+Per config, `family_selection.json` records one status: `selected` (a GEAK callable beats stock by ε),
+`retain_incumbent` (the verified candidate failed the replacement threshold or the incumbent
+could not be measured with the supported adapter), `stock`,
+`no_correct_candidate`, `untested`, `no_candidate`, `freeze_failed` or `lane_only`. The run writes,
+and returns as the same objects:
 
 | File | Content |
 |---|---|
-| `family_plan.json` | groups, strategy hints, planner or fallback source, report order, GPU pool, budget policy |
-| `family_results.json` | one normalized record per config, summary counts, family aggregate |
-| `family_report.md` | config table, plan, results, selection, aggregate, KB outcomes, failures (rendered by the writer from the two JSON files; the JSON is authoritative) |
-| `implementation_catalog.json` | `optimized` configs under `implementations`, every other config under `fallback` (`incumbent` when one was supplied, else `stock`) |
+| `family_plan.json` | partitions, representatives and why, groups and strategy hints, budget and tolerance policy |
+| `family_selection.json` | every candidate, the replay rows (candidate × config × case), selection per config, compositions, gap filling, untested cells |
+| `dispatch_manifest.json` | `revision`, `artifacts` (relative `path`, `abs_path`, `entrypoint`, sha256), exact `entries` with their evidence, `inventory`, `fallback`; written only when it validates |
+| `family_results.json` | one record per config (lane, freeze, selection), summary counts, manifest status, inventory diff |
+| `family_report.md` | rendered by the writer from the JSON files; the JSON is authoritative |
 
-The catalog covers each config's own exact signature only (no ranges), points at the lane's
-`final_patch.diff`, and sets `deployment_ready: false` and `speedup_vs_incumbent: null`: no incumbent
-and no sibling config is executed in this version, and cross-config evaluation is reported as
-`unsupported`. The family aggregate is the geomean of per-config speedups over accepted configs, and
-only when they share one metric kind and one known `timing_basis`; otherwise it is `null` with the reason.
+`scripts/geak_dispatch.py` loads a manifest at run time: `Dispatcher(path).resolve(family_id, target,
+contract, signature)` returns the selected entrypoint after checking the file's sha256, or the
+manifest's fallback callable on a compatible miss. The replay result includes separate correctness
+and timing execution receipts for the public entrypoint. An incumbent comparison additionally
+requires its own receipts and measured per-case times.
 Unless `llm_stats: "false"`, the family eval dir also gets one token/time/cost run report under
 `reports/` and `report/` that nests every lane's agent timeline, as bake-off does.
 
@@ -418,7 +462,7 @@ Director/TechLead/Engineer orchestration is identical.
 ## Files
 ```
 kernel_workflow.js     ENTRY POINT / dispatcher (mode=optimize|author -> kernel_lane; mode=bakeoff -> multi-language bake-off;
-                       config_aware=true -> one kernel_lane per operator-family config)
+                       config_aware=true -> shared search over an operator family)
 kernel_lane.js         single-language WORKER (the deterministic optimize/author pipeline; called per lane)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)
 roles/               director, tech_lead, engineer, deep_engineer (deep_explore),
@@ -426,7 +470,8 @@ roles/               director, tech_lead, engineer, deep_engineer (deep_explore)
                      verify_engineer, integrator, oracle_freezer (bake-off freeze),
                      update_experience (learned-card curation, every run),
                      researcher (DRA, opt-in),
-                     operator_family_planner (config_aware grouping + strategy hints)
+                     operator_family_planner, family_exporter, family_replayer,
+                     strategy_composer (config_aware shared search)
 knowledge/           optimization_strategies, hip/triton/wrapper, profiling_guide,
                      amd_instinct (CDNA gfx942/gfx950), amd_rdna4 (RDNA4 gfx1201),
                      self_monitoring, geomean_levers
@@ -443,7 +488,10 @@ scripts/             gpu_lock.sh (single-GPU, pool and multi-GPU group leases), 
                      e2e_workflow/knowledge/learned; `--check` for CI), test_learned_index.js (its guard),
                      test_mode_dispatch.js (regression guard: mode dispatch + bake-off lane
                      routing; stubs the runtime, no GPU/agent — `node scripts/test_mode_dispatch.js`),
-                     test_config_aware.js (same harness for the config_aware family path)
+                     test_config_aware.js (same harness for the config_aware family path),
+                     test_family_lane.js (family args of kernel_lane.js), family_search.py
+                     (the config_aware search: every step's decisions and the final files),
+                     family_tools.py (artifact export/bind/digest), geak_dispatch.py (dispatch_manifest resolver)
 ```
 The bake-off references e2e's `op_benchmarker` role + `harness_lib.py` **in place** at
 `../e2e_workflow/` (single source, no copy).
