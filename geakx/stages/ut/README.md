@@ -31,6 +31,11 @@ and the outputs the next unchanged operation consumes in the handoff. Select exa
 and source under the brief's origin policy, including examples named by a scaffold.
 UT qualifies the task. [Optimize](../optimize/README.md) owns the matched timing.
 
+When reconstructing a live request, bind lengths, offsets and mutable buffers as the
+native caller supplied them. Replay the deployed operation through its consumer and
+compare with the saved live outputs under the task's numerical contract. Resolve any
+unexplained mismatch before using that request to judge a candidate.
+
 Implementation: [kernel-ut](kernel-ut/SKILL.md). `scripts/scaffold_tasks.py` installs and
 scaffolds the requested tasks; CPU author lanes write them in parallel and borrow GPUs
 per validation command (`ut_wave.py gpu -- ...`); every task qualifies with

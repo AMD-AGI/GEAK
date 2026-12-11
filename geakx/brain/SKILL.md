@@ -85,8 +85,9 @@ preserve the inputs and evidence of in-flight calls.
    the ordinary path and compare a slow prototype's stages on the same inputs.
    Use [Apply back](../stages/applyback/README.md) to verify the effective policy and layer
    hits. Compare dispatch inputs and executed branches in UT and serving, especially when
-   fast and fallback paths share a counter. If a local gain disappears, time the full graph
-   including required handoffs and recovery checks. Hold the device function, arguments
+   fast and fallback paths share a counter. When a local gain reverses in serving, carry
+   a live input or the UT's timing boundary across the comparison to locate the difference.
+   Price the full graph including handoffs and recovery checks. Hold the device function, arguments
    and grid fixed when comparing launch methods on the same inputs.
    For a promising combination, compare ordinary and optimized execution under that
    policy, reusing matched controls. Use [Evaluate](../stages/evaluate/README.md) to verify
