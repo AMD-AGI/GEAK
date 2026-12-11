@@ -1,6 +1,11 @@
 GEAK V5 documentation
 =====================
 
+.. image:: ../examples/images/logo.png
+   :alt: GEAK V5
+   :width: 304px
+   :align: center
+
 GEAK V5 helps an agent improve a serving workload on AMD GPUs. Its Brain chooses
 an experiment, assigns a module and uses the module's evidence to decide the
 next step. Independent tasks can run in parallel. The objective and acceptance
