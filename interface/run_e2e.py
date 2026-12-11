@@ -1242,6 +1242,18 @@ def map_args(
     # subset of {setup,profile,config,tune,head,kernel,final} (default unset => "all").
     if h.get("phases"):
         ps_args["phases"] = str(h["phases"])
+    _pb = h.get("parity_bisect")
+    if _pb is None and os.environ.get("GEAK_PARITY_BISECT", "").strip():
+        _pb = os.environ["GEAK_PARITY_BISECT"]
+    if _pb is not None:
+        ps_args["parity_bisect"] = "true" if _as_bool(_pb) else "false"
+    _pb_probes = _int_or_none(
+        h.get("parity_bisect_max_probes") if h.get("parity_bisect_max_probes") is not None
+        else os.environ.get("GEAK_PARITY_BISECT_MAX_PROBES"),
+        "parity_bisect_max_probes",
+    )
+    if _pb_probes is not None and _pb_probes > 0:
+        ps_args["parity_bisect_max_probes"] = _pb_probes
     # Recall policy is independent of the workload's measurement/acceptance contract.
     kb_basis = str(h.get("e2e_kb_metric_basis")
                    or os.environ.get("GEAK_E2E_KB_METRIC_BASIS", "")).strip()
@@ -5394,6 +5406,8 @@ def normalize_result(h: dict, wf: dict) -> dict:
     tuning_section = _tuning_skillset_section(wf, eval_dir)
     if tuning_section is not None:
         result["tuning_skillset"] = tuning_section
+    if wf.get("parity_bisect"):
+        result["parity_bisect"] = wf["parity_bisect"]
     return result
 
 
