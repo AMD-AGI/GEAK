@@ -8,7 +8,7 @@ myst:
 # Install GEAK
 
 GEAK 4.3.0 is not a Python package. It is a set of Workflows (`e2e_workflow.js` / `kernel_workflow.js`)
-that run inside Claude Code. "Installing" means: get the repo, get a recent Claude Code, and have a
+that run inside Claude Code. "Installing" means: get the repo, get a recent version of Claude Code, and have a
 working ROCm environment (plus a serving backend for E2E). For a first run, see
 [Run a workflow](../how-to/run-agent.md).
 

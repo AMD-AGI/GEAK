@@ -11,7 +11,7 @@ This topic summarizes the features available in each GEAK release. For the hardw
 
 ## GEAK 4.3.0
 
-GEAK 4.3.0 introduces evolutionary kernel optimization, multi-GPU operator fusion, and token-efficient model routing, and extends support to new optimization targets and AMD GPUs.
+GEAK 4.3.0 introduces evolutionary kernel optimization, multi-GPU operator fusion, and token-efficient model routing, extending support to new optimization targets and AMD GPUs.
 
 ### Release highlights
 

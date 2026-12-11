@@ -22,16 +22,7 @@ Before running a workflow, ensure the following are in place.
 
 ## Get the repo and launch Claude Code
 
-Clone the GEAK repository and launch Claude Code in sandbox mode.
-
-```bash
-claude update                          # ensure Claude Code >= 2.1.177
-git clone https://github.com/AMD-AGI/GEAK.git && cd GEAK
-IS_SANDBOX=1 claude --dangerously-skip-permissions
-```
-
-Sandbox mode auto-approves permissions, which the workflows need to run profiling, benchmark, and build
-commands.
+Before running a workflow, install GEAK and verify your environment. See [Install GEAK](../install/install.md).
 
 ## Run a workflow (natural language)
 

@@ -83,10 +83,10 @@ The serving stack is not baked in; `args.backend` selects `scripts/adapters/<bac
 
 ## Op-backend bake-off (`op_bench.py` head kernels)
 
-- hipblaslt 
+- hipBLASLt
 - rocBLAS or TunableOp
-- aiter 
-- triton (with `--triton-autotune`) 
+- AITER
+- Triton (with `--triton-autotune`)
 
 ## Precision and data types
 
