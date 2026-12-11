@@ -115,10 +115,11 @@ preserve the inputs and evidence of in-flight calls.
    the same consumer. Record absolute times and repeat variation. Check an external seed's
    license and caller semantics. When its advantage depends on a chain, measure the adapted
    chain on the supplied base with its entry and exit costs.
-   Compare the saving per hit with the saving needed at the observed coverage. If even
-   an optimistic estimate falls short, use an early search interval to test a different
-   work partition, representation or cross-layer handoff. When that changes the interface,
-   qualify the span through its next unchanged consumer under the allowed numerics.
+   At observed coverage, subtract the saving needed per hit from the deployed operation's
+   exposed time. Compare the time left with the computation, traffic and synchronization
+   still required inside that boundary. If the margin is implausible, keep useful partial gains
+   and test a complementary path, different partition or wider span early. Qualify changes
+   in representation or handoff through the next unchanged consumer under the allowed numerics.
    Give the worker the measured starting source, the cost to change and the comparison
    that would justify more search. A held-out reference stays with its evaluator.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
