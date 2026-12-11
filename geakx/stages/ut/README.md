@@ -26,6 +26,11 @@ and every served shape, not only the profiled widths.
 When the entry consumes caller-owned buffers, prepare them in the timing factory.
 Keep validation-only allocation or poisoning outside the timed callable; retain those checks in correctness.
 
+For a whole-layer task, identify the deployed comparator, the editable starting source
+and the outputs the next unchanged operation consumes in the handoff. Select examples
+and source under the brief's origin policy, including examples named by a scaffold.
+UT qualifies the task. [Optimize](../optimize/README.md) owns the matched timing.
+
 Implementation: [kernel-ut](kernel-ut/SKILL.md). `scripts/scaffold_tasks.py` installs and
 scaffolds the requested tasks; CPU author lanes write them in parallel and borrow GPUs
 per validation command (`ut_wave.py gpu -- ...`); every task qualifies with

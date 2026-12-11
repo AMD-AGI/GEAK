@@ -19,9 +19,10 @@ the conflicting state; that file change is not a user stop.
 
 In `BRIEF.md`, distinguish criteria for adopting a replacement from any audits the user
 requests for particular candidates. Record the objective, permitted changes and sources,
-resource permissions, budgets and the reference to preserve. Track the gap to each joint
-target. Evaluate one candidate against all of them, using the same run for metrics that
-the native protocol measures together.
+resource permissions, budgets and the reference to preserve. For a parity target, pin its
+metrics, workload, measurement window and quality criteria. Have Evaluate report both the
+gain over the deployed baseline and the gap to each target, using one candidate and the
+same run for metrics that the native protocol measures together.
 For a holdout, start with fresh controller and worker contexts if earlier work exposed
 excluded evidence. Filter code, examples and derived notes by origin before retrieval or handoff.
 Keep `STATE.md` as a compact index of open work, decisions, versions, invocation paths,
@@ -74,16 +75,19 @@ preserve the inputs and evidence of in-flight calls.
    probes on ordinary execution can run alongside kernel design.
    Use the observed throughput, interactivity and time to first token to choose which
    operating conditions and layer widths to optimize together.
-   When implementations cover different calls, compare time per hit on shared inputs
-   against the deployed path. Estimate the serving gain from those savings and the observed
-   target and draft hits on slow requests, including fallback and lost batching efficiency.
+   For a serving target, work back to the saving needed per eligible call. For decode
+   interactivity, use the slow requests' time per token, tokens per step and actual
+   target and draft hits. Include fallback, lost batching and the cost of handing data
+   back to the caller. Mark assumptions when the trace cannot attribute work to a request.
    Broaden a faster path where coverage matters. For slower hits, change the implementation
    or test a specific saving across calls that could make expansion worthwhile.
    A joint trial can pay off even when the policy alone loses. Locate avoidable work in
    the ordinary path and compare a slow prototype's stages on the same inputs.
    Use [Apply back](../stages/applyback/README.md) to verify the effective policy and layer
-   hits. If a candidate has an internal fast path, compare its dispatch inputs in UT and
-   serving, and verify which branch ran when both share a completion counter.
+   hits. Compare dispatch inputs and executed branches in UT and serving, especially when
+   fast and fallback paths share a counter. If a local gain disappears, time the full graph
+   including required handoffs and recovery checks. Hold the device function, arguments
+   and grid fixed when comparing launch methods on the same inputs.
    For a promising combination, compare ordinary and optimized execution under that
    policy, reusing matched controls. Use [Evaluate](../stages/evaluate/README.md) to verify
    the combination against the serving reference under the brief's protocol and quality criteria.
@@ -104,14 +108,19 @@ preserve the inputs and evidence of in-flight calls.
    Match prior campaign trials by the operation, change and measured outcome. When a
    proposed trial overlaps, give the module the closest permitted result and state
    what the new comparison would establish.
-   Choose starting code from the deployed stack, permitted external implementations
-   (including other workloads), or a new design. Check caller semantics, backend, license
-   and adaptation cost. A working prototype can qualify the task while a promising
-   performance seed is prepared. Measure each viable seed and the deployed path on matched
-   inputs through the same consumer, including conversion and fallback. Use their absolute
-   costs and observed coverage to judge how much of each target's gap a design could close
-   within budget. Give Optimize the pinned source, adaptations and a test of that claim.
-   Use matched whole-layer timing to decide whether to expand a layer trial.
+   The source that qualifies a fused UT is one possible search seed. Before committing
+   sustained search, ask [Optimize](../stages/optimize/README.md) to compare it with the
+   deployed path and the strongest available alternative from permitted sources, including
+   other workloads. Reuse matched receipts or interleave the arms on shared inputs through
+   the same consumer. Record absolute times and repeat variation. Check an external seed's
+   license and caller semantics. When its advantage depends on a chain, measure the adapted
+   chain on the supplied base with its entry and exit costs.
+   Compare the saving per hit with the saving needed at the observed coverage. If even
+   an optimistic estimate falls short, use an early search interval to test a different
+   work partition, representation or cross-layer handoff. When that changes the interface,
+   qualify the span through its next unchanged consumer under the allowed numerics.
+   Give the worker the measured starting source, the cost to change and the comparison
+   that would justify more search. A held-out reference stays with its evaluator.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation
