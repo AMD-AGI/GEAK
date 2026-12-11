@@ -6,6 +6,19 @@ The workload worker passes the attempt context through `prompt.sh` and runs its
 shared native measurement through `measure.sh`. The [Optimize contract](../README.md)
 owns acceptance, accounting and cold verification.
 
+## Optional caller inputs
+
+`BUDGET` caps the number of directions per attempt. With no cap, Brain chooses
+what fits before handoff. The prompt gives a UTC deadline based on `ATTEMPT_CAP`
+and, when available, the time left in `TARGET` after credited work.
+
+`KERNEL_FEEDBACK_COMMAND` names an executable that prints feedback for the
+selected source at dispatch. A caller can instead provide text in
+`KERNEL_FEEDBACK_FILE`. `KERNEL_NATIVE_MEASUREMENT` can supply an executable
+implementing the [native measurement contract](../README.md#the-promptsh-interface).
+`KERNEL_NATIVE_SCORE_ADAPTER` reads a passing native summary on stdin and
+prints the same fields with the caller's score. Native failures pass through.
+
 ## Modules
 
 Use these capabilities when requested by the plan or when they answer a specific
