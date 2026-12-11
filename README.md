@@ -1,5 +1,5 @@
 <h1 align="center" id="geak-v5">
-  <img src="examples/images/logo.png" alt="GEAK V5" width="380">
+  <img src="examples/images/logo.png" alt="GEAK V5" width="450">
 </h1>
 
 GEAK V5 optimizes model serving on AMD GPUs, from request scheduling to the kernels on the critical path. Given a benchmark or CI job, a coding agent can reproduce the baseline, profile the service, and tune serving policy and kernel code together. It measures throughput, interactivity, and model quality on the original workload.
