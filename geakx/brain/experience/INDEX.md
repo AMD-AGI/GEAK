@@ -45,6 +45,7 @@ Search tags describe mechanisms, not priorities. Cases hold outcomes and conditi
 | muse-spark | attention/work partition | public/source | [uneven attention](cases/muse-spark/uneven-attention.md) |
 | muse-spark | cache/state/fusion compatibility | public/source | [reuse incompatibility](cases/muse-spark/reuse-incompatibility.md) |
 | muse-spark | measurement/workload identity | public/source | [benchmark reset](cases/muse-spark/benchmark-reset.md) |
+| muse-spark | mixed precision, matrix fragments, numerical error, decoder-layer cost | single-wave device probe and paired eight-GPU timings | [mixed matrix fragments](cases/muse-spark/mixed-matrix-fragments.md) |
 | muse-spark | memory/cache capacity | public/source | [cache regime](cases/muse-spark/cache-regime.md) |
 | muse-spark | persistent chains/fusion/memory | local GPU pair | [muse-1027-mono-single-pair-20261113](cases/muse-spark/gpu-muse-1027-mono-single-pair-20261113.md) |
 | muse-spark | whole-layer seed selection, expert layout, graph launch, coverage | paired GPU and serving measurements | [choosing a whole-layer starting implementation](cases/muse-spark/whole-layer-seed.md) |
