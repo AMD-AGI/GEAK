@@ -3149,8 +3149,11 @@ if (FAST_MODE && typeof setTimeout === 'function' && FAST_HEAD_DEADLINE_MS > 0) 
 // implementation cap (ABL_NESTED_CAP_MS, set by the head loop; null = none) and the trace-replay
 // reserve bound. On expiry it resolves null, which callers treat as "no kernel".
 let ABL_NESTED_CAP_MS = null;
-const megaLaneFit = (a) => (a.mode !== 'mega' || !agentxGuardsOn() ? a : { ...a, mega_time_budget_s: Math.max(1800,
-  Math.min(Number(a.mega_time_budget_s) || Infinity, Math.floor((searchWindowMs() - agentxAbMs(2)) / 1000) - 600)) });
+// Its time ends it, not a round count: a mode=mega round is a window of lanes, so the kernel budget (6, 3 in fast mode)
+// would stop it after two or three rounds whatever time is left; budget 99 leaves the stop to the clock.
+const megaLaneFit = (a) => (a.mode !== 'mega' ? a : !agentxGuardsOn() ? { ...a, budget: 99 } : { ...a, budget: 99,
+  mega_time_budget_s: Math.max(1800,
+    Math.min(Number(a.mega_time_budget_s) || Infinity, Math.floor((searchWindowMs() - agentxAbMs(2)) / 1000) - 600)) });
 async function fastBoundedWorkflow(ref, wfArgs, label, windowAbs = 0) {
   if (laneWindowShort(`nested kernel workflow ${label || ''}`)) return null;
   wfArgs = megaLaneFit({ ...wfArgs, ...(await laneDeadlineArgs(label, 'HeadKernel', windowAbs)) });

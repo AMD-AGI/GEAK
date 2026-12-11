@@ -55,11 +55,13 @@ unsupported by default; a recommended level outside `kf_implementable_levels` is
 prepared on a leased group of N cards (`GPU_GROUP`, via `makeSem`) under the L3 MegaKernel part of
 `fusion_ut_contract.md`; its lane gets `gpu_ids` = the leased group, `gpus_per_job` = N, and reads `kf_mega_skill`
 first. With `kf_mega_mode=true` the lane is `kernel_lane.js` mode=mega on the region UT (`region_ut` = the task dir,
-plus the `mega_*` keys of `kf_mega_args`). The lane decides what it delivers: its validated finalist
-(`mega_deliverable`), or, only when its finalist re-test was skipped for time (not failed, no unsafe agent timeout),
-the hard-pass scored candidate it returns as `mega_provisional` (verified head, patch, calibrated score > 1.0x). The
-e2e workflow never picks from `mega_candidate_registry`; a provisional result is marked in the slot, ledger and
-report, and lands only after the hand-back check re-verifies it on the region UT and the e2e A/B.
+plus the `mega_*` keys of `kf_mega_args`; mode=mega reads the UT itself and never changes it). Its clock ends it
+(`budget` 99, the deadline and `mega_time_budget_s` fitted to the window), not the kernel round budget. The lane decides what
+it delivers: the version its code installed after the final re-measure (`mega_deliverable`, `final_patch`). A lane
+may also return `mega_provisional` (a hard-pass candidate whose re-test was skipped for time); the lean mode=mega
+returns none, so without a delivery the slot gets nothing. The e2e workflow never picks a candidate itself; a
+provisional result is marked in the slot, ledger and report, and lands only after the hand-back check re-verifies it
+on the region UT and the e2e A/B.
 Needing more GPUs than the run has → `unprepared` with `mega_needs_<N>_gpus`. L4 MonoKernel is ranked but never
 prepared or routed (`kf_unsupported_patterns`).
 
