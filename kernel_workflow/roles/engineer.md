@@ -116,7 +116,7 @@ Read, as reference (focused — start with the paths handed to you, don't crawl 
    METRIC is the time-weighted ratio-of-sums (workload-aligned), ALSO compute and report
    `speedup_weighted = Σ_i weight_i / Σ_i (weight_i / speedup_i)` using each case's `weight` from
    `baseline_per_case` — that is the PRIMARY number you optimize toward; the geomean is secondary.
-5. **Save patch** when geomean > 1.0: `cd $KERNEL_PATH && git diff > $OUTPUT_DIR/best_patch.diff`.
+5. **Save patch** when geomean > 1.0: `cd $KERNEL_PATH && git diff $(cat $OUTPUT_DIR/.canonical_base 2>/dev/null) > $OUTPUT_DIR/best_patch.diff`.
    Do this the MOMENT you have a >1.0x result — not at the end. `best_patch.diff` is the RECOVERY
    artifact: if your final return is lost (you time out, crash, or mis-format the StructuredOutput),
    the lane falls back to re-measuring whatever >1.0x patch it finds on disk. A patch left on disk

@@ -4101,6 +4101,22 @@ let bestPerCase = BASELINE_PER_CASE;
 let finalWinner = null;      // {geomean, arithmetic, per_case, patch, source} — also set by a warm-start adopt
 let roundsCommitted = 0;     // rounds this run actually landed; a warm-start adopt is NOT one of them
 const history = { insights: [], ledger: [], rounds: [], bottleneck_now: profileSummary ? profileSummary.bottleneck : 'unknown', suggest_next: '' };
+// What the canonical workspace ACTUALLY holds. A round winner below the MIN_IMPROVE gate is verified
+// but never committed, yet free-text insights have called such a winner "the new canonical"; a
+// direction then told its engineer to start from that patch, the engineer committed it as its own
+// base, and the round's patch no longer applied to the real canonical. This is the fact to plan from.
+const committedRounds = [];
+function canonicalState() {
+  return {
+    committed_rounds: committedRounds.slice(),
+    cumulative_speedup: cumulative,
+    rule: `The canonical workspace (${CANONICAL}) is the baseline plus ONLY the committed_rounds winners. ` +
+      `A verified winner whose round is not listed (committed=false in HISTORY) is NOT in it, whatever ` +
+      `an insight calls it. Never describe such a patch as canonical. A direction that should build on ` +
+      `it must say so explicitly; the engineer applies it after pinning .canonical_base, so it ships ` +
+      `inside that engineer's best_patch.diff.`,
+  };
+}
 // One row per KB-seeded direction, joined against what the verifier measured (see the push site in
 // the round loop). Fed to update_experience and returned to the caller: a driver aggregating these
 // is how anyone notices the KB has been cited fifty times and never once carried a round.
@@ -4428,6 +4444,7 @@ while (!skipLoop && dispatched < BUDGET && (STRATEGY || noImprove < MAX_NO_IMPRO
     EVAL_DIR, ROUND: round, BUDGET_REMAINING: remaining, CUMULATIVE_SPEEDUP: cumulative,
     BASELINE_GEOMEAN_MS, SKILL_DIR: WORKFLOW_DIR, PROFILE_SUMMARY: profileSummary,
     CURRENT_BEST_PER_CASE: bestPerCase, HISTORY: history,
+    ...(STRATEGY ? {} : { CANONICAL_STATE: canonicalState() }),
     KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE, KK_REFS,
     GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
     ...COUNTER_INPUTS,
@@ -4594,11 +4611,18 @@ mkdir -p ${d.out_dir}
 bash ${WORKFLOW_DIR}/scripts/materialize_workspace.sh \\
   --src ${CANONICAL} --dst ${d.out_dir}/workspace \\
   --shared-root ${EVAL_DIR}/_shared --link-aiter
+# Pin the diff base to the canonical you were just given, BEFORE any edit. best_patch.diff is applied
+# to the canonical at commit time, so it must hold EVERYTHING you changed relative to it -- including
+# any earlier round's patch your direction tells you to start from (apply that AFTER this pin).
+cd ${d.out_dir}/workspace && git init -q && git add -A && \\
+  git -c user.email=team@workflow -c user.name=team commit -q -m "canonical r${round}" && \\
+  git rev-parse HEAD > ${d.out_dir}/.canonical_base
 \`\`\`
+You may commit inside your workspace as you go; the patch is always taken against .canonical_base.
 `}${readLine} If KK_OPERATOR is non-empty, also consult the operator/language SOTA cards under
 KERNEL_KNOWLEDGE_DIR per your role's "operator/language SOTA knowledge (REFERENCE ONLY)" section
 (facts/how-to only; measure everything; never go below baseline).
-Save best_patch.diff via \`cd <KERNEL_PATH> && git diff > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
+Save best_patch.diff via \`cd <KERNEL_PATH> && git diff $(cat ${d.out_dir}/.canonical_base 2>/dev/null) > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
 
 ## Inputs
 ${cfg({
@@ -4614,6 +4638,7 @@ ${cfg({
         PROFILING: PROFILE_ON ? 'on' : 'off',
         baseline_per_case: BASELINE_PER_CASE,
         INSIGHTS: history.insights,
+        ...(STRATEGY || EVO ? {} : { CANONICAL_STATE: canonicalState() }),
         KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE,
         KK_REFS: (d.kk_refs && d.kk_refs.length ? d.kk_refs : KK_REFS),
         GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
@@ -5017,6 +5042,7 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
       finalWinner = winner;
       roundsCommitted += 1;
       installed = true;        // the winner is now the installed incumbent artifact
+      committedRounds.push({ round, source: winner.source, geomean: winner.geomean });
 
       // --- (f) Re-profile the new best (only with args.profile='on') -------
       if (PROFILE_ON) {
@@ -5161,7 +5187,8 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         verified: r.ver ? r.ver.verified_geomean : 0, status: r.ver ? r.ver.status : (r.eng ? r.eng.status : 'none'),
         notes: r.eng ? r.eng.notes : '' })),
       INTEGRATE: integrate, WINNER: winner ? { source: winner.source, geomean: winner.geomean } : null,
-      IMPROVED: improved, REPROFILE_SHIFT: profileSummary ? profileSummary.shift_note : '',
+      IMPROVED: improved, COMMITTED: installed, CANONICAL_STATE: canonicalState(),
+      REPROFILE_SHIFT: profileSummary ? profileSummary.shift_note : '',
       PRIOR_HISTORY: history,
       ...(STATE_DIR ? { STATE_DIR, CANONICAL, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase } : {}),
       ...(SHARED_KB ? { SHARED_KB, TARGET_LANGUAGE } : {}),
@@ -5227,7 +5254,7 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
       verified: r.ver ? r.ver.verified_geomean : 0, status: r.ver ? r.ver.status : (r.eng ? r.eng.status : 'none') })),
     integrate: integrate ? { conclusion: integrate.conclusion, geomean: integrate.best ? integrate.best.geomean : 0 } : null,
     winner: winner ? { source: winner.source, geomean: winner.geomean } : null,
-    improved, cumulative,
+    improved, committed: installed, cumulative,
   });
   log(`Round ${round} done. winner=${winner ? winner.source + ' ' + winner.geomean.toFixed(2) + 'x' : 'none'}, cumulative=${cumulative.toFixed(2)}x, noImprove=${noImprove}`);
   // A strategy keeps every round's artifacts (its candidates' Verify evidence) and ends on its stop rule.
