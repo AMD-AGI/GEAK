@@ -15,7 +15,7 @@ function makeRooflineApi(A = {}) {
   return new Function('A', `
     ${rooflineSlice}
     return { ROOFLINE_DEWEIGHT_ENABLED, ROOFLINE_SAT_THRESHOLD_PCT, ROOFLINE_SAT_FLOOR,
-      rooflineHeadWeight, rankHeadsByRoofline };
+      rooflineHeadWeight, enrichHeadsFromRoofline, rankHeadsByRoofline };
   `)(A);
 }
 
@@ -57,4 +57,23 @@ test('roofline saturation de-weighting prioritizes underperforming prefill GEMM 
   );
   assert.equal(rankedStageA[2].roofline_deweighted, true);
   assert.equal(rankedStageA[3].roofline_deweighted, true);
+
+  // When system_architect leaves roofline_pct/expected_e2e_gain_pct at 0,
+  // enrichHeadsFromRoofline populates them from profile.roofline_entries before ranking.
+  const zeroedQueue = [
+    { short_name: 'wvSplitK_hf_sml_', pct_gpu_time: 52.87, roofline_pct: 0, expected_e2e_gain_pct: 0 },
+    { short_name: 'wvSplitK_hf_big_', pct_gpu_time: 17.56, roofline_pct: 0, expected_e2e_gain_pct: 0 },
+    { short_name: 'Cijk_Alik_Bljk_MT96x12', pct_gpu_time: 15.36, roofline_pct: 0, expected_e2e_gain_pct: 0 },
+  ];
+  const profileRoofline = [
+    { short_name: 'wvSplitK_hf_sml_', pct_gpu_time: 52.87, roofline_pct: 0.9762, expected_e2e_gain_pct: 0, confidence: 'low' },
+    { short_name: 'wvSplitK_hf_big_', pct_gpu_time: 17.56, roofline_pct: 0.9801, expected_e2e_gain_pct: 0, confidence: 'low' },
+    { short_name: 'Cijk_Alik_Bljk_MT96x12', pct_gpu_time: 15.36, roofline_pct: 0.6905, expected_e2e_gain_pct: 3.57, confidence: 'low' },
+  ];
+  const enrichedRanked = api.rankHeadsByRoofline(api.enrichHeadsFromRoofline(zeroedQueue, profileRoofline));
+  assert.deepEqual(
+    enrichedRanked.map((h) => h.short_name),
+    ['Cijk_Alik_Bljk_MT96x12', 'wvSplitK_hf_sml_', 'wvSplitK_hf_big_'],
+  );
+  assert.equal(enrichedRanked[1].roofline_deweighted, true);
 });

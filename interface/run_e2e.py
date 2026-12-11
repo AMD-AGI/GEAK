@@ -1274,6 +1274,13 @@ def map_args(
         )
     if _rf_sat is not None and 0.0 < float(_rf_sat) <= 100.0:
         ps_args["roofline_sat_threshold_pct"] = float(_rf_sat)
+    _fm = _cli.get("fast_mode")
+    if _fm is None:
+        _fm = h.get("fast_mode")
+    if _fm is None and os.environ.get("GEAK_FAST_MODE", "").strip():
+        _fm = os.environ["GEAK_FAST_MODE"]
+    if _fm is not None:
+        ps_args["fast_mode"] = "true" if _as_bool(_fm) else "false"
     # Recall policy is independent of the workload's measurement/acceptance contract.
     kb_basis = str(h.get("e2e_kb_metric_basis")
                    or os.environ.get("GEAK_E2E_KB_METRIC_BASIS", "")).strip()
@@ -8737,6 +8744,14 @@ def _resolve_cli_options(argv: list[str]) -> tuple[list[str], set[str], int, dic
             continue
         if tok == "--no-roofline-deweight":
             cli_opts["roofline_deweight"] = False
+            i += 1
+            continue
+        if tok == "--fast-mode":
+            cli_opts["fast_mode"] = True
+            i += 1
+            continue
+        if tok == "--no-fast-mode":
+            cli_opts["fast_mode"] = False
             i += 1
             continue
         matched = False

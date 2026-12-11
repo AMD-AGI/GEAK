@@ -551,6 +551,37 @@ function rooflineHeadWeight(h, opts = {}) {
   return { hasRoofline: true, saturated, satPenalty, score: baseScore * satPenalty };
 }
 
+function enrichHeadsFromRoofline(queue, entries) {
+  const list = Array.isArray(queue) ? queue.filter(Boolean) : [];
+  const rows = Array.isArray(entries) ? entries.filter((e) => e && typeof e === 'object') : [];
+  if (!list.length || !rows.length) return list.slice();
+  return list.map((h) => {
+    const hName = String(h.short_name || h.name || '').trim();
+    const hPct = Number(h.pct_gpu_time);
+    const matches = rows.filter((r) => {
+      const rShort = String(r.short_name || '').trim();
+      const rName = String(r.name || '').trim();
+      return (hName && (rShort === hName || rName === hName || (rName && rName.includes(hName))));
+    });
+    if (!matches.length) return h;
+    matches.sort((a, b) => {
+      const da = Number.isFinite(hPct) && Number.isFinite(Number(a.pct_gpu_time)) ? Math.abs(Number(a.pct_gpu_time) - hPct) : 0;
+      const db = Number.isFinite(hPct) && Number.isFinite(Number(b.pct_gpu_time)) ? Math.abs(Number(b.pct_gpu_time) - hPct) : 0;
+      return da - db;
+    });
+    const best = matches[0];
+    const hasNum = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
+    const out = { ...h };
+    if (!hasNum(out.roofline_pct) && hasNum(best.roofline_pct)) out.roofline_pct = Number(best.roofline_pct);
+    if (!hasNum(out.expected_e2e_gain_pct) && hasNum(best.expected_e2e_gain_pct)) out.expected_e2e_gain_pct = Number(best.expected_e2e_gain_pct);
+    if (!hasNum(out.attainable_speedup) && hasNum(best.attainable_speedup)) out.attainable_speedup = Number(best.attainable_speedup);
+    if (!out.headroom_class && best.headroom_class) out.headroom_class = best.headroom_class;
+    if (!out.roofline_confidence && (best.confidence || best.roofline_confidence)) out.roofline_confidence = best.confidence || best.roofline_confidence;
+    if (!out.bound_type && best.bound_type) out.bound_type = best.bound_type;
+    return out;
+  });
+}
+
 function rankHeadsByRoofline(queue, opts = {}) {
   const enabled = opts.enabled != null ? !!opts.enabled : ROOFLINE_DEWEIGHT_ENABLED;
   const list = Array.isArray(queue) ? queue.filter(Boolean) : [];
@@ -1295,6 +1326,7 @@ const PROFILE_ROW_SCHEMA = obj({
 }, ['entity_kind']);
 const PROFILE_SCHEMA = obj({
   round: { type: 'number' }, profile_topN_json: { type: 'string' }, profile_topN_md: { type: 'string' },
+  profile_roofline_json: { type: 'string' }, roofline_entries: arrObj,
   profile_workload_json: { type: 'string' }, // per-(shape,dtype) weighted workload model (optional)
   ...(IS_PD ? { profile_topN_by_role: { type: 'object' }, profile_workload_by_role: { type: 'object' } } : {}),
   source: { type: 'string' }, total_gpu_time_ms: { type: 'number' },
@@ -5369,7 +5401,10 @@ function tuningIntegrateInputs() {
 // ===========================================================================
 if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
   phase('HeadKernel');
-  const rankedHeadQueue = KERNEL_EXTRACT_ON ? headQueue : rankHeadsByRoofline(headQueue);
+  const enrichedHeadQueue = KERNEL_EXTRACT_ON
+    ? headQueue
+    : enrichHeadsFromRoofline(headQueue, profile && profile.roofline_entries);
+  const rankedHeadQueue = KERNEL_EXTRACT_ON ? enrichedHeadQueue : rankHeadsByRoofline(enrichedHeadQueue);
   if (!KERNEL_EXTRACT_ON && rankedHeadQueue.some((h) => h.roofline_deweighted)) {
     log(`[roofline-deweight] re-ordered heads by headroom (sat>=${ROOFLINE_SAT_THRESHOLD_PCT}%): ${rankedHeadQueue.map((h) => `${h.short_name || '?'}(${h.pct_gpu_time || 0}%${h.roofline_pct ? `/rf${h.roofline_pct}%` : ''})`).join(' -> ')}`);
   }
