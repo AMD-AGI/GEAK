@@ -33,3 +33,7 @@ backports, request-level outcomes and a source-matched historical numerical reje
 
 [Whole-layer seed comparisons](muse-mono-seeds-20261211.json) retain the prototype,
 deployed control, retrospective layer timings and serving results at their measured scopes.
+
+[Expert partition retrospective](muse-expert-partition-review-20261212.json) records
+the matched native comparison, two compiled whole-layer probes, the reversible layout
+and the CPU expert oracle. The weight payloads remain with their source campaign.

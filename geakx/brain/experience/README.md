@@ -30,6 +30,9 @@ each value, in what format, and who consumes it. A trial that restores the old l
 includes the cost of that handoff. If the handoff can change, compare a compatible
 producer and consumer through the next unchanged operation. Account for setup, storage
 and exchange costs, and verify the task's required numerical behavior.
+When work changes owners across ranks, match operands by logical identity after
+redistribution. Check where partial results must be combined relative to nonlinear
+operations before pricing the new layout through its consumer.
 
 Keep current hotspots without a historical match in the ranking. When matched local
 measurements contradict a case, revise or drop its hypothesis. Probe an uncertain

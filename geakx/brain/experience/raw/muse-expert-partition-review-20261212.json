@@ -1,0 +1,28 @@
+{
+  "collection_id": "muse-expert-partition-review-20261212",
+  "origin": "muse-spark",
+  "directory": "collections/muse-expert-partition-review-20261212",
+  "checksum_file": "muse-expert-partition-review-20261212.sha256",
+  "kind": "post-campaign retrospective; reference-informed development",
+  "checksum_scope": "INVENTORY.sha256 covers the 54 selected files.",
+  "evidence": {
+    "report": "retrospective/REPORT.md",
+    "matched_serving": "retrospective/service-comparison.json",
+    "matched_prior_elf": "prior-pair/paired-results.json",
+    "shard_roundtrip": "retrospective/expert-layout-check.json",
+    "cpu_arithmetic": "retrospective/tp8-candidate/build/actual-expert-oracle.json",
+    "per_rank_hashes": "retrospective/tp8-l3/layout.json",
+    "current_elf_pair_preparation": "retrospective/next-pair/input.json",
+    "frozen_mixed_ut": "candidates/mixed/next-ut.json",
+    "frozen_bf16_ut": "candidates/bf16/next-ut.json"
+  },
+  "sources": {
+    "baseline": "musespark_preview_mono12_20261211T0433Z",
+    "reference": "musespark_ci39179279826_095_agentx_mono_port_20261202T0303Z",
+    "paired_layer": "musespark_mono_vs_382_review_20261211",
+    "schedule_factorial": "musespark_095_launch_mono_2x2_20261204T0320Z"
+  },
+  "limits": "The actual weight tensors remain in the source campaign. The layout manifest pins every emitted payload. New kernels are CPU-compiled gfx950 objects; the 32 routed-sample oracle ran on CPU. New GPU measurements are pending. Source-level mechanisms and held-out timings stay on the evaluator side of a blind run.",
+  "repository_source_patch_sha256": "a291a47a8fc2e741b9aa81f599790156c4b9645dbc2cd2c348f316c68a4fb714",
+  "source_patch_base": "Apply from a writable copy of the archived sources/ tree. Both patched SHA256 values match the compiled candidate sources."
+}

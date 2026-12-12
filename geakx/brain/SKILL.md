@@ -118,9 +118,11 @@ preserve the inputs and evidence of in-flight calls.
    chain on the supplied base with its entry and exit costs.
    At observed coverage, subtract the saving needed per hit from the deployed operation's
    exposed time. Compare the time left with the computation, traffic and synchronization
-   still required inside that boundary. If the margin is implausible, keep useful partial gains
-   and test a complementary path, different partition or wider span early. Qualify changes
-   in representation or handoff through the next unchanged consumer under the allowed numerics.
+   still required inside that boundary. For a combined plan, count overlapping savings
+   once and include the cost of passing results between changed calls. If the combination
+   still falls short, retain useful local gains and test a different partition or wider
+   span early. Qualify changes in representation or handoff through the next unchanged
+   consumer under the allowed numerics.
    Give the worker the measured starting source, the cost to change and the comparison
    that would justify more search. A held-out reference stays with its evaluator.
 3. Bind invocation options to their native prerequisites and actual receipts. Adapter
@@ -253,7 +255,10 @@ the notifier ending its turn. If a report is overdue, check the last user-facing
 and restore delivery.
 Verify that a failed return reaches the controlling agent as well as a successful one.
 If either return would only be logged, stay with the handle through its return and act on it.
-Dispatch the next permitted work on completion, failure or deadline without waiting for a user prompt.
+Dispatch permitted work on a return or deadline without waiting for a user prompt.
+For a ready successor, arrange that handoff in the runtime and confirm its new native
+handle or the launch error. After the budget expires,
+close the campaign against the last returns even if a reporting acknowledgement is delayed.
 
 On allocation loss or expiry, preserve continuations and ask Setup to inspect the
 authorized resource pool. While budget remains and permitted capacity may arrive, keep

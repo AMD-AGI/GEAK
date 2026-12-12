@@ -1,0 +1,321 @@
+--- a/sources/mixed/layer.hip
++++ b/sources/mixed/layer.hip
+@@ -47,8 +47,10 @@
+   alignas(128) bf pre_columns[MaxRows * E / 8];
+   alignas(128) bf o[MaxRows * H];
+   alignas(128) bf expert[MaxRows * E];
+-  alignas(128) unsigned partition_ready;
+-  alignas(128) float partial_down[MaxRows*T*E];
++  // Generations alternate banks. A rank cannot enter n+2 until every peer has
++  // produced n+1, by which point each peer has retired its reads for n.
++  alignas(128) unsigned partition_ready[2][8];
++  alignas(128) float partial_down[2][MaxRows*T*E];
+   alignas(128) Replica replicas[Capacity];
+ };
+ // All blocks in this cooperative launch are resident. The block barriers
+@@ -535,9 +537,12 @@
+
+ template<bool Down, bool Visiting, int Rows>
+ __device__ __forceinline__ void expert_matrix(WidthArgs<Rows> &p, float *,
+-    const int *members_by_expert, const int *active, unsigned slots=0) {
++    const int *members_by_expert, const int *active, unsigned bank) {
+   static_assert(!Visiting);
+-  constexpr int inner=Down?E/2:E, columns=Down?E:E/2;
++  constexpr int channels = E / 8;
++  constexpr int inner = Down ? channels : E;
++  constexpr int columns = Down ? E : channels;
++  constexpr int weight_rows = Down ? E : 2 * channels;
+   constexpr int tiles=columns/32;
+   const int lane = threadIdx.x & 63;
+   const int element = lane%16;
+@@ -556,8 +561,8 @@
+     const uint8_t *xl=(Down ? work->ml : work->il)+xrow*E;
+     const uint8_t *xls=(Down ? work->mls : work->ils)+xrow*(E/32);
+ #endif
+-    const uint8_t *weights=(Down?p.w2:p.w13)+size_t(expert)*E*(inner/2);
+-    const uint8_t *scales=(Down?p.s2:p.s13)+size_t(expert)*E*(inner/32);
++    const uint8_t *weights=(Down?p.w2:p.w13)+size_t(expert)*weight_rows*(inner/2);
++    const uint8_t *scales=(Down?p.s2:p.s13)+size_t(expert)*weight_rows*(inner/32);
+     v4 projection[2]={};
+     v4 up[2]={};
+     for(int base=0;base<inner;base+=128) {
+@@ -579,10 +584,10 @@
+         projection[half]=mx_product(xlo,sl,wv,*ws,projection[half]);
+ #endif
+         if constexpr(!Down) {
+-          mx_regs uv=mx_weight(w+(E/2)*(inner/2));
+-          up[half]=mx_product(xv,sx,uv,ws[(E/2)*(inner/32)],up[half]);
++          mx_regs uv=mx_weight(w+channels*(inner/2));
++          up[half]=mx_product(xv,sx,uv,ws[channels*(inner/32)],up[half]);
+ #if MX_RESIDUAL
+-          up[half]=mx_product(xlo,sl,uv,ws[(E/2)*(inner/32)],up[half]);
++          up[half]=mx_product(xlo,sl,uv,ws[channels*(inner/32)],up[half]);
+ #endif
+         }
+       }
+@@ -598,7 +603,7 @@
+         const int column=start+half*16+element;
+         const float dot=projection[half][j];
+         if constexpr(Down) {
+-          p.self->partial_down[slot*E+column]=dot;
++          p.self->partial_down[bank][slot*E+column]=dot;
+         } else {
+           values[half]=b(dot*rho(dot)*up[half][j]);
+           p.expert_mid[slot*E+column]=values[half];
+@@ -1703,35 +1708,51 @@
+   }
+   grid.sync(norm_base==route_base ? Rows : 2*Rows,gridDim.x,route_base);
+   constexpr unsigned move_out=0;
+-  __shared__ int partition_members[64*(MaxRows+1)], partition_jobs[65];
+-  if(t<64) {
+-    int count=0;
+-    const int owner=t<32 ? p.rank : (p.rank^1);
+-    const int expert_id=owner*32+t%32;
+-    int *members=partition_members+t*(MaxRows+1);
+-    for(int pos=0;pos<Rows*T;++pos) {
+-      if(p.ids[pos]!=expert_id)continue;
+-      if(count==MaxRows){atomicCAS(&self->error,0u,0x340u);continue;}
+-      members[1+count++]=pos;
+-    }
+-    members[0]=count;
+-    const unsigned long long mask=__ballot(count!=0);
+-    if(count)partition_jobs[1+__popcll(mask&((1ull<<t)-1))]=t;
+-    if(!t)partition_jobs[0]=__popcll(mask);
+-  }
++  // All eight ranks see the same expert list. Each computes a disjoint
++  // range of the SwiGLU intermediate, indexed by the original global ID.
++  static_assert(Threads == N && N == 256 && T == 8 && E % (8*128) == 0);
++  __shared__ int partition_members[N*(MaxRows+1)], partition_jobs[N+1];
++  __shared__ unsigned wave_count[Waves], wave_begin[Waves];
++  int *list = partition_members + t*(MaxRows+1);
++  int count = 0;
++  for (int pos=0; pos<Rows*T; ++pos) {
++    if (p.ids[pos] != t) continue;
++    if (count == MaxRows) { atomicCAS(&self->error,0u,0x340u); continue; }
++    list[1+count++] = pos;
++  }
++  list[0] = count;
++  const unsigned long long participating = __ballot(count != 0);
++  if (!lane) wave_count[wave] = __popcll(participating);
+   __syncthreads();
+-  expert_matrix<false,false>(p,sm,partition_members,partition_jobs);
++  if (!t) {
++    unsigned total=0;
++    for (int w=0; w<Waves; ++w) { wave_begin[w]=total; total+=wave_count[w]; }
++    partition_jobs[0]=total;
++  }
++  __syncthreads();
++  if (count) partition_jobs[1+wave_begin[wave]+__popcll(participating&((1ull<<lane)-1))]=t;
++  __syncthreads();
++  const unsigned bank = serial & 1u;
++  expert_matrix<false,false>(p,sm,partition_members,partition_jobs,bank);
+   grid.sync();
+-  expert_matrix<true,false>(p,sm,partition_members,partition_jobs);
++  expert_matrix<true,false>(p,sm,partition_members,partition_jobs,bank);
+   grid.sync(gridDim.x,1);
+-  if(!tid)__hip_atomic_store(&buddy->partition_ready,serial,__ATOMIC_RELEASE,__HIP_MEMORY_SCOPE_SYSTEM);
+-  if(!t)wait_replica(&self->partition_ready,serial,self,p.forced_guard_cycles);
++  if (!blockIdx.x && t<8)
++    __hip_atomic_store(&p.peers[t]->partition_ready[bank][p.rank],serial,__ATOMIC_RELEASE,__HIP_MEMORY_SCOPE_SYSTEM);
++  if (t<8) wait_replica(&self->partition_ready[bank][t],serial,self,p.forced_guard_cycles);
+   __syncthreads();
+-  for(int i=tid;i<Rows*T*E;i+=int(gridDim.x)*Threads) {
+-    int slot=i/E, h=i%E;
+-    if(p.ids[slot]/32!=p.rank)continue;
+-    float sum=self->partial_down[i]+buddy->partial_down[i];
+-    p.expert_down[i]=b(f(b(sum))*f(p.post_exp[h]));
++  for (int vector=tid;vector<Rows*T*(E/4);vector+=int(gridDim.x)*Threads) {
++    const int slot=vector/(E/4), h=(vector%(E/4))*4;
++    if (p.ids[slot]/32!=p.rank) continue;
++    v4 sum={};
++    #pragma unroll
++    for (int source=0;source<8;++source) {
++      v4 part=reinterpret_cast<const v4*>(p.peers[source]->partial_down[bank])[vector];
++      #pragma unroll
++      for (int j=0;j<4;++j) sum[j]=__fadd_rn(sum[j],part[j]);
++    }
++    #pragma unroll
++    for (int j=0;j<4;++j) p.expert_down[slot*E+h+j]=b(f(b(sum[j]))*f(p.post_exp[h+j]));
+   }
+   grid.sync(gridDim.x,Rows*(E/1024));
+   constexpr int feature_chunk=1024;
+--- a/sources/bf16/layer.hip
++++ b/sources/bf16/layer.hip
+@@ -46,8 +46,10 @@
+   alignas(128) bf pre_columns[MaxRows * E / 8];
+   alignas(128) bf o[MaxRows * H];
+   alignas(128) bf expert[MaxRows * E];
+-  alignas(128) unsigned partition_ready;
+-  alignas(128) float partial_down[MaxRows*T*E];
++  // Generations alternate banks. A rank cannot enter n+2 until every peer has
++  // produced n+1, by which point each peer has retired its reads for n.
++  alignas(128) unsigned partition_ready[2][8];
++  alignas(128) float partial_down[2][MaxRows*T*E];
+   alignas(128) Replica replicas[Capacity];
+ };
+ // All blocks in this cooperative launch are resident. The block barriers
+@@ -426,11 +428,13 @@
+ }
+
+ template<bool Down, bool Visiting, int Rows>
+-__device__ __forceinline__ void expert_matrix(WidthArgs<Rows> &p, float *scratch, const int *members_by_expert, const int *active,unsigned slots=0) {
++__device__ __forceinline__ void expert_matrix(WidthArgs<Rows> &p, float *scratch, const int *members_by_expert, const int *active,unsigned generation_bank) {
+   static_assert(!Visiting);
+-  constexpr int inner=Down?E/2:E, columns=Down?E:E/2;
++  constexpr int channels=E/8, inner=Down?channels:E, columns=Down?E:channels;
++  constexpr int weight_rows=Down?E:2*channels;
++  static_assert(channels==4*KChunk);
+   constexpr int fold=4,reps=Down?8:2;
+-  constexpr int splits = Down ? 4 : 2, batch = Down ? 1 : 4;
++  constexpr int splits = Down ? 1 : 2, batch = Down ? 1 : 4;
+   constexpr int rows_per_tile = 16/fold, cols = rows_per_tile*reps, tiles = columns/cols;
+   constexpr int k_step = fold*KChunk;
+   const int lane = threadIdx.x & 63, wave = threadIdx.x / 64;
+@@ -448,7 +452,7 @@
+     const int expert = active[1 + task/tiles], tile = task%tiles;
+     constexpr bool visiting=Visiting;
+     const Replica *replica=nullptr;
+-    if constexpr(Visiting) replica=p.self->replicas+(((slots>>(4*((expert-32)/ReplicaStride)))&15u)-1);
++    // All logical experts have a local intermediate-channel slice.
+     const int *members = members_by_expert + expert*(MaxRows+1);
+     const int n = members[0];
+     if constexpr (!Down) {
+@@ -459,8 +463,8 @@
+         const bf *x=p.expert_in+(members[1]/T)*E;
+         int h=(block_task%tiles)*cols+int(threadIdx.x)/Lanes;
+         int k_lane=int(threadIdx.x)%Lanes;
+-        const uint8_t *weights=Visiting ? replica->gate+h*(E/2) : p.w13+(size_t(expert)*E+h)*(E/2);
+-        const uint8_t *scales=Visiting ? replica->gs+h*(E/32) : p.s13+(size_t(expert)*E+h)*(E/32);
++        const uint8_t *weights=Visiting ? replica->gate+h*(E/2) : p.w13+(size_t(expert)*weight_rows+h)*(E/2);
++        const uint8_t *scales=Visiting ? replica->gs+h*(E/32) : p.s13+(size_t(expert)*weight_rows+h)*(E/32);
+         constexpr int Batch=4;
+         v4 gate[2]={},upv[2]={};
+         for(int start=0;start<E/(32*Lanes);start+=Batch) {
+@@ -469,8 +473,8 @@
+           for(int z=0;z<Batch;++z) {
+             int block=((start+z)^((block_task%tiles)&(E/(32*Lanes)-1)))*Lanes+k_lane;
+             raw[z]=__builtin_nontemporal_load(reinterpret_cast<const u4*>(weights+block*16));
+-            rawup[z]=__builtin_nontemporal_load(reinterpret_cast<const u4*>(weights+(E/2)*(inner/2)+block*16));
+-            scale[z]=scales[block];scup[z]=scales[(E/2)*(inner/32)+block];
++            rawup[z]=__builtin_nontemporal_load(reinterpret_cast<const u4*>(weights+channels*(inner/2)+block*16));
++            scale[z]=scales[block];scup[z]=scales[channels*(inner/32)+block];
+           }
+ #pragma unroll
+           for(int z=0;z<Batch;++z) {
+@@ -512,8 +516,8 @@
+       const int slot = members[1 + min(base_row+col,n-1)];
+       const bf *x = Down ? p.expert_mid + slot*E : p.expert_in + slot/T*E;
+       size_t row=tile*cols+col;
+-      const uint8_t *w = Visiting ? (Down?replica->down:replica->gate)+row*(E/2) : (Down?p.w2:p.w13)+(size_t(expert)*E+row)*(inner/2);
+-      const uint8_t *scale = Visiting ? (Down?replica->ds:replica->gs)+row*(E/32) : (Down?p.s2:p.s13)+(size_t(expert)*E+row)*(inner/32);
++      const uint8_t *w = Visiting ? (Down?replica->down:replica->gate)+row*(E/2) : (Down?p.w2:p.w13)+(size_t(expert)*weight_rows+row)*(inner/2);
++      const uint8_t *scale = Visiting ? (Down?replica->ds:replica->gs)+row*(E/32) : (Down?p.s2:p.s13)+(size_t(expert)*weight_rows+row)*(inner/32);
+       float *bank=scratch+((buffer_index++)&1)*elements*(Down?1:2);
+       v4 acc[reps] = {}, up[reps] = {};
+       constexpr bool Gather=Down;
+@@ -534,8 +538,8 @@
+             wg[z][j] = __builtin_nontemporal_load(reinterpret_cast<const u4*>(w+dr*(inner/2)+k/2));
+             sg[z][j] = scale[dr*(inner/32)+k/32];
+             if constexpr (!Down) {
+-              wu[z][j] = __builtin_nontemporal_load(reinterpret_cast<const u4*>(w+(E/2+dr)*(inner/2)+k/2));
+-              su[z][j] = scale[(E/2+dr)*(inner/32)+k/32];
++              wu[z][j] = __builtin_nontemporal_load(reinterpret_cast<const u4*>(w+(channels+dr)*(inner/2)+k/2));
++              su[z][j] = scale[(channels+dr)*(inner/32)+k/32];
+             }
+           }
+         }
+@@ -574,7 +578,7 @@
+             }
+           } else if (!stripe && base_row+row < n) {
+             int pos = members[1+base_row+row]*E + tile*cols + j*rows_per_tile+col;
+-            if constexpr (Down) p.expert_down[pos]=b(v);
++            if constexpr (Down) p.self->partial_down[generation_bank][pos]=v;
+             else p.expert_mid[pos]=b(v*rho(v)*u);
+           }
+         }
+@@ -591,7 +595,7 @@
+           }
+           int pos = members[1+base_row+i/cols]*E + tile*cols + i%cols;
+           if constexpr (Down) {
+-            p.self->partial_down[pos]=v;
++            p.self->partial_down[generation_bank][pos]=v;
+           } else p.expert_mid[pos]=b(v*rho(v)*u);
+         }
+
+@@ -1690,35 +1694,51 @@
+   }
+   grid.sync(norm_base==route_base ? Rows : 2*Rows,gridDim.x,route_base);
+   constexpr unsigned move_out=0;
+-  __shared__ int partition_members[64*(MaxRows+1)], partition_jobs[65];
+-  if(t<64) {
+-    int count=0;
+-    const int owner=t<32 ? p.rank : (p.rank^1);
+-    const int expert_id=owner*32+t%32;
+-    int *members=partition_members+t*(MaxRows+1);
+-    for(int pos=0;pos<Rows*T;++pos) {
+-      if(p.ids[pos]!=expert_id)continue;
+-      if(count==MaxRows){atomicCAS(&self->error,0u,0x340u);continue;}
+-      members[1+count++]=pos;
+-    }
+-    members[0]=count;
+-    const unsigned long long mask=__ballot(count!=0);
+-    if(count)partition_jobs[1+__popcll(mask&((1ull<<t)-1))]=t;
+-    if(!t)partition_jobs[0]=__popcll(mask);
+-  }
++  // All eight ranks see the same expert list. Each computes a disjoint
++  // range of the SwiGLU intermediate, indexed by the original global ID.
++  static_assert(Threads == N && N == 256 && T == 8 && E % (8*128) == 0);
++  __shared__ int partition_members[N*(MaxRows+1)], partition_jobs[N+1];
++  __shared__ unsigned wave_count[Waves], wave_begin[Waves];
++  int *list = partition_members + t*(MaxRows+1);
++  int count = 0;
++  for (int pos=0; pos<Rows*T; ++pos) {
++    if (p.ids[pos] != t) continue;
++    if (count == MaxRows) { atomicCAS(&self->error,0u,0x340u); continue; }
++    list[1+count++] = pos;
++  }
++  list[0] = count;
++  const unsigned long long participating = __ballot(count != 0);
++  if (!lane) wave_count[wave] = __popcll(participating);
+   __syncthreads();
+-  expert_matrix<false,false>(p,sm,partition_members,partition_jobs);
++  if (!t) {
++    unsigned total=0;
++    for (int w=0; w<Waves; ++w) { wave_begin[w]=total; total+=wave_count[w]; }
++    partition_jobs[0]=total;
++  }
++  __syncthreads();
++  if (count) partition_jobs[1+wave_begin[wave]+__popcll(participating&((1ull<<lane)-1))]=t;
++  __syncthreads();
++  const unsigned bank = serial & 1u;
++  expert_matrix<false,false>(p,sm,partition_members,partition_jobs,bank);
+   grid.sync();
+-  expert_matrix<true,false>(p,sm,partition_members,partition_jobs);
++  expert_matrix<true,false>(p,sm,partition_members,partition_jobs,bank);
+   grid.sync(gridDim.x,1);
+-  if(!tid)__hip_atomic_store(&buddy->partition_ready,serial,__ATOMIC_RELEASE,__HIP_MEMORY_SCOPE_SYSTEM);
+-  if(!t)wait_replica(&self->partition_ready,serial,self,p.forced_guard_cycles);
++  if (!blockIdx.x && t<8)
++    __hip_atomic_store(&p.peers[t]->partition_ready[bank][p.rank],serial,__ATOMIC_RELEASE,__HIP_MEMORY_SCOPE_SYSTEM);
++  if (t<8) wait_replica(&self->partition_ready[bank][t],serial,self,p.forced_guard_cycles);
+   __syncthreads();
+-  for(int i=tid;i<Rows*T*E;i+=int(gridDim.x)*Threads) {
+-    int slot=i/E, h=i%E;
+-    if(p.ids[slot]/32!=p.rank)continue;
+-    float sum=self->partial_down[i]+buddy->partial_down[i];
+-    p.expert_down[i]=b(f(b(sum))*f(p.post_exp[h]));
++  for (int vector=tid;vector<Rows*T*(E/4);vector+=int(gridDim.x)*Threads) {
++    const int slot=vector/(E/4), h=(vector%(E/4))*4;
++    if (p.ids[slot]/32!=p.rank) continue;
++    v4 sum={};
++    #pragma unroll
++    for (int source=0;source<8;++source) {
++      v4 part=reinterpret_cast<const v4*>(p.peers[source]->partial_down[bank])[vector];
++      #pragma unroll
++      for (int j=0;j<4;++j) sum[j]=__fadd_rn(sum[j],part[j]);
++    }
++    #pragma unroll
++    for (int j=0;j<4;++j) p.expert_down[slot*E+h+j]=b(f(b(sum[j]))*f(p.post_exp[h+j]));
+   }
+   grid.sync(gridDim.x,Rows*(E/1024));
+   constexpr int feature_chunk=1024;
