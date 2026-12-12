@@ -351,11 +351,17 @@ adapter_profile_window() {
 }
 
 # pd_disagg: the router answers /health before any worker is reachable, so the LB
-# AND every engine replica must answer.
+# AND every engine replica must answer. An engine answering is not yet one the router
+# routes to (sglang's router activates it seconds later), so a router serving /readiness
+# must report a prefill AND a decode: 503 (or no answer) waits; 404 is a router without it.
+# /readiness goes first: it only reads the router's registry, while an sglang engine's
+# /health runs a one-token generation, so engines are asked only once the router is ready.
 if [ "$_MN_TOPOLOGY" = "pd_disagg" ]; then
   adapter_health() {
-    local _url
+    local _url _code
     curl -sf "${BASE_URL}/health" >/dev/null 2>&1 || return 1
+    _code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$_MN_PD_HEALTH_TIMEOUT_S" "${BASE_URL}/readiness")
+    case "$_code" in 503|000) return 1 ;; esac
     printf '%s\n' "${_MN_PD_HEALTH:-}" | while read -r _url; do
       [ -n "$_url" ] || continue
       curl -sf --max-time "$_MN_PD_HEALTH_TIMEOUT_S" "${_url}/health" \
