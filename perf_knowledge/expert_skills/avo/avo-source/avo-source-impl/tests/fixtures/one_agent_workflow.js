@@ -6,6 +6,7 @@ const fs = await import('node:fs');
 const started = Date.now();
 const answer = await agent(args.probe_prompt || 'probe', {
   label: 'probe', schema: { required: args.probe_required || [] },
+  ...(args.probe_timeout_ms ? { timeout_ms: args.probe_timeout_ms } : {}),
 });
 const seconds = (Date.now() - started) / 1000;
 
