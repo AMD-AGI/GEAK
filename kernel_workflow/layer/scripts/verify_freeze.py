@@ -512,6 +512,20 @@ def _kv_entry_problems(ents, multi):
                                f"{sorted(own)[:8]} (tokens_per_entry {e.get('tokens_per_entry')}): slot units do "
                                "not match the cache's")
             continue
+        per_request = sm.reshape(-1).tolist()
+        if q == 1 and e.get("bound_layout") and len(per_request) == len(kws):
+            # a bound-layout cache (Qwen4Exp QSA index caches): each request's slot in entry units on its own page
+            # (a ring: the one page; a compressed cache: -1 unless the token closes a group of tokens_per_entry)
+            bs, tpe = int(e["block_size"]), int(e["tokens_per_entry"])
+            for i, (slot, pg) in enumerate(zip(per_request, kws)):
+                pos = int(pg["seq_len"]) - 1
+                logical = 0 if e.get("circular") else pos // bs
+                offset = logical - int(pg["first_block"])
+                blocks = pg["block_ids"]
+                block = int(blocks[offset]) if 0 <= offset < len(blocks) else 0
+                expected = -1 if (pos + 1) % tpe else block * int(epb) + (pos % bs) // tpe
+                if block <= 0 or int(slot) != expected:
+                    out.append(f"cache {k}: request {i}: page {block}, slot {slot}, expected {expected}")
         slots = [int(x) for x in sm.reshape(-1).tolist() if int(x) >= 0]
         if len(slots) > len(kws):
             continue  # more than one written token per sequence (not a decode step): no window to hold them

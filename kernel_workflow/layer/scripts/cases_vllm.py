@@ -557,7 +557,8 @@ def step_num_tokens(step, torch):
 
 def index_set_hooks(layer, buffers, declaration, lc, log=None, unfired=None, state=None):
     """Replay side of the index-set rule (``layer_capture.index_set_declaration``): for each declared buffer
-    (``buffers[name]``: the constructor-supplied tensor of this layer instance) a forward post-hook on its
+    (``buffers[name]``: the constructor-supplied tensor of this layer instance; else the buffer a submodule
+    owns, ``layer.get_buffer(name)`` with ``name`` = "<module path>.<buffer>") a forward post-hook on its
     writer modules (by module name, else the innermost submodules holding the buffer) puts rows [:n] in
     canonical order (``lc.canonical_index_rows_``); n is the current layer call's token count
     (``lc.call_num_tokens``, stored by a layer pre-hook; static under a graph capture). Unconditional and
@@ -602,6 +603,11 @@ def index_set_hooks(layer, buffers, declaration, lc, log=None, unfired=None, sta
     mods = dict(layer.named_modules())
     for name, d in sorted(declaration.items()):
         buf = (buffers or {}).get(name)
+        if buf is None:
+            try:
+                buf = layer.get_buffer(name)
+            except AttributeError:
+                buf = None
         if not torch.is_tensor(buf):
             out.write(f"[cases_vllm] index set {name!r}: not a constructor tensor of this layer; not canonicalised\n")
             continue
@@ -687,7 +693,7 @@ def cache_geometry(rec, spec, uses_slot_mapping=None):
             else bool(uses_slot_mapping)}
 
 
-def plan_run(windows, block_size, span=None):
+def plan_run(windows, block_size, span=None, *, circular=False):
     """Compact layout of ONE cache for a run of consecutive decode steps (one step: an eager case).
 
     ``windows``: per step the cache's ``kv_window`` (per sequence ``{seq_len, first_block, ...}``). Each
@@ -696,13 +702,18 @@ def plan_run(windows, block_size, span=None):
     logical blocks before the window. ``span`` (a speculative-decode state cache: q = 1 + k): every sequence's row is
     ``span`` blocks from its first block (the state columns 0..k), followed by one unused (zero) block, so the rows are
     not one contiguous run of blocks (the server's block pool does not promise that either: a kernel that addresses
-    request r's columns as ``indices[0, 0] + r * q + t`` instead of through the table fails). Returns (n_blocks, scratch, rows, n_logical),
-    rows[i] = (first_logical, last_logical, first_compact)."""
+    request r's columns as ``indices[0, 0] + r * q + t`` instead of through the table fails). ``circular`` (a ring
+    cache, e.g. the Qwen4Exp QSA raw-key cache): one page per sequence, every position in logical block 0.
+    Returns (n_blocks, scratch, rows, n_logical), rows[i] = (first_logical, last_logical, first_compact)."""
     w = len(windows[0])
     if not w or any(len(x) != w for x in windows):
         raise ValueError(f"steps of a run have different batch widths {[len(x) for x in windows]}")
     # compact block 0 stays unused: vLLM never hands out block 0 (NULL_BLOCK_ID, the block pool's
     # reserved null block) and the Mamba-style state kernels skip a row whose state index is 0 (a null / padded row)
+    if circular:
+        if span is not None:
+            raise ValueError("a ring cache in a speculative-decode verify run is not supported")
+        return w + 2, w + 1, [(0, 0, i + 1) for i in range(w)], 1
     rows, nxt = [], 1
     for i in range(w):
         first = int(windows[0][i]["first_block"])
@@ -718,19 +729,22 @@ def plan_run(windows, block_size, span=None):
     return nxt + 1, nxt, rows, max(r[1] for r in rows) + 1
 
 
-def token_slots(rows, seq_lens, block_size, uses_slot_mapping=True, q=1):
+def token_slots(rows, seq_lens, block_size, uses_slot_mapping=True, q=1, *, circular=False):
     """The worker's slot mapping of a decode batch (one token per sequence at position seq_len - 1; ``q`` > 1, a
     verify batch: q tokens per sequence at positions seq_len - q .. seq_len - 1) on a
     compact layout: ``compact block * block_size + pos % block_size`` in TOKEN units whatever the
     cache's entry unit (compressed caches derive their entry slots in their builders, e.g.
-    ``get_compressed_slot_mapping``); PAD_SLOT_ID for a spec without slot mapping."""
+    ``get_compressed_slot_mapping``); PAD_SLOT_ID for a spec without slot mapping. ``circular`` (a ring cache,
+    ``plan_run``): every position in logical block 0."""
+    if circular and int(q) != 1:
+        raise ValueError(f"a ring cache in a speculative-decode verify batch (q {q}) is not supported")
     out = []
     for (first, last, base), L in zip(rows, seq_lens):
         for pos in range(int(L) - int(q), int(L)):
             if not uses_slot_mapping:
                 out.append(PAD_SLOT_ID)
                 continue
-            lb = pos // block_size
+            lb = 0 if circular else pos // block_size
             if not first <= lb <= last:
                 raise ValueError(f"position {pos} is in logical block {lb}, outside the planned blocks {first}..{last}")
             out.append((base + lb - first) * block_size + pos % block_size)
@@ -897,11 +911,12 @@ class CacheSlot:
     """One KV cache of a per-cache layer: registry name, module path, module, spec, its one-layer
     ``AttentionGroup`` (metadata builder) and replay geometry (``cache_geometry``)."""
 
-    def __init__(self, name, path, module, spec, group, geom, fmt=None):
+    def __init__(self, name, path, module, spec, group, geom, fmt=None, *, circular=False):
         self.name, self.path, self.module, self.spec, self.group = name, path, module, spec, group
         self.geom, self.fmt = geom, fmt
         for k, v in geom.items():
             setattr(self, k, v)
+        self.circular = bool(circular)      # a ring cache (layer_capture.is_qsa_ring): one page per sequence
 
 
 class MultiKV:
@@ -1138,6 +1153,9 @@ class LayerEnv:
             spec = specs[name]
             cfg = None if configs is None else configs.get(name)
             geom = cache_geometry(recs[name], spec, self.lc.kv_uses_slot_mapping(spec, cfg))
+            ring = self.lc.is_qsa_ring(m)
+            if ring and not recs[name].get("circular"):
+                raise ValueError(f"{name}: capture does not describe a QSA ring")
             group = fw.cache_group(m, name, spec, gid, self.vllm_config, self.device,
                                    create_builders=self.lc.create_group_builders,
                                    kv_cache_group_fn=lambda: self.lc.one_layer_kv_group(name, cfg))
@@ -1146,7 +1164,7 @@ class LayerEnv:
                                           f"{group.kernel_block_size}-token kernel blocks; not replayed per cache yet")
             workspace = fw.share_builder_workspace(group, workspace)   # one backend workspace between builders
             fmt = cache_kv_format(spec, geom["page_dtype"], self._platform_fp8)
-            self.caches.append(CacheSlot(name, path, m, spec, group, geom, fmt))
+            self.caches.append(CacheSlot(name, path, m, spec, group, geom, fmt, circular=ring))
         return self.caches
 
     @staticmethod
@@ -1173,8 +1191,8 @@ class LayerEnv:
     def _tables(self, c, rows, scratch, n_logical, seq_lens, q=1):
         import torch
         bt = block_table(rows, scratch, n_logical, torch, self.device)
-        slots = torch.tensor(token_slots(rows, seq_lens, c.block_size, c.uses_slot_mapping, q=q), dtype=torch.int64,
-                             device=self.device)
+        slots = torch.tensor(token_slots(rows, seq_lens, c.block_size, c.uses_slot_mapping, q=q, circular=c.circular),
+                             dtype=torch.int64, device=self.device)
         return bt, slots
 
     def _multi(self, bufs, tables, slots, seq_lens, q=1, accepted=None):
@@ -1208,11 +1226,16 @@ class LayerEnv:
         bufs, plans = {}, {}
         for c in self.caches:
             wins = [r[c.name]["kv_window"] for r in recs]
+            if c.circular and q > 1:
+                raise ValueError(f"{c.name}: a ring cache in a speculative-decode verify run (q {q}) is not supported")
             n_blocks, scratch, rows, n_logical = plan_run(wins, c.block_size,
-                                                          span=q if q > 1 and c.geom.get("state") else None)
+                                                          span=q if q > 1 and c.geom.get("state") else None,
+                                                          circular=c.circular)
             view, bound = self._alloc(c, n_blocks)
             for kw, (first, last, base) in zip(wins[0], rows):
                 p = same_dtype(kw["pages"], bound).to(self.device)
+                if c.circular and p.shape[0] != 1:
+                    raise ValueError(f"{c.name}: expected exactly one captured ring page")
                 bound[base:base + p.shape[0]].copy_(p)
             bufs[c.name], plans[c.name] = (view, bound), (rows, scratch, n_logical)
         out = []
@@ -1231,7 +1254,9 @@ class LayerEnv:
         import torch
         bufs, tables, slots = {}, {}, {}
         for c in self.caches:
-            bps = (int(n_max) - 1) // c.block_size + 1
+            if c.circular and q > 1:
+                raise ValueError(f"{c.name}: a ring cache in a speculative-decode verify batch (q {q}) is not supported")
+            bps = 1 if c.circular else (int(n_max) - 1) // c.block_size + 1
             stride = bps
             if q > 1 and c.geom.get("state"):
                 bps = max(bps, int(q))

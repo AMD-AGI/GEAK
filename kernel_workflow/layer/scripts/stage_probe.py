@@ -1354,11 +1354,12 @@ def _build_multi(C, cv, S, steps, n_single, out):
     for t in range(1, steps + 1):
         tables, slots, mw = {}, {}, {}
         for c in env.caches:
-            bps = (int(steps) - 1) // c.block_size + 1
+            ring = bool(getattr(c, "circular", False))
+            bps = 1 if ring else (int(steps) - 1) // c.block_size + 1
             # the layout fresh_multi_kv seeded (block 0 = vLLM's null block, unused; scratch after)
             rows = [(0, bps - 1, 1 + j * bps) for j in range(w)]
             tables[c.name], slots[c.name] = env._tables(c, rows, w * bps + 1, bps, [t] * w)
-            mw[c.name] = [{"seq_len": t, "first_block": 0, "n": (t - 1) // c.block_size + 1} for _ in range(w)]
+            mw[c.name] = [{"seq_len": t, "first_block": 0, "n": 1 if ring else (t - 1) // c.block_size + 1} for _ in range(w)]
         kv = env._multi(kv0.bufs, tables, slots, [t] * w)
         a, kw, _ = C.random_args(s, g, kv=kv)
         if getattr(C, "io", None):   # only the positions arg (token ids keep their captured values: hash routing)
@@ -1378,6 +1379,9 @@ def _build_multi_verify(C, cv, env, s, i0, r0, w, q, steps, g, out):
     every step reads the state the kernel wrote before (the conv window at offset a - 1, the recurrent state of
     column a - 1)."""
     import torch
+    ring = [c.name for c in env.caches if getattr(c, "circular", False)]
+    if ring:
+        raise ValueError(f"ring caches {ring} in a target_verify layer are not supported")
     acc1 = cv.fresh_accepted(1, w, q)
     kv0 = env.fresh_multi_kv([q] * w, steps + q, r0, q=q, accepted=acc1)
     rows = {}
@@ -1475,6 +1479,21 @@ def _probe_call_multi(cases, probe, case, kv, rec):
             mask = torch.ones_like(changed)
             mask[sorted({x // bs for x in sl} | set(cols or ()))] = False
             outside = int(changed[mask].sum())
+        c = next((c for c in C.env.caches if c.name == n), None) if C else None
+        lc = getattr(getattr(C, "env", None), "lc", None)
+        if checked and c is not None and lc is not None and lc.bound_cache_layout(getattr(c, "module", None), bound) is not None:
+            ratio = tpe[n]
+            entry = _entry_slots(sl, bs, dict(tokens_per_entry=ratio, entries_per_block=bs // ratio,
+                                              slot_unit="entry"))
+            row_changes = (_block_bytes(pre[n]) != _block_bytes(bound)).reshape(
+                bound.shape[0], bound.shape[1], -1).any(-1)
+            mask = torch.ones_like(row_changes)
+            for x in entry:
+                if x >= 0:
+                    block, row = divmod(x, bs // ratio)
+                    if block != 0:
+                        mask[block, row] = False
+            outside = int(row_changes[mask].sum())
         caches[n] = {"slots": sl, "block_size": bs, "windows": wins, "pre": pages, "outside_changed": outside,
                      "checked": checked, "changed_blocks": int(changed.sum()), "tokens_per_entry": tpe.get(n, 1),
                      "slot_changed": [bool(changed[x // bs]) for x in sl] if checked else None}
