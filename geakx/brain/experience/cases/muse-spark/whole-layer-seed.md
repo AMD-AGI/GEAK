@@ -10,17 +10,7 @@ The port passed intermediates between adjacent layers and covered 60 of 62 targe
 
 **Transfer test.** If the seed is slow, compare where each allowed implementation spends time on the same routed tokens, from expert projection through cross-rank combination. If a saving relies on a new layout, include the next consumer. Check the launch method in the serving graph when a local saving disappears. Independent arm changes need separate measurements before assigning them a share of the gain. [Measurement origins and checksum anchors](../../raw/muse-mono-seeds-20261211.json)
 
-In the later 12-hour blind run the ordinary hour reached 250.79 P90 and 373.17 output tokens/s.
-The single-layer candidate lost 4.57% P90 against its same-hook control in 180 seconds.
-For the two-layer candidate, 15 equal-length turns fell from 300.00 to 282.32 P90.
-The earlier 2.11–2.28× layer comparison involved a different candidate binary.
-Pair results with the binary that actually served the requests before assigning a kernel gap.
-
-The retrospective added two whole-layer probes with the same eight-way split of each
-expert's intermediate channels. Both retain the existing consumer and combine down
-partials in rank order before per-expert normalization. One keeps BF16 activations;
-the other uses block-scaled activations. CPU checks covered all 256 experts and 32
-routed picks. Both compiled for gfx950. Their GPU correctness, timing and serving gains
-are open. The archived input layout can be regenerated from the frozen EP weights.
-For a blind run this reference-informed material belongs with the evaluator.
-[Source changes](assets/whole-layer-tp8-experts.patch) · [Evidence, source parents and test entries](../../raw/muse-expert-partition-review-20261212.json)
+A later blind run tested different binaries. In the 180-second screen, the single-layer
+candidate lost 4.57% P90 against its matched integration control. The two-layer candidate
+also lost on real requests after a gain on one isolated input. The direct layer timings
+above apply to the earlier binary. [Later serving measurements](../../raw/muse-expert-partition-review-20261212.json)
