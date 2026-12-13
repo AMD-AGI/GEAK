@@ -179,7 +179,7 @@ def cmd_resolve(a):
             exact.append(e)
         else:
             e['closeness'] = closeness(sig, e['signature'])
-            if a.related_any or e['closeness'] == 3:   # default: the same shape at another split only
+            if not a.no_related and (a.related_any or e['closeness'] == 3):   # same shape, another split
                 related.append(e)
     exact.sort(key=lambda e: -float(e.get('speedup', 0)))
     # Related: per other case, its fastest version and its fewest-launch version; closest cases first.
@@ -323,6 +323,7 @@ def main():
     for k in ('--root', '--case', '--gfx', '--out'):
         r.add_argument(k, required=True)
     r.add_argument('--related-only', action='store_true')
+    r.add_argument('--no-related', action='store_true', help='exact versions and parts only (the mode=mega default)')
     r.add_argument('--related-any', action='store_true',
                    help='also list other shapes (other models); off by default: on Qwen3-30B TP2 two runs given '
                         'Qwen3-32B TP4 code ended 0.15-0.17x below cold runs, while EP8 -> EP4 of one model gained +0.23x')

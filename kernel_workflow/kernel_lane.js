@@ -2645,11 +2645,10 @@ const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, autho
   verified_score: score, launches, closed: !!closed, note, next,
   best_valid: valid ? { score: valid, launches: valid_n } : null }));
 let megaKbSeeds = [], megaSeedChecks = [], megaDelivered = {};
-// Offline knowledge shipped with the workflow (knowledge/mega/kb, scripts/mega_kb.py): verified code addressed by the
-// operator's signature (op, shape, split, gfx). An exact match is a seed lane like a stored version; a related one
-// (same op, another shape or split) is only listed to the lead (RELATED), never applied. mega_kb=off reads nothing.
-// Full versions live outside the repo (beside the experience store, or a shared store); the repo ships the verified
-// device parts (knowledge/mega/device_parts/<gfx>) and an index. Each run promotes its deliverables (best per rung).
+// Offline knowledge (scripts/mega_kb.py) by signature (op, shape, split, gfx). on: an exact match seeds a lane and the
+// device parts (knowledge/mega/device_parts/<gfx>) are named (PARTS); related: also list another split's versions to
+// the lead when nothing is exact; parts: parts only; off: nothing. Rescored 12-11..13: parts +0.1..+0.2 over clean
+// cold (MoE EP4, Qwen3-32B TP2); a related full kernel added nothing beyond them. Full versions live outside the repo.
 const MEGA_KB = ['off', 'related', 'parts'].includes(String(A.mega_kb || '')) ? String(A.mega_kb) : 'on';
 const MEGA_KB_DIR = String(A.mega_kb_dir || (KB_ARTIFACTS_DIR ? `${KB_ARTIFACTS_DIR}/mega` : ''));
 const MEGA_KB_WRITE = MEGA_KB !== 'off' && String(A.mega_kb_write || 'on') !== 'off' && !!MEGA_KB_DIR;
@@ -2662,7 +2661,7 @@ async function megaReadKb() {
     `--root ${shq(MEGA_KB_DIR || '/nonexistent')} ` +
     `--case ${shq(KERNEL_PATH_ORIG)} --gfx ${gfx} --out ${EVAL_DIR}/kb_mega ` +
     `--parts ${shq(`${WORKFLOW_DIR}/knowledge/mega/device_parts/${gfx}`)}` +
-    `${MEGA_KB === 'related' ? ' --related-only' : MEGA_KB === 'parts' ? ' --parts-only' : ''}` +
+    `${MEGA_KB === 'on' ? ' --no-related' : MEGA_KB === 'parts' ? ' --parts-only' : ''}` +
     `${String(A.mega_kb_related_any) === 'true' ? ' --related-any' : ''}`, 'mega:kb');
   let j = {};
   try { j = JSON.parse(String((r && r.out) || '').trim().split('\n').pop()); } catch (e) { return; }

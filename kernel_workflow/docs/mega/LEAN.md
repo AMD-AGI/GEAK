@@ -53,6 +53,13 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
   prose cards are not passed: across four cases on two GPUs they showed no measured gain. At the end both
   deliverables are written back labelled by launch count (`mega-<n>-launch`, so the store keeps one best entry per
   rung), and update_experience curates a card from the ladder and the board.
+- **Offline knowledge** (`mega_kb`, `scripts/mega_kb.py`), addressed by the case's signature (op, shape, split, gfx
+  from `meta.json`). `on` (default): a stored version of the exact signature seeds a lane (verified like any head),
+  and the verified device parts in `knowledge/mega/device_parts/<gfx>` (~240 KB with GPU tests) are named to lead and
+  authors as `PARTS`. `related` also lists, when nothing is exact, the same shape's versions at another split to the
+  lead; `parts` gives the parts only; `off` nothing. Full versions live outside the repo (`${kb_artifacts_dir}/mega`);
+  each run promotes its deliverables (best per launch count, dead knobs pruned and checked by preprocessed equality);
+  the repo ships the parts and an index (`knowledge/mega/kb_index.json`).
 - **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
   procedure. `knowledge/mega/measure.md` states the facts a number must
   survive.
@@ -97,6 +104,29 @@ overlapped with its neighbours cannot win alone. Lanes are now whole and indepen
 | Qwen3-32B attn TP4 | 1.32-1.45x | 1.23x (run 1: 0.94x, not shipped) | 1.33x (1L) |
 
 The fastest version matches or beats the bare session everywhere; at one launch it wins on three of four cases.
+
+## Evidence: offline knowledge (MI300X, 8 h each, same-time rescore of every deliverable)
+
+| case | knowledge | fastest | one launch |
+|---|---|---|---|
+| Qwen3-235B MoE EP4 (t64) | none | 1.21x | 1.21x |
+| | parts | 1.41x | 1.41x |
+| | EP8 full kernel (other split) | 1.43x | 1.43x |
+| | exact seed (from that one) + parts | **1.46x** | **1.46x** |
+| Qwen3-32B attn TP2 (m64) | none (no parts reachable) | 1.32x | 1.21x |
+| | parts given | 1.41x | **1.41x** |
+| | parts found by the lead itself | **1.49x** | 1.28x |
+| | TP4 full kernel + parts (two runs) | 1.41x, 1.42x | 1.23x, 1.28x |
+| Qwen3-30B-A3B attn TP2 (m64) | none (two runs) | 1.51x, 1.49x | 1.51x, 1.49x |
+| | parts (two runs) | 1.41x, 1.39x (m8 1.88x, 1.75x) | same |
+| | Qwen3-32B TP4 full kernel (other model) | 1.36x (one run) | 1.34x, 1.32x |
+| | exact seed | 1.52x (its seed: 1.51x) | 1.52x |
+
+The parts carry the gain: +0.1..+0.2 over a run with nothing on MoE and on Qwen3-32B TP2; a full kernel of another
+split adds nothing beyond them, one of another model costs 0.12-0.15, so neither is a default. On Qwen3-30B the parts
+moved the run to a decode-latency kernel (m8 +0.6, m64 -0.1, geomean over the three M +0.2). An exact seed never
+went back. Note: a run with `mega_kb=off` can still read `device_parts` from the workflow directory; a clean control
+removes it.
 
 ## Proving it
 

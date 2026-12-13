@@ -36,6 +36,8 @@ def test_signature_and_resolve(tmp_path):
     other = run('resolve', '--root', root, '--case', ep4, '--gfx', 'gfx942', '--out', str(tmp_path / 'o2'))
     assert other['exact'] == [] and other['related'][0]['signature']['split'] == 'ep8'
     assert os.path.isfile(os.path.join(other['related'][0]['dir'], 'patch.diff'))
+    assert run('resolve', '--root', root, '--case', ep4, '--gfx', 'gfx942', '--out', str(tmp_path / 'o2b'),
+               '--no-related')['related'] == [], 'the default (--no-related) lists no other split'
     assert run('resolve', '--root', root, '--case', tp2, '--gfx', 'gfx942', '--out', str(tmp_path / 'o3'))['related'] == []
     m30 = case(tmp_path, 'moe30', 'mega_moe_ep8:h=2048,inter=768,E=128,topk=8,fp8_blockscale')
     assert run('resolve', '--root', root, '--case', m30, '--gfx', 'gfx942', '--out', str(tmp_path / 'o5'))['related'] == [], \

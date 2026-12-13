@@ -458,11 +458,11 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     'mega:seed': { ok: true, out: 'a'.repeat(40) }, 'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
   await ex.MEGA_STRATEGY.beforeRound(1);
   const kbc = ex.calls.find((c) => c.label === 'mega:kb');
-  ok(kbc && /mega_kb\.py resolve --root '\/kb\/mega' --case '\/case' --gfx gfx942 .*--parts '\/wf\/knowledge\/mega\/device_parts\/gfx942'/.test(kbc.prompt) &&
+  ok(kbc && /mega_kb\.py resolve --root '\/kb\/mega' --case '\/case' --gfx gfx942 .*--parts '\/wf\/knowledge\/mega\/device_parts\/gfx942' --no-related/.test(kbc.prompt) &&
     ex.lanes().some((l) => l.id === 'kb_1l'), 'an exact signature match becomes a seed lane, verified like any head');
   await ex.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   ok(!/RELATED/.test(ex.calls.find((c) => c.label === 'mega:plan r1').prompt), 'with an exact match, related versions are not listed');
-  const rl = sandbox({ kpath: '/case', replies: { 'mega:calibrate': CAL, 'mega:kb': kbj({ reason: 'ok', exact: [],
+  const rl = sandbox({ kpath: '/case', args: { target_guards: 't64', mega_kb: 'related' }, replies: { 'mega:calibrate': CAL, 'mega:kb': kbj({ reason: 'ok', exact: [],
     related: [{ id: 'r1', dir: '/e/kb_mega/related/r1_1L', model: 'm', launches: 1, speedup: 1.8 }] }),
     'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] }, 'mega:plan r2': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
   await rl.MEGA_STRATEGY.beforeRound(1); await rl.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
