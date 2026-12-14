@@ -41,6 +41,10 @@ that gives cross-stage reuse. Write the reason down; "fewer launches" alone does
 3. Run independent branches concurrently.
 4. Graph capture (~300 ns residual per node). On MI355X serving, captured kernels ran back-to-back
    (~8 µs per replay only); a launch model predicted ~18.5 µs saved, removing 7 launches gave ~1 µs.
+   That measurement is of a graph-replayed step. A step kind the deployment runs eager (commonly
+   prefill/extend chunks) is not covered by it: if its trace shows idle gaps between kernels, the GPU
+   waits on host dispatch and a removed launch saves the measured gap (`fusion-analysis` Estimation);
+   capturing that step is the cheaper lever when the deployment allows it.
 5. Overlap dependent consumers without persistence (PDL on NVIDIA; ROCm lacks it — a legitimate,
    explicit argument for fusion on AMD).
 6. Persistent / megakernel, only for edges passing §2 or carrying a §2 kernel-level reason.

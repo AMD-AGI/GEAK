@@ -68,6 +68,12 @@ Concurrency, batch/token distributions, prefill/decode split, TP/DP/EP/CP, kerne
 launch and sync gaps, HBM traffic, communication, utilization/occupancy; per-layer vs once-per-step parts. Class:
 low (latency-sensitive), medium, or high (throughput) concurrency; concurrency alone does not pick a level.
 
+**Launch regime per step kind.** From the digest, record `graph_replayed` and `idle_frac` for every step kind, and
+the inter-kernel gaps of its median sequence. A step kind is **eager host-bound** when `graph_replayed` is false and
+its idle share is above the noise floor (≥ ~5% of span, or gaps of several µs between consecutive kernels): the GPU
+waits on host dispatch there, so a removed launch saves the measured gap, not the ~2 µs graph-node cost
+(Estimation). Prefill/extend chunks are commonly eager even when decode runs under graphs; check each kind.
+
 #### Metric response
 
 One row per step kind (every prefill/extend chunk bucket, decode, target verify, draft):
@@ -115,6 +121,15 @@ on and what merging needs; say so if it would drop such a member's optimization)
 Before declaring infeasible ("needs global sync", "already fused", "spans modules"), try redundant computation, a
 common enclosing seam, or absorption into an existing fused kernel's prologue/epilogue; state why none applies.
 
+**Sibling GEMMs reading the same input** (several projections of one activation, e.g. two weight matrices applied to
+the same normalized hidden state) are a candidate member, not a reason to cut the region. Concatenating their
+weights along N into one GEMM is the named rewrite for their D4 input edge: the same library GEMM is called once at
+N1+N2, every output column is computed as before, and the region boundary moves past both GEMMs. Price it as one
+input read saved + launches removed (graph or eager rule, Estimation) + better utilization at small M; charge
+re-tuning for the merged N and, if the weights are not concatenated once at load, the copy. It is numerically
+equivalent; it is bitwise only if the library picks the same kernel configuration for the merged N, so verify.
+"Tuned GEMM" or "D4 reuse" alone do not exclude such a pair: a merge keeps the tuned library, it does not replace it.
+
 ### Step 5 — Fusion against the single-kernel route
 
 Estimate the single-kernel route (tune/replace the heaviest member, leave the rest) on the same kernels and weights;
@@ -141,7 +156,11 @@ keep the fusion only if expected to win. Method: `../co-optimization/fusion_kern
   broadcast/reuse, and check the three conditions of `01` §2. A D3 or D4 edge counts only with a named rewrite
   (other algorithm, fewer splits, last-arriver, algebraic split, moved boundary); none: split the region there or
   route `single_kernel`.
-- **Launch-only regions** (no HBM round trip, on-chip handover, overlap or prefetch under a wait): `single_kernel`.
+- **Launch-only regions** (no HBM round trip, on-chip handover, overlap or prefetch under a wait): `single_kernel`
+  in graph-replayed steps. In an **eager host-bound** step kind (Step 1) removed launches carry the measured gaps;
+  rule out the cheaper lever first (capturing that step kind, `01` §3 rung 4) by citing the flags or source that
+  keep it eager (dynamic shapes, chunked prefill outside the graph runner); if it stays eager, price the gaps and
+  route on them.
 - **Coverage:** weight by the region's GPU-time share per phase and the served batch/width distribution (`07` §3).
 - **Route per M:** `fusion` if fusion-only gain over the best split chain ≥ max(5%, noise) of region time;
   `single_kernel` if below with complete evidence; `measure` if it depends on achievable implementation speed. One
@@ -174,10 +193,16 @@ Co-optimization method (`../co-optimization/SKILL.md` §0.1 items 1–4; `01` §
 2. **Serving layer:** `e2e ≈ Σ_k s_k × step_delta_k` (lower / expected / upper). Unknown `s_k`: report only the
    kernel-layer verdict, `measure`.
 
-- **Fusion removes waiting, never work.** One removed graph node is ~2 µs; launches-only removal measured ~0 (`01`
-  §3 rung 4). Do not price fusion by launch count.
-- **Upper bound** per occurrence = nodes removed × ~2 µs + intermediate bytes ÷ 7 TB/s (MI355X streaming read;
-  re-measure elsewhere), × occurrences per step (per-layer paths × layer count) × phase weight.
+- **Fusion removes waiting, never work.** In a graph-replayed step one removed graph node is ~2 µs and
+  launches-only removal measured ~0 (`01` §3 rung 4): do not price fusion there by launch count.
+- **Eager host-bound steps are different.** Where `graph_replayed` is false and the step is host-bound (Step 1), each
+  removed launch saves the gap that preceded it in the median sequence (host dispatch the GPU waited on), up to that
+  measured gap; host-side Python/framework work between the fused ops (casts, views, small allocations) is removed
+  with it when the fused op replaces their call sites. Use the digest's measured gaps, never an assumed launch cost;
+  where the GPU queue already runs ahead (gaps ≈ 0) the saving is ≈ 0, as under graphs.
+- **Upper bound** per occurrence = nodes removed × ~2 µs (graph-replayed) or Σ measured preceding gaps of removed
+  launches (eager host-bound) + intermediate bytes ÷ 7 TB/s (MI355X streaming read; re-measure elsewhere),
+  × occurrences per step (per-layer paths × layer count) × phase weight.
 - **Expected value** = upper bound below `t_floor` after edge classes: D3/D4 without a rewrite contribute nothing;
   first fused skeletons run 0.32×–1.05× the chain, so stages at the hardware floor gain only fixed costs.
 - **Cost:** lost parallelism (split-K, split-KV), replacing tuned heavy kernels (another DSL loses 5–10%), sync,
