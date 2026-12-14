@@ -454,14 +454,28 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   console.log('# offline knowledge by signature (knowledge/mega/kb)');
   const kbj = (o) => ({ ok: true, out: JSON.stringify(o) });
   const ex = sandbox({ kpath: '/case', replies: { 'mega:calibrate': CAL, 'mega:kb': kbj({ reason: 'ok', exact: [
-    { rung: 1, speedup: 1.81, patch: '/wf/knowledge/mega/kb/x/1L/patch.diff' }], related: [{ id: 'r1', dir: '/e/kb_mega/related/r1_1L' }] }),
-    'mega:seed': { ok: true, out: 'a'.repeat(40) }, 'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
+    { rung: 1, speedup: 1.81, patch: '/wf/knowledge/mega/kb/x/1L/patch.diff' }], related: [{ id: 'r1', dir: '/e/kb_mega/related/r1_1L' }],
+    parts: '/wf/knowledge/mega/device_parts/gfx942', facts: '/wf/knowledge/mega/facts/gfx942.md' }),
+    'mega:seed': { ok: true, out: 'a'.repeat(40) },
+    'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }, { lane_id: 'y', parent: 'kb_1l', goal: 'g' }] },
+    'mega:author': { lane_id: 'x', tree: '/t', head: 'h1', correctness: 'pass', author_score: 0.9 } } });
   await ex.MEGA_STRATEGY.beforeRound(1);
   const kbc = ex.calls.find((c) => c.label === 'mega:kb');
-  ok(kbc && /mega_kb\.py resolve --root '\/kb\/mega' --case '\/case' --gfx gfx942 .*--parts '\/wf\/knowledge\/mega\/device_parts\/gfx942' --no-related/.test(kbc.prompt) &&
+  ok(kbc && /mega_kb\.py resolve --root '\/kb\/mega' --case '\/case' --gfx gfx942 .*--parts '\/wf\/knowledge\/mega\/device_parts\/gfx942' --facts '\/wf\/knowledge\/mega\/facts\/gfx942\.md' --no-related/.test(kbc.prompt) &&
     ex.lanes().some((l) => l.id === 'kb_1l'), 'an exact signature match becomes a seed lane, verified like any head');
   await ex.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
-  ok(!/RELATED/.test(ex.calls.find((c) => c.label === 'mega:plan r1').prompt), 'with an exact match, related versions are not listed');
+  const exPlan = ex.calls.find((c) => c.label === 'mega:plan r1').prompt;
+  ok(!/RELATED/.test(exPlan), 'with an exact match, related versions are not listed');
+  ok(!/PARTS|FACTS/.test(exPlan), 'the lead plans without the parts and facts');
+  const lx = ex.lanes().find((l) => l.id === 'x'), ly = ex.lanes().find((l) => l.id === 'y');
+  ok(lx.clean && !ly.clean && ly.parent === 'baseline', 'round 1: the first new lane gets no knowledge, new lanes start from the baseline, not a stored version');
+  await ex.MEGA_STRATEGY.author(1, { lane: lx, goal: 'g' });
+  const ax = ex.calls.filter((c) => c.label === 'mega:author r1 x').pop().prompt;
+  ok(!/PARTS|FACTS/.test(ax) && /"PEERS":\[\]/.test(ax), 'the no-knowledge lane sees no parts, facts or peers in round 1');
+  await ex.MEGA_STRATEGY.author(1, { lane: ly, goal: 'g' });
+  const ay = ex.calls.filter((c) => c.label === 'mega:author r1 y').pop().prompt;
+  ok(/"PARTS":"\/wf\/knowledge\/mega\/device_parts\/gfx942\/INDEX\.md"/.test(ay) && /"FACTS":"\/wf\/knowledge\/mega\/facts\/gfx942\.md"/.test(ay) &&
+    !/"lane_id":"kb_1l"/.test(ay) && /"lane_id":"x"/.test(ay), 'other authors get the parts index and facts to look up, and in round 1 do not see the stored version');
   const rl = sandbox({ kpath: '/case', args: { target_guards: 't64', mega_kb: 'related' }, replies: { 'mega:calibrate': CAL, 'mega:kb': kbj({ reason: 'ok', exact: [],
     related: [{ id: 'r1', dir: '/e/kb_mega/related/r1_1L', model: 'm', launches: 1, speedup: 1.8 }] }),
     'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] }, 'mega:plan r2': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });

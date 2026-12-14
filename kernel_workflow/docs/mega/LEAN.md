@@ -54,9 +54,11 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
   deliverables are written back labelled by launch count (`mega-<n>-launch`, so the store keeps one best entry per
   rung), and update_experience curates a card from the ladder and the board.
 - **Offline knowledge** (`mega_kb`, `scripts/mega_kb.py`), addressed by the case's signature (op, shape, split, gfx
-  from `meta.json`). `on` (default): a stored version of the exact signature seeds a lane (verified like any head),
-  and the verified device parts in `knowledge/mega/device_parts/<gfx>` (~240 KB with GPU tests) are named to lead and
-  authors as `PARTS`. `related` also lists, when nothing is exact, the same shape's versions at another split to the
+  from `meta.json`). `on` (default): a stored version of the exact signature seeds a lane (verified like any head);
+  authors, not the lead, get two things to look up while building a design they chose: the device parts index
+  (`knowledge/mega/device_parts/<gfx>/INDEX.md`, ~240 KB of parts with GPU tests) and one page of verified facts about
+  the GPU and its libraries (`knowledge/mega/facts/<gfx>.md`). In round 1 new lanes start from the baseline, not a
+  stored version, and do not see it; one new lane gets no knowledge at all (against anchoring; a built-in control). `related` also lists, when nothing is exact, the same shape's versions at another split to the
   lead; `parts` gives the parts only; `off` nothing. Full versions live outside the repo (`${kb_artifacts_dir}/mega`);
   each run promotes its deliverables (best per launch count, dead knobs pruned and checked by preprocessed equality);
   the repo ships the parts and an index (`knowledge/mega/kb_index.json`).

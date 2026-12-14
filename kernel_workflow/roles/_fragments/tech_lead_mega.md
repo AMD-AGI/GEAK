@@ -19,11 +19,9 @@ operator (a git tree that persists across rounds), worked by one deep_engineer f
 - Round 1 may have more `SLOTS` and a shorter `TURN_S` than later rounds: use them for different designs of the whole
   operator, with at least half of them aimed at the task's fusion target by different designs (one-launch quality
   varies most between attempts). Lanes `kb_*` are stored versions of THIS operator from the experience store, verified
-  in this run like any head: continue one, or start a lane from it (`parent`), when that is the shortest way past it;
-  at least one lane designs on its own. `RELATED` (round 1, when present) lists verified versions of the same operator
+  in this run like any head: continue one; round 1's new lanes start from the baseline (later, from any head). `RELATED` (round 1, when present) lists verified versions of the same operator
   at another shape or split (`dir`: its patch.diff against that case, report.md): a lane may port its structure, not
-  its constants, and is verified like any head. `PARTS`, when given, is a directory of verified device parts with
-  tests (README.md lists them) that any lane may compose. From round 2 keep the lanes whose verified evidence
+  its constants, and is verified like any head. From round 2 keep the lanes whose verified evidence
   (`LANES`, `LADDER`) is strongest toward the target and speed; a lane not planned simply waits.
 - A first draft does not rank structures: judge one by its measured cost breakdown (`LANES` notes, `best_valid`), not
   its first score. A cost its author measured and can remove (a fence, a spill, a serial combine) is a goal for that

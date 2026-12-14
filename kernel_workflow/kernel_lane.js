@@ -2640,27 +2640,25 @@ const megaMedian = (v) => {
   const s = [...v].sort((a, b) => a - b), m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
 };
+const megaLane = (id) => megaLanes.find((x) => x.id === id), MEGA_KD = `${WORKFLOW_DIR}/knowledge/mega`;
+const megaStored = (l) => !!l && (l.parent === 'experience store' || megaStored(megaLane(l.parent)));
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed,
   note, next, valid, valid_n }) => ({ lane_id: id, parent, tree, head, attempts, author_score,
   verified_score: score, launches, closed: !!closed, note, next,
   best_valid: valid ? { score: valid, launches: valid_n } : null }));
 let megaKbSeeds = [], megaSeedChecks = [], megaDelivered = {};
-// Offline knowledge (scripts/mega_kb.py) by signature (op, shape, split, gfx). on: an exact match seeds a lane and the
-// device parts (knowledge/mega/device_parts/<gfx>) are named (PARTS); related: also list another split's versions to
-// the lead when nothing is exact; parts: parts only; off: nothing. Rescored 12-11..13: parts +0.1..+0.2 over clean
-// cold (MoE EP4, Qwen3-32B TP2); a related full kernel added nothing beyond them. Full versions live outside the repo.
+// Offline knowledge by signature (mega_kb.py): exact match -> seed lane; authors, not the lead, get PARTS/FACTS to look
+// up; related/parts/off vary it. Round 1: new lanes start from the baseline, one with nothing (anchoring).
 const MEGA_KB = ['off', 'related', 'parts'].includes(String(A.mega_kb || '')) ? String(A.mega_kb) : 'on';
 const MEGA_KB_DIR = String(A.mega_kb_dir || (KB_ARTIFACTS_DIR ? `${KB_ARTIFACTS_DIR}/mega` : ''));
 const MEGA_KB_WRITE = MEGA_KB !== 'off' && String(A.mega_kb_write || 'on') !== 'off' && !!MEGA_KB_DIR;
-let megaRelated = [], megaKbRead = false, megaParts = '';
+let megaRelated = [], megaKbRead = false, megaParts = '', megaFacts = '';
 async function megaReadKb() {
-  if (megaKbRead || MEGA_KB === 'off' || !KERNEL_PATH_ORIG) return;
-  megaKbRead = true;
+  if (megaKbRead || MEGA_KB === 'off' || !KERNEL_PATH_ORIG) return; megaKbRead = true;
   const gfx = GFX || 'gfx942';
   const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_kb.py resolve ` +
-    `--root ${shq(MEGA_KB_DIR || '/nonexistent')} ` +
-    `--case ${shq(KERNEL_PATH_ORIG)} --gfx ${gfx} --out ${EVAL_DIR}/kb_mega ` +
-    `--parts ${shq(`${WORKFLOW_DIR}/knowledge/mega/device_parts/${gfx}`)}` +
+    `--root ${shq(MEGA_KB_DIR || '/none')} --case ${shq(KERNEL_PATH_ORIG)} --gfx ${gfx} --out ${EVAL_DIR}/kb_mega ` +
+    `--parts ${shq(`${MEGA_KD}/device_parts/${gfx}`)} --facts ${shq(`${MEGA_KD}/facts/${gfx}.md`)}` +
     `${MEGA_KB === 'on' ? ' --no-related' : MEGA_KB === 'parts' ? ' --parts-only' : ''}` +
     `${String(A.mega_kb_related_any) === 'true' ? ' --related-any' : ''}`, 'mega:kb');
   let j = {};
@@ -2672,7 +2670,7 @@ async function megaReadKb() {
     megaKbSeeds.push({ id: `kb_${e.rung}l`, patch: e.patch, speedup: e.speedup, direction: dir, exp_dir: '' });
   }
   megaRelated = (j.exact || []).length ? [] : (j.related || []);
-  megaParts = String(j.parts || '');
+  megaParts = String(j.parts || ''); megaFacts = String(j.facts || '');
   log(`Mega: offline knowledge ${j.reason || '?'}: ${(j.exact || []).length} exact, ${megaRelated.length} related` +
     `${megaParts ? ', parts' : ''}.`);
 }
@@ -2983,7 +2981,6 @@ const MEGA_STRATEGY = {
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
       FLOOR: megaFloor && { ...megaFloor, best_pct: megaBest ? megaFloorPct(megaBest.score) : null },
       ...(round === 1 && megaRelated.length ? { RELATED: megaRelated } : {}),
-      ...(megaParts ? { PARTS: megaParts } : {}),
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT,
       SKILL_DIR: WORKFLOW_DIR,
@@ -3014,10 +3011,12 @@ const MEGA_STRATEGY = {
       if (live(a.lane_id)) take(live(a.lane_id), a.goal, a.rewind_to);
       else if (/^[a-z0-9_]{1,40}$/.test(String(a.lane_id || '')) && !megaLanes.some((l) => l.id === a.lane_id)) {
         // A new lane starts from the baseline, another lane's head, or a rung's stone.
-        const r = megaLadder[a.from_rung], p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);
+        const r = megaLadder[a.from_rung]; let p = megaLanes.find((l) => l.id === (r ? r.lane : a.parent) && l.head);
+        if (round === 1 && megaStored(p)) p = null;
         const lane = { id: a.lane_id, parent: p ? p.id : 'baseline', parent_tree: p ? p.tree : CANONICAL,
           parent_head: p ? (r ? r.head : p.head) : '', tree: `${EVAL_DIR}/lanes/${a.lane_id}`, head: '',
-          attempts: 0, score: null, seed: p ? p.seed : '' };
+          attempts: 0, score: null, seed: p ? p.seed : '',
+          clean: round === 1 && !p && !megaLanes.some((x) => x.clean) };
         if (picked.length < slots) { megaLanes.push(lane); take(lane, a.goal); }
       }
     }
@@ -3041,7 +3040,8 @@ const MEGA_STRATEGY = {
       turnLeft = left; const head0 = l.head;
       l.attempts += 1;
       const turnS = Math.round(Math.max(600, Math.min(megaTurn(round), windowS)));
-      const peers = megaTable().filter((x) => x.lane_id !== l.id && !x.closed);
+      const bare = round === 1 && l.clean, hide = (x) => round === 1 && !megaStored(l) && megaStored(megaLane(x));
+      const peers = bare ? [] : megaTable().filter((x) => x.lane_id !== l.id && !x.closed && !hide(x.lane_id));
       eng = await agentT(roleAgent('deep_engineer', 'optimize', `Advance lane ${l.id} only.`, {
         LANE_ID: l.id, PEERS: peers, LANE_TREE: l.tree, LANE_HEAD: l.head, PARENT_TREE: l.parent_tree,
         PARENT_HEAD: l.parent_head, REWIND_TO: l.rewind_to || '', GOAL: d.goal, LAST_NOTE: l.note || '',
@@ -3050,7 +3050,8 @@ const MEGA_STRATEGY = {
         REGRESSION_FLOORS: MEGA_FLOORS, GPU_ID: megaGpus(), GPUS_PER_JOB: String(GPU_RESOURCE.gpusPerJob),
         SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE, OUTPUT_DIR: `${EVAL_DIR}/round_${round}/${l.id}`,
         ...(megaScripted() ? { AB_CMD: megaAuthorAb(l, round) } : {}), ...(tools.dev ? { DEV_CMD: bench.dev_cmd } : {}),
-        ...(megaParts ? { PARTS: megaParts } : {}),
+        ...(megaParts && !bare ? { PARTS: `${megaParts}/INDEX.md` } : {}),
+        ...(megaFacts && !bare ? { FACTS: megaFacts } : {}),
         codebase_context: `${EVAL_DIR}/codebase_context.md`,
       }), { phase: 'Optimize', label: `mega:author r${round} ${l.id}`, schema: MEGA_AUTHOR_SCHEMA,
         timeout_ms: (turnS + 900) * 1000, timeout_marker: true, max_retries: 1 });

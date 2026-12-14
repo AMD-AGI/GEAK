@@ -170,9 +170,11 @@ def cmd_sig(a):
 
 def cmd_resolve(a):
     parts = a.parts if a.parts and os.path.isfile(os.path.join(a.parts, 'README.md')) else ''
+    facts = a.facts if a.facts and os.path.isfile(a.facts) else ''
     sig, _ = case_signature(a.case)
     if not sig or a.parts_only:
-        return {'reason': 'parts_only' if sig else 'no_signature', 'exact': [], 'related': [], 'parts': parts}
+        return {'reason': 'parts_only' if sig else 'no_signature', 'exact': [], 'related': [], 'parts': parts,
+                'facts': facts}
     exact, related = [], []
     for e in entries(a.root, a.gfx, sig['op']):
         if e.get('signature') == sig:
@@ -204,7 +206,7 @@ def cmd_resolve(a):
     return {'reason': 'ok', 'signature': sig,
             'exact': [{'rung': int(e['launches']), 'speedup': float(e['speedup']), 'patch': e['patch'],
                        'model': e.get('model', ''), 'dir': e['dir']} for e in ([] if a.related_only else exact)],
-            'related': out_rel, 'parts': parts}
+            'related': out_rel, 'parts': parts, 'facts': facts}
 
 
 def cmd_promote(a):
@@ -330,6 +332,7 @@ def main():
     r.add_argument('--top', type=int, default=3)
     r.add_argument('--parts', default='', help='verified device parts for this gfx (listed when it has a README.md)')
     r.add_argument('--parts-only', action='store_true', help='list the parts only (no exact or related versions)')
+    r.add_argument('--facts', default='', help='verified facts about this gfx (one file, listed when it exists)')
     x = sub.add_parser('index')
     x.add_argument('--root', required=True)
     x.add_argument('--out', required=True)

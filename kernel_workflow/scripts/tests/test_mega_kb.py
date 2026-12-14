@@ -45,6 +45,12 @@ def test_signature_and_resolve(tmp_path):
     assert run('resolve', '--root', root, '--case', m30, '--gfx', 'gfx942', '--out', str(tmp_path / 'o6'),
                '--related-any')['related'], 'it is with --related-any'
     assert run('resolve', '--root', root, '--case', ep8, '--gfx', 'gfx950', '--out', str(tmp_path / 'o4'))['exact'] == []
+    facts = tmp_path / 'gfx942.md'
+    facts.write_text('- [k] fact\n')
+    assert run('resolve', '--root', root, '--case', ep8, '--gfx', 'gfx942', '--out', str(tmp_path / 'o7'),
+               '--facts', str(facts))['facts'] == str(facts), 'an existing facts file is listed'
+    assert run('resolve', '--root', root, '--case', ep8, '--gfx', 'gfx942', '--out', str(tmp_path / 'o8'),
+               '--facts', str(tmp_path / 'none.md'))['facts'] == '', 'a missing one is not'
 
 
 def test_shipped_index_is_well_formed():
