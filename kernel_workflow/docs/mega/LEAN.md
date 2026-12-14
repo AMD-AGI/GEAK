@@ -115,8 +115,11 @@ The fastest version matches or beats the bare session everywhere; at one launch 
 | | parts | 1.41x | 1.41x |
 | | EP8 full kernel (other split) | 1.43x | 1.43x |
 | | exact seed (from that one) + parts | **1.46x** | **1.46x** |
-| Qwen3-32B attn TP2 (m64) | none (no parts reachable) | 1.32x | 1.21x |
-| | parts given | 1.41x | **1.41x** |
+| Qwen3-30B-A3B MoE EP4 (t64; new model) | none (two runs) | 1.55x, 1.49x | 1.55x, 1.49x |
+| | parts (two runs) | **2.12x, 1.98x** | **2.12x, 1.98x** |
+| | bare Claude Code | 1.41x | 1.41x |
+| Qwen3-32B attn TP2 (m64) | none, no parts reachable (two runs) | 1.32x, 1.23x | 1.21x, none |
+| | parts given (two runs) | 1.41x, 1.36x | **1.41x**, 1.22x |
 | | parts found by the lead itself | **1.49x** | 1.28x |
 | | TP4 full kernel + parts (two runs) | 1.41x, 1.42x | 1.23x, 1.28x |
 | Qwen3-30B-A3B attn TP2 (m64) | none (two runs) | 1.51x, 1.49x | 1.51x, 1.49x |
@@ -124,7 +127,8 @@ The fastest version matches or beats the bare session everywhere; at one launch 
 | | Qwen3-32B TP4 full kernel (other model) | 1.36x (one run) | 1.34x, 1.32x |
 | | exact seed | 1.52x (its seed: 1.51x) | 1.52x |
 
-The parts carry the gain: +0.1..+0.2 over a run with nothing on MoE and on Qwen3-32B TP2; a full kernel of another
+The parts carry the gain: +0.5 on a MoE model they were not taken from (Qwen3-30B, both runs above both runs
+without), +0.2 on Qwen3-235B EP4, +0.1 on Qwen3-32B attn TP2; a full kernel of another
 split adds nothing beyond them, one of another model costs 0.12-0.15, so neither is a default. On Qwen3-30B the parts
 moved the run to a decode-latency kernel (m8 +0.6, m64 -0.1, geomean over the three M +0.2). An exact seed never
 went back. Note: a run with `mega_kb=off` can still read `device_parts` from the workflow directory; a clean control
