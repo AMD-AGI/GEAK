@@ -6861,15 +6861,6 @@ if (want('final')) {
   // Validate is sized into FINAL_RESERVE_MS and not time-gated (skips only per agentxValidateSkip);
   // if a hard kill lands mid-bench, Report's files and run_e2e.py's fallback
   // (director_e2e_validation.json, then the best overlay's integrate_result.json) still carry a win.
-  phase('Validate');
-  validateSkip = agentxValidateSkip(adoptedNothing, remainingMs());
-  if (validateSkip === 'final_is_baseline') {
-    log(`Validate SKIPPED: nothing adopted, so the final bundle is the stock one (Setup's ${BASELINE_TPUT} tok/s).`);
-  } else if (validateSkip === 'no_time') {
-    log(`Validate SKIPPED: ~${remainingMin()}min left, under its ${Math.round(AGENTX_VALIDATE_WINDOWS_MS / 60000)}min of timed windows.`);
-  } else {
-    await finalPhaseFence('validate', 'Validate');
-  }
   const validateBase = (fields) => ({
     EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
     BASELINE_OVERLAY: INIT_BASE_OVERLAY, WORKLOAD, APPLY_TO_ORIGINAL,
@@ -6879,6 +6870,15 @@ if (want('final')) {
     FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
     ...fields,
   });
+  phase('Validate');
+  validateSkip = agentxValidateSkip(adoptedNothing, remainingMs());
+  if (validateSkip === 'final_is_baseline') {
+    log(`Validate SKIPPED: nothing adopted, so the final bundle is the stock one (Setup's ${BASELINE_TPUT} tok/s).`);
+  } else if (validateSkip === 'no_time') {
+    log(`Validate SKIPPED: ~${remainingMin()}min left, under its ${Math.round(AGENTX_VALIDATE_WINDOWS_MS / 60000)}min of timed windows.`);
+  } else {
+    await finalPhaseFence('validate', 'Validate');
+  }
   validation = validateSkip ? null : await safeAgent(
     roleAgent('director', 'validate', 'Independently re-measure throughput + parity; arbitrate; then reconcile the report with the validated numbers.' +
       agentxClaimNote(finalTput, BASELINE_TPUT), {
