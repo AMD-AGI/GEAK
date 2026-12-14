@@ -6687,116 +6687,73 @@ if (allAccepted.length) {
   });
 }
 // ---- Final full-stack accuracy/parity bisect fallback ----
-const PARITY_BISECT_ENABLED = String(A.parity_bisect != null ? A.parity_bisect : 'true') === 'true';
-const PARITY_BISECT_MAX_PROBES = parseInt(A.parity_bisect_max_probes != null ? A.parity_bisect_max_probes : 8, 10);
-
+const PARITY_BISECT_ENABLED = String(A.parity_bisect ?? 'true') === 'true';
+const PARITY_BISECT_MAX_PROBES = parseInt(A.parity_bisect_max_probes ?? 8, 10);
+const _valPair = (v) => (v && typeof v === 'object')
+  ? [String(v.output_parity || '').trim().toLowerCase(), String(v.validation_status || '').trim().toLowerCase()]
+  : null;
 function isFinalAccuracyOrParityFail(val) {
-  if (!val || typeof val !== 'object') return false;
-  const parity = String(val.output_parity || '').trim().toLowerCase();
-  const status = String(val.validation_status || '').trim().toLowerCase();
-  return parity === 'fail' || status === 'accuracy_failed' || status === 'parity_failed';
+  const p = _valPair(val);
+  return !!(p && (p[0] === 'fail' || p[1] === 'accuracy_failed' || p[1] === 'parity_failed'));
 }
-
 function isValidationParityPass(val) {
-  if (!val || typeof val !== 'object') return false;
-  const parity = String(val.output_parity || '').trim().toLowerCase();
-  const status = String(val.validation_status || '').trim().toLowerCase();
-  if (parity === 'fail' || status === 'accuracy_failed' || status === 'parity_failed') return false;
-  return parity === 'pass' || (status === 'confirmed' && parity !== 'fail');
+  const p = _valPair(val);
+  return !!(p && !isFinalAccuracyOrParityFail(val) && (p[0] === 'pass' || p[1] === 'confirmed'));
 }
-
-function patchKey(p, idx) {
-  return String((p && (p.short_name || p.name)) || `patch_${idx}`);
-}
-
+const patchKey = (p, idx) => String((p && (p.short_name || p.name)) || `patch_${idx}`);
 async function bisectAcceptedPatches(patches, evaluateSubset, opts = {}) {
   const list = Array.isArray(patches) ? patches.filter(Boolean) : [];
   const maxProbes = Math.max(1, Number.isFinite(opts.maxProbes) ? opts.maxProbes : PARITY_BISECT_MAX_PROBES);
-  const shouldStop = typeof opts.shouldStop === 'function' ? opts.shouldStop : () => false;
+  const stop = typeof opts.shouldStop === 'function' ? opts.shouldStop : () => false;
   if (list.length <= 1) {
-    return {
-      triggered: true, recovered: false, strategy: 'single_patch_failed',
-      initial_count: list.length, kept: [], dropped: list.slice(), probes: [], best: null,
-    };
+    return { triggered: true, recovered: false, strategy: 'single_patch_failed', initial_count: list.length, kept: [], dropped: list.slice(), probes: [], best: null };
   }
   const ordered = list.slice().sort((a, b) => (Number(b.e2e_delta_pct) || 0) - (Number(a.e2e_delta_pct) || 0));
-  const probes = [];
-  const cache = new Map();
-  const sigOf = (sub) => sub.map((p, i) => patchKey(p, i)).join('|');
-
+  const probes = [], cache = new Map(), keysOf = (sub) => sub.map((p, i) => patchKey(p, i));
   async function probe(sub, tag) {
     if (!sub.length) return null;
-    const sig = sigOf(sub);
+    const sig = keysOf(sub).join('|');
     if (cache.has(sig)) return cache.get(sig);
-    if (probes.length >= maxProbes || shouldStop()) return null;
-    const res = await evaluateSubset(sub, tag);
-    const norm = res ? {
-      passed: !!res.passed,
-      throughput: Number(res.throughput) || 0,
-      speedup: Number(res.speedup) || 0,
-      validation: res.validation || null,
-      finalize: res.finalize || null,
-    } : { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
-    probes.push({ tag, subset: sub.map((p, i) => patchKey(p, i)), passed: norm.passed, throughput: norm.throughput, speedup: norm.speedup });
-    cache.set(sig, norm);
-    return norm;
+    if (probes.length >= maxProbes || stop()) return null;
+    const r = await evaluateSubset(sub, tag);
+    const n = r ? { passed: !!r.passed, throughput: Number(r.throughput) || 0, speedup: Number(r.speedup) || 0, validation: r.validation || null, finalize: r.finalize || null }
+      : { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
+    probes.push({ tag, subset: keysOf(sub), passed: n.passed, throughput: n.throughput, speedup: n.speedup });
+    cache.set(sig, n);
+    return n;
   }
-
-  async function findPassing(group, depth) {
-    if (!group.length || probes.length >= maxProbes || shouldStop()) return [];
-    if (group.length === 1) {
-      const r = await probe(group, `solo_${patchKey(group[0], depth)}`);
-      return (r && r.passed) ? [{ subset: group, res: r }] : [];
+  async function findPassing(grp, depth) {
+    if (!grp.length || probes.length >= maxProbes || stop()) return [];
+    if (grp.length === 1) {
+      const r = await probe(grp, `solo_${patchKey(grp[0], depth)}`);
+      return (r && r.passed) ? [{ subset: grp, res: r }] : [];
     }
-    const mid = Math.ceil(group.length / 2);
-    const left = group.slice(0, mid);
-    const right = group.slice(mid);
-    const winners = [];
-    const rLeft = await probe(left, left.length === 1 ? `solo_${patchKey(left[0], depth)}` : `bisect_L${depth}`);
-    if (rLeft && rLeft.passed) winners.push({ subset: left, res: rLeft });
-    else if (left.length > 1) winners.push(...(await findPassing(left, depth + 1)));
-    const rRight = await probe(right, right.length === 1 ? `solo_${patchKey(right[0], depth)}` : `bisect_R${depth}`);
-    if (rRight && rRight.passed) winners.push({ subset: right, res: rRight });
-    else if (right.length > 1) winners.push(...(await findPassing(right, depth + 1)));
-    return winners;
+    const mid = Math.ceil(grp.length / 2), out = [];
+    for (const [part, side] of [[grp.slice(0, mid), 'L'], [grp.slice(mid), 'R']]) {
+      const r = await probe(part, part.length === 1 ? `solo_${patchKey(part[0], depth)}` : `bisect_${side}${depth}`);
+      if (r && r.passed) out.push({ subset: part, res: r });
+      else if (part.length > 1) out.push(...(await findPassing(part, depth + 1)));
+    }
+    return out;
   }
-
   const winners = await findPassing(ordered, 0);
   if (!winners.length) {
-    return {
-      triggered: true, recovered: false, strategy: 'bisect_all_failed',
-      initial_count: list.length, kept: [], dropped: list.slice(), probes, best: null,
-    };
+    return { triggered: true, recovered: false, strategy: 'bisect_all_failed', initial_count: list.length, kept: [], dropped: list.slice(), probes, best: null };
   }
-  const better = (a, b) => {
-    if (a.res.throughput !== b.res.throughput) return b.res.throughput - a.res.throughput;
-    if (a.res.speedup !== b.res.speedup) return b.res.speedup - a.res.speedup;
-    return b.subset.length - a.subset.length;
-  };
-  winners.sort(better);
+  winners.sort((a, b) => (b.res.throughput - a.res.throughput) || (b.res.speedup - a.res.speedup) || (b.subset.length - a.subset.length));
   let best = winners[0];
-  const inBest = new Set(best.subset.map((p, i) => patchKey(p, i)));
-  const extras = [];
-  for (const w of winners.slice(1)) {
-    for (const p of w.subset) {
-      const k = patchKey(p, 0);
-      if (!inBest.has(k)) { extras.push(p); inBest.add(k); }
-    }
-  }
+  const seen = new Set(keysOf(best.subset)), extras = [];
+  for (const w of winners.slice(1)) for (const p of w.subset) { const k = patchKey(p, 0); if (!seen.has(k)) { extras.push(p); seen.add(k); } }
   for (const extra of extras) {
     if (best.subset.length + 1 >= ordered.length) break;
-    const candidate = best.subset.concat([extra]);
-    const r = await probe(candidate, `combine_${candidate.length}`);
-    if (r && r.passed && r.throughput >= best.res.throughput) {
-      best = { subset: candidate, res: r };
-    }
+    const cand = best.subset.concat([extra]);
+    const r = await probe(cand, `combine_${cand.length}`);
+    if (r && r.passed && r.throughput >= best.res.throughput) best = { subset: cand, res: r };
   }
-  const keptKeys = new Set(best.subset.map((p, i) => patchKey(p, i)));
-  const dropped = list.filter((p, i) => !keptKeys.has(patchKey(p, i)));
+  const keptSet = new Set(keysOf(best.subset));
   return {
-    triggered: true, recovered: true,
-    strategy: best.subset.length > 1 ? 'bisect_subset' : 'bisect_single',
-    initial_count: list.length, kept: best.subset, dropped, probes, best: best.res,
+    triggered: true, recovered: true, strategy: best.subset.length > 1 ? 'bisect_subset' : 'bisect_single',
+    initial_count: list.length, kept: best.subset, dropped: list.filter((p, i) => !keptSet.has(patchKey(p, i))), probes, best: best.res,
   };
 }
 // ---- End parity bisect fallback ----
@@ -6913,84 +6870,62 @@ if (want('final')) {
   } else {
     await finalPhaseFence('validate', 'Validate');
   }
+  const validateBase = (fields) => ({
+    EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
+    BASELINE_OVERLAY: INIT_BASE_OVERLAY, WORKLOAD, APPLY_TO_ORIGINAL,
+    MEASUREMENT_MODE: VALIDATION_MEASUREMENT_MODE, MEASUREMENT_PURPOSE: 'validation', REPLICAS: VALIDATION_SAMPLES,
+    SKILL_DIR: WORKFLOW_DIR, ...ACCURACY_INPUTS,
+    ARCHITECT_REPORT: (report && report.report_path) || `${EVAL_DIR}/architect_report.md`,
+    FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
+    ...fields,
+  });
   validation = validateSkip ? null : await safeAgent(
     roleAgent('director', 'validate', 'Independently re-measure throughput + parity; arbitrate; then reconcile the report with the validated numbers.' +
       agentxClaimNote(finalTput, BASELINE_TPUT), {
-      EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
-      BASELINE_OVERLAY: INIT_BASE_OVERLAY,
-      FINAL_OVERLAY: (finalize && finalize.final_overlay) || curOverlay,
-      FINAL_FLAGS: { flags: curFlags, env: curEnv, ...pdOut(false) },
-      CLAIMED_THROUGHPUT: finalTput, WORKLOAD, APPLY_TO_ORIGINAL,
-      MEASUREMENT_MODE: VALIDATION_MEASUREMENT_MODE,
-      MEASUREMENT_PURPOSE: 'validation', REPLICAS: VALIDATION_SAMPLES,
-      SKILL_DIR: WORKFLOW_DIR, ...ACCURACY_INPUTS,
-      // Report wrote these before Validate ran: the Director rewrites their headline numbers (and
-      // status/parity) to its own, so they never disagree. Defaults are the standard EVAL_DIR names.
-      ARCHITECT_REPORT: (report && report.report_path) || `${EVAL_DIR}/architect_report.md`,
-      FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
+      ...validateBase({
+        FINAL_OVERLAY: (finalize && finalize.final_overlay) || curOverlay,
+        FINAL_FLAGS: { flags: curFlags, env: curEnv, ...pdOut(false) },
+        CLAIMED_THROUGHPUT: finalTput,
+      }),
       ...(await validateDeadlineArgs()),
     }),
     { phase: 'Validate', label: 'director:validate', schema: VALIDATE_SCHEMA });
   if (PARITY_BISECT_ENABLED && isFinalAccuracyOrParityFail(validation) && allAccepted.length > 0) {
-    log(`[parity-bisect] full-stack Validate failed (${validation.output_parity}/${validation.validation_status}) with ${allAccepted.length} accepted patch(es); starting per-patch independent verification / bisect rollback.`);
-    const bisectRes = await bisectAcceptedPatches(allAccepted, async (subset, tag) => {
+    log(`[parity-bisect] Validate failed (${validation.output_parity}/${validation.validation_status}); bisecting ${allAccepted.length} accepted patch(es).`);
+    const br = await bisectAcceptedPatches(allAccepted, async (subset, tag) => {
       const subFlags = subset.map((k) => k.apply_flags).filter(Boolean).join(' ') || INIT_FLAGS;
       const subEnv = subset.map((k) => k.apply_env).filter(Boolean).join(' ') || INIT_ENV;
       const subFin = await safeAgent(
         roleAgent('e2e_integrator', 'finalize',
-          `Assemble a bisect-rollback bundle (${tag}) containing ONLY the ${subset.length} listed accepted kernel(s) on top of BASELINE_OVERLAY (exclude all other patches).` + agentxFinalizeNote(), finalizeInputs({
-          FINAL_OVERLAY: INIT_BASE_OVERLAY, ACCEPTED_FLAGS: subFlags, ACCEPTED_ENV: subEnv,
-          ACCEPTED_KERNELS: subset,
-          BISECT_SUBSET_TAG: tag,
-        })),
+          `Assemble bisect bundle (${tag}) with ONLY these ${subset.length} kernel(s) on BASELINE_OVERLAY.` + agentxFinalizeNote(),
+          finalizeInputs({ FINAL_OVERLAY: INIT_BASE_OVERLAY, ACCEPTED_FLAGS: subFlags, ACCEPTED_ENV: subEnv, ACCEPTED_KERNELS: subset, BISECT_SUBSET_TAG: tag })),
         { phase: 'Validate', label: `e2e_integrator:bisect_finalize:${tag}`, schema: FINALIZE_SCHEMA });
       if (!subFin) return { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
-      const subClaimed = subFin.final_throughput_tok_s || BASELINE_TPUT;
+      const claimed = subFin.final_throughput_tok_s || BASELINE_TPUT;
       const subVal = await safeAgent(
         roleAgent('director', 'validate',
-          `Bisect probe (${tag}): independently re-measure throughput + parity for this ${subset.length}-patch subset vs baseline.` +
-          agentxClaimNote(subClaimed, BASELINE_TPUT), {
-          EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
-          BASELINE_OVERLAY: INIT_BASE_OVERLAY,
-          FINAL_OVERLAY: subFin.final_overlay || INIT_BASE_OVERLAY,
-          FINAL_FLAGS: { flags: subFlags, env: subEnv },
-          CLAIMED_THROUGHPUT: subClaimed, WORKLOAD, APPLY_TO_ORIGINAL,
-          MEASUREMENT_MODE: VALIDATION_MEASUREMENT_MODE,
-          MEASUREMENT_PURPOSE: 'validation', REPLICAS: VALIDATION_SAMPLES,
-          SKILL_DIR: WORKFLOW_DIR, ...ACCURACY_INPUTS, BISECT_PROBE: tag,
-          ARCHITECT_REPORT: (report && report.report_path) || `${EVAL_DIR}/architect_report.md`,
-          FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
-          ...(await validateDeadlineArgs()),
-        }),
+          `Bisect probe (${tag}): re-measure throughput + parity for this ${subset.length}-patch subset vs baseline.` + agentxClaimNote(claimed, BASELINE_TPUT),
+          { ...validateBase({ FINAL_OVERLAY: subFin.final_overlay || INIT_BASE_OVERLAY, FINAL_FLAGS: { flags: subFlags, env: subEnv }, CLAIMED_THROUGHPUT: claimed, BISECT_PROBE: tag }), ...(await validateDeadlineArgs()) }),
         { phase: 'Validate', label: `director:bisect_validate:${tag}`, schema: VALIDATE_SCHEMA });
-      const passed = isValidationParityPass(subVal);
-      const tput = (subVal && subVal.director_verified_throughput_tok_s > 0)
-        ? subVal.director_verified_throughput_tok_s : (subFin.final_throughput_tok_s || 0);
-      const spd = (subVal && subVal.throughput_speedup > 0)
-        ? subVal.throughput_speedup : (BASELINE_TPUT && tput ? tput / BASELINE_TPUT : 0);
-      return { passed, throughput: tput, speedup: spd, validation: subVal, finalize: subFin };
-    }, {
-      maxProbes: PARITY_BISECT_MAX_PROBES,
-      shouldStop: () => TIME_BUDGET_MS != null && remainingMs() < 300000,
-    });
+      const tput = (subVal && subVal.director_verified_throughput_tok_s > 0) ? subVal.director_verified_throughput_tok_s : (subFin.final_throughput_tok_s || 0);
+      const spd = (subVal && subVal.throughput_speedup > 0) ? subVal.throughput_speedup : (BASELINE_TPUT && tput ? tput / BASELINE_TPUT : 0);
+      return { passed: isValidationParityPass(subVal), throughput: tput, speedup: spd, validation: subVal, finalize: subFin };
+    }, { maxProbes: PARITY_BISECT_MAX_PROBES, shouldStop: () => TIME_BUDGET_MS != null && remainingMs() < 300000 });
     parityBisect = {
-      triggered: bisectRes.triggered, recovered: bisectRes.recovered, strategy: bisectRes.strategy,
-      initial_count: bisectRes.initial_count,
-      kept: bisectRes.kept.map((p, i) => patchKey(p, i)),
-      dropped: bisectRes.dropped.map((p, i) => patchKey(p, i)),
-      probes: bisectRes.probes,
+      triggered: br.triggered, recovered: br.recovered, strategy: br.strategy, initial_count: br.initial_count,
+      kept: br.kept.map((p, i) => patchKey(p, i)), dropped: br.dropped.map((p, i) => patchKey(p, i)), probes: br.probes,
     };
-    if (bisectRes.recovered && bisectRes.best) {
-      const keptSet = new Set(parityBisect.kept);
-      acceptedHeads = acceptedHeads.filter((p, i) => keptSet.has(patchKey(p, i)));
-      acceptedKernels = acceptedKernels.filter((p, i) => keptSet.has(patchKey(p, i)));
+    if (br.recovered && br.best) {
+      const kept = new Set(parityBisect.kept);
+      acceptedHeads = acceptedHeads.filter((p, i) => kept.has(patchKey(p, i)));
+      acceptedKernels = acceptedKernels.filter((p, i) => kept.has(patchKey(p, i)));
       allAccepted = acceptedHeads.concat(acceptedKernels);
-      if (bisectRes.best.finalize) finalize = bisectRes.best.finalize;
-      if (bisectRes.best.validation) validation = bisectRes.best.validation;
-      finalTput = bisectRes.best.throughput || finalTput;
-      log(`[parity-bisect] RECOVERED ${parityBisect.kept.length}/${parityBisect.initial_count} patch(es) [${parityBisect.kept.join(', ')}]; dropped [${parityBisect.dropped.join(', ')}] after ${parityBisect.probes.length} probe(s).`);
+      if (br.best.finalize) finalize = br.best.finalize;
+      if (br.best.validation) validation = br.best.validation;
+      finalTput = br.best.throughput || finalTput;
+      log(`[parity-bisect] RECOVERED [${parityBisect.kept.join(', ')}]; dropped [${parityBisect.dropped.join(', ')}].`);
     } else {
-      log(`[parity-bisect] no passing subset found (${parityBisect.strategy}; dropped [${parityBisect.dropped.join(', ')}]).`);
+      log(`[parity-bisect] no passing subset (${parityBisect.strategy}).`);
     }
   }
   // Trust the Director's number only when it is a real positive measurement; a Validate with no
