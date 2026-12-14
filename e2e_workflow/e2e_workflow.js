@@ -5320,45 +5320,32 @@ function tuningIntegrateInputs() {
   };
 }
 
-// ===========================================================================
-// PHASE: Extract (staged Stage 1 for external / Forge multi-host collaborators)
-// ===========================================================================
+// PHASE: Extract (staged Stage 1 for external collaborators)
 if (want('extract') && !KERNEL_EXTRACT_ON && headQueue.length && HEAD_BUDGET > 0) {
   phase('Extract');
-  const toExtract = headQueue.slice(0, HEAD_BUDGET).map((c, i) => ({
-    ...c, idx: i, gpu_id: GPU_LIST[i % GPU_LIST.length],
-    short_name: c.short_name || `${c.op_kind || 'op'}${i}`,
-  }));
-  log(`[extract-phase] extracting ${toExtract.length} head task(s) for external collaborator fan-out${SHARED_KB_PRIOR ? ` (SHARED_KB prior: ${SHARED_KB_PRIOR})` : ''}.`);
+  const toExtract = headQueue.slice(0, HEAD_BUDGET).map((c, i) => ({ ...c, idx: i, gpu_id: GPU_LIST[i % GPU_LIST.length], short_name: c.short_name || `${c.op_kind || 'op'}${i}` }));
+  log(`[extract-phase] extracting ${toExtract.length} head(s)${SHARED_KB_PRIOR ? ` (prior: ${SHARED_KB_PRIOR})` : ''}.`);
   extractedHeads = [];
   for (const h of toExtract) {
-    const extracted = await extractWithBaseline(
-      'kernel_extractor', 'extract_op',
-      'Build a standalone op unittest for a head kernel (staged extract for external collaborators).' + sharedKbPriorNote(), {
+    const ext = await extractWithBaseline(
+      'kernel_extractor', 'extract_op', 'Build standalone op unittest (staged extract).' + sharedKbPriorNote(), {
         EVAL_DIR, MODEL_PATH, GPU_ID: h.gpu_id, WORKLOAD, KERNEL: h, GEMM_SYNTH: gemmSynthFor(h),
         ...(profile && profile.profile_workload_json ? { PROFILE_WORKLOAD_JSON: profile.profile_workload_json } : {}),
         ...(SHARED_KB_PRIOR ? { SHARED_KB_PRIOR } : {}),
         CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv, SKILL_DIR: WORKFLOW_DIR,
         REQUIRE_DECODE_BUCKET: true, DECODE_M_BUCKETS: [1, CONC],
-        PREFILL_M_NOTE: 'also include the profiled large prefill M (chunk size, ~thousands) per (N,K)',
-      },
-      { phase: 'Extract', label: `extract_op ${h.short_name}`, schema: EXTRACT_OP_SCHEMA });
-    if (extracted && extracted.smoke === 'pass' && extracted.task_dir && hasFrozenBaseline(extracted)) {
+        PREFILL_M_NOTE: 'also include the profiled large prefill M per (N,K)',
+      }, { phase: 'Extract', label: `extract_op ${h.short_name}`, schema: EXTRACT_OP_SCHEMA });
+    if (ext && ext.smoke === 'pass' && ext.task_dir && hasFrozenBaseline(ext)) {
       extractedHeads.push({
-        short_name: h.short_name, task_dir: extracted.task_dir, op_kind: extracted.op_kind || h.op_kind || '',
-        pct_gpu_time: h.pct_gpu_time || 0,
-        roofline_pct: h.roofline_pct || 0, headroom_class: h.headroom_class || '',
-        target_callable: extracted.target_callable || h.target_callable || '',
-        live_call_seam: h.live_call_seam || '', engagement_check: h.engagement_check || '',
-        workload_path: extracted.workload_path || '',
-        shared_kb_path: `${extracted.task_dir}/SHARED_KB.md`,
-        shapes: extracted.shapes || {}, dtype: extracted.dtype || '', regime: h.regime || '',
+        short_name: h.short_name, task_dir: ext.task_dir, op_kind: ext.op_kind || h.op_kind || '', pct_gpu_time: h.pct_gpu_time || 0,
+        roofline_pct: h.roofline_pct || 0, headroom_class: h.headroom_class || '', target_callable: ext.target_callable || h.target_callable || '',
+        live_call_seam: h.live_call_seam || '', engagement_check: h.engagement_check || '', workload_path: ext.workload_path || '',
+        shared_kb_path: `${ext.task_dir}/SHARED_KB.md`, shapes: ext.shapes || {}, dtype: ext.dtype || '', regime: h.regime || '',
       });
-    } else {
-      flaggedHeads.push({ short_name: h.short_name, pct_gpu_time: h.pct_gpu_time, stage: 'extract', gate: 'extract_failed', reason: extractFailWhy(extracted) });
-    }
+    } else flaggedHeads.push({ short_name: h.short_name, pct_gpu_time: h.pct_gpu_time, stage: 'extract', gate: 'extract_failed', reason: extractFailWhy(ext) });
   }
-  log(`[extract-phase] extracted ${extractedHeads.length}/${toExtract.length} head task(s).`);
+  log(`[extract-phase] extracted ${extractedHeads.length}/${toExtract.length} head(s).`);
 }
 
 // ===========================================================================
@@ -6744,54 +6731,41 @@ if (allAccepted.length) {
     integrity: { checkpoint_assets: [] },
   });
 }
-// ===========================================================================
-// PHASE: Integrate (staged Stage 3 for external / Forge collaborator candidates)
-// ===========================================================================
+// PHASE: Integrate (staged Stage 3 for external collaborator candidates)
 if (want('integrate') && EXTERNAL_CANDIDATES.length) {
   phase('Integrate');
-  log(`[integrate-phase] integrating ${EXTERNAL_CANDIDATES.length} external collaborator candidate(s) serially on serving slot {${SERVING_GPU}}.`);
-  const sortedExtCands = EXTERNAL_CANDIDATES.slice().sort(
-    (a, b) => ((Number(b.pct_gpu_time) || 0) * (Number(b.isolated_speedup) || 1)) - ((Number(a.pct_gpu_time) || 0) * (Number(a.isolated_speedup) || 1))
-  );
-  for (const ec of sortedExtCands) {
-    const shortName = ec.short_name || ec.name || 'ext_op';
+  log(`[integrate-phase] integrating ${EXTERNAL_CANDIDATES.length} external candidate(s) on {${SERVING_GPU}}.`);
+  const sorted = EXTERNAL_CANDIDATES.slice().sort((a, b) =>
+    ((Number(b.pct_gpu_time) || 0) * (Number(b.isolated_speedup) || 1)) - ((Number(a.pct_gpu_time) || 0) * (Number(a.isolated_speedup) || 1)));
+  for (const ec of sorted) {
+    const shortName = ec.short_name || ec.name || 'ext_op', iso = Number(ec.isolated_speedup || ec.isolated || 0);
     const extInputs = {
       EVAL_DIR, MODEL_PATH, GPU_ID: SERVING_GPU, WORKLOAD, NOISE_BAND_PCT: NOISE_BAND,
       KERNEL_RESULT: {
         short_name: shortName, task_dir: ec.task_dir || '', op_kind: ec.op_kind || '',
         winner_kind: ec.winner_kind || 'patch', winner_backend: ec.backend || ec.language || 'triton',
         target_callable: ec.target_callable || '', authored_language: ec.language || '',
-        authored_kernel_eval_dir: ec.kernel_eval_dir || '',
-        apply_env: ec.apply_env || '', apply_flags: ec.apply_flags || '',
-        code_patch: ec.code_patch || ec.patch || ec.final_patch || '',
-        tuning_artifact: ec.tuning_artifact || '',
-        verified_isolated_speedup: Number(ec.isolated_speedup || ec.isolated || 0),
-        pct_gpu_time: Number(ec.pct_gpu_time || 0),
-        live_call_seam: ec.live_call_seam || '', engagement_check: ec.engagement_check || '',
-        parity_note: ec.parity_note || 'expected_close',
+        authored_kernel_eval_dir: ec.kernel_eval_dir || '', apply_env: ec.apply_env || '', apply_flags: ec.apply_flags || '',
+        code_patch: ec.code_patch || ec.patch || ec.final_patch || '', tuning_artifact: ec.tuning_artifact || '',
+        verified_isolated_speedup: iso, pct_gpu_time: Number(ec.pct_gpu_time || 0),
+        live_call_seam: ec.live_call_seam || '', engagement_check: ec.engagement_check || '', parity_note: ec.parity_note || 'expected_close',
       },
-      CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv,
-      CURRENT_THROUGHPUT: curTput, SKILL_DIR: WORKFLOW_DIR,
-      ENGAGEMENT_CHECK: ec.engagement_check || '',
+      CURRENT_OVERLAY: curOverlay, CURRENT_FLAGS: curFlags, CURRENT_ENV: curEnv, CURRENT_THROUGHPUT: curTput,
+      SKILL_DIR: WORKFLOW_DIR, ENGAGEMENT_CHECK: ec.engagement_check || '',
     };
-    const integ = await runIntegrateBothLegs(
-      'Apply external collaborator candidate; gate on engagement + e2e throughput + parity.',
-      extInputs, `integrate-ext ${shortName}`, 'Integrate');
-    if (integAccepted(integ, ec.pct_gpu_time, ec.isolated_speedup || ec.isolated) && beatsCurTput(integ, curTput)) {
+    const integ = await runIntegrateBothLegs('Apply external collaborator candidate; gate on engagement + throughput + parity.', extInputs, `integrate-ext ${shortName}`, 'Integrate');
+    if (integAccepted(integ, ec.pct_gpu_time, iso) && beatsCurTput(integ, curTput)) {
       curOverlay = integ.accepted_overlay || curOverlay;
       if (ec.apply_env) curEnv = (curEnv ? curEnv + ' ' : '') + ec.apply_env;
       if (ec.apply_flags) curFlags = (curFlags ? curFlags + ' ' : '') + ec.apply_flags;
       curTput = integ.e2e_throughput_tok_s;
-      bankAccepted(acceptedHeads, {
-        short_name: shortName, op_kind: ec.op_kind || '', backend: ec.backend || ec.language || 'triton',
-        kind: ec.winner_kind || 'patch', ...e2eFrom(integ), isolated: Number(ec.isolated_speedup || ec.isolated || 0),
-      }, krOf(extInputs));
-      log(`  [integrate-phase] ${shortName}: ACCEPTED. e2e now ${curTput} tok/s (+${integ.e2e_delta_pct}%).`);
-      history.ledger.push({ direction: shortName, isolated_speedup: Number(ec.isolated_speedup || ec.isolated || 0), e2e_delta_pct: integ.e2e_delta_pct, verdict: 'confirmed', lesson: integ.reason || 'external collaborator candidate accepted' });
+      bankAccepted(acceptedHeads, { short_name: shortName, op_kind: ec.op_kind || '', backend: ec.backend || ec.language || 'triton', kind: ec.winner_kind || 'patch', ...e2eFrom(integ), isolated: iso }, krOf(extInputs));
+      log(`  [integrate-phase] ${shortName}: ACCEPTED (${curTput} tok/s, +${integ.e2e_delta_pct}%).`);
+      history.ledger.push({ direction: shortName, isolated_speedup: iso, e2e_delta_pct: integ.e2e_delta_pct, verdict: 'confirmed', lesson: integ.reason || 'external candidate accepted' });
     } else {
-      const reason = gateRejectReason(integ, ec.pct_gpu_time, ec.isolated_speedup || ec.isolated);
+      const reason = gateRejectReason(integ, ec.pct_gpu_time, iso);
       log(`  [integrate-phase] ${shortName}: REJECTED (${reason}).`);
-      history.ledger.push({ direction: shortName, isolated_speedup: Number(ec.isolated_speedup || ec.isolated || 0), e2e_delta_pct: integ ? integ.e2e_delta_pct : 0, verdict: 'dead_end', lesson: reason || 'external candidate rejected' });
+      history.ledger.push({ direction: shortName, isolated_speedup: iso, e2e_delta_pct: integ ? integ.e2e_delta_pct : 0, verdict: 'dead_end', lesson: reason || 'external candidate rejected' });
     }
   }
   allAccepted = acceptedHeads.concat(acceptedKernels);
