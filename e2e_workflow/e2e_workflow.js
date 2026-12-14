@@ -515,88 +515,57 @@ const HEAD_BUDGET = parseInt(A.head_budget != null ? A.head_budget : (FAST_MODE 
 const HEAD_BUDGET_MS = (A.head_budget_s != null && Number(A.head_budget_s) > 0)
   ? Math.round(Number(A.head_budget_s) * 1000) : null;
 // ---- Roofline saturation de-weighting ----
-const ROOFLINE_DEWEIGHT_ENABLED = String(A.roofline_deweight != null ? A.roofline_deweight : 'true') === 'true';
-const ROOFLINE_SAT_THRESHOLD_PCT = parseFloat(A.roofline_sat_threshold_pct != null ? A.roofline_sat_threshold_pct : 85);
-const ROOFLINE_SAT_FLOOR = parseFloat(A.roofline_sat_floor != null ? A.roofline_sat_floor : 0.15);
-
+const ROOFLINE_DEWEIGHT_ENABLED = String(A.roofline_deweight ?? 'true') === 'true';
+const ROOFLINE_SAT_THRESHOLD_PCT = parseFloat(A.roofline_sat_threshold_pct ?? 85);
+const ROOFLINE_SAT_FLOOR = parseFloat(A.roofline_sat_floor ?? 0.15);
 function rooflineHeadWeight(h, opts = {}) {
   const satThresh = Number.isFinite(opts.satThresholdPct) ? opts.satThresholdPct : ROOFLINE_SAT_THRESHOLD_PCT;
   const satFloor = Number.isFinite(opts.satFloor) ? opts.satFloor : ROOFLINE_SAT_FLOOR;
   const pct = Number(h && h.pct_gpu_time) || 0;
   const nested = (h && typeof h.roofline === 'object' && h.roofline) || {};
-  const rawRoofPct = Number(h && h.roofline_pct != null ? h.roofline_pct : nested.pct);
-  // profile_roofline.json and system_architect.md emit roofline_pct in 0..1 (e.g. 0.9748); accept 0..100 too.
-  const roofPct = Number.isFinite(rawRoofPct) && rawRoofPct > 0
-    ? (rawRoofPct <= 1.0 ? rawRoofPct * 100 : rawRoofPct)
-    : Number.NaN;
-  const hclass = String((h && (h.headroom_class != null ? h.headroom_class : nested.headroom)) || '').trim().toLowerCase();
+  const rawRoof = Number(h && h.roofline_pct != null ? h.roofline_pct : nested.pct);
+  const roofPct = Number.isFinite(rawRoof) && rawRoof > 0 ? (rawRoof <= 1 ? rawRoof * 100 : rawRoof) : Number.NaN;
+  const hclass = String((h && (h.headroom_class ?? nested.headroom)) || '').trim().toLowerCase();
   const expGain = Number(h && h.expected_e2e_gain_pct != null ? h.expected_e2e_gain_pct : nested.expected_e2e_gain_pct);
-  // Allow Stage A rooflines (confidence: 'low') to participate in soft reordering without pruning.
-  const hasRoofline = (
-    (Number.isFinite(roofPct) && roofPct > 0) ||
-    hclass === 'saturated' || hclass === 'underperforming' || hclass === 'moderate' ||
-    (Number.isFinite(expGain) && expGain > 0)
-  );
-  if (!hasRoofline) {
-    // Unmodelled head: conservative Amdahl expected E2E gain (%) assuming 1.10x speedup,
-    // on the same percentage-point scale as expected_e2e_gain_pct.
-    return { hasRoofline: false, saturated: false, satPenalty: 1.0, score: pct * (1 - 1 / 1.10) };
-  }
+  const hasRoofline = (Number.isFinite(roofPct) && roofPct > 0) || ['saturated', 'underperforming', 'moderate'].includes(hclass) || (Number.isFinite(expGain) && expGain > 0);
+  if (!hasRoofline) return { hasRoofline: false, saturated: false, satPenalty: 1.0, score: pct * (1 - 1 / 1.10) };
   const saturated = hclass === 'saturated' || (Number.isFinite(roofPct) && roofPct >= satThresh);
   const satPenalty = saturated ? satFloor : 1.0;
-  const headroomFrac = (Number.isFinite(roofPct) && roofPct > 0)
-    ? Math.max(0.02, (100 - Math.min(100, roofPct)) / 100)
+  const headroom = (Number.isFinite(roofPct) && roofPct > 0) ? Math.max(0.02, (100 - Math.min(100, roofPct)) / 100)
     : (hclass === 'saturated' ? 0.05 : hclass === 'underperforming' ? 0.45 : 0.30);
-  const baseScore = (Number.isFinite(expGain) && expGain > 0) ? expGain : (pct * headroomFrac);
-  return { hasRoofline: true, saturated, satPenalty, score: baseScore * satPenalty };
+  const base = (Number.isFinite(expGain) && expGain > 0) ? expGain : (pct * headroom);
+  return { hasRoofline: true, saturated, satPenalty, score: base * satPenalty };
 }
-
 function enrichHeadsFromRoofline(queue, entries) {
   const list = Array.isArray(queue) ? queue.filter(Boolean) : [];
   const rows = Array.isArray(entries) ? entries.filter((e) => e && typeof e === 'object') : [];
   if (!list.length || !rows.length) return list.slice();
+  const pos = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
   return list.map((h) => {
-    const hName = String(h.short_name || h.name || '').trim();
-    const hPct = Number(h.pct_gpu_time);
+    const hn = String(h.short_name || h.name || '').trim(), hp = Number(h.pct_gpu_time);
     const matches = rows.filter((r) => {
-      const rShort = String(r.short_name || '').trim();
-      const rName = String(r.name || '').trim();
-      return (hName && (rShort === hName || rName === hName || (rName && rName.includes(hName))));
+      const rs = String(r.short_name || '').trim(), rn = String(r.name || '').trim();
+      return hn && (rs === hn || rn === hn || (rn && rn.includes(hn)));
     });
     if (!matches.length) return h;
-    matches.sort((a, b) => {
-      const da = Number.isFinite(hPct) && Number.isFinite(Number(a.pct_gpu_time)) ? Math.abs(Number(a.pct_gpu_time) - hPct) : 0;
-      const db = Number.isFinite(hPct) && Number.isFinite(Number(b.pct_gpu_time)) ? Math.abs(Number(b.pct_gpu_time) - hPct) : 0;
-      return da - db;
-    });
-    const best = matches[0];
-    const hasNum = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
-    const out = { ...h };
-    if (!hasNum(out.roofline_pct) && hasNum(best.roofline_pct)) out.roofline_pct = Number(best.roofline_pct);
-    if (!hasNum(out.expected_e2e_gain_pct) && hasNum(best.expected_e2e_gain_pct)) out.expected_e2e_gain_pct = Number(best.expected_e2e_gain_pct);
-    if (!hasNum(out.attainable_speedup) && hasNum(best.attainable_speedup)) out.attainable_speedup = Number(best.attainable_speedup);
-    if (!out.headroom_class && best.headroom_class) out.headroom_class = best.headroom_class;
-    if (!out.roofline_confidence && (best.confidence || best.roofline_confidence)) out.roofline_confidence = best.confidence || best.roofline_confidence;
-    if (!out.bound_type && best.bound_type) out.bound_type = best.bound_type;
+    matches.sort((a, b) => (Number.isFinite(hp) && Number.isFinite(Number(a.pct_gpu_time)) ? Math.abs(Number(a.pct_gpu_time) - hp) : 0)
+      - (Number.isFinite(hp) && Number.isFinite(Number(b.pct_gpu_time)) ? Math.abs(Number(b.pct_gpu_time) - hp) : 0));
+    const b = matches[0], out = { ...h };
+    for (const k of ['roofline_pct', 'expected_e2e_gain_pct', 'attainable_speedup']) if (!pos(out[k]) && pos(b[k])) out[k] = Number(b[k]);
+    if (!out.headroom_class && b.headroom_class) out.headroom_class = b.headroom_class;
+    if (!out.roofline_confidence && (b.confidence || b.roofline_confidence)) out.roofline_confidence = b.confidence || b.roofline_confidence;
+    if (!out.bound_type && b.bound_type) out.bound_type = b.bound_type;
     return out;
   });
 }
-
 function rankHeadsByRoofline(queue, opts = {}) {
   const enabled = opts.enabled != null ? !!opts.enabled : ROOFLINE_DEWEIGHT_ENABLED;
   const list = Array.isArray(queue) ? queue.filter(Boolean) : [];
   if (!enabled || list.length <= 1) return list.slice();
   const scored = list.map((h, idx) => ({ h, idx, w: rooflineHeadWeight(h, opts) }));
   if (!scored.some((s) => s.w.hasRoofline)) return list.slice();
-  scored.sort((a, b) => {
-    if (Math.abs(b.w.score - a.w.score) > 1e-9) return b.w.score - a.w.score;
-    return a.idx - b.idx;
-  });
-  return scored.map(({ h, w }) => ({
-    ...h,
-    roofline_deweight_score: Number(w.score.toFixed(4)),
-    ...(w.saturated ? { roofline_deweighted: true } : {}),
-  }));
+  scored.sort((a, b) => (Math.abs(b.w.score - a.w.score) > 1e-9 ? b.w.score - a.w.score : a.idx - b.idx));
+  return scored.map(({ h, w }) => ({ ...h, roofline_deweight_score: Number(w.score.toFixed(4)), ...(w.saturated ? { roofline_deweighted: true } : {}) }));
 }
 // ---- End roofline saturation de-weighting ----
 // Languages to author per head op, in the Op Benchmarker's ROI order (GEMM: flydsl, then triton).
