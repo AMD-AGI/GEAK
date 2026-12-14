@@ -1,7 +1,7 @@
 export const meta = {
   name: 'kernel-workflow',
   description: 'Single ENTRY POINT for kernel optimization on AMD GPUs: Instinct MI-series (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201) and the RDNA3 Radeon Pro W7900 (gfx1100). The worker validates on-box identity via structured rocminfo data; generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. Dispatches on args.mode: optimize/author -> delegate one unchanged single-language lane to the kernel_lane worker (backward compatible); bakeoff -> freeze the input kernel into ONE immutable oracle + frozen baseline, discover per-language existing impls + offline-tune env backends (aiter/CK), then run one worker lane per backend language (HIP/Triton/FlyDSL/CK/...) in parallel over the GPU pool and pick the fastest verified result across ALL candidates (author/optimize lanes AND the tuned env backend) — every one scored against the SAME frozen original baseline (anti-cheating). Wraps the unchanged kernel_lane worker (one workflow() nesting level; the dispatcher is the bake-off orchestrator).',
-  whenToUse: 'Optimize a kernel. Three modes, all via args.mode (there is NO natural-language mode detection — the caller picks): mode=optimize (DEFAULT) speeds up an EXISTING kernel and behaves exactly like the old single-language workflow; mode=author writes a fresh implementation from scratch, then optimizes it — use it when there is no source to edit yet, or to port the op to another language (pass args.target_language); mode=bakeoff tries several backend languages in parallel and keeps the fastest (pass args.backends, or leave empty to auto-discover). Bakeoff Freeze establishes structured product/ISA identity before Discover; optional expected_gfx/expected_target pins are validated against it. Anything else throws. Pass args.kernel_path (required), args.workflow_dir (required), args.mode, args.target_language, args.backends, args.budget, args.gpu_ids, args.gpu_mode (pool|pin, default pool), args.gpus_per_job / args.job_gpu_ids (optional: a task whose test runs on several GPUs is detected at Setup; pass these only to override; optimize/author only; gpu_ids must hold enough GPUs). args.config_aware="true" + args.family_spec (an operator family, shared search: configs are partitioned by contract, kernel_lane runs only on representatives, every other config is frozen, exported callables are replayed on compatible siblings within max_lanes/replay_budget, and the measured winners become dispatch_manifest.json; optional args.prior_manifest replays a previous revision first; kernel_path is not used on that path).',
+  whenToUse: 'Optimize a kernel. For "please optimize <task> with config_aware on" or config_aware=true, resolve <task> to the absolute args.kernel_path, set args.config_aware="on", and pass args.workflow_dir as usual. GEAK discovers the family, searches compatible configs together, selects measured winners per config and maintains a persistent strategy registry by default. Only enable this on explicit request. A parsed args.family_spec can replace kernel_path. Optional args.strategy_registry_dir overrides the registry, args.prior_manifest supplies an earlier snapshot. Three modes, all via args.mode (there is NO natural-language mode detection — the caller picks): mode=optimize (DEFAULT) speeds up an EXISTING kernel and behaves exactly like the old single-language workflow; mode=author writes a fresh implementation from scratch, then optimizes it — use it when there is no source to edit yet, or to port the op to another language (pass args.target_language); mode=bakeoff tries several backend languages in parallel and keeps the fastest (pass args.backends, or leave empty to auto-discover). Bakeoff Freeze establishes structured product/ISA identity before Discover; optional expected_gfx/expected_target pins are validated against it. Anything else throws. Pass args.kernel_path (required unless supplying a family_spec), args.workflow_dir (required), args.mode, args.target_language, args.backends, args.budget, args.gpu_ids, args.gpu_mode (pool|pin, default pool), args.gpus_per_job / args.job_gpu_ids (optional: a task whose test runs on several GPUs is detected at Setup; pass these only to override; optimize/author only; gpu_ids must hold enough GPUs).',
   phases: [
     { title: 'Freeze',   detail: 'oracle_freezer: freeze the input kernel -> immutable oracle + baseline_src/ (the ONE denominator) [bakeoff] | create the family eval dir, partition configs, pick representatives [config_aware]' },
     { title: 'Discover', detail: 'op_benchmarker: per-language existing-impl probe + measure + OFFLINE env tune (aiter/CK, shapes from the frozen oracle) -> author_plan, best_known_ms [bakeoff] | operator_family_planner: strategy hints inside partitions [config_aware]' },
@@ -136,13 +136,13 @@ if (CONFIG_AWARE) {
   }
   if (/(^|\/)kernel_workflow\.js$/.test(WORKER)) fail('config_aware lanes must run kernel_lane.js, not this dispatcher.');
   const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
-  const S = A.family_spec;
-  if (!isObj(S)) fail('config_aware requires args.family_spec as an already-parsed JSON object (not a string or a path).');
-  const FAMILY_ID = String(S.family_id || '').trim();
+  const automatic = A.family_spec === undefined;
+  if (automatic && (typeof A.kernel_path !== 'string' || !/^(\/|[A-Za-z]:[\\/])/.test(A.kernel_path))) {
+    fail('config_aware requires an absolute args.kernel_path or args.family_spec as an already-parsed JSON object.');
+  }
+  if (!automatic && !isObj(A.family_spec)) fail('config_aware requires args.family_spec as an already-parsed JSON object (not a string or a path).');
+  let FAMILY_ID = automatic ? 'auto' : String(A.family_spec.family_id || '').trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(FAMILY_ID)) fail('config_aware: family_id must be a non-empty [A-Za-z0-9._-] identifier');
-  const GPUS = String(A.gpu_ids != null ? A.gpu_ids : (isObj(S.defaults) && S.defaults.gpu_ids != null ? S.defaults.gpu_ids : '0'))
-    .split(',').map((s) => s.trim()).filter(Boolean);
-  if (!GPUS.length || new Set(GPUS).size !== GPUS.length) fail(`config_aware: gpu_ids '${GPUS.join(',')}' is empty or lists a GPU twice`);
   const PINNED = String(A.eval_dir != null ? A.eval_dir : '').trim();
   if (PINNED && !/^(\/|[A-Za-z]:\/)/.test(PINNED)) fail('config_aware: eval_dir must be an absolute path');
 
@@ -166,22 +166,54 @@ if (CONFIG_AWARE) {
     FAMILY_DIR = got;
   }
 
-  const gfx = String(A.expected_gfx || (isObj(S.target) && S.target.expected_gfx) || '').trim().toLowerCase();
-  const STATE = {
-    family_dir: FAMILY_DIR, gpu_count: GPUS.length, isolate: gpuFamily(gfx).isolate, spec: S,
-    prior_manifest: A.prior_manifest == null ? null : A.prior_manifest,
-    prior_manifest_dir: A.prior_manifest_dir || null, lanes: [], results: {},
-    args: Object.fromEntries(['min_improve', 'noise_k', 'noise_repeats', 'expected_gfx', 'expected_target']
-      .filter((k) => A[k] != null).map((k) => [k, A[k]])),
-  };
   const STATE_PATH = `${FAMILY_DIR}/family_state.json`;
-  const step = () => agentT('You are the file_writer. PHASE=family_step.\n' +
+  const step = (state) => agentT('You are the file_writer. PHASE=family_step.\n' +
     `1. Use the Write tool to create "${STATE_PATH}" with EXACTLY the JSON below, verbatim:\n\n` +
-    '````json\n' + JSON.stringify(STATE) + '\n````\n\n' +
+    '````json\n' + JSON.stringify(state) + '\n````\n\n' +
     `2. Run: python3 -B "${WORKFLOW_DIR}/scripts/family_search.py" step --state "${STATE_PATH}"\n` +
     '3. Return the JSON object it printed, verbatim. If it printed nothing, return {"errors": ["<its stderr>"], "actions": []}.',
     { phase: 'Freeze', label: 'file_writer:family_step',
-      schema: obj({ errors: arrStr, actions: arrObj, final: { type: 'object', additionalProperties: true } }, ['actions']) });
+      schema: obj({ errors: arrStr, actions: arrObj, final: obj({}), prepared: obj({}), discovery: obj({}),
+        strategy_registry_dir: { type: 'string' } }, ['actions']) });
+
+  // Snapshot a task's inventory once. Subsequent rounds pass its digest, never an agent-edited copy.
+  let S = A.family_spec;
+  if (automatic) {
+    const keys = ['kernel_path', 'op_spec', 'workload_spec_path', 'workload_id', 'family_id', 'target_language',
+      'mode', 'budget', 'task', 'gpu_mode', 'use_learned_kb', 'update_experience', 'warm_start',
+      'specialize_configs', 'initial_lanes', 'max_lanes', 'replay_budget'];
+    const request = Object.fromEntries(keys.filter(k => A[k] != null).map(k => [k, A[k]]));
+    const prepare = { family_dir: FAMILY_DIR, prepare: request };
+    let reply = await step(prepare);
+    if (isObj(reply?.discovery)) {
+      const discovered = await agentT(roleAgent('operator_family_preparer', 'prepare',
+        'Read only. Never run the task or modify any files.',
+        { REQUEST: request, MISSING: reply.discovery }), {
+        phase: 'Freeze', label: 'operator_family_preparer:prepare',
+        schema: obj({ source: { type: 'string' }, operator: { type: 'string' }, target_language: { type: 'string' },
+          signature_axes: arrStr, cases: arrObj, op_spec: obj({}), error: { type: 'string' } }, ['source']),
+      });
+      if (!discovered || discovered.error) fail(`config_aware: ${discovered?.error || 'task discovery failed'}`);
+      reply = await step({ ...prepare, discovered });
+    }
+    S = reply?.prepared;
+    if (!isObj(S) || !S.digest) fail(`config_aware: ${reply?.errors?.join(', ') || 'could not prepare family_spec'}`);
+    FAMILY_ID = S.family_id;
+    log(`config_aware: prepared ${FAMILY_ID} for ${S.workload_id} in ${FAMILY_DIR}/family_spec.json`);
+  }
+  const GPUS = String(A.gpu_ids ?? S.defaults?.gpu_ids ?? '0').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!GPUS.length || new Set(GPUS).size !== GPUS.length) fail(`config_aware: gpu_ids '${GPUS.join(',')}' is empty or lists a GPU twice`);
+  const gfx = String(A.expected_gfx || S.target?.expected_gfx || '').trim().toLowerCase();
+  const STATE = {
+    family_dir: FAMILY_DIR, gpu_count: GPUS.length, isolate: gpuFamily(gfx).isolate,
+    ...(automatic ? { prepared_digest: S.digest } : { spec: S }),
+    prior_manifest: A.prior_manifest == null ? null : A.prior_manifest,
+    prior_manifest_dir: A.prior_manifest_dir || null, lanes: [], results: {},
+    strategy_registry_dir: A.strategy_registry_dir === undefined ? 'default' : A.strategy_registry_dir,
+    legacy_catalog: A.legacy_catalog ?? null, legacy_sources: A.legacy_sources ?? {},
+    args: Object.fromEntries(['min_improve', 'noise_k', 'noise_repeats', 'expected_gfx', 'expected_target']
+      .filter((k) => A[k] != null).map((k) => [k, A[k]])),
+  };
 
   const PARENT_FORWARD = ['exp_root', 'expected_device_name', 'expected_physical_cu_count', 'gpu_perf_level',
     'kb_artifacts_dir', 'kb_mode', 'kb_store_dir', 'kb_framework_version', 'perf_knowledge_dir',
@@ -245,8 +277,12 @@ if (CONFIG_AWARE) {
   const completed = new Set();
   let res = {};
   for (let round = 0; ; round++) {
-    res = await step();
+    res = await step(STATE);
     res = isObj(res) ? res : { errors: ['family_step returned nothing'] };
+    // Keep the first scheduler's resolved path even if a later agent has a different environment.
+    if (STATE.strategy_registry_dir === 'default' && res.strategy_registry_dir) {
+      STATE.strategy_registry_dir = res.strategy_registry_dir;
+    }
     const errs = Array.isArray(res.errors) ? res.errors : [];
     if (errs.length && !STATE.lanes.length) fail(`config_aware: invalid input (${errs.length} problem(s)):\n  - ${errs.join('\n  - ')}`);
     if (errs.length) log(`config_aware: family_search failed: ${errs.join('; ')}`);
@@ -268,7 +304,9 @@ if (CONFIG_AWARE) {
       `Results in ${FAMILY_DIR}`);
   if (LLM_STATS) await emitRunReport(FAMILY_DIR);
   return {
-    schema_version: 1, mode: 'config_aware', config_aware: true, family_id: FAMILY_ID, eval_dir: FAMILY_DIR,
+    schema_version: 1, mode: 'config_aware', config_aware: true, family_id: FAMILY_ID,
+    workload_id: S.workload_id || FAMILY_ID, eval_dir: FAMILY_DIR,
+    ...(automatic ? { family_spec_path: `${FAMILY_DIR}/family_spec.json` } : {}),
     llm_timeline: LLM_STATS ? { ...LLM_TL, instance: FAMILY_DIR } : undefined, state_path: STATE_PATH,
     ...F, validation_status: F.validation_status || 'family_search_failed',
   };

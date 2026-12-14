@@ -198,6 +198,12 @@ const runFamilyLane = (args, options) => runLane({ config_aware: 'true', ...args
       'engineer and verifier both receive family retention rules');
     ok(r.calls.some(c => c.label.startsWith('eng ') && c.prompt.includes('measure the missing tiled strategy')),
       'the executing engineer receives the family strategy task');
+    const exact = await runFamilyLane({ family_config: { ...FAMILY, specialize: true }, task: 'tune m4 alone',
+      budget: 4, max_rounds: 1, warm_start: 'off', update_experience: 'off', routing: 'off' }, { answer, names: ['x', 'y'] });
+    ok(!exact.error && exact.result.per_case_candidates.length === 2 &&
+      exact.calls.some(c => c.label.startsWith('eng ') && c.prompt.includes('tune m4 alone') &&
+        c.prompt.includes('Shape-specific constants are allowed') && !c.prompt.includes('FAMILY_SIBLINGS')),
+      'independent optimization permits shape constants and retains per-case candidates', exact.error);
   }
 
   console.log(failures === 0 ? '\nPASS: family lane arguments behave as specified.' : `\nFAILED: ${failures} assertion(s).`);

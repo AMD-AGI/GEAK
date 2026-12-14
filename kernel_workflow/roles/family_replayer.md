@@ -34,13 +34,13 @@ For `COMPOSITION` verify which private strategy function the final entrypoint in
 
 Save each separate branch probe's unmodified `run-bound` receipt under `REPLAY_DIR/branches/`. Use `case_0.json`, `case_1.json` and so on in frozen `CONFIG.cases` order. Save the separate boundary and fallback probes as `check_0.json`, `check_1.json` and so on in exactly the order of `guard_checks`. Every probe must request observation of the default and every numbered private function. The receipt records all requested names, the public entrypoint, the artifact digest and the private function that ran through the public entrypoint. Require exactly one observed private function per probe. For a matching guard the receipt must show that guard's implementation. On a nonmatching side it must show a later guard or the default. The fallback probe must show `_geak_strategy_default`.
 
-On a pass, copy `correctness_source_sha256` and `timing_source_sha256` from the actual execution receipts. Set `executed_source_sha256` to their common value. For a measured incumbent, return `incumbent_correctness_source_sha256` and `incumbent_timing_source_sha256` from its own receipts.
+On a pass, copy `correctness_source_sha256` and `timing_source_sha256` from the actual execution receipts. Set `executed_source_sha256` to their common value. For a measured incumbent, return `incumbent_correctness_source_sha256` and `incumbent_timing_source_sha256` from its own receipts. Include each case's individual timing samples in `candidate_samples_ms` and, when measured, `incumbent_samples_ms`. Each array must have `REPEATS` values. Report the median of those exact values at full precision.
 
 ```json
 {
   "status":"pass","reason":"","correctness_source_sha256":"...","timing_source_sha256":"...",
   "executed_source_sha256":"...","oracle_digest":"...","harness_identity":{},"timing_basis":"device_event",
-  "per_case":[{"case_id":"<case>","baseline_ms":1.0,"candidate_ms":0.8,"repeats":3,"candidate_cv":0.01}]
+  "per_case":[{"case_id":"<case>","baseline_ms":1.0,"candidate_ms":0.8,"candidate_samples_ms":[0.792,0.8,0.808],"repeats":3,"candidate_cv":0.01}]
 }
 ```
 

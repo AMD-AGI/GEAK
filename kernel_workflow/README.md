@@ -68,7 +68,7 @@ this folder lives and pass that same folder as `args.workflow_dir`:
 Workflow({
   scriptPath: "<WF_DIR>/kernel_workflow.js",   // <WF_DIR> = absolute path to THIS kernel_workflow/ folder
   args: {
-    kernel_path: "/abs/path/to/kernel_or_model_dir",  // REQUIRED
+    kernel_path: "/abs/path/to/kernel_or_model_dir",  // required unless supplying an explicit family_spec
     workflow_dir: "<WF_DIR>",  // REQUIRED: same folder as scriptPath (holds roles/ knowledge/ scripts/);
                                //           a JS workflow can't read its own path, so the caller passes it
     budget: 6,                 // optional, default 6
@@ -92,6 +92,7 @@ Workflow({
                                //   "stable_std" gives the lanes COUNTER_GUIDANCE=gfx1100-safe-set;
                                //   otherwise "unavailable".
     // --- mode dispatch (kernel_workflow.js is the single ENTRY POINT / dispatcher) ---
+    // config_aware: "on",     // optional, discover operator configs and reuse verified strategies
     mode: "optimize",          // optional: "optimize" (default, edit an existing kernel) | "author"
                                //   | "bakeoff" (try several backend languages, keep the fastest)
     target_language: "triton", // author mode: triton (always) | flydsl | hip | ck — the language to write
@@ -260,10 +261,35 @@ Every other value, including absent, leaves the optimize, author and bakeoff pat
 including the `kernel_path` requirement. The design is in
 [docs/config_aware_shared_strategies.md](docs/config_aware_shared_strategies.md).
 
-Pass the family as `args.family_spec`, an already-parsed object (not a path or a JSON string). Every
-decision below is made by `scripts/family_search.py step`: each round the dispatcher writes
-`family_state.json`, runs the step and executes the lanes and agents it returns. The first step
-validates the spec before any lane starts, then the search:
+Use the prompt `please optimize /abs/tasks/gemm with config_aware on`. The calling agent resolves
+the paths and passes the flag as a workflow argument. Keep it out of the lane's free-form `task`.
+
+```js
+Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
+  workflow_dir: "<WF_DIR>", kernel_path: "/abs/tasks/gemm", config_aware: "on"
+}})
+```
+
+GEAK prepares the family once and saves `<eval_dir>/family_spec.json`. To control the family
+directly, supply a parsed `args.family_spec` object. It takes precedence over `kernel_path`.
+Otherwise GEAK checks the task's `family_spec.json` and `meta.json`'s `family_spec` first.
+For a task without a supplied family, GEAK uses the following inputs.
+
+- An explicit `workload_spec_path`, `op_spec.workload_path` or inline workload, then task-local
+  `workload.json`, `cases.json`, `cases.jsonl`, `invocations.jsonl`, or concrete cases and shapes in
+  `op_spec` or `meta.json`. Named values such as `{"signature":{"M":48,"N":512,"K":256}}`
+  establish runtime axes. Positional signatures need their axis order.
+- If metadata is incomplete, a read-only preparation agent examines the source and tests once.
+  Ambiguous or symbolic inventories stop before any GPU work. Missing ABI, precision, layout
+  or graph requirements isolate that config from sharing. The benchmark must still verify
+  the requested signatures and cases before GEAK can publish a result.
+- Parent lane settings such as `budget`, `target_language` and `task` become defaults for inferred
+  configs. Use `args.specialize_configs: "all"` to request independent lanes. The family caps
+  `initial_lanes`, `max_lanes` and `replay_budget` can also be set directly for inferred families.
+
+Each round the dispatcher writes `family_state.json`, runs `scripts/family_search.py step` and
+executes the lanes and agents it returns. After validating the spec, the scheduler performs
+the following steps.
 
 1. **Partitions** configs by their resolved operator interface, precision, layout, semantics, graph
    contract, backend, mode and signature rank. The scheduler reads caller descriptors and task metadata.
@@ -337,7 +363,7 @@ Rules the dispatcher enforces:
   `mode`, `target_language`, `budget`, `gpu_mode`, `task`, `use_learned_kb`, `update_experience`,
   `warm_start` and `apply_to_original` are accepted there (`defaults` may also carry `gpu_ids`, used
   when the call has none). Parent `mode`, `target_language`, `budget`, `task` and the KB switches are
-  ignored on this path. `target_language` must resolve for every config: it selects the warm-start KB
+  ignored for explicitly supplied families. `target_language` must resolve for every config: it selects the warm-start KB
   page and the export adapter.
 - `mode` is `optimize` or `author` per config. Parent `mode: "bakeoff"` is rejected.
 - `apply_to_original` is always `"false"`. Each job writes only to `<eval_dir>/configs/<id>/lane` or
@@ -345,12 +371,16 @@ Rules the dispatcher enforces:
 - Supply `configs` or an `inventory` containing `records` or an absolute JSON/JSONL `path`. An
   inventory can also declare a shared `config`, `source` and `scope`. For example, records
   `[{"M":1,"N":8,"K":8},{"M":2,"N":8,"K":8}]` can share one kernel path and contract.
-  Missing IDs are derived from the workload identity, target, contract and signature.
+  Missing IDs are derived from the family, operator, target, contract and signature.
 - Declare named `deployment.signature_axes` and list any categorical axes in
   `deployment.categorical_axes`. Optional `signature_ranges` are recorded as metadata. Dispatch
   uses the exact observed signature, actual GPU target and resolved contract stored in the manifest.
 - The initial generation lanes must fit in `max_lanes`. Freeze jobs and cached or reused measurements
   are outside both caps; cells the replay budget cannot reach are reported as `untested`.
+- Set `family_spec.specialize_configs` to a list of config IDs for independent optimization,
+  or `"all"` to request one independent search per config. The default `[]` lets GEAK allocate
+  search. Each requested supported config reserves a full lane and one origin replay, even when
+  the registry already has a winner. Its export is exact-only. Shared candidates can still win.
 - With `prior_manifest`, its artifacts are candidates for partitions with the same contract and
   language, and a partition they cover starts without a generation lane. Prior evidence measured on
   identical artifact bytes, build, cases, oracle, harness, timing protocol, hardware, runtime and
@@ -366,11 +396,63 @@ and returns as the same objects:
 
 | File | Content |
 |---|---|
+| `family_spec.json` | Automatically prepared family and inventory, checked by digest on subsequent steps |
 | `family_plan.json` | partitions, representatives and why, groups and strategy hints, budget and tolerance policy |
 | `family_selection.json` | every candidate, the replay rows (candidate × config × case), selection per config, compositions, gap filling, untested cells |
 | `dispatch_manifest.json` | `revision`, `artifacts` (relative `path`, `abs_path`, `entrypoint`, sha256), exact `entries` with their evidence, `inventory`, `fallback`; written only when it validates |
 | `family_results.json` | one record per config (lane, freeze, selection), summary counts, manifest status, inventory diff |
 | `family_report.md` | rendered by the writer from the JSON files; the JSON is authoritative |
+
+#### Reuse across workloads
+
+Config-aware runs share a per-user registry by default at
+`$XDG_DATA_HOME/geak/strategy_registry` or `~/.local/share/geak/strategy_registry`.
+Set `GEAK_STRATEGY_REGISTRY_DIR` to an absolute path to use a persistent volume across
+container replacements. An absolute `args.strategy_registry_dir` overrides the environment
+for one run. Pass JSON `null` to disable registry reads and writes for that run.
+The plan and workflow result show the resolved `strategy_registry_dir` when enabled.
+
+For inferred families, GEAK derives `family_id` from the operator and `workload_id` from the
+resolved task directory and any explicit workload path. Reusing the same paths advances that
+workload's revision when publication succeeds. Set `args.workload_id` to keep a workload's
+identity across moves or distinguish multiple workloads in one task directory. For supplied
+specs, set `family_spec.workload_id` to a stable, distinct ID (default `family_id`).
+For example, extend the GEMM call above with the following settings.
+
+```js
+args.strategy_registry_dir = "/data/geak/operator-strategies";
+args.family_spec.workload_id = "decode_tp4";
+args.family_spec.specialize_configs = ["m16"];
+```
+
+Use a fresh evaluation directory per run. Compatible kernels from any workload can compete.
+Matching verification evidence saves a replay. Changes to cases, weights, oracle, environment,
+timing protocol or reference require fresh measurement. An exact-only kernel stays on its
+verified signature. The output includes `summary.registry_hits`, `summary.specialized_lanes`
+and, on successful registry publication, `active_manifest_path`.
+
+The registry uses SQLite, content-addressed Python packages and independent snapshots per
+`(workload_id, family_id)`. The scheduler reads the active revision automatically. A concurrent
+change to the same workload blocks stale publication. Start a fresh run to compare against the
+new incumbent. Resolve the active snapshot with the command below. Add `--rollback 1` to
+validate and activate revision 1.
+
+```sh
+python3 kernel_workflow/scripts/family_registry.py /data/geak/operator-strategies \
+  --workload-id decode_tp4 --family-id gemm_n2048_k1024
+```
+
+When a package fails a later correctness check, `StrategyRegistry.revoke(source_digest, reason)`
+excludes those bytes from subsequent registry lookups, activation and rollback across workloads.
+Existing standalone snapshots contain private copies. Refresh their deployment after revocation.
+Receipt version 3 binds case descriptors and weights. Older snapshots supply candidates for
+fresh replay before the registry reuses their measurements.
+
+For an older per-config run, pass its parsed `implementation_catalog.json` as `args.legacy_catalog`
+and supply `args.legacy_sources[implementation_id] = {workspace, base_commit}` when provenance is
+missing. Use absolute workspace and patch paths, and the full Git commit ID for the patch base.
+The exporter reconstructs each matching patch and the scheduler verifies the callable on the
+current exact signature. See `family_results.json` for import diagnostics.
 
 `scripts/geak_dispatch.py` loads a manifest at run time: `Dispatcher(path).resolve(family_id, target,
 contract, signature)` returns the selected entrypoint after checking the file's sha256, or the
@@ -470,7 +552,7 @@ roles/               director, tech_lead, engineer, deep_engineer (deep_explore)
                      verify_engineer, integrator, oracle_freezer (bake-off freeze),
                      update_experience (learned-card curation, every run),
                      researcher (DRA, opt-in),
-                     operator_family_planner, family_exporter, family_replayer,
+                     operator_family_preparer, operator_family_planner, family_exporter, family_replayer,
                      strategy_composer (config_aware shared search)
 knowledge/           optimization_strategies, hip/triton/wrapper, profiling_guide,
                      amd_instinct (CDNA gfx942/gfx950), amd_rdna4 (RDNA4 gfx1201),
@@ -489,7 +571,8 @@ scripts/             gpu_lock.sh (single-GPU, pool and multi-GPU group leases), 
                      test_mode_dispatch.js (regression guard: mode dispatch + bake-off lane
                      routing; stubs the runtime, no GPU/agent — `node scripts/test_mode_dispatch.js`),
                      test_config_aware.js (same harness for the config_aware family path),
-                     test_family_lane.js (family args of kernel_lane.js), family_search.py
+                     test_family_lane.js (family args of kernel_lane.js), family_prepare.py (task inventory),
+                     family_registry.py (cross-workload reuse and snapshot activation), family_search.py
                      (the config_aware search: every step's decisions and the final files),
                      family_tools.py (artifact export/bind/digest), geak_dispatch.py (dispatch_manifest resolver)
 ```

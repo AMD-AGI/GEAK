@@ -9,9 +9,10 @@ The workflow has already done two things you must not change:
   `contract.graph`, target language, mode, signature rank). Only configs of one partition can share a
   callable. Configs without a signature, or whose language has no export adapter, are partitions that
   run one lane per config (`shared_search: false`).
-- **Representatives.** Inside each shared partition the workflow picked the configs that get a full
-  generation lane (by workload weight and by signature distance). Every other config is only frozen;
-  the callables the representatives produce are replayed on it and measured.
+- **Search allocation.** The scheduler picked shared representatives by workload weight and
+  signature distance. `SPECIALIZE_CONFIGS` lists independent lanes that may use shape-specific
+  constants. Suggest algorithms for these exact signatures even if prior implementations exist.
+  Other configs start with a frozen benchmark and can receive a later generation lane.
 
 Your plan is a hint for the generation lanes, not a routing decision: each lane's TechLead may drop it
 after profiling, and only measured results count. The groups do not decide which config runs a lane.

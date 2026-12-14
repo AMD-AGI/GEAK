@@ -292,9 +292,12 @@ def test_prior_receipt_requires_matching_runtime_build_and_incumbent():
     x = sample_candidate(f, c)
     x["artifact"]["prior_artifact_id"] = "a1"
     ev = {**receipt(lane), "repeats": 3, "build_identity": x["artifact"]["build_identity"], "incumbent": None,
-          "entrypoint": "gemm", "receipt_version": fs.RECEIPT_VERSION}
+          "entrypoint": "gemm", "receipt_version": fs.RECEIPT_VERSION, "case_identity": f.case_identity(c)}
     f.prior_entries = [dict(artifact_id="a1", target="gfx950", signature=c["signature"], contract=f.contract_of(c), evidence=ev)]
     assert f.prior_evidence(x, c)["reused"] == "prior_manifest"
+    ev.pop("case_identity")
+    assert f.prior_evidence(x, c) is None
+    ev["case_identity"] = f.case_identity(c)
     ev.pop("receipt_version")
     assert f.prior_evidence(x, c) is None
     ev.update(receipt_version=fs.RECEIPT_VERSION, entrypoint="other_in_same_module")

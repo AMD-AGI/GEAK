@@ -3505,7 +3505,7 @@ bash ${WORKFLOW_DIR}/scripts/materialize_workspace.sh \\
 KERNEL_KNOWLEDGE_DIR per your role's "operator/language SOTA knowledge (REFERENCE ONLY)" section
 (facts/how-to only; measure everything; never go below baseline).
 Save best_patch.diff via \`cd <KERNEL_PATH> && git diff > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
-${FAMILY_LANE ? `Operator family: before editing the materialized workspace, attach a private Git index at its canonical base: run git clone --quiet --bare --shared "${CANONICAL}" "${d.out_dir}/workspace/.git" && git -C "${d.out_dir}/workspace" config core.bare false && git -C "${d.out_dir}/workspace" read-tree HEAD. For new source files use git add -N. Save the diff limited to the source files you actually changed (materialization deliberately excludes build outputs). Also save a correct patch if ANY case reduces baseline latency by more than ${MIN_IMPROVE}, regardless of aggregate, and report every case in per_case. Keep the entrypoint unchanged and use runtime shape arguments.\n` : ''}
+${FAMILY_LANE ? `Operator family: before editing the materialized workspace, attach a private Git index at its canonical base: run git clone --quiet --bare --shared "${CANONICAL}" "${d.out_dir}/workspace/.git" && git -C "${d.out_dir}/workspace" config core.bare false && git -C "${d.out_dir}/workspace" read-tree HEAD. For new source files use git add -N. Save the diff limited to the source files you actually changed (materialization deliberately excludes build outputs). Also save a correct patch if ANY case reduces baseline latency by more than ${MIN_IMPROVE}, regardless of aggregate, and report every case in per_case. Keep the entrypoint unchanged. ${FAMILY_CONFIG?.specialize ? 'Tune for this exact signature only. Shape-specific constants are allowed.' : 'Use runtime shape arguments.'}\n` : ''}
 ## Inputs
 ${cfg({
         ...(EVO ? { EVOLUTION: EVO.engineerInput(d) } : {}),
@@ -3525,6 +3525,7 @@ ${cfg({
         GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
         ...KB_INPUTS,
         ...(FAMILY_SIBLINGS ? { FAMILY_SIBLINGS, FAMILY_TASK: TASK } : {}),
+        ...(FAMILY_CONFIG?.specialize ? { FAMILY_CONFIG, FAMILY_TASK: TASK } : {}),
       })}
 
 Return ONLY the worker_result.json structure as StructuredOutput.` +

@@ -186,6 +186,17 @@ use path_to_GEAK/kernel_workflow to optimize path_to_GEAK/examples/tasks/knn
 use path_to_GEAK/kernel_workflow to optimize /path/to/silu, budget 8, focus on wrapper overhead
 ```
 
+For several configurations of one operator, include `config_aware on` in the request.
+
+```
+please optimize /path/to/gemm_task with config_aware on
+```
+
+The calling agent passes `config_aware: "on"` with the usual `kernel_path` and `workflow_dir`.
+GEAK discovers concrete cases, searches compatible configurations together, and maintains a
+[persistent strategy registry](kernel_workflow/README.md#reuse-across-workloads). Omit the flag
+for the standard single-kernel workflow.
+
 ### Batch (many kernels at once)
 
 Spawn one agent per kernel with isolated GPU assignments; GPU access is serialized via

@@ -78,10 +78,14 @@ const throwsOf = async (args, stubs) => {
 // The family_step agent: write the state, run family_search.py, return what it printed.
 const familyStep = (prompt) => {
   const m = prompt.match(/````json\n([\s\S]*?)\n````/);
-  fs.mkdirSync(OUT, { recursive: true });
-  const statePath = path.join(TMP, 'family_state.json');
+  const target = JSON.parse(m[1]).family_dir;
+  const out = target.startsWith(TMP.replace(/\\/g, '/') + '/') ? target : OUT;
+  fs.mkdirSync(out, {recursive:true});
+  const statePath = path.join(out, 'family_state.json');
   fs.writeFileSync(statePath, m[1]);
-  const r = spawnSync(PY, ['-B', SEARCH, 'step', '--state', statePath, '--out-dir', OUT], { encoding: 'utf8' });
+  const r = spawnSync(PY, ['-B', SEARCH, 'step', '--state', statePath, '--out-dir', out], {
+    encoding: 'utf8', env: {...process.env, XDG_DATA_HOME: TMP, GEAK_STRATEGY_REGISTRY_DIR: ''},
+  });
   if (r.error) throw r.error;
   if (r.status !== 0 && !r.stdout) throw new Error(`family_search.py exited ${r.status}: ${r.stderr}`);
   return JSON.parse(r.stdout);
@@ -104,7 +108,8 @@ const spec = (extra) => ({
   ...(extra || {}),
 });
 const famArgs = (extra) => ({
-  config_aware: 'true', workflow_dir: WF_DIR, eval_dir: FAM_DIR, gpu_ids: '0,1,2', family_spec: spec(), ...(extra || {}),
+  config_aware: 'true', workflow_dir: WF_DIR, eval_dir: FAM_DIR, gpu_ids: '0,1,2',
+  family_spec: spec(), strategy_registry_dir: null, ...(extra || {}),
 });
 // `- KEY: value` lines of a roleAgent prompt.
 const inp = (prompt, key) => {
@@ -170,6 +175,7 @@ const writeBranchReceipts = (dir, artifact, composition, caseIds, result) => {
 };
 const agents = (o) => async (label, prompt) => {
   if (label === 'file_writer:family_step') return o && o.step ? o.step(prompt) : familyStep(prompt);
+  if (label === 'operator_family_preparer:prepare') return o?.discovered;
   if (label === 'file_writer:persist_llm_stats') return { written: true, ok: true };
   if (label === 'operator_family_planner:plan') return o && o.plan !== undefined ? o.plan : null;
   if (label.startsWith('family_exporter:')) {
@@ -229,7 +235,8 @@ const laneCall = (trace, id, kind) => trace.workflowCalls.find((c) => c.args.eva
     const { run, trace } = build(a, {});
     await run();
     const c = trace.workflowCalls[0];
-    ok(trace.workflowCalls.length === 1 && c.args.kernel_path === '/tmp/k' && !c.args.eval_dir,
+    ok(trace.workflowCalls.length === 1 && c.args.kernel_path === '/tmp/k' && !c.args.eval_dir &&
+      trace.agentCalls.length === 0 && !('strategy_registry_dir' in c.args),
       `config_aware=${JSON.stringify(v)} keeps the single-lane pass-through`, JSON.stringify(c && c.args.eval_dir));
   }
   for (const v of [undefined, 'false', 'off']) {
@@ -242,6 +249,62 @@ const laneCall = (trace, id, kind) => trace.workflowCalls.find((c) => c.args.eva
     const { r, trace } = await runFam({ config_aware: v });
     ok(r && r.mode === 'config_aware' && trace.workflowCalls.length === 5,
       `config_aware=${JSON.stringify(v)} starts one job per config without a parent kernel_path`, `n=${trace.workflowCalls.length}`);
+  }
+
+  console.log('\n# B. automatic task preparation and default persistent registry');
+  {
+    const registry = path.join(TMP, 'geak', 'strategy_registry');
+    const task = (name) => {
+      const root = path.join(TMP, name);
+      fs.mkdirSync(root);
+      fs.writeFileSync(path.join(root, 'meta.json'), JSON.stringify({
+        ...cfg('task').op_spec, graph:{execution:'eager'}, backend:'triton',
+        cases: MS.map(M => ({name:'c0', signature:{M, N:2048, K:1024}})),
+      }));
+      return root;
+    };
+    const coldPath = task('taskA');
+    const short = (kernel_path) => ({kernel_path, workflow_dir: WF_DIR, config_aware: 'on', exp_root: TMP.replace(/\\/g, '/')});
+    const run = async (kernel_path, name) => {
+      const b = build(short(kernel_path), {
+        agent: (label, p) => label === 'file_writer:family_setup'
+          ? {eval_dir: p.match(/d="([^"]+)\$\(date/)[1] + name} : agents()(label, p), lane: laneStub(),
+      });
+      return {r: await b.run(), trace: b.trace};
+    };
+    const cold = await run(coldPath, 'cold');
+    const warm = await run(task('taskB'), 'warm');
+    const again = await run(coldPath, 'again');
+    ok(cold.r.summary.selected === MS.length && cold.r.summary.lanes_started === 1 &&
+      cold.r.family_spec_path.endsWith('/family_spec.json') && cold.r.family_id === 'gemm' &&
+      cold.trace.workflowCalls.every(c => c.args.family_config.cases[0].case_id === 'c0') &&
+      !cold.trace.agentCalls.some(a => a.label === 'operator_family_preparer:prepare'),
+      'kernel_path + config_aware on discovers all task cases and starts shared search');
+    ok(cold.r.workload_id !== warm.r.workload_id && warm.r.summary.registry_hits === MS.length &&
+      warm.r.summary.lanes_started === 0 && fs.existsSync(path.join(registry, 'registry.sqlite3')) &&
+      path.resolve(warm.r.strategy_registry_dir) === registry && cold.r.active_manifest_path !== warm.r.active_manifest_path,
+      'new workload reuses the default registry and publishes its own snapshot');
+    ok(cold.r.workload_id === again.r.workload_id && JSON.parse(fs.readFileSync(again.r.manifest_path)).revision === 2 &&
+      JSON.parse(fs.readFileSync(warm.r.manifest_path)).revision === 1 &&
+      path.resolve(JSON.parse(fs.readFileSync(again.r.state_path)).strategy_registry_dir) === registry,
+      'rerunning the task advances only its own revision and records the resolved registry path');
+    const manual = await runFam({kernel_path: '/absent', strategy_registry_dir: undefined});
+    ok(path.resolve(manual.r.strategy_registry_dir) === registry && manual.r.family_id === spec().family_id &&
+      !manual.r.family_spec_path, 'explicit family_spec bypasses preparation and uses the same default registry');
+    const testsOnly = path.join(TMP, 'tests-only');
+    fs.mkdirSync(testsOnly);
+    fs.writeFileSync(path.join(testsOnly, 'test_gemm.py'), 'SHAPES = [(48,2048,1024),(256,2048,1024)]');
+    const {r, trace} = await runFam({kernel_path:testsOnly, family_spec:undefined, budget:3, specialize_configs:'all'}, {
+      discovered:{operator:'gemm', target_language:'triton', source:'test_gemm.py:SHAPES',
+        signature_axes:['M','N','K'], cases:[{signature:[48,2048,1024]}, {signature:[256,2048,1024]}],
+        op_spec:{...cfg('task').op_spec, graph:{execution:'eager'}}},
+    });
+    ok(r.summary.specialized_lanes === 2 && !r.active_manifest_path && trace.workflowCalls.every(c => c.args.budget === 3) &&
+      trace.agentCalls.filter(a => a.label === 'operator_family_preparer:prepare').length === 1,
+      'test-only task uses read-only discovery once, preserving budget, specialization and registry opt-out');
+    const failed = await throwsOf({...short(testsOnly), eval_dir:FAM_DIR},
+      {agent: agents({discovered: {source:'test_gemm.py', error:'symbolic only'}})});
+    ok(/symbolic only/.test(failed.msg) && !failed.trace.workflowCalls.length, 'ambiguous inputs stop before launching lanes');
   }
 
   console.log('\n# C. validation happens before any lane');
@@ -294,6 +357,25 @@ const laneCall = (trace, id, kind) => trace.workflowCalls.find((c) => c.args.eva
   }
 
   console.log('\n# D. partitions, representatives and lane arguments');
+  {
+    const { r, trace } = await runFam({ family_spec: spec({ specialize_configs: 'all', replay_budget: MS.length }) });
+    ok(trace.workflowCalls.length === MS.length && trace.workflowCalls.every(({args}) =>
+      args.family_config.specialize && !args.family_siblings && !args.task.includes('HARD REQUIREMENT')),
+      'all requests one independent lane per signature');
+    ok(r.summary.specialized_lanes === MS.length && r.manifest.entries.length === MS.length &&
+      replays(trace).every(pair => pair.split('.')[0] === pair.split('@')[1]) &&
+      r.manifest.artifacts.every(a => a.only_signature), 'exact lanes spend one replay on each own config');
+  }
+  {
+    const root = path.join(TMP, 'registry');
+    const first = await runFam({strategy_registry_dir: root, family_spec: spec({workload_id: 'A'})});
+    const second = await runFam({strategy_registry_dir: root, family_spec: spec({workload_id: 'B', family_id: 'other_gemm',
+      specialize_configs:['m2']})}, {speed: cand => cand === 'm2.final' ? 2 : 1.5});
+    ok(first.r.active_manifest_path && second.r.manifest.workload_id === 'B' &&
+      second.r.summary.registry_hits === MS.length && second.r.summary.specialized_lanes === 1 &&
+      replays(second.trace).join() === 'm2.final@m2' && sel(second.r,'m2').selected === 'm2.final',
+      'cross-workload hits skip optional lanes and preserve a requested independent search');
+  }
   {
     const { r, trace } = await runFam({});
     const p = r.plan.partitions;

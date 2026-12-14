@@ -13,8 +13,11 @@ replay and composition result recorded so far, and prints the next batch of acti
 family_selection.json, family_results.json, dispatch_manifest.json and family_report.md and adds
 ``"final": {...}``. The command is deterministic: the same state always gives the same answer.
 
+For a task directory, an initial state with "prepare" snapshots family_spec.json. The dispatcher
+then supplies prepared_digest in place of spec, so every subsequent step uses the same inventory.
+
 State written by the workflow:
-  family_dir, gpu_count, isolate, spec (args.family_spec), prior_manifest, args (min_improve, noise_k,
+  family_dir, gpu_count, isolate, spec (args.family_spec) or prepared_digest, prior_manifest, args (min_improve, noise_k,
   noise_repeats, expected_gfx, expected_target), lanes (one record per finished lane: config_id, role,
   error and the lane's result fields), results (agent answers keyed by "<type>:<action id>").
 """
@@ -25,17 +28,26 @@ import argparse
 import hashlib
 import json
 import math
-import os
-import tempfile
 import re
-from statistics import median
+import sqlite3
 import sys
 from pathlib import Path
+from statistics import median, stdev
+
+from family_prepare import NeedDiscovery, prepare
+from family_registry import (
+    StrategyRegistry,
+    default_registry_dir,
+    digest,
+    store_package,
+    write_bytes_atomic,
+)
 from family_tools import read_branch_receipts, read_execution_receipts
+from geak_dispatch import supports
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
-RECEIPT_VERSION = 2
+RECEIPT_VERSION = 3
 LANE_FIELDS = ["mode", "target_language", "budget", "gpu_mode", "task",
                "use_learned_kb", "update_experience", "warm_start", "apply_to_original"]
 # Values kernel_lane.js understands; anything else would silently become its default.
@@ -386,6 +398,11 @@ def validate(state):
     args = obj0(state.get("args"))
     family_id = text(S.get("family_id")) or ""
     need(safe_id(family_id), "family_id must be a non-empty [A-Za-z0-9._-] identifier")
+    workload_id = S.get("workload_id", family_id)
+    need(safe_id(workload_id), "workload_id must be a non-empty [A-Za-z0-9._-] identifier")
+    registry_dir = state.get("strategy_registry_dir")
+    if registry_dir is not None:
+        need(text(registry_dir) and Path(registry_dir).is_absolute(), "strategy_registry_dir must be an absolute path")
     operator = text(S.get("operator")) or ""
     need(operator, "operator must be a non-empty string")
     defaults = {} if S.get("defaults") is None else S["defaults"]
@@ -513,9 +530,27 @@ def validate(state):
     ids = [c["id"] for c in configs if safe_id(c["id"])]
     for d in sorted({i for i in ids if ids.count(i) > 1}):
         errs.append(f"duplicate config id '{d}'")
+    specialize = S.get("specialize_configs", [])
+    if specialize == "all":
+        specialize = ids
+    need(isinstance(specialize, list) and all(safe_id(i) and i in ids for i in specialize)
+         and len(set(specialize)) == len(specialize), 'specialize_configs must be "all" or distinct known config IDs')
+    catalog = state.get("legacy_catalog")
+    if catalog is not None:
+        need(is_obj(catalog) and catalog.get("operator") == operator and isinstance(catalog.get("implementations"), list)
+             and catalog.get("signature_axes") == axes, "legacy_catalog requires matching operator, axes and implementations[]")
+        need(is_obj(state.get("legacy_sources", {})), "legacy_sources must map implementation IDs to source snapshots")
     prior = state.get("prior_manifest")
-    if need(prior is None or is_obj(prior), "prior_manifest must be an already-parsed object") and prior:
-        need(prior.get("workload_id") == family_id, f"prior_manifest.workload_id must be '{family_id}'")
+    if prior is not None and need(is_obj(prior), "prior_manifest must be an already-parsed object"):
+        need(prior.get("workload_id") == workload_id, f"prior_manifest.workload_id must be '{workload_id}'")
+        families = prior.get("families")
+        if families is not None:
+            need(isinstance(families, list) and any(obj0(f).get("family_id") == family_id for f in families),
+                 "prior_manifest must contain the requested family")
+        elif workload_id != family_id:
+            need(isinstance(prior.get("entries"), list) and
+                 any(obj0(e).get("family_id") == family_id for e in prior["entries"]),
+                 "prior_manifest must identify the requested family")
         need(is_int(prior.get("revision")) and prior["revision"] > 0, "prior_manifest.revision must be a positive integer")
         need(isinstance(prior.get("artifacts"), list) and isinstance(prior.get("entries"), list),
              "prior_manifest needs artifacts[] and entries[]")
@@ -523,6 +558,7 @@ def validate(state):
         return None, errs
     return {
         "family_id": family_id, "operator": operator, "description": text(S.get("description")) or "",
+        "workload_id": workload_id, "specialize": set(specialize), "registry": None,
         "deployment": dep, "axes": axes, "gfx": gfx, "target": target, "initial_lanes": initial,
         "max_lanes_in": max_lanes, "replay_budget_in": replay_budget, "fallback": fb, "configs": configs,
         "prior": prior, "inventory_source": inventory,
@@ -543,12 +579,21 @@ class Family:
         self.noise_k = fnum(args.get("noise_k"), 2, lambda x: x > 0)
         self.repeats = round(fnum(args.get("noise_repeats"), 3, lambda x: x >= 2))
         self.by_id = {c["id"]: c for c in self.configs}
+        self.import_errors = []
+        self.registry_evidence = {}
+        self.registry_targets = {}
+        self.active_entries = {}
         self.tools = None
         self._partition()
 
     # partitions, prior candidates, budgets, representatives
     def contract_of(self, c):
         return c["contract"]
+
+    def compatibility(self, p):
+        return {"operator": self.operator, "contract": p["contract"], "adapter": p["adapter"],
+                "target_product": self.target, "axes": self.axes,
+                "categorical_axes": sorted(obj0(self.deployment).get("categorical_axes", []))}
 
     def _partition(self):
         parts = []
@@ -571,9 +616,18 @@ class Family:
         self.part_by_id = {p["partition_id"]: p for p in parts}
 
         prior = self.prior or {}
+        info = next((v for v in prior.get("families", []) if obj0(v).get("family_id") == self.family_id), {})
+        if info and (info.get("operator") != self.operator or info.get("signature_axes") != self.axes):
+            prior = {}
+            self.import_errors.append("prior operator or signature axes differ")
         self.prior_arts = {}
         for a in prior.get("artifacts") or []:
-            if not (is_obj(a) and safe_id(a.get("artifact_id")) and text(a.get("entrypoint")) and text(a.get("source_path"))):
+            if not (is_obj(a) and safe_id(a.get("artifact_id")) and text(a.get("entrypoint")) and text(a.get("source_path"))
+                    and isinstance(a.get("preconditions", []), list)
+                    and all(is_obj(q) for q in a.get("preconditions", []))):
+                continue
+            if self.registry and a.get("source_digest") in self.registry.revoked:
+                self.import_errors.append(f"revoked prior artifact {a['artifact_id']}")
                 continue
             sources = []
             if self.state.get("prior_manifest_dir") and text(a.get("path")):
@@ -581,8 +635,10 @@ class Family:
             if text(a.get("abs_path")):
                 sources.append(Path(a["abs_path"]))
             source = next((p for p in sources if p.is_absolute() and verified_file(p, a.get("source_digest"))), None)
-            if source is not None:
+            if source is not None and obj0(a.get("build_identity")):
                 self.prior_arts[a["artifact_id"]] = {**a, "abs_path": source.resolve().as_posix()}
+            else:
+                self.import_errors.append(f"missing or invalid prior artifact {a['artifact_id']}")
         self.prior_entries = [e for e in prior.get("entries") or [] if is_obj(e) and e.get("family_id") == self.family_id
                               and e.get("artifact_id") in self.prior_arts]
         for p in filter(self.shared, parts):
@@ -595,27 +651,48 @@ class Family:
                         and (not art.get("only_signature") or any(c["signature"] == art["only_signature"] for c in p["configs"]))
                         and e["artifact_id"] not in p["prior"]):
                     p["prior"].append(e["artifact_id"])
+            if self.registry:
+                self.load_registry(p)
 
-        def slots(p):
-            if not self.shared(p):
-                return len(p["configs"])
-            return 0 if p["prior"] else min(self.initial_lanes, len(p["configs"]))
-
-        self.required_lanes = sum(slots(p) for p in parts)
-        self.max_lanes = self.max_lanes_in or 2 * sum(self.initial_lanes if self.shared(p) else len(p["configs"]) for p in parts)
+        self.specialize = {i for i in self.specialize if self.shared(self.part_of[i])}
         self.replay_budget = self.replay_budget_in or 3 * len(self.configs)
         for p in parts:
             p["features"], p["distance"] = metric(p["configs"])
             p["boundary"] = farthest_pair(sorted(c["id"] for c in p["configs"]), p["distance"])
-            p["selection"] = (select_representatives(p["configs"], slots(p)) if self.shared(p) else
+            remaining = [c for c in p["configs"] if c["id"] not in self.specialize]
+            p["selection"] = (select_representatives(remaining, 0 if p["prior"] else self.initial_lanes) if self.shared(p) else
                               {"selected": [c["id"] for c in p["configs"]], "reasons": {}, "weighted": False, "features": []})
         self.reps = {i for p in parts for i in p["selection"]["selected"]}
+        self.required_lanes = len(self.reps) + len(self.specialize)
+        default_cap = 2 * sum(self.initial_lanes if self.shared(p) else len(p["configs"]) for p in parts)
+        self.max_lanes = self.max_lanes_in or max(default_cap, self.required_lanes)
+
+    def load_registry(self, p):
+        exact, portable = [], []
+        for sid, artifact, target, signature, evidence, origin in self.registry.candidates(self.compatibility(p), self.gfx):
+            aid = "registry-" + digest([self.compatibility(p), sid])
+            if artifact.get("only_signature") and not any(c["signature"] == artifact["only_signature"] for c in p["configs"]):
+                continue
+            if aid not in self.prior_arts:
+                if not verified_file(artifact["abs_path"], artifact["source_digest"]):
+                    self.import_errors.append(f"missing or corrupt registry artifact {aid}")
+                    continue
+                self.prior_arts[aid] = artifact
+            self.registry_targets.setdefault(aid, set()).add(target)
+            self.registry_evidence.setdefault((aid, target, canon(signature)), []).append((evidence, origin))
+            if any(c["signature"] == signature for c in p["configs"]):
+                exact.append(aid)
+            else:
+                portable.append(aid)
+        p["prior"] = list(dict.fromkeys(p["prior"] + exact + portable))
 
     @staticmethod
     def shared(p):
         return bool(p["adapter"])
 
     def errors(self):
+        if len(self.specialize) > self.replay_budget:
+            return ["replay_budget cannot cover each required specialization's origin"]
         if self.required_lanes > self.max_lanes:
             return [f"the initial generation lanes ({self.required_lanes}) exceed max_lanes ({self.max_lanes})"]
         return []
@@ -625,6 +702,7 @@ class Family:
         isolate = self.state.get("isolate") is True
         return {"type": "plan", "id": "plan", "inputs": {
             "FAMILY_ID": self.family_id, "OPERATOR": self.operator, "DESCRIPTION": self.description,
+            "SPECIALIZE_CONFIGS": sorted(self.specialize),
             "DEPLOYMENT": self.deployment or {}, "SIGNATURE_AXES": self.axes or [],
             "EXPECTED_GFX": self.gfx or "unknown (each lane detects the GPU on-box)",
             "GPU_POOL_SIZE": self.state.get("gpu_count") or 1,
@@ -695,18 +773,22 @@ class Family:
             "budget": {"initial_lanes": self.initial_lanes, "max_lanes": self.max_lanes, "replay_budget": self.replay_budget},
             "tolerance_policy": {"min_improve": self.min_improve, "k": self.noise_k, "repeats": self.repeats},
             "prior_revision": self.prior["revision"] if self.prior else None,
+            "workload_id": self.workload_id, "specialize_configs": sorted(self.specialize),
+            "strategy_registry_dir": self.registry.root.as_posix() if self.registry else None,
+            "registry_watermark": self.registry.watermark if self.registry else None,
         }
 
     # lanes
     def siblings(self, c):
         return [{"id": x["id"], "signature": x["signature"]} for x in self.part_of[c["id"]]["configs"] if x["id"] != c["id"]]
 
-    def task(self, c):
+    def task(self, c, specialized=False):
         hypotheses = self.group_of[c["id"]]
         sig = lambda x: f"[{', '.join(map(str, x['signature']))}]" if x["signature"] else ""
-        sib = [x["id"] + sig(x) for x in self.siblings(c)] if self.shared(self.part_of[c["id"]]) else []
+        sib = [x["id"] + sig(x) for x in self.siblings(c)] if self.shared(self.part_of[c["id"]]) and not specialized else []
         lines = [
             f"[Operator-family generation lane] family={self.family_id} operator={self.operator} config={c['id']} {sig(c)}",
+            "Optimize only this exact signature. Shape-specific implementations are allowed." if specialized else "",
             f"siblings that will replay the callable you produce: {'; '.join(sib)}" if sib else "",
             "HARD REQUIREMENT: keep the entrypoint and its call signature unchanged and keep every shape value a runtime "
             "argument; never bake this config's shape into constants. State any precondition the kernel needs (for example "
@@ -732,6 +814,9 @@ class Family:
                 args["family_config"]["cases"] = c["cases"]
         if role == "freeze":
             args.update(stop_after="benchmark", task=c["task"], family_repeats=self.repeats)
+        elif role == "specialized":
+            args["family_config"]["specialize"] = True
+            args.update(task=self.task(c, specialized=True), family_repeats=self.repeats)
         elif self.shared(self.part_of[c["id"]]):
             args.update(task=self.task(c), family_siblings=self.siblings(c), family_repeats=self.repeats)
         else:
@@ -747,7 +832,7 @@ class Family:
         for c in self.configs:
             mine = sorted(recs.get(c["id"], []), key=lambda r: order.get(r.get("role"), 3))
             for r in mine:
-                if r.get("role") in ("representative", "gap_fill") and c["id"] not in self.gen:
+                if r.get("role") in ("representative", "gap_fill", "specialized") and c["id"] not in self.gen:
                     speedup = next((num(r.get(k)) for k in ("final_speedup", "final_weighted", "final_geomean")
                                     if num(r.get(k)) is not None), None)
                     vs = low(r.get("validation_status"))
@@ -830,6 +915,8 @@ class Family:
             return f"artifact file must live under {d}"
         if not HEX64.fullmatch(str(a.get("source_digest") or "")):
             return "artifact source_digest is not a sha256 hex digest"
+        if self.registry and a["source_digest"] in self.registry.revoked:
+            return "artifact has been revoked"
         if not text(a.get("entrypoint")):
             return "artifact has no entrypoint"
         if not obj0(a.get("build_identity")):
@@ -860,9 +947,15 @@ class Family:
         for p in filter(self.shared, self.parts):
             for aid in p["prior"]:
                 a = self.prior_arts[aid]
-                targets = {e["target"] for e in self.prior_entries if e["artifact_id"] == aid}
-                cands.append({"candidate_id": f"prior.{aid}.{p['partition_id']}", "partition_id": p["partition_id"],
-                              "origin": "prior_manifest", "origin_config": None, "status": "prior",
+                registered = aid in self.registry_targets
+                targets = self.registry_targets.get(aid) or {e["target"] for e in self.prior_entries if e["artifact_id"] == aid}
+                candidate_id = f"prior.{aid}.{p['partition_id']}"
+                if not registered:
+                    for c in p["configs"]:
+                        if self.frozen(c["id"]) and self.prior_entry(aid, c):
+                            self.active_entries[c["id"]] = candidate_id
+                cands.append({"candidate_id": candidate_id, "partition_id": p["partition_id"],
+                              "origin": "registry" if registered else "prior_manifest", "origin_config": None, "status": "prior",
                               "eligible": [c["id"] for c in p["configs"] if self.frozen(c["id"])
                                            and self.frozen_info[c["id"]]["gfx"] in targets
                                            and (not a.get("only_signature") or a["only_signature"] == c["signature"])],
@@ -872,15 +965,18 @@ class Family:
                                            "source_digest": a["source_digest"], "build_identity": obj0(a.get("build_identity")),
                                            "adapter": p["adapter"], "language": p["contract"]["target_language"],
                                            "prior_artifact_id": aid}})
-        lane_order = [c["id"] for c in self.configs if obj0(self.gen.get(c["id"])).get("role") == "representative"]
+        lane_order = [c["id"] for c in self.configs if obj0(self.gen.get(c["id"])).get("role") in ("representative","specialized")]
         lane_order += [r["config_id"] for r in self.lanes if r.get("role") == "gap_fill" and r.get("config_id") in self.gen]
         self.exports = []
+        self.import_catalog(cands)
         for cid in lane_order:
             p, L = self.part_of[cid], self.gen[cid]
             if not self.shared(p) or not self.frozen(cid) or not L["workspace"] or L["status"] == "lane_failed":
                 continue
             base = {"partition_id": p["partition_id"], "origin_config": cid, "status": "pending", "eligible": [],
                     "preconditions": [], "artifact": None, "generality": None, "reason": None}
+            if L["role"] == "specialized":
+                base["only_signature"] = self.by_id[cid]["signature"]
             fresh = []
             if L["status"] == "optimized":
                 fresh.append({**base, "candidate_id": f"{cid}.final", "origin": "lane_final",
@@ -898,6 +994,98 @@ class Family:
                 cands.append(x)
         self.cands = cands
         self._dedupe()
+
+    def recover_incumbents(self, selections):
+        """Bind a retained external incumbent to actual bytes before publishing its route."""
+        jobs = []
+        for c in self.configs:
+            cid = c["id"]
+            inc = c.get("incumbent")
+            if not inc or not self.frozen(cid) or selections[cid]["status"] == "selected":
+                continue
+            p = self.part_of[cid]
+            if (not self.shared(p) or inc.get("adapter") != p["adapter"] or not text(inc.get("file"))
+                    or not text(inc.get("source_path")) or not text(inc.get("entrypoint"))
+                    or not verified_file(inc["file"], inc.get("source_digest"))):
+                continue
+            # An already verified prior candidate for these exact bytes can be carried forward.
+            existing = next((x for x in self.cands if self.pass_on(x, c) and x["status"] in USABLE
+                             and x["artifact"]["source_digest"] == inc["source_digest"]
+                             and x["artifact"]["entrypoint"] == inc["entrypoint"]), None)
+            if existing:
+                selections[cid]["retained_candidate"] = existing["candidate_id"]
+                continue
+            artifact = self.artifact_of(inc, p)
+            if not artifact["build_identity"]:
+                artifact["build_identity"] = {"environment": self.frozen_info[cid]["harness_identity"]["runtime"]}
+            candidate = {"candidate_id": f"{cid}.incumbent", "origin_config": cid, "partition_id": p["partition_id"],
+                         "artifact": artifact, "origin": "incumbent", "status": "shape_specialized",
+                         "only_signature": c["signature"], "eligible": [cid], "preconditions": []}
+            key = self.cell(candidate, c)
+            measured = next((r for x in self.cands if (r := self.pass_on(x, c)) and r.get("incumbent_ms")), None)
+            if measured:
+                # The challenger replay already verified the incumbent's own execution receipts.
+                pcs = []
+                for row in measured["per_case"]:
+                    samples = row.get("incumbent_samples_ms")
+                    pc = {k: row[k] for k in ("case_id", "baseline_ms", "stock_ms", "repeats", "incumbent_ms")}
+                    pc.update(candidate_ms=row["incumbent_ms"], candidate_cv=None)
+                    if samples:
+                        pc.update(candidate_samples_ms=samples, incumbent_samples_ms=samples,
+                                  candidate_cv=stdev(samples) / (sum(samples) / len(samples)))
+                    pcs.append(pc)
+                result = {**measured, "per_case": pcs, "candidate_ms": measured["incumbent_ms"],
+                          "speedup": measured["stock_ms"] / measured["incumbent_ms"], "speedup_vs_reference": 1,
+                          "executed_source_sha256": inc["source_digest"], "correctness_source_sha256": inc["source_digest"],
+                          "timing_source_sha256": inc["source_digest"], "reused": "incumbent_measurement"}
+                result.pop("guard_checks", None)
+            elif f"replay:{key}" in self.results:
+                result = self.judge_replay(candidate, c, self.results[f"replay:{key}"], from_file=True)
+            else:
+                if self.replay_used + len(jobs) < self.replay_budget:
+                    jobs.append(self.replay_action(candidate, {**c, "incumbent": None}))
+                continue
+            self.cell_results[key] = result
+            self.cands.append(candidate)
+            self.cand_by_id[candidate["candidate_id"]] = candidate
+            if result["status"] == "pass":
+                selections[cid]["retained_candidate"] = candidate["candidate_id"]
+        return jobs
+
+    def import_catalog(self, cands):
+        """Older catalogs contain patches, never dispatchable receipts."""
+        catalog = obj0(self.state.get("legacy_catalog"))
+        for i, entry in enumerate(catalog.get("implementations", [])):
+            key = text(obj0(entry).get("implementation_id"))
+            item = obj0(entry)
+            artifact = obj0(item.get("artifact"))
+            source = obj0(self.state.get("legacy_sources", {}).get(key))
+            workspace = source.get("workspace") or item.get("workspace")
+            if not workspace and text(item.get("eval_dir")):
+                workspace = str(Path(item["eval_dir"]) / "workspace")
+            base = source.get("base_commit") or item.get("base_commit") or artifact.get("base_commit")
+            patch = text(artifact.get("path"))
+            if (not key or artifact.get("kind") != "lane_patch" or not patch or not Path(patch).is_file()
+                    or not text(workspace) or not Path(workspace).is_dir()
+                    or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", str(base))):
+                self.import_errors.append(f"legacy entry {key or i}: missing patch, workspace or recorded base")
+                continue
+            exact = obj0(item.get("coverage")).get("exact")
+            matches = [c for c in self.configs if self.frozen(c["id"]) and self.shared(self.part_of[c["id"]])
+                       and item.get("backend") == c["target_language"] and item.get("mode", "optimize") == c["mode"]
+                       and isinstance(exact, list) and c["signature"] in exact
+                       and all(c["contract"].get(k) == v for k, v in obj0(item.get("contract")).items())]
+            if len(matches) != 1:
+                self.import_errors.append(f"legacy entry {key}: missing or ambiguous compatible signature")
+                continue
+            c = matches[0]
+            p = self.part_of[c["id"]]
+            candidate = {"candidate_id": f"legacy.{i}", "partition_id": p["partition_id"], "origin": "legacy_catalog",
+                         "origin_config": c["id"], "only_signature": c["signature"], "status": "pending",
+                         "eligible": [], "preconditions": [], "artifact": None, "legacy_id": key,
+                         "source": {"workspace": workspace, "base_commit": base, "patch": patch, "round": None}}
+            self.judge_export(candidate, p, {})
+            cands.append(candidate)
 
     def judge_export(self, cand, p, probe_owners):
         origin = self.by_id[cand["origin_config"]]
@@ -926,6 +1114,10 @@ class Family:
         failure = precondition_failure(pres, origin["signature"], self.axes)
         if failure:
             cand.update(status="export_failed", reason=f"representative violates artifact precondition: {failure}")
+            return
+        if cand.get("only_signature"):
+            cand.update(artifact=self.artifact_of(a, p), preconditions=pres, status="shape_specialized",
+                        eligible=[origin["id"]], generality={"status": "exact_only"})
             return
         sib = self.sibling_for(origin["id"], p, pres)
         gkey = f"generality:{cand['candidate_id']}"
@@ -1012,9 +1204,12 @@ class Family:
                 continue
             key = (self.art_key(x, self.replay_build(x)), frozenset(x["eligible"]))
             if key in seen:
-                x.update(status="duplicate", reason=f"same artifact as {seen[key]}", eligible=[])
+                owner = seen[key]
+                if x.get("origin") == "registry":
+                    owner["registry_id"] = x["artifact"]["prior_artifact_id"]
+                x.update(status="duplicate", reason=f"same artifact as {owner['candidate_id']}", eligible=[])
             else:
-                seen[key] = x["candidate_id"]
+                seen[key] = x
 
     # replays
     def clean_cases(self, payload, frozen):
@@ -1029,6 +1224,14 @@ class Family:
                 return None
             rows[cid] = {k: row[k] for k in ("case_id", "baseline_ms", "candidate_ms", "repeats", "candidate_cv",
                                              "incumbent_ms", "branch") if k in row}
+            for name in ("candidate", "incumbent"):
+                field = name + "_samples_ms"
+                if field in row:
+                    samples = row[field]
+                    if (not isinstance(samples, list) or len(samples) != self.repeats or not all(pos(v) for v in samples)
+                            or not pos(row.get(name + "_ms")) or not math.isclose(median(samples), row[name + "_ms"], rel_tol=1e-6)):
+                        return None
+                    rows[cid][field] = samples
             rows[cid]["stock_ms"] = frozen["cases"][cid]["stock_ms"]
         return [rows[cid] for cid in frozen["cases"]]
 
@@ -1127,15 +1330,38 @@ class Family:
                 **{k: R[k] for k in hashes}, **({k: R[k] for k in inc_hashes} if inc is not None else {}),
                 **({"guard_checks": R["guard_checks"]} if cand.get("guards") else {})}
 
+    def prior_entry(self, aid, c):
+        return next((x for x in self.prior_entries if x["artifact_id"] == aid and x.get("signature") == c["signature"]
+                     and canon(x.get("contract")) == canon(self.contract_of(c))
+                     and x.get("target") == self.frozen_info[c["id"]]["gfx"]), None)
+
+    def case_identity(self, c):
+        cases = self.frozen_info[c["id"]]["cases"]
+        op = c["op_spec"]
+        inputs = {k: op[k] for k in ("inputs", "cases", "tolerances", "stock_digest", "seed") if k in op}
+        return digest([self.axes, c["signature"], c.get("cases"), inputs,
+                       {k: [v["weight"], v["observed_count"]] for k, v in cases.items()}])
+
     def prior_evidence(self, cand, c):
-        """Feed prior receipts through the same gate as fresh results on the current frozen harness."""
+        """Recheck prior receipts using the receiving workload's frozen measurements."""
         aid = cand["artifact"].get("prior_artifact_id")
         if not aid:
             return None
-        e = next((x for x in self.prior_entries if x["artifact_id"] == aid and canon(x.get("signature")) == canon(c["signature"])
-                  and canon(x.get("contract")) == canon(self.contract_of(c))
-                  and x.get("target") == self.frozen_info[c["id"]]["gfx"]), None)
-        ev = e.get("evidence") if e and is_obj(e.get("evidence")) else None
+        entry = self.prior_entry(aid, c)
+        if entry:
+            result = self.check_receipt(cand, c, obj0(entry.get("evidence")))
+            if result:
+                return {**result, "reused": "prior_manifest", "verified_by": entry["evidence"].get("verified_by")}
+        key = (cand.get("registry_id", aid), self.frozen_info[c["id"]]["gfx"], canon(c["signature"]))
+        for ev, origin in self.registry_evidence.get(key, []):
+            result = self.check_receipt(cand, c, ev)
+            if result:
+                return {**result, "reused": "registry", "verified_by": origin}
+        return None
+
+    def check_receipt(self, cand, c, ev):
+        if ev.get("case_identity") != self.case_identity(c):
+            return None
         if (not ev or ev.get("receipt_version") != RECEIPT_VERSION or ev.get("entrypoint") != cand["artifact"]["entrypoint"]
                 or ev.get("repeats") != self.repeats or not ev.get("build_identity") or ev["build_identity"] != cand["artifact"]["build_identity"]
                 or ev.get("incumbent") != c.get("incumbent")):
@@ -1144,7 +1370,36 @@ class Family:
         if incumbent and (not text(incumbent.get("file")) or not verified_file(incumbent["file"], incumbent.get("source_digest"))):
             return None
         result = self.judge_replay(cand, c, {**ev, "status": "pass"})
-        return {**result, "reused": "prior_manifest"} if result["status"] == "pass" else None
+        return result if result["status"] == "pass" else None
+
+    def evidence(self, cand, c, r):
+        return {"receipt_version": RECEIPT_VERSION, "entrypoint": cand["artifact"]["entrypoint"],
+                "case_identity": self.case_identity(c), "repeats": self.repeats,
+                "build_identity": cand["artifact"]["build_identity"], "incumbent": c.get("incumbent"),
+                **{k: r[k] for k in ("reference", "incumbent_ms", "speedup_vs_reference", "per_case",
+                                     "oracle_digest", "harness_identity", "timing_basis", "executed_source_sha256",
+                                     "correctness_source_sha256", "timing_source_sha256", "incumbent_correctness_source_sha256",
+                                     "incumbent_timing_source_sha256", "guard_checks") if k in r}}
+
+    def observations(self, revision):
+        for x in self.cands:
+            if x["status"] not in USABLE:
+                continue
+            p = self.part_by_id[x["partition_id"]]
+            artifact = {k: v for k, v in x["artifact"].items() if k != "prior_artifact_id"}
+            artifact.update(preconditions=x["preconditions"], task=p["contract"]["task"], mode=p["contract"]["mode"])
+            artifact.update({k: x[k] for k in ("only_signature", "guards", "default_strategy", "parts") if k in x})
+            for cid in x["eligible"]:
+                c = self.by_id[cid]
+                r = self.pass_on(x, c)
+                if not r:
+                    continue
+                origin = {"workload_id": self.workload_id, "family_id": self.family_id, "revision": revision,
+                          "config_id": cid, "run": self.dir, "candidate_id": x["candidate_id"],
+                          "source": x.get("source"), "reused": r.get("reused"),
+                          "stock_samples_ms": {k: v["stock_repeats_ms"] for k, v in self.frozen_info[cid]["cases"].items()}}
+                yield (self.compatibility(p), self.frozen_info[cid]["gfx"], c["signature"],
+                       artifact, self.evidence(x, c, r), origin)
 
     def cell(self, cand, c):
         return f"{cand['candidate_id']}@{c['id']}"
@@ -1176,6 +1431,25 @@ class Family:
             key = f"{cand['candidate_id']}@{cid}"
             return key in self.cell_results or any(u["cell"] == key for u in self.untested)
 
+        # Reserve one replay for every independent lane before any optional siblings or per-case patches.
+        reserved = set()
+        for cand in self.cands:
+            cid = cand.get("origin_config")
+            if (cid and cid not in reserved and self.gen.get(cid, {}).get("role") == "specialized"
+                    and cand["origin"] in ("lane_final", "lane_per_case") and cand["status"] in USABLE):
+                request(cand, self.by_id[cid])
+                reserved.add(cid)
+        for cid, candidate_id in self.active_entries.items():
+            request(self.cand_by_id[candidate_id], self.by_id[cid])
+        # Give verified exact keys first access to the replay budget when their evidence has gone stale.
+        for cand in self.cands:
+            if cand["status"] != "prior":
+                continue
+            aid = cand.get("registry_id", cand["artifact"]["prior_artifact_id"])
+            for cid in cand["eligible"]:
+                c = self.by_id[cid]
+                if (aid, self.frozen_info[cid]["gfx"], canon(c["signature"])) in self.registry_evidence:
+                    request(cand, c)
         for cand in self.cands:
             if cand["status"] not in USABLE or not cand["eligible"] or not cand.get("artifact"):
                 continue
@@ -1195,7 +1469,7 @@ class Family:
                         eligible.append(i)
             first = [i for i in dict.fromkeys([cand["origin_config"], *farthest_pair(sorted(eligible), p["distance"])])
                      if i in eligible]
-            if cand.get("origin") == "prior_manifest":
+            if cand.get("origin") in ("prior_manifest", "registry"):
                 first = eligible
             for i in first:
                 request(cand, self.by_id[i])
@@ -1262,6 +1536,14 @@ class Family:
                 return end("no_correct_candidate", "every measured candidate failed or was skipped")
             qualified = [(x, r) for x, r in passing if beats(r["speedup_vs_reference"], eps)
                          and r["candidate_ms"] <= r["stock_ms"] * (1 + eps)]
+            active = self.active_entries.get(c["id"])
+            if active and not c["incumbent"]:
+                previous = next(((x, r) for x, r in passing if x["candidate_id"] == active), None)
+                if previous and previous[1]["candidate_ms"] <= previous[1]["stock_ms"] * (1 + eps):
+                    faster = [(x, r) for x, r in qualified if r["candidate_ms"] < previous[1]["candidate_ms"] * (1 - eps)]
+                    qualified = faster or [previous]
+                elif self.cell_results.get(f"{active}@{c['id']}", {}).get("status") not in ("pass", "fail_correctness"):
+                    return end("retain_incumbent", "previous winner could not be compared")
             ch = choose([{"candidate_id": x["candidate_id"], "speedup": r["speedup"]} for x, r in qualified or passing],
                         eps, lambda i: served.get(i, 0))
             cand = {"candidate_id": ch["pick"]["candidate_id"], "speedup_vs_stock": ch["pick"]["speedup"],
@@ -1284,7 +1566,8 @@ class Family:
         """Prioritize coverage failures, then recover unexplored strategies within the same budgets."""
         lanes_started = len(self.gen)
         self.gap_log = [{"config_id": r["config_id"], "opened": True, "reason": r.get("lane_reason") or "uncovered after replay"}
-                        for r in self.lanes if r.get("role") == "gap_fill"]
+                        for r in self.lanes if r.get("role") == "gap_fill" or
+                        (r.get("role") == "specialized" and r["config_id"] not in self.specialize)]
         gaps = sorted((c for c in self.configs if self.shared(self.part_of[c["id"]]) and c["id"] not in self.gen
                        and self.frozen(c["id"]) and (sel[c["id"]]["status"] in GAP_STATUSES
                                                      or sel[c["id"]].get("material_regression"))),
@@ -1320,17 +1603,39 @@ class Family:
                         if x["partition_id"] == p["partition_id"] and x["status"] in USABLE}
             if len(attempted) >= 2 and len(distinct) == 1:
                 explore(members, attempted, p, "representatives yielded only one distinct implementation")
+        # A shared win over stock can hide a better shape-specific implementation.
+        exact = set()
+        for c in sorted(self.configs, key=lambda x: (x["priority"] if x["priority"] is not None else math.inf,
+                                                    -(x["workload_weight"] or 0), x["id"])):
+            cid = c["id"]
+            if cid in queued or cid in self.gen or sel[cid]["status"] != "selected":
+                continue
+            p = self.part_of[cid]
+            important = c["priority"] is not None or (
+                p["selection"]["weighted"] and c["workload_weight"] == max(x["workload_weight"] or 0 for x in p["configs"]))
+            if not important:
+                continue
+            tested = [x for x in self.cands if self.pass_on(x, c)]
+            unexplored = any(g["strategy"] and not set(g["config_ids"]).intersection(self.gen)
+                             for g in self.group_of[cid])
+            if len(tested) == 1 or unexplored:
+                exact.add(cid)
+                opportunities.append((c, "independent search for a priority config with limited strategy coverage"))
         batch, reserved = [], 0
         for c, reason in opportunities:
-            if lanes_started + len(batch) >= self.max_lanes or len(batch) >= (self.state.get("gpu_count") or 1):
+            if lanes_started + len(batch) >= self.max_lanes:
+                self.gap_log.append({"config_id": c["id"], "opened": False, "reason": "max_lanes exhausted"})
+                continue
+            if len(batch) >= (self.state.get("gpu_count") or 1):
                 break
-            need = sum(1 for x in self.part_of[c["id"]]["configs"] if self.frozen(x["id"]))
+            specialized = c["id"] in exact
+            need = 1 if specialized else sum(1 for x in self.part_of[c["id"]]["configs"] if self.frozen(x["id"]))
             if self.replay_used + reserved + need > self.replay_budget:
                 self.gap_log.append({"config_id": c["id"], "opened": False,
                                      "reason": f"replay_budget cannot cover {need} replay job(s)"})
                 continue
             reserved += need
-            action = self.lane_action(c, "gap_fill")
+            action = self.lane_action(c, "specialized" if specialized else "gap_fill")
             if reason:
                 action["reason"] = reason
                 existing = self.cand_by_id[sel[c["id"]]["selected"]]
@@ -1420,9 +1725,14 @@ class Family:
         self.groups()
         if "plan:plan" not in self.results:
             return [self.plan_action()]
-        lanes = [self.lane_action(c, "representative" if c["id"] in self.reps else "freeze")
-                 for c in self.configs if not any(r.get("config_id") == c["id"] for r in self.lanes)
-                 and (c["id"] in self.reps or self.shared(self.part_of[c["id"]]))]
+        lanes = []
+        started = {r["config_id"] for r in self.lanes}
+        for c in self.configs:
+            cid = c["id"]
+            if cid in started:
+                continue
+            role = "representative" if cid in self.reps else "freeze"
+            lanes.append(self.lane_action(c, "specialized" if cid in self.specialize else role))
         if lanes:
             return lanes
         self.judge_lanes()
@@ -1434,7 +1744,13 @@ class Family:
             return replays
         compose = self.compositions(self.select_all())
         replays += self.schedule_composition_replays()
-        return replays or self.gap_lanes(self.select_all()) or compose
+        actions = replays or self.gap_lanes(self.select_all()) or compose
+        if actions:
+            return actions
+        self.settle_compositions()
+        self.selections = self.select_all()
+        self.gap_lanes(self.selections)
+        return self.recover_incumbents(self.selections)
 
     def schedule_composition_replays(self):
         todo = []
@@ -1450,9 +1766,7 @@ class Family:
 
     # the final files
     def finalize(self, out_dir):
-        self.settle_compositions()
-        sel = self.select_all()
-        self.gap_lanes(sel)
+        sel = self.selections
         rows = []
         for x in self.cands:
             for c in self.configs:
@@ -1466,7 +1780,7 @@ class Family:
                     pc = times.get(case_id) or {}
                     stock = (frozen.get("cases") or {}).get(case_id) or {}
                     rows.append({"candidate_id": x["candidate_id"], "artifact": x["artifact"], "config_id": c["id"],
-                                 "case_id": case_id, **{k: r.get(k) for k in ("status", "reason", "reused")},
+                                 "case_id": case_id, **{k: r.get(k) for k in ("status", "reason", "reused", "verified_by")},
                                  "speedup_vs_stock": r.get("speedup"), "per_case": [pc] if pc else [],
                                  "latency": {"median_ms": pc.get("candidate_ms"), "repeats": pc.get("repeats"),
                                              "cv": pc.get("candidate_cv")} if pc else None,
@@ -1478,6 +1792,8 @@ class Family:
                                  "timing_basis": frozen.get("timing_basis"), "epsilon": tol.get("epsilon"),
                                  "repeats": pc.get("repeats"), "gfx": frozen.get("gfx")})
         revision = self.prior["revision"] + 1 if self.prior else 1
+        if self.registry:
+            revision = self.registry.revision
         inventory = [{"config_id": c["id"], "signature": c["signature"], "signature_ranges": c["signature_ranges"],
                       "contract": self.contract_of(c),
                       "partition_id": self.part_of[c["id"]]["partition_id"]} for c in self.configs]
@@ -1489,8 +1805,29 @@ class Family:
             "removed": [y.get("config_id") or canon(y.get("signature")) for y in prior_inv
                         if not any(inv_key(x) == inv_key(y) for x in inventory)],
         } if self.prior else None
-        chosen = [sel[c["id"]] for c in self.configs if sel[c["id"]]["status"] == "selected"]
+        chosen, fallback_checks = [], []
         arts, art_id, manifest_errors = [], {}, []
+        for c in self.configs:
+            s = sel[c["id"]]
+            if s["status"] == "selected":
+                chosen.append(s)
+            elif s.get("retained_candidate"):
+                chosen.append({**s, "selected": s["retained_candidate"]})
+            elif self.registry:
+                old = any(e.get("family_id") == self.family_id and e.get("signature") == c["signature"]
+                          and e.get("contract") == self.contract_of(c) for e in (self.prior or {}).get("entries", []))
+                inc = c["incumbent"] or {}
+                fb = self.fallback or {}
+                if fb.get("callable") and self.frozen(c["id"]) and supports(fb.get("contract") or {}, self.contract_of(c)):
+                    check = {"family_id": self.family_id, "config_id": c["id"], "contract": self.contract_of(c),
+                             "signature": c["signature"], "target": self.frozen_info[c["id"]]["gfx"]}
+                    if inc:
+                        if not HEX64.fullmatch(str(inc.get("source_digest"))) or not text(inc.get("entrypoint")):
+                            manifest_errors.append(f"{c['id']}: missing incumbent identity for fallback verification")
+                        check.update(source_digest=inc.get("source_digest"), entrypoint=inc.get("entrypoint"))
+                    fallback_checks.append(check)
+                elif inc or old:
+                    manifest_errors.append(f"{c['id']}: cannot verify a route for the previously deployed implementation")
         for s in chosen:
             x = self.cand_by_id[s["selected"]]
             if self.art_key(x) in art_id:
@@ -1502,11 +1839,7 @@ class Family:
             rel = Path("published") / a["source_digest"] / Path(a["file"]).name
             path = Path(out_dir) / rel
             try:
-                data = Path(a["file"]).read_bytes()
-                if hashlib.sha256(data).hexdigest() != a["source_digest"]:
-                    raise ValueError("source digest changed after replay")
-                if not verified_file(path, a["source_digest"]):
-                    write_bytes_atomic(path, data)
+                store_package(a["file"], path, a["source_digest"])
             except (ValueError, OSError) as exc:
                 manifest_errors.append(f"cannot package {x['candidate_id']}: {exc}")
             arts.append({"artifact_id": art_id[self.art_key(x)], "candidate_id": x["candidate_id"],
@@ -1523,23 +1856,19 @@ class Family:
             r = self.cell_results[self.cell(x, c)]
             entries.append({"family_id": self.family_id, "target": self.frozen_info[c["id"]]["gfx"], "contract": self.contract_of(c),
                             "signature": c["signature"], "artifact_id": art_id[self.art_key(x)], "config_id": c["id"],
-                            "evidence": {"candidate_id": x["candidate_id"], "speedup_vs_stock": r["speedup"],
-                                         "receipt_version": RECEIPT_VERSION, "entrypoint": x["artifact"]["entrypoint"],
-                                         "epsilon": s["epsilon"], "repeats": self.repeats,
-                                         "build_identity": x["artifact"]["build_identity"], "incumbent": c.get("incumbent"),
-                                         **{k: r[k] for k in ("reference", "incumbent_ms", "speedup_vs_reference", "per_case",
-                                             "oracle_digest", "harness_identity", "timing_basis", "executed_source_sha256",
-                                             "correctness_source_sha256", "timing_source_sha256", "incumbent_correctness_source_sha256",
-                                             "incumbent_timing_source_sha256", "guard_checks") if k in r}}})
+                            "evidence": {**self.evidence(x, c, r), "candidate_id": x["candidate_id"],
+                                         "speedup_vs_stock": r["speedup"], "epsilon": s["epsilon"],
+                                         "verified_by": r.get("verified_by")}})
         fb = self.fallback or {}
         targets = sorted({f["gfx"] for f in self.frozen_info.values() if f.get("gfx")} or ({self.gfx} if self.gfx else set()))
         manifest = {
-            "schema_version": 1, "workload_id": self.family_id, "revision": revision,
+            "schema_version": 1, "workload_id": self.workload_id, "revision": revision,
             "families": [{"family_id": self.family_id, "operator": self.operator,
                           "target": {"gfx": targets[0] if len(targets) == 1 else None, "target": self.target or None},
                           "targets": targets, "signature_axes": self.axes,
                           "partitions": [{"partition_id": p["partition_id"], "contract": p["contract"]} for p in self.parts]}],
             "artifacts": arts, "entries": entries, "inventory": inventory,
+            "fallback_checks": fallback_checks,
             "fallback": {"family_id": self.family_id, "targets": targets,
                          "callable": text(fb.get("callable")), "contract": fb.get("contract") if is_obj(fb.get("contract")) else None},
         }
@@ -1558,6 +1887,8 @@ class Family:
         summary = {"total": len(self.configs), "selected": by_status.get("selected", 0), "by_status": by_status,
                    "candidates": len(self.cands), "lanes_started": len(self.gen), "max_lanes": self.max_lanes,
                    "replay_jobs": self.replay_used, "replay_budget": self.replay_budget, "untested_cells": len(self.untested),
+                   "specialized_lanes": sum(x["role"] == "specialized" for x in self.gen.values()),
+                   "registry_hits": sum(r.get("reused") == "registry" for r in self.cell_results.values()),
                    "manifest_entries": 0 if manifest_errors else len(entries), "manifest_revision": revision}
         selection = {"schema_version": 1, "family_id": self.family_id, "operator": self.operator,
                      "candidates": [{k: v for k, v in x.items() if k != "source"} |
@@ -1567,11 +1898,20 @@ class Family:
                      "compositions": self.composition_log, "gap_filling": self.gap_log}
         results = {"schema_version": 1, "family_id": self.family_id, "operator": self.operator, "description": self.description,
                    "eval_dir": self.dir, "summary": summary, "configs": records, "inventory_diff": inventory_diff,
-                   "manifest_errors": manifest_errors}
+                   "workload_id": self.workload_id, "import_errors": self.import_errors, "manifest_errors": manifest_errors}
         paths = {k: f"{self.dir}/{name}" for k, name in (
             ("plan_path", "family_plan.json"), ("selection_path", "family_selection.json"),
             ("results_path", "family_results.json"), ("report_path", "family_report.md"))}
         out = Path(out_dir)
+        if self.registry:
+            paths["strategy_registry_dir"] = self.registry.root.as_posix()
+            try:
+                self.registry.merge(self.observations(revision))
+                if not manifest_errors:
+                    paths["active_manifest_path"] = self.registry.publish(manifest).as_posix()
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                manifest_errors.append(str(exc))
+                summary["manifest_entries"] = 0
         write_json(out / "family_selection.json", selection)
         write_json(out / "family_results.json", results)
         if not manifest_errors:
@@ -1605,37 +1945,69 @@ class Family:
         return "\n".join(lines) + "\n"
 
 
-def write_bytes_atomic(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
-            tmp = Path(output.name)
-            output.write(data)
-        os.replace(tmp, path)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-
-
 def write_json(path, data):
     write_bytes_atomic(path, (json.dumps(data, indent=2) + "\n").encode())
 
 
+def prepare_task(state, out):
+    discovered = state.get("discovered")
+    try:
+        spec, inferred = prepare(state["prepare"], discovered, LANE_FIELDS)
+        if obj0(spec.get("inventory")).get("path") is not None:
+            rows, source = inventory_records(spec, obj0(spec.get("deployment")).get("signature_axes"))
+            spec = {**spec, "inventory": {**source, "records": rows}}
+        ctx, errors = validate({"spec": spec})
+        if errors:
+            raise ValueError(", ".join(errors))
+        missing = sorted({k for c in ctx["configs"] for k in c["unresolved"]})
+        if missing and discovered is None and inferred:
+            raise NeedDiscovery("check missing contract fields: " + ", ".join(missing))
+    except NeedDiscovery as exc:
+        if discovered is not None:
+            raise ValueError(f"{exc}. Provide concrete cases or an explicit family_spec") from exc
+        return {"actions": [], "discovery": {"reason": str(exc)}}
+    write_json(out / "family_spec.json", spec)
+    return {"actions": [], "prepared": {"family_id": ctx["family_id"], "workload_id": ctx["workload_id"],
+                                        "target": spec.get("target"), "defaults": spec.get("defaults"),
+                                        "digest": digest(spec)}}
+
+
 def step(state, out_dir=None):
+    out = Path(out_dir or state["family_dir"])
+    try:
+        if "prepare" in state:
+            return prepare_task(state, out)
+        if "prepared_digest" in state:
+            spec = json.loads((out / "family_spec.json").read_text(encoding="utf-8"))
+            if digest(spec) != state["prepared_digest"]:
+                raise ValueError("prepared family_spec.json changed during the run")
+            state = {**state, "spec": spec}
+        if state.get("strategy_registry_dir") == "default":
+            state = {**state, "strategy_registry_dir": default_registry_dir()}
+    except (OSError, TypeError, ValueError) as exc:
+        return {"errors": [f"family preparation: {exc}"], "actions": []}
     ctx, errors = validate(state)
     if errors:
         return {"errors": errors, "actions": []}
+    if state.get("strategy_registry_dir"):
+        try:
+            registry = StrategyRegistry(state["strategy_registry_dir"], ctx["workload_id"], ctx["family_id"])
+            ctx["registry"] = registry
+            ctx["prior"] = registry.pin(out, ctx["prior"])
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return {"errors": [f"strategy registry: {exc}"], "actions": []}
     fam = Family(state, ctx)
     errors = fam.errors()
     if errors:
         return {"errors": errors, "actions": []}
     actions = fam.step()
-    out = Path(out_dir or fam.dir)
     if "plan:plan" in fam.results:
         write_json(out / "family_plan.json", fam.plan())
     if actions:
-        return {"errors": [], "actions": actions}
+        reply = {"errors": [], "actions": actions}
+        if fam.registry:
+            reply["strategy_registry_dir"] = fam.registry.root.as_posix()
+        return reply
     return {"errors": [], "actions": [], "final": fam.finalize(out)}
 
 
