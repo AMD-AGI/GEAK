@@ -230,40 +230,9 @@ def port_dtype(spec):
 # a Session whose steps are probe calls
 # ---------------------------------------------------------------------------
 
-class ProbeSession(CS.Session):
-    """``contract_stage.Session`` with extra, synthetic steps: a probe call's key maps to
-    ``{rank: {"extra": ..., "args": ..., "kwargs": ..., "out": ...}}``. Weights, ranks and captured steps
-    are the layer task's. A reference that reads a captured boundary of a probe call fails: on probed data
-    a stage's reference may only use its inputs, its weights and the call's extra (KV window, scales)."""
-
-    # A probe call's step index: past every captured step (a reference may take its step argument as the
-    # captured step's index, e.g. ``int(i)`` in a memo tag; an index that missed this session's override would
-    # raise instead of reading a captured step).
-    KEY_BASE = 1 << 30
-
-    def __init__(self, task):
-        super().__init__(task)
-        self.calls = {}
-        self.keys = {}
-
-    def add(self, key, per_rank):
-        """Register a probe call (``key``: the judge's hashable ident) as a new synthetic step; returns its int index
-        (``keys`` maps the ident to its latest index)."""
-        i = self.KEY_BASE + len(self.calls)
-        self.keys[key] = i
-        self.calls[i] = per_rank
-        return i
-
-    def step(self, rank, i):
-        if i in self.calls:
-            return self.calls[i][rank]
-        return super().step(rank, i)
-
-    def boundary(self, rank, i, name, call=0):
-        if i in self.calls:
-            raise KeyError(f"probe call: the reference reads captured boundary {name!r}; on probed data a stage "
-                           f"reference may only use its inputs, weights and the call's extra")
-        return super().boundary(rank, i, name, call)
+# ``contract_stage.ProbeSession`` (it lives there so that check-refs can run every stage reference under the same
+# rule without a kernel: ``contract_stage.check_stage_io``)
+ProbeSession = CS.ProbeSession
 
 
 # ---------------------------------------------------------------------------
