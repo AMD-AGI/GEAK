@@ -150,6 +150,28 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             R.topk_ties(s2, 3, nan="native")
 
+    def test_topk_ties_no_candidates(self):
+        # N == 0 (e.g. an indexer before its first complete block): empty ids, nothing adopted, no reshape error
+        for shape in ([0], [1, 0], [2, 3, 0]):
+            for k in (0, 5):
+                ids, adopted = R.topk_ties(torch.zeros(shape), k)
+                self.assertEqual(list(ids.shape), shape, (shape, k))
+                self.assertEqual(ids.dtype, torch.int64)
+                self.assertEqual(list(adopted.shape), shape[:-1], (shape, k))
+                self.assertEqual(adopted.dtype, torch.int64)
+                self.assertEqual(int(adopted.sum()), 0)
+        # with the kernel's own (padded) selection and every nan mode
+        for nan in ("first", "last", "native"):
+            ids, adopted = R.topk_ties(torch.zeros(1, 0), 4, tie_rel=1e-3, nan=nan,
+                                       native_ids=torch.full((1, 4), -1))
+            self.assertEqual(list(ids.shape), [1, 0])
+            self.assertEqual(adopted.tolist(), [0])
+        with self.assertRaises(ValueError):
+            R.topk_ties(torch.zeros(1, 0), 4, nan="native")
+        # k == 0 with candidates keeps its shape [..., 0]
+        ids, adopted = R.topk_ties(torch.tensor([[2.0, 1.0]]), 0)
+        self.assertEqual((list(ids.shape), ids.dtype, adopted.tolist()), ([1, 0], torch.int64, [0]))
+
     def test_topk_ties_adopts_native_inside_band_only(self):
         s = torch.tensor([10.0, 9.0, 5.0005, 5.0, 4.9996, 1.0])
         # plain top-3: 0, 1, 2. Kernel chose 4 instead of 2: both within 1e-3 of s_k=5.0005
