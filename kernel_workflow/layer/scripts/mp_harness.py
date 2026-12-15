@@ -465,6 +465,28 @@ class RankPool:
         self.close(kill=True)
         raise RuntimeError(f"pool {self.label}: {what}; rank {r} exited {self.procs[r].returncode}:\n{tail}")
 
+    def _rank_state(self, paths, what):
+        """Which ranks answered and which did not when ``what`` timed out, as one line to append to the timeout
+        message: ``; done: rank 1 after 118 s, ...; not done: rank 0 (log 5310 bytes, last written 2 s ago)``
+        (``after`` = since the spawn, for setup only). One slow rank among fast ones (a host fault on that rank's
+        load path, docs/freeze_docker.md section 9) then reads differently from a setup that is slow on every rank.
+        Numbers only, no log text: the message is matched by freeze_docker/signatures.py. "" on any error."""
+        try:
+            done, late, now = [], [], time.time()
+            for r, p in enumerate(paths):
+                try:
+                    t = os.path.getmtime(p)
+                    done.append(f"rank {r}" + (f" after {max(0.0, t - self.t_spawn_wall):.0f} s" if what == "setup" else ""))
+                except OSError:
+                    try:
+                        st = os.stat(os.path.join(self.dir, f"rank{r}.log"))
+                        late.append(f"rank {r} (log {st.st_size} bytes, last written {max(0.0, now - st.st_mtime):.0f} s ago)")
+                    except OSError:
+                        late.append(f"rank {r}")
+            return f"; done: {', '.join(done) or 'no rank'}; not done: {', '.join(late) or 'no rank'}"
+        except Exception:        # a report must never replace the timeout
+            return ""
+
     def _wait(self, names, what):
         deadline = time.monotonic() + self.timeout
         paths = [os.path.join(self.dir, n) for n in names]
@@ -472,8 +494,9 @@ class RankPool:
             if any(p.poll() is not None for p in self.procs):
                 self._fail(what)
             if time.monotonic() >= deadline:
+                state = self._rank_state(paths, what)        # before close(): it removes the rank files
                 self.close(kill=True)
-                raise TimeoutError(f"pool {self.label}: {what} exceeded {self.timeout}s")
+                raise TimeoutError(f"pool {self.label}: {what} exceeded {self.timeout}s{state}")
             time.sleep(0.05)
         out = []
         for p in paths:

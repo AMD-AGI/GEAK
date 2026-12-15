@@ -640,6 +640,67 @@ class SupervisionTest(unittest.TestCase):
                 pool.wait_ready()
             self.assertLessEqual(len((Path(task) / "spawned").read_text().split()), 2, "spawned once")
 
+    def test_pool_setup_timeout_names_the_ranks_that_were_ready_and_the_one_that_was_not(self):
+        # Qwen3.8 QSA freeze preflight: ranks 1-3 were ready in two minutes, rank 0 never (a host driver fault on
+        # its weight copies); "setup exceeded 1800s" alone did not say so.
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp)
+            (task / "meta.json").write_text(json.dumps({"tp": 3}))
+            (task / "mp_harness.py").write_text(textwrap.dedent('''
+                import json, os, sys, time
+                a = sys.argv
+                ctl, rank = a[a.index("--ctl") + 1], int(os.environ["RANK"])
+                print(f"rank {rank}: loading weights, exceeded 99s", flush=True)
+                if rank != 0:
+                    json.dump({"rank": rank}, open(os.path.join(ctl, f"rank{rank}.ready.json"), "w"))
+                sys.stdin.read()
+                '''))
+            pool = mp.RankPool(str(task), "/ovl", label="synth_ref", timeout=3, devices=["0", "1", "2"])
+            with self.assertRaises(TimeoutError) as cm:
+                pool.wait_ready()
+            m = str(cm.exception)
+            self.assertRegex(m, r"^pool synth_ref: setup exceeded 3s; done: rank 1 after \d+ s, rank 2 after \d+ s; "
+                                r"not done: rank 0 \(log \d+ bytes, last written \d+ s ago\)$")
+            self.assertFalse(os.path.exists(pool.dir), "the pool is closed as before")
+            self.assertTrue(all(p.poll() is not None for p in pool.procs), "every rank is killed as before")
+            # what reads this text is not misled: one line, the limit is still the pool's
+            import importlib.util
+            scripts_dir = Path(mp.__file__).resolve().parent
+
+            def load(name, path):       # by path: scripts/freeze_docker.py shadows the freeze_docker package
+                spec = importlib.util.spec_from_file_location(name, path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+
+            SR = load("_t_synth_ref", scripts_dir / "synth_ref.py")
+            S = load("_t_fd_signatures", scripts_dir.parent / "freeze_docker" / "signatures.py")
+            line = SR.timeout_message(3.2, 3, "explicit --timeout", m)
+            self.assertNotIn("\n", line)
+            self.assertIn("not done: rank 0 (log ", line)
+            self.assertEqual(S.synth_ref_limit(line), (3.0, 3.0))
+            self.assertEqual(S.synth_ref_limit("TimeoutError: " + m), (3.0, None))
+
+    def test_pool_command_timeout_names_the_ranks_without_a_spawn_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp)
+            (task / "meta.json").write_text(json.dumps({"tp": 2}))
+            (task / "mp_harness.py").write_text(textwrap.dedent('''
+                import json, os, sys
+                a = sys.argv
+                ctl, rank = a[a.index("--ctl") + 1], int(os.environ["RANK"])
+                json.dump({"rank": rank}, open(os.path.join(ctl, f"rank{rank}.ready.json"), "w"))
+                for line in sys.stdin:
+                    cmd = json.loads(line)
+                    if rank == 0:
+                        json.dump({"rank": rank}, open(os.path.join(ctl, f"rank{rank}.{cmd['seq']}.json"), "w"))
+                '''))
+            pool = mp.RankPool(str(task), "/ovl", label="p", timeout=3, devices=["0", "1"])
+            with self.assertRaises(TimeoutError) as cm:
+                pool.run("oracle")
+            self.assertRegex(str(cm.exception), r"^pool p: oracle exceeded 3s; done: rank 0; "
+                                                r"not done: rank 1 \(log \d+ bytes, last written \d+ s ago\)$")
+
     def test_is_oom(self):
         self.assertTrue(mp.is_oom(RuntimeError("pool p: setup; rank 0 exited 1:\ntorch.OutOfMemoryError: HIP out of memory.")))
         self.assertTrue(mp.is_oom(RuntimeError("hipErrorOutOfMemory")))

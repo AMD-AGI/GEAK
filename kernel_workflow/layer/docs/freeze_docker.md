@@ -308,3 +308,27 @@ injection), `tests/test_freeze_docker_patches.py` (overlay, patch records, `git 
 library, agent hook), `tests/test_freeze_docker_exec.py` (docker / in-place commands, dry run, prefix inference, the
 whole loop on a fake harness: the fault-injected start to `FREEZE_VERIFY: PASS`, a library code repair, the caps,
 the report). The loop tests set `FREEZE_DOCKER_NO_VLLM=1` so the prefix inference never imports vLLM.
+
+## 9. Troubleshooting: host faults no repair fixes
+
+### 9.1 `SYNTH_REF_TIMEOUT` with one rank that never gets ready (amdgpu-dkms 6.19.13)
+
+- **Symptom.** The capture preflight (or any later synth_ref build) ends with `SYNTH_REF_TIMEOUT: ... pool
+  synth_ref: setup exceeded <limit>s`, and the rank list at the end of that message shows one rank alone not done
+  while the others were ready within minutes, e.g. `; done: rank 1 after 118 s, rank 2 after 121 s, rank 3 after
+  119 s; not done: rank 0 (log 5310 bytes, last written 2 s ago)`. Raising the timeout (the `synth_ref_timeout`
+  repair above) does not help: seen on a Qwen3.8 QSA layer, TP 4, the slow rank needed about 85 minutes for the
+  weights the other ranks loaded in two.
+- **Cause.** A host driver fault, not the harness and not that card: with amdgpu-dkms 6.19.13, a HIP copy from
+  pageable host memory whose first page the CPU has already read (mapped read-only) pins that page, the pin takes a
+  copy-on-write fault, and the driver's HMM retry then spins to its 1 s timeout before the copy goes through. The
+  rank whose weight slice starts at the first byte of each tensor (rank 0) pays that second on every per-expert
+  copy (5120 of them on that checkpoint).
+- **Workaround.** Export `GPU_PINNED_MIN_XFER_SIZE=128` (a HIP runtime variable, in MiB) in the shell that starts
+  the freeze / the workflow; every rank inherits it. Copies below that size then go through HIP's own staging
+  buffer and nothing of the host mapping is pinned; the bytes on the GPU are the same. With it the same preflight
+  passed in 307.7 s (two builds, 156.0 s and 151.7 s, `max_rel_err` 0.0 on identical inputs), and in 301.7 s in
+  the freeze run after it.
+- **Scope.** Verified on one 8 x MI300X host with amdgpu-dkms 6.19.13 only. It is a workaround for that driver
+  fault, so GEAK does not set it by default and it does not belong in `freeze_spec.json`'s `env` (the frozen deploy
+  regime); the fix proper is a driver without the fault.
