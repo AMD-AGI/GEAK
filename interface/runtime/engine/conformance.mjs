@@ -18,7 +18,7 @@
 
 import { mkdtemp, writeFile, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, dirname, resolve as resolvePath } from 'node:path';
+import { join, dirname, relative, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRuntime, selectBackend } from './run_workflow.mjs';
 
@@ -191,7 +191,7 @@ const BUILTINS = new Set([
   'JSON', 'Math', 'Object', 'Array', 'Number', 'String', 'Boolean', 'Promise', 'Set', 'Map', 'Date',
   'Error', 'RegExp', 'Symbol', 'BigInt', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'Infinity',
   'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'encodeURIComponent', 'decodeURIComponent',
-  'require', 'import', 'structuredClone', 'queueMicrotask', 'atob', 'btoa', 'fetch',
+  'require', 'import', 'structuredClone', 'queueMicrotask', 'atob', 'btoa', 'fetch', 'escape', 'unescape',
   'async', 'get', 'set', 'static', 'constructor', 'as', 'from', 'export', 'default', 'let', 'const', 'var',
 ]);
 // Reviewed today, NOT new primitives — GEAK-internal locals / callback params /
@@ -202,7 +202,24 @@ const BUILTINS = new Set([
 const ACK_NONPRIMITIVE = new Set(['fn', 'moe', 'group', 'head', 'rejected', 'incomplete']);
 // Claude-specific phrases present today (comments / neutralized). A NEW phrase
 // outside this set is surfaced as drift.
-const ACK_WORDING = ['structuredoutput', 'invoke the workflow tool', 'background task', 'subagent'];
+// 'effort tier': a comment on routing's B5-EFFORT arm (e2e_workflow.js), not prompt text.
+const ACK_WORDING = ['structuredoutput', 'invoke the workflow tool', 'background task', 'subagent', 'effort tier'];
+// Tools beyond Read/Write/Bash that a role uses today, reviewed. WebFetch/WebSearch belong to the
+// researcher role, which runs only with args.dra_enabled="true" (default off). No probe covers
+// them, so a run that opts into DRA on a non-claude backend must confirm web access itself.
+const ACK_TOOLS = new Set(['WebFetch', 'WebSearch']);
+// Native-forbidden constructs present today, per file and counted, so a NEW site still fails.
+// Every one sits inside try/catch and degrades instead of throwing. `require` exists in NEITHER
+// runtime (native has none; run_workflow.mjs runs scripts as an AsyncFunction inside an ES
+// module), so those blocks never run anywhere: the live execution tracker, the AgentX
+// trace-replay declaration check and its measured-shape adoption, the lazy shape retry, the
+// routing verifier, and two capture_shapes.py cleanups. `process.env` reads work only on the
+// standalone runtime. Replace a site with a host capability (like agent.stopLaneWork) or an
+// agent step, then lower its count here.
+const ACK_FORBIDDEN = {
+  'kernel_workflow/kernel_workflow.js': { 'process.': 3, 'require(': 1 },
+  'e2e_workflow/e2e_workflow.js': { 'process.': 7, 'require(': 6 },
+};
 const WORDING_WATCH = ['structuredoutput', 'ultracode', 'background task', 'invoke the workflow tool', 'subagent', 'effort tier'];
 
 async function listFiles(dir, ext) {
@@ -211,23 +228,80 @@ async function listFiles(dir, ext) {
 }
 
 // Strip comments + regex/string/template literals so heuristics see CODE, not prose.
+// A single left-to-right scan, so whichever token starts first wins. The previous version ran one
+// regex pass per quote kind; prose holding another quote kind (a backtick inside a '...' prompt,
+// an apostrophe inside a `...` prompt, a nested `${q(`...`)}`) paired quotes across string
+// boundaries, left prompt prose behind as "code", and A-primitive reported English such as
+// `win (` and `record(s)` as novel primitives -- while hiding real `process.` uses from A-forbidden.
+// Template literals keep their `${...}` expressions: that is code, and a forbidden construct
+// inside one is still a forbidden construct.
+// Regex literals: an alternation of English words inside one (e.g. /(?:not (?:applied)|
+// unknown (?:option))/) otherwise reads as `not(` / `unknown(` to collectCalled. A `/` opens a
+// regex only where an operand is expected, which is what keeps a division (`a / b`) intact.
 function stripCommentsAndStrings(src) {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')                 // block comments
-    .replace(/(^|[^:])\/\/[^\n]*/g, '$1 ')             // line comments (keep http://)
-    // Regex literals. An alternation of English words inside one (e.g. /(?:not (?:applied)|
-    // unknown (?:option))/) otherwise reads as `not(` / `unknown(` to collectCalled and gets
-    // reported as a novel Workflow primitive. Runs before the quote passes so a regex holding
-    // a ' or " is dropped whole; the leading-token guard is what keeps a division (`a / b`)
-    // and a path inside a string from being eaten as a literal.
-    // `[` is excluded from the catch-all alternative on purpose: it can only ever open a
-    // character class, and leaving it in BOTH branches makes every `[]` a fork the engine
-    // must backtrack through — exponential on input like `[][][]...` (CodeQL ReDoS).
-    .replace(/([(,=:[!&|?{};]|=>|\breturn\b|^)(\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n[])+\/[gimsuy]*/gm,
-      '$1$2 /RE/ ')
-    .replace(/`(?:\\[\s\S]|[^`\\])*`/g, ' `` ')        // template literals (drops prompt prose)
-    .replace(/'(?:\\.|[^'\\])*'/g, ' "" ')             // single-quoted
-    .replace(/"(?:\\.|[^"\\])*"/g, ' "" ');            // double-quoted
+  const n = src.length;
+  let out = '';
+  let i = 0;
+  let prev = '';            // last significant code char/word emitted, for the regex-vs-division call
+  const braces = [];        // per open `${`: brace depth inside that template expression
+  const isIdent = (c) => /[\w$]/.test(c);
+  const regexAllowed = () => prev === '' || /[(,=:[!&|?{};+\-*%<>~^]$/.test(prev) || prev === '=>'
+    || /^(?:return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/.test(prev);
+
+  function skipQuoted(q) {  // i at opening quote; returns index after closing quote (or line end)
+    let j = i + 1;
+    while (j < n && src[j] !== q && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+    return Math.min(n, j + 1);
+  }
+  function scanTemplateText() {  // i just past a ` or a closing } of ${...}; stop after ` or ${
+    while (i < n) {
+      if (src[i] === '\\') { i += 2; continue; }
+      if (src[i] === '`') { i += 1; out += ' `` '; prev = '"'; return; }
+      if (src[i] === '$' && src[i + 1] === '{') { i += 2; out += ' ${ '; braces.push(0); prev = '{'; return; }
+      i += 1;
+    }
+  }
+
+  while (i < n) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === '/' && d === '*') {
+      const e = src.indexOf('*/', i + 2);
+      i = e < 0 ? n : e + 2; out += ' ';
+    } else if (c === '/' && d === '/') {
+      const e = src.indexOf('\n', i);
+      i = e < 0 ? n : e; out += ' ';
+    } else if (c === '\'' || c === '"') {
+      i = skipQuoted(c); out += ' "" '; prev = '"';
+    } else if (c === '`') {
+      i += 1; scanTemplateText();
+    } else if (c === '/' && regexAllowed()) {
+      let j = i + 1; let inClass = false;
+      while (j < n && src[j] !== '\n' && (inClass || src[j] !== '/')) {
+        if (src[j] === '\\') j += 1;
+        else if (src[j] === '[') inClass = true;
+        else if (src[j] === ']') inClass = false;
+        j += 1;
+      }
+      j += 1;
+      while (j < n && /[a-z]/.test(src[j])) j += 1;
+      i = j; out += ' /RE/ '; prev = '"';
+    } else if (c === '{' && braces.length) {
+      braces[braces.length - 1] += 1; out += c; i += 1; prev = c;
+    } else if (c === '}' && braces.length && braces[braces.length - 1] === 0) {
+      braces.pop(); out += ' } '; i += 1; scanTemplateText();
+    } else {
+      if (c === '}' && braces.length) braces[braces.length - 1] -= 1;
+      if (isIdent(c)) {
+        let j = i; while (j < n && isIdent(src[j])) j += 1;
+        prev = src.slice(i, j); out += prev; i = j;
+      } else {
+        out += c; i += 1;
+        if (!/\s/.test(c)) prev = (c === '>' && src[i - 2] === '=') ? '=>' : c;
+      }
+    }
+  }
+  return out;
 }
 
 function collectDeclared(code) {
@@ -285,14 +359,15 @@ async function auditContract(root) {
     return [{ id: 'A0-sources', required: false, ok: null, rItem: '-', detail: `no GEAK sources under ${root} (skipped)` }];
   }
 
-  const scriptSrc = (await Promise.all(scriptFiles.map((f) => readFile(f, 'utf8')))).join('\n');
+  const scriptSrcs = await Promise.all(scriptFiles.map((f) => readFile(f, 'utf8')));
+  const scriptSrc = scriptSrcs.join('\n');
   const roleSrc = (await Promise.all(roleFiles.map((f) => readFile(f, 'utf8')))).join('\n');
-  const code = stripCommentsAndStrings(scriptSrc);
-  // Comments gone, STRINGS KEPT. The template-literal pass is greedy across a file full of
-  // prompt backticks, so a real `await import(\`${DIR}/x.mjs\`)` gets swallowed whole by a
-  // neighbouring span and vanishes from `code` -- which is exactly how four of them went
-  // unreported. `import(` cannot plausibly occur as prose (a Python `import json` has no
-  // paren), so checking it one pass earlier costs no precision and does not miss.
+  // Strip each file on its own so an unterminated literal cannot run on into the next file.
+  const codes = scriptSrcs.map(stripCommentsAndStrings);
+  const code = codes.join('\n');
+  // Comments gone, STRINGS KEPT. `import(` cannot plausibly occur as prose (a Python
+  // `import json` has no paren), so this also catches one hidden in a string the scanner drops,
+  // such as a prompt that is later evaluated.
   const codeWithStrings = scriptSrc
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .replace(/(^|[^:])\/\/[^\n]*/g, '$1 ');
@@ -320,29 +395,41 @@ async function auditContract(root) {
   const toolHits = new Set();
   for (const t of CLAUDE_TOOLS) if (new RegExp(`\\b${t}\\b`).test(roleSrc) || new RegExp(`\\b${t}\\b`).test(scriptSrc)) toolHits.add(t);
   if (/\bmcp__/.test(roleSrc) || /\bmcp__/.test(scriptSrc)) toolHits.add('mcp__*');
+  const newTools = [...toolHits].filter((t) => !ACK_TOOLS.has(t));
+  const ackTools = [...toolHits].filter((t) => ACK_TOOLS.has(t));
   rows.push({
     id: 'A-tools', required: true, rItem: 'R3/cap',
-    ok: toolHits.size === 0,
-    detail: toolHits.size === 0 ? 'roles use only Read/Write/Bash'
-      : `role(s) now require tool(s) beyond Read/Write/Bash: ${[...toolHits].join(', ')} — ensure the backend has it + add a probe`,
+    ok: newTools.length === 0,
+    detail: newTools.length === 0
+      ? `roles use only Read/Write/Bash${ackTools.length ? ` (+ reviewed opt-in: ${ackTools.join(', ')})` : ''}`
+      : `role(s) now require tool(s) beyond Read/Write/Bash: ${newTools.join(', ')} — ensure the backend has it + add a probe`,
   });
 
-  // A-forbidden: sandbox-forbidden constructs in CODE (comments/strings stripped)
+  // A-forbidden: sandbox-forbidden constructs in CODE (comments/strings stripped), counted per
+  // file against ACK_FORBIDDEN so the reviewed sites pass and any new one fails.
   const forbidden = [];
+  let ackSites = 0;
+  for (const [name, re] of [['Date.now', /\bDate\.now\b/g], ['Math.random', /\bMath\.random\b/g],
+    ['new Date', /\bnew\s+Date\b/g], ['process.', /\bprocess\./g], ['require(', /\brequire\s*\(/g]]) {
+    scriptFiles.forEach((f, k) => {
+      const rel = relative(root, f);
+      const found = (codes[k].match(re) || []).length;
+      const acked = (ACK_FORBIDDEN[rel] || {})[name] || 0;
+      if (found > acked) forbidden.push(`${name} in ${rel} (${found} sites, ${acked} reviewed)`);
+      else ackSites += found;
+    });
+  }
   // import( is the WORST of these: the others degrade at runtime, but native REFUSES the whole
   // script at launch ("SyntaxError: import() is not available in workflow scripts"), so not one
   // line runs. It is also the one the standalone runtime happily accepts, which is how PR #520
   // shipped four of them and took the native e2e path down while every parser stayed green.
-  for (const [name, re] of [['Date.now', /\bDate\.now\b/], ['Math.random', /\bMath\.random\b/],
-    ['new Date', /\bnew\s+Date\b/], ['process.', /\bprocess\./], ['require(', /\brequire\s*\(/]]) {
-    if (re.test(code)) forbidden.push(name);
-  }
   if (/\bimport\s*\(/.test(codeWithStrings)) forbidden.push('import(');
   rows.push({
     id: 'A-forbidden', required: true, rItem: 'parity',
     ok: forbidden.length === 0,
-    detail: forbidden.length === 0 ? 'no Date.now/Math.random/new Date/process/require in script code'
-      : `script uses native-forbidden construct(s): ${forbidden.join(', ')} — breaks native parity/resume`,
+    detail: forbidden.length === 0
+      ? `no new Date.now/Math.random/new Date/process/require in script code (${ackSites} reviewed guarded sites)`
+      : `script uses native-forbidden construct(s): ${forbidden.join('; ')} — breaks native parity/resume`,
   });
 
   // A-wording: NEW Claude-specific phrase not acknowledged (WARN, not required)
