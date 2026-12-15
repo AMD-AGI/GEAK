@@ -192,6 +192,7 @@ jobs:
             tools/tests/test_gen_ep_task.py \
             tools/tests/test_ep_abi.py \
             tools/tests/test_ep_perf_driver.py \
+            tools/tests/test_ep_routing.py \
             tools/hip_ep_e2e/tests/test_hipep_env.py \
             tools/hip_ep_e2e/tests/test_bench.py \
             tools/hip_ep_e2e/tests/test_parity.py \

@@ -46,6 +46,10 @@ lists every frozen item.
 ## Hardware note (matters for correctness, not just speed)
 - **Client (gfx1151/gfx1150, RDNA3.5): WMMA, wave32.** The kernels here are
   currently tuned for this. WMMA fragment shapes and lane counts differ from CDNA.
+- **Client (gfx1201, RDNA4): WMMA, wave32.** Same kernels and dispatch gates as
+  gfx1151 (the gates read the environment, not the arch), but the gfx12 WMMA
+  operand layout drops gfx11's duplicated A/B halves, so a hand-written fragment
+  load is not portable between the two. Both have `v_dot4_i32_iu8` (dp4a).
 - **DC (gfx942/gfx950, CDNA3/4): MFMA, wave64.** Kernels may need an arch branch;
   fp8 is FNUZ on gfx942 vs OCP on gfx950. Porting the WMMA path to MFMA is a
   known follow-up, not automatic.
@@ -57,7 +61,7 @@ lists every frozen item.
   (`matmul_nbits_fast`, bits 2/3/4); upstream hip-ep has no such harness.
 - **numeric**: `test/numeric` pytest builds a small ONNX graph, runs it
   through the built EP shared lib, and compares to the ORT CPU reference. General
-  (any op) but heavy. `matmul_nbits` on gfx1151 uses it.
+  (any op) but heavy. `matmul_nbits` on gfx1151 and gfx1201 uses it.
   - `compile` checks the frozen contract, overlays the candidate kernel onto the
     EP tree, runs the EP build (`--ep-build-cmd`, required at generation time),
     and copies the shared libraries next to the EP library (`--ep-dll`, e.g. an
@@ -74,21 +78,40 @@ lists every frozen item.
   - With a registry `perf` block, `performance` is the median per-op GPU time
     from the EP's own trace (`HIPDNN_EP_TRACE_FILE`), taken by the frozen
     `harness/ep_perf_driver.py` on a graph of independent ops with distinct
-    weights; each case is also checked against ORT's CPU EP. An op's time starts
-    at the end of the previous op, so it includes the dispatch gap before each
-    of its kernels (about 2–4 µs per op on gfx1151): dropping a launch counts as
+    weights and distinct activations, so the EP's grouping pass (2–4 int4 ops
+    sharing an activation become one `matmul_nbits_group`) leaves them alone; a
+    case with `group` instead builds sets of sibling ops sharing an activation
+    and times the grouped op. Each case is also checked against ORT's CPU EP.
+    An op's time starts at the end of the previous op, so it includes the
+    dispatch gap before each of its kernels (about 2–4 µs per op on gfx1151):
+    dropping a launch counts as
     much as a faster kernel, as long as the launch is not written in a frozen
-    definition. In `matmul_nbits`' five dp4a cases (all but `m1_o_proj_fp16zp`
-    and `m8_down_proj_nozp`), the frozen `hip_matmul_nbits_dp4a` launches
-    `matmul_nbits_quant_act_i8_kernel` itself, so that kernel can get faster but
-    cannot be dropped or fused into the GEMV. Without a `perf` block it falls
-    back to pytest `--durations` wall time (ORT session setup + graph
-    execution), not kernel latency.
+    definition. In `matmul_nbits`' dp4a cases (all but `m1_o_proj_fp16zp`
+    and `m8_down_proj_nozp`), the frozen `hip_matmul_nbits_dp4a` (or, for the
+    grouped cases, `hip_matmul_nbits_dp4a_group`) quantizes A first with
+    `matmul_nbits_quant_act_i8_kernel` (`_g32_kernel` at block size 32). The
+    routing lists that launch, so the quantizer can get faster but dropping it
+    or fusing it into the GEMV fails `correctness`. The grouped op's tile config is
+    timed online even in lookup mode, so a run may pick a different one. Without
+    a `perf` block it falls back to pytest `--durations` wall time (ORT session
+    setup + graph execution), not kernel latency.
+  - With a registry `routing` block, `correctness` also runs each perf case
+    under `rocprofv3 --kernel-trace`, one process per case, and fails if the
+    case stops launching each kernel its routing lists at least once per op, or
+    launches a kernel that another case lists or that the editable file does not
+    define. The specs name only the template parameters that pick a dispatch
+    path (e.g. `TILE_M=1` against `TILE_M>1`); tile and block sizes stay free,
+    as do added, split or fused kernels within the case's own path. rocprofv3
+    must come from the ROCm whose HIP runtime the EP loads (`--ep-rocprofv3`,
+    else `<dir>/../bin` of the EP's `LD_LIBRARY_PATH`); another one records an
+    empty trace, which fails the check.
   - `export-patch` writes `build/hip_ep.patch`, the candidate as a diff against
     the pinned EP commit, and checks it applies there and upstream.
   - Same framework serves the `cpu_ep` target via `--backend ort_cpu`. On Linux
-    the EP must include ROCm/hip-ep#1350: without it the EP's JIT aborts with a
-    `__dso_handle ... Delta32` relocation error under pytest, failing every case.
+    the EP must include [ROCm/hip-ep#1649](https://github.com/ROCm/hip-ep/pull/1649)
+    (or [ROCm/hip-ep#1350](https://github.com/ROCm/hip-ep/pull/1350) on older
+    trees): without it the EP's JIT aborts with a `__dso_handle ... Delta32`
+    relocation error under pytest, failing every case.
 - **selfcheck**: a self-contained editable-kernel + frozen-harness pair
   (`tools/selfcheck_templates/<op>/`). The harness carries its own CPU reference
   and GPU timing — no ORT, NumPy, or external harness dir. The lightest oracle

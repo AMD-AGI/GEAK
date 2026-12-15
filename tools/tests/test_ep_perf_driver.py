@@ -3,7 +3,7 @@
 from the EP's Chrome trace (warmup and first-op-of-inference dropping, several
 partitions, malformed traces), the summary statistics, the CPU-EP comparison,
 and the MatMulNBits graph builder. The ORT/EP run itself is validated on the
-gfx1151 box.
+GPU boxes.
 
     python3 -m pytest tools/tests/test_ep_perf_driver.py
 """
@@ -129,11 +129,13 @@ def test_matmul_nbits_case_layout(zp, zp_shape, zp_dtype):
     case = {"id": f"t_{zp}", "M": 2, "K": 512, "N": 256, "zp": zp}
     model, feeds, name, shape, nodes = drv.matmul_nbits_case(case, 2**20, seed=0)
     assert (name, shape) == ("matmul_nbits", "m=2,n=256,k=512")
-    assert feeds["X"].shape == (1, 2, 512) and str(feeds["X"].dtype) == "float16"
+    assert feeds["X0"].shape == (1, 2, 512) and str(feeds["X0"].dtype) == "float16"
     g = model.graph
     assert len(g.node) == nodes and len(g.output) == nodes
     assert len({n.input[1] for n in g.node}) == nodes  # distinct weights per node
-    assert all(set(n.input[:1]) == {"X"} for n in g.node)
+    # distinct activations too, so the EP cannot fuse the nodes into a group
+    assert [n.input[0] for n in g.node] == [f"X{j}" for j in range(nodes)]
+    assert [i.name for i in g.input] == sorted(feeds, key=lambda x: int(x[1:]))
     inits = {i.name: numpy_helper.to_array(i) for i in g.initializer}
     assert inits["W0"].shape == (256, 4, 64) and inits["S0"].shape == (256, 4)
     if zp_shape:
@@ -156,6 +158,41 @@ def test_matmul_nbits_case_is_deterministic_and_validates():
     for bad in ({"bits": 8}, {"zp": "int4"}):
         with pytest.raises(ValueError):
             drv.matmul_nbits_case({**case, **bad}, 2**20, seed=1)
+
+
+def test_group_case_shares_one_activation_per_group():
+    pytest.importorskip("numpy")
+    pytest.importorskip("onnx")
+    case = {"id": "g", "M": 1, "K": 256, "group": [128, 64, 64], "zp": "u8", "nodes": 2}
+    model, feeds, name, shape, nodes = drv.matmul_nbits_case(case, 2**20, seed=0)
+    # the HIP EP's trace pads the segment widths to HIP_MATMUL_GROUP_MAX_SEGMENTS
+    assert (name, shape, nodes) == ("matmul_nbits_group", "m=1,n=128+64+64+0,k=256,epi=0", 2)
+    g = model.graph
+    assert sorted(feeds) == ["X0", "X1"] and len(g.node) == 6 == len(g.output)
+    assert [n.input[0] for n in g.node] == ["X0"] * 3 + ["X1"] * 3
+    widths = [next(a.i for a in n.attribute if a.name == "N") for n in g.node]
+    assert widths == [128, 64, 64] * 2
+    assert len({n.input[1] for n in g.node}) == 6 and all(len(n.input) == 4 for n in g.node)
+
+
+def test_group_case_sizes_nodes_by_the_whole_group():
+    pytest.importorskip("numpy")
+    pytest.importorskip("onnx")
+    single = {"id": "s", "M": 1, "K": 4096, "N": 4096}
+    pair = {"id": "p", "M": 1, "K": 4096, "group": [4096, 4096]}
+    n1 = drv.matmul_nbits_case(single, 128 * 2**20, seed=0)[4]
+    n2 = drv.matmul_nbits_case(pair, 128 * 2**20, seed=0)[4]
+    assert n2 == drv.nodes_for(2 * (4096 * 32 * 64 + 2 * 4096 * 32), 128 * 2**20) < n1
+
+
+@pytest.mark.parametrize("bad", [
+    {"M": 2}, {"group": [64]}, {"group": [64] * 5}, {"zp": "fp16"}, {"N": 64}])
+def test_group_case_rejects_what_the_ep_does_not_group(bad):
+    pytest.importorskip("numpy")
+    pytest.importorskip("onnx")
+    case = {"id": "g", "M": 1, "K": 256, "group": [64, 64], **bad}
+    with pytest.raises(ValueError, match="a group is"):
+        drv.matmul_nbits_case(case, 2**20, seed=0)
 
 
 if __name__ == "__main__":
