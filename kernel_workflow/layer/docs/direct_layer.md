@@ -180,6 +180,14 @@ Milestones (`git commit` after each passes; fix rounds continue from the last co
 | D3 seed | Measure per-stage time per `stage_timeline.md`, tackle the stage with the largest share first (typically MoE and long-context attention), and re-run the D1 self-checks after every change | `unittest.py --benchmark`; timeline |
 
 D3 has no hard bar; it is cut off by the agent's time budget (`direct_minutes`, default 120), at which point the last commit that passed both D1 and D2 is handed in.
+
+An author that has not returned when `agent_timeout_ms` runs out is not waited for any longer, and the run ends
+`direct_failed` without a gate: the guard only stops waiting, so the author may still be editing `FUSE_WORKSPACE`, and
+a gate of files that change under it would prove nothing. The workspace is read once, read only (an agent-run
+`git rev-list / log / diff --quiet / status`, label `timeout_tree:`): the failure `reason` and
+`direct.author_timeout` (`commits` after prepare, `kernel_changed`, `head`, `dirty`, `resumable`) say whether it holds
+a committed kernel, and when it does, that a new run with `direct_resume: true` gates it. Not in `mode=requalify`.
+
 Lesson from task C: handed-back code must pass resource and static checks first, which is why D2 comes before D3.
 
 ## 5. New tool: `scripts/stage_probe.py`

@@ -1290,6 +1290,43 @@ const RESUME_DIRTY_PY = [
   'print(json.dumps(out))',
 ].join('\n');
 const RESUME_DIRTY_SCHEMA = obj({ ok: { type: 'boolean' }, dirty: arrStr, problems: arrStr, notes: { type: 'string' } }, ['ok']);
+// The author did not return before the hung-agent guard stopped waiting (timedOut): what its workspace holds, read
+// only (git rev-list / log / diff --quiet / status of FUSE_WORKSPACE; no gate, no GPU lock). commits = the commits
+// after the first one (fuse_gate prepare's); kernel_changed = kernel_src/ of HEAD differs from prepare's. The author
+// may still be running and editing that workspace (the guard only stops waiting), so nothing here gates it: the
+// numbers go into the failure reason, which names direct_resume as the way to have that kernel gated.
+const TIMEOUT_TREE_PY = [
+  'import json,os,subprocess,sys',
+  'ws=os.path.abspath(sys.argv[1])',
+  'def git(*a):',
+  '    return subprocess.run(["git","-C",ws]+list(a),capture_output=True,text=True)',
+  'out={"ok":False,"commits":0,"kernel_changed":False,"head":"","subject":"","dirty":[],"problems":[]}',
+  'try:',
+  '    top=git("rev-parse","--show-toplevel")',
+  '    if top.returncode or os.path.realpath(top.stdout.strip())!=os.path.realpath(ws):',
+  '        out["problems"].append("not the top of a git repo: "+ws)',
+  '    else:',
+  '        n=git("rev-list","--count","HEAD")',
+  '        root=git("rev-list","--max-parents=0","HEAD")',
+  '        head=git("log","-1","--format=%h %s")',
+  '        st=git("status","--porcelain","--untracked-files=all")',
+  '        if n.returncode or root.returncode or head.returncode or not root.stdout.split():',
+  '            out["problems"].append("git failed: "+(n.stderr+root.stderr+head.stderr).strip()[-300:])',
+  '        else:',
+  '            out["ok"]=True',
+  '            out["commits"]=max(0,int(n.stdout.strip())-1)',
+  '            out["kernel_changed"]=git("diff","--quiet",root.stdout.split()[-1],"HEAD","--","kernel_src").returncode==1',
+  '            out["head"],_,out["subject"]=head.stdout.strip().partition(" ")',
+  '            out["subject"]=out["subject"][:120]',
+  '            if not st.returncode:',
+  '                out["dirty"]=[(l[:2].strip()+" "+l[3:]).strip() for l in st.stdout.splitlines() if l.strip()][:200]',
+  'except Exception as e:',
+  '    out["ok"]=False',
+  '    out["problems"].append(repr(e)[:300])',
+  'print(json.dumps(out))',
+].join('\n');
+const TIMEOUT_TREE_SCHEMA = obj({ ok: { type: 'boolean' }, commits: { type: 'number' }, kernel_changed: { type: 'boolean' },
+  head: { type: 'string' }, subject: { type: 'string' }, dirty: arrStr, problems: arrStr, notes: { type: 'string' } }, ['ok']);
 const speedOf = (g) => (g && g.speedup != null && Number.isFinite(Number(g.speedup)) ? Number(g.speedup) : null);
 
 // direct speed refines (docs/direct_layer.md): `first` passed the direct gate below DIRECT_SPEED_TARGET. Each round
@@ -1562,6 +1599,35 @@ async function directInCopy(layer, contract, rq) {
         `(official gate) before classifying.`);
     }
     if (!rqClaim && (!fuse || !fuse.fused || !says(fuse.correctness, 'pass'))) {
+      // The author did not return and the hung-agent guard stopped waiting: its commits in FUSE_WORKSPACE are not
+      // gated here (it may still be running and editing that workspace; a gate of files that change under it proves
+      // nothing). The run fails as before; the reason and summary.author_timeout say what the workspace holds and
+      // that direct_resume gates it. Not in mode=requalify (it has no direct_resume).
+      let timeoutNote = '';
+      const authorLabel = `fusion_engineer:direct:${kind}${sfx}`;
+      if (!fuse && !REQUALIFY && timedOut.has(authorLabel)) {
+        const mins = Math.round(AGENT_TIMEOUT_MS / 60000);
+        const tt = await runScript(`timed-out author workspace reader for ${kind}`, `timeout_tree:direct:${kind}${sfx}`, 'Direct',
+          `python3 -c ${shq(TIMEOUT_TREE_PY)} ${shq(prep.workspace)}`, `${FUSE_DIR}/timeout_tree${i ? '_r' + i : ''}_run`, TIMEOUT_TREE_SCHEMA);
+        const read = !!(tt && tt.ok === true);
+        const commits = read && Number.isFinite(Number(tt.commits)) ? Number(tt.commits) : null;
+        const dirty = read && Array.isArray(tt.dirty) ? tt.dirty.filter(x => typeof x === 'string' && x.trim()).slice(0, 50) : [];
+        const has = read && commits > 0 && tt.kernel_changed === true;
+        summary.author_timeout = { round: i, minutes: mins, workspace: prep.workspace, commits,
+          kernel_changed: read ? tt.kernel_changed === true : null, head: read ? String(tt.head || '') : '', dirty, resumable: has };
+        const resume = `a new run with direct_resume: true gates that workspace as it is (docs/direct_layer.md), ` +
+          `once this run and the author it stopped waiting for have ended`;
+        timeoutNote = ` (the author did not return within ${mins} min (agent_timeout_ms) and the run stopped waiting; ` +
+          `nothing it wrote was gated. ` + (has
+          ? `FUSE_WORKSPACE ${prep.workspace} holds ${commits} commit(s) after prepare (last: ${tt.head} ` +
+            `${String(tt.subject || '').slice(0, 120)})${dirty.length ? ` and ${dirty.length} uncommitted change(s)` : ''}: ${resume})`
+          : read
+          ? `FUSE_WORKSPACE ${prep.workspace} has ${commits ? 'no kernel_src change' : 'no commit'} after prepare` +
+            `${dirty.length ? `, only ${dirty.length} uncommitted change(s)` : ''}: no committed kernel to gate)`
+          : `what FUSE_WORKSPACE ${prep.workspace} holds could not be read (git -C <it> log shows the author's commits); ` +
+            `if it has any, ${resume})`);
+        log(`[${kind}] direct: fusion_engineer${sfx} timed out${timeoutNote}`);
+      }
       // no gate this round; a fallback (direct_fallback=stages) uses the stages the previous round's gate named
       return { ok: false, summary, fuse, gate, ...(gate ? { workspace: prep.workspace, fuseDir: FUSE_DIR } : {}),
         // mode=requalify: the run ends on the repair turn, not on the gate before it (kept as last_gate_category);
@@ -1569,7 +1635,7 @@ async function directInCopy(layer, contract, rq) {
         // gate ends with the recommendation when that class is numerics)
         ...(REQUALIFY ? { rqCategory: 'agent', lastGateCategory: (gate && gate.category) || null,
           ...(lastCl ? { numerics: lastCl } : {}) } : {}),
-        reason: `fusion_engineer PHASE=direct: ${fuse ? fuse.notes || fuse.correctness || 'fused false' : 'returned nothing'}` };
+        reason: `fusion_engineer PHASE=direct: ${fuse ? fuse.notes || fuse.correctness || 'fused false' : 'returned nothing'}${timeoutNote}` };
     }
     // Category contract = a stage reference raised on probed data. The fix turn above still ran: a kernel-side cause
     // (e.g. an exported port of the wrong shape) is repaired there, and for a Contract defect its notes say what to

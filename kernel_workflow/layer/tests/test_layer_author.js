@@ -95,6 +95,7 @@ function roles(over) {
     'fuse_keep:': null,   // nothing kept: no direct speed refine unless a test sets it
     'fuse_tree:': null,   // kernel_src hash not read: a contract-category gate is followed by the usual gate unless a test sets it
     'resume_tree:': null,   // direct_resume: the workspace's git status not read (= no uncommitted change) unless a test sets it
+    'timeout_tree:': null,  // a timed-out direct author: its workspace's commits not read unless a test sets it
     'optimize_task:': { ok: true, task: '/eval/optimize/moe_swa/task', seed_sha256: 'feed',
       perf_baseline: { kind: 'kernel_src', dir: 'seed_src' } },
     'optimize_accept:': { ok: true, walked_back: 0, reached_seed: false,
@@ -119,6 +120,15 @@ const authorLanes = (t) => t.lanes.filter(l => l.args.mode === 'author');
 const optLanes = (t) => t.lanes.filter(l => l.args.mode === 'optimize');
 const uniq = (xs) => xs.filter((x, i, a) => a.indexOf(x) === i);
 const SKEL_FLAG = new RegExp('--' + 'skel' + 'eton\\b');
+
+// Runs fn with the hung-agent guard's timer (agent_timeout_ms, hours) cut to a few ms; an agent stubbed with
+// HANG never returns, so the guard resolves it to null as it does for an author that ran out of time.
+const HANG = () => new Promise(() => {});
+async function fastGuard(fn) {
+  const real = global.setTimeout;
+  global.setTimeout = (f, ms, ...rest) => real(f, ms >= 60000 ? 5 : ms, ...rest);
+  try { return await fn(); } finally { global.setTimeout = real; }
+}
 
 async function throws(a, stubs) {
   try { await build(a, stubs || { agent: roles() }).run(); } catch (e) { return String(e.message || e); }
@@ -687,6 +697,80 @@ async function throws(a, stubs) {
       const r = await run();
       ok(r.status === 'stopped_after_fuse' && !trace.labels.some(l => l.startsWith('resume_tree:')) && r.direct.resume_dirty === undefined
         && !(trace.prompts[FIX] || '').includes('uncommitted'), 'no direct_resume: git status is not read, nothing is added', trace.labels);
+    }
+  }
+
+  console.log('F1c) a direct author that never returns (hung-agent guard): the reason says what its workspace holds');
+  {
+    const AUTHOR = 'fusion_engineer:direct:moe_swa';
+    const TREE = { ok: true, commits: 3, kernel_changed: true, head: 'abc1234', subject: 'D2 resources',
+      dirty: ['M kernel_src/mk_adapter.py'], problems: [] };
+    const hangOn = (label) => (l) => (l === label ? HANG() : { fused: true, milestone: 'D3', correctness: 'pass', speedup: 0.3 });
+    const OLD = 'fusion_engineer PHASE=direct: returned nothing';
+    // timed out, commits in the workspace
+    {
+      const { run, trace } = dRun({}, { 'fusion_engineer:direct': hangOn(AUTHOR), 'timeout_tree:': TREE });
+      const r = await fastGuard(run);
+      const at = (l) => trace.labels.indexOf(l);
+      ok(r.status === 'direct_failed' && at('timeout_tree:direct:moe_swa') > at(AUTHOR)
+        && trace.labels.filter(l => l.startsWith('timeout_tree:')).length === 1
+        && !trace.labels.some(l => l.startsWith('fuse_gate:') || l.startsWith('fuse_install:')),
+      'timed out: the workspace is read once after the author; no gate, no install (the author may still be editing it)', trace.labels);
+      ok(r.reason.startsWith(OLD + ' (') && r.reason.includes('did not return within 240 min') && r.reason.includes('nothing it wrote was gated')
+        && r.reason.includes('/eval/direct/moe_swa/workspace holds 3 commit(s) after prepare (last: abc1234 D2 resources) and 1 uncommitted change(s)')
+        && r.reason.includes('direct_resume: true'), 'the reason names the timeout, the commits and direct_resume', r.reason);
+      ok(JSON.stringify(r.direct.author_timeout) === JSON.stringify({ round: 0, minutes: 240, workspace: '/eval/direct/moe_swa/workspace',
+        commits: 3, kernel_changed: true, head: 'abc1234', dirty: ['M kernel_src/mk_adapter.py'], resumable: true }),
+      'summary.author_timeout records it', r.direct.author_timeout);
+      ok(trace.logs.some(l => l.includes('timed out') && l.includes('3 commit(s)') && l.includes('direct_resume: true'))
+        && trace.logs.some(l => l.includes('[hung-agent guard] ' + AUTHOR)), 'the log says so', trace.logs.slice(-3));
+      const sp = unq(trace.prompts['timeout_tree:direct:moe_swa']);
+      ok(sp.includes('"rev-list","--count","HEAD"') && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/timeout_tree_run')
+        && !/"(stash|checkout|reset|clean|add|commit|archive|clone)"/.test(sp) && !sp.includes('GPU_LOCK=') && !/fuse_gate\.py/.test(sp),
+      'the read is git rev-list / log / diff / status only (nothing changed; no gate, no GPU lock)', sp.slice(sp.indexOf('python3'), sp.indexOf('python3') + 300));
+    }
+    // timed out, nothing committed / kernel_src as prepared / unreadable: fails as before, the reason says which
+    for (const [what, tree, says, resumable] of [
+      ['no commit', { ok: true, commits: 0, kernel_changed: false, head: 'p0', subject: 'layer task', dirty: ['M kernel_src/mk_moe_swa.py'], problems: [] },
+        'has no commit after prepare, only 1 uncommitted change(s): no committed kernel to gate', false],
+      ['commits that leave kernel_src as prepared', { ok: true, commits: 2, kernel_changed: false, head: 'p2', subject: 'notes', dirty: [], problems: [] },
+        'has no kernel_src change after prepare: no committed kernel to gate', false],
+      ['a workspace that is not a git repo', { ok: false, problems: ['not the top of a git repo: /w'] }, 'could not be read', false],
+      ['no answer of the reader', null, 'could not be read', false]]) {
+      const { run, trace } = dRun({ direct_fallback: 'stages' }, { 'fusion_engineer:direct': hangOn(AUTHOR), 'timeout_tree:': tree });
+      const r = await fastGuard(run);
+      ok(r.status === 'direct_failed' && r.reason.startsWith(OLD + ' (') && r.reason.includes(says)
+        && (says === 'could not be read') === r.reason.includes('direct_resume: true')
+        && r.direct.author_timeout.resumable === resumable && !trace.labels.some(l => l.startsWith('fuse_gate:') || l.startsWith('fuse_extract:')),
+      `timed out, ${what}: direct_failed, no gate, no fallback; the reason says so`, r.reason);
+    }
+    // a fix turn that times out: the earlier gate stays the last gate, the reason names the workspace
+    {
+      const FAILG = { ok: false, category: 'compile', feedback: ['category: compile'], problems: ['x'] };
+      const { run, trace } = dRun({ direct_fixes: 2 }, { 'fusion_engineer:direct': hangOn(AUTHOR + ':fix1'), 'fuse_gate:': FAILG, 'timeout_tree:': TREE });
+      const r = await fastGuard(run);
+      ok(r.status === 'direct_failed' && r.reason.startsWith(OLD + ' (') && r.reason.includes('holds 3 commit(s)')
+        && r.direct.author_timeout.round === 1 && trace.labels.includes('timeout_tree:direct:moe_swa:fix1')
+        && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 1
+        && unq(trace.prompts['timeout_tree:direct:moe_swa:fix1']).includes('/eval/direct/moe_swa/timeout_tree_r1_run'),
+      'a fix turn that times out: no second gate, the reason names the workspace', [r.reason, trace.labels]);
+    }
+    // not a timeout: an author that returns nothing (API fault), fused:false, or a normal return -> exactly as before
+    {
+      const none = dRun({}, { 'fusion_engineer:direct': null, 'timeout_tree:': TREE });
+      const rn = await fastGuard(none.run);
+      ok(rn.status === 'direct_failed' && rn.reason === OLD && rn.direct.author_timeout === undefined
+        && !none.trace.labels.some(l => l.startsWith('timeout_tree:')), 'null without a timeout: the old reason, nothing read', rn.reason);
+      const ff = dRun({}, { 'fusion_engineer:direct': { fused: false, notes: 'D1 not reached' }, 'timeout_tree:': TREE });
+      const rf = await fastGuard(ff.run);
+      ok(rf.status === 'direct_failed' && rf.reason === 'fusion_engineer PHASE=direct: D1 not reached'
+        && !ff.trace.labels.some(l => l.startsWith('timeout_tree:')), 'fused:false: the old reason, nothing read', rf.reason);
+      const good = dRun({ stop_after: 'fuse' }, { 'timeout_tree:': TREE });
+      const rg = await fastGuard(good.run);
+      const plain = dRun({ stop_after: 'fuse' });
+      const rp = await plain.run();
+      ok(rg.status === 'stopped_after_fuse' && JSON.stringify(rg) === JSON.stringify(rp)
+        && JSON.stringify(good.trace.labels) === JSON.stringify(plain.trace.labels), 'an author that returns: same run, same result', rg.status);
     }
   }
 
@@ -1442,6 +1526,16 @@ async function throws(a, stubs) {
       ok(r.status === 'requalify_failed' && r.contract_problem === undefined && r.requalify.fix_rounds === 2
         && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 3 && !trace.labels.some(l => l.startsWith('fuse_tree:')),
       'requalify + category contract + unchanged kernel: all repair turns gated (no contract short-cut)', [r.status, trace.labels]);
+    }
+    // mode=requalify (no direct_resume): a repair turn that times out ends as before, its workspace is not read
+    {
+      const hang = (l) => (l.endsWith(':fix1') ? HANG() : { fused: true, correctness: 'pass' });
+      const { run, trace } = rqRun({ stop_after: 'fuse', direct_fixes: 2 }, {},
+        { 'fuse_gate:': FAIL, 'fusion_engineer:direct': hang, 'timeout_tree:': { ok: true, commits: 3, kernel_changed: true, head: 'h', subject: 's', dirty: [], problems: [] } });
+      const r = await fastGuard(run);
+      ok(r.status === 'requalify_failed' && r.reason === 'fusion_engineer PHASE=direct: returned nothing'
+        && !trace.labels.some(l => l.startsWith('timeout_tree:')) && r.direct.author_timeout === undefined,
+      'requalify: a timed-out repair turn keeps the old reason, no workspace read', [r.status, r.reason]);
     }
     // every round fails: requalify_failed with the gate category
     {
