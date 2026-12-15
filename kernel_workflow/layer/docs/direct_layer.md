@@ -378,7 +378,7 @@ Optimize: no kernel_lane, no candidate floor, the full direct gate (L1, resource
 |---|---|---|
 | `route` | `direct` | `direct` = this doc (default; vLLM and SGLang); `stages` = the stage-by-stage flow. Without `route`, `stop_after=stageauthor` takes `stages`. (In JS) |
 | `direct_minutes` | 120 | Time budget for one layer_author call (D3 cutoff) |
-| `direct_fixes` | 2 | Number of times a failing gate is handed back to layer_author (no_verdict does not count) |
+| `direct_fixes` | 2 | Number of times a failing gate is handed back to layer_author (no_verdict does not count). After a gate of category `contract` the fix turn still runs; when it leaves `kernel_src` as that gate saw it (same `kernel_src_sha`), the kernel is not gated again and the run ends `direct_failed` with `contract_problem: true` and the turn's notes (`contract_notes`), without the `direct_fallback=stages` fallback (not in `mode=requalify`) |
 | `direct_speed_refines` | 3 | Speed rounds for a kernel that passed the gate below `direct_speed_target` (section 6.1); 0 = off |
 | `direct_speed_target` | 1.0 | Gate speedup (x native) under which the speed rounds run |
 | `direct_speed_minutes` | 60 | Time budget of one speed round |

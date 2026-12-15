@@ -93,6 +93,7 @@ function roles(over) {
     'fuse_gate:': { ok: true, problems: [], warnings: [], speedup: 0.37, launches_per_layer: 1, native_launches_per_layer: 18 },
     'fuse_install:': { ok: true, problems: [] },
     'fuse_keep:': null,   // nothing kept: no direct speed refine unless a test sets it
+    'fuse_tree:': null,   // kernel_src hash not read: a contract-category gate is followed by the usual gate unless a test sets it
     'optimize_task:': { ok: true, task: '/eval/optimize/moe_swa/task', seed_sha256: 'feed',
       perf_baseline: { kind: 'kernel_src', dir: 'seed_src' } },
     'optimize_accept:': { ok: true, walked_back: 0, reached_seed: false,
@@ -516,6 +517,110 @@ async function throws(a, stubs) {
     const b = dRun({ direct_fixes: 0 }, { 'fuse_gate:': failing });
     const r2 = await b.run();
     ok(r2.status === 'direct_failed' && b.trace.lanes.length === 0, 'direct_fallback=none: direct_failed', r2.status);
+  }
+
+  console.log('F1) route=direct: category contract and a fix turn that left kernel_src unchanged is not gated again');
+  {
+    const CON = { ok: false, category: 'contract', kernel_src_sha: 'k1',
+      feedback: ['category: contract', 'stage indexer: the reference raised RuntimeError on probed data'],
+      first_failure: { stage: 'indexer', check: 'contract' }, problems: ['probe: indexer reference raised'] };
+    const PASS = { ok: true, problems: [], warnings: [], speedup: 1.2, launches_per_layer: 1, native_launches_per_layer: 18,
+      kernel_src_sha: 'k2' };
+    const NOTE = 'the kernel is not changed: ref_stages.indexer raises at positions 0..2 (no complete block); fix the Contract';
+    const turn = (label) => (label.includes(':fix')
+      ? { fused: true, milestone: 'D3', correctness: 'pass', notes: NOTE }
+      : { fused: true, milestone: 'D3', correctness: 'pass', speedup: 0.3 });
+    const gates = (t) => t.labels.filter(l => l.startsWith('fuse_gate:'));
+    const turns = (t) => t.labels.filter(l => l.startsWith('fusion_engineer:'));
+    const trees = (t) => t.labels.filter(l => l.startsWith('fuse_tree:'));
+    const sha = (v) => ({ ok: true, kernel_src_sha: v, problems: [] });
+    // resumed workspace (the Qwen3.8 QSA runs): first gate contract, the turn changes nothing -> one gate only
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2, stop_after: 'fuse' },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === true, 'contract + unchanged kernel_src: direct_failed with contract_problem', [r.status, r.contract_problem]);
+      ok(turns(trace).join() === 'fusion_engineer:direct:moe_swa:fix1', 'the fix turn after the contract gate still runs, once', turns(trace));
+      ok(gates(trace).join() === 'fuse_gate:direct:moe_swa', 'the unchanged kernel is not gated a second time', gates(trace));
+      ok(trees(trace).join() === 'fuse_tree:direct:moe_swa:fix1', 'kernel_src is hashed once, after the fix turn', trees(trace));
+      const tp = unq(trace.prompts['fuse_tree:direct:moe_swa:fix1']);
+      ok(tp.includes('fuse_gate.tree_sha(') && tp.includes("'/eval/direct/moe_swa/workspace'") && tp.includes(`'${KWF}/layer/scripts'`)
+        && !/fuse_gate\.py (check|keep|install)/.test(tp) && !tp.includes('GPU_LOCK='),
+      'the hash is fuse_gate.tree_sha of the workspace (no gate, no keep, no GPU lock)', tp.slice(tp.indexOf('python3'), tp.indexOf('python3') + 400));
+      ok(r.contract_notes === NOTE && r.direct.agent.notes === NOTE, 'the fix turn\'s notes are returned', [r.contract_notes, r.direct.agent]);
+      ok(r.reason === 'fuse_gate --phase direct: ' + CON.feedback.concat(CON.problems).join('; '), 'reason: the gate feedback, format unchanged', r.reason);
+      ok(r.direct.fix_rounds === 1 && r.direct.gates.length === 1 && r.direct.gates[0].category === 'contract'
+        && r.direct.contract_problem === true && r.direct.categories.join() === 'contract', 'summary: one gate, one fix round', r.direct);
+      ok(!trace.labels.some(l => l.startsWith('fuse_install:') || l.startsWith('fuse_keep:')), 'nothing installed', trace.labels);
+    }
+    // a from-scratch run: the same after the author's own first gate
+    {
+      const { run, trace } = dRun({ direct_fixes: 2 }, { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === true && gates(trace).length === 1
+        && turns(trace).join() === 'fusion_engineer:direct:moe_swa,fusion_engineer:direct:moe_swa:fix1',
+      'from scratch: author, gate (contract), one fix turn, no second gate', [r.status, trace.labels]);
+    }
+    // the turn changed kernel_src (a kernel-side cause, e.g. a port shape): gated again as before
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2, stop_after: 'fuse' },
+        { 'fuse_gate:': (l) => (l.includes(':fix1') ? PASS : CON), 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k2') });
+      const r = await run();
+      ok(r.status === 'stopped_after_fuse' && r.contract_problem === undefined && r.direct.contract_problem === undefined
+        && gates(trace).join() === 'fuse_gate:direct:moe_swa,fuse_gate:direct:moe_swa:fix1',
+      'contract + a changed kernel_src: the second gate runs (and passes here)', [r.status, gates(trace)]);
+    }
+    // changed every time, contract every time: all fix rounds as before, a hash per fix turn
+    {
+      let n = 0;
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2 },
+        { 'fuse_gate:': (l) => ({ ...CON, kernel_src_sha: `g${(l.match(/:fix(\d)/) || [])[1] || 0}` }),
+          'fusion_engineer:direct': turn, 'fuse_tree:': () => sha(`t${n++}`) });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && gates(trace).length === 3 && trees(trace).length === 2
+        && turns(trace).length === 2, 'a kernel that changes each turn keeps its fix rounds and gates', [r.status, trace.labels]);
+    }
+    // the hash cannot be read (nothing / ok false / no hash in the gate): not "unchanged", the gate runs
+    for (const [what, over] of [['the hash reader returned nothing', { 'fuse_tree:': null }],
+      ['the hash reader failed', { 'fuse_tree:': { ok: false, problems: [], notes: 'Traceback' } }],
+      ['the gate recorded no kernel_src_sha', { 'fuse_gate:': { ...CON, kernel_src_sha: undefined }, 'fuse_tree:': sha('k1') }]]) {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1 },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, ...over });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && gates(trace).length === 2,
+        `${what}: gated again as before`, [r.status, trace.labels]);
+    }
+    // another category: no hash, the usual fix rounds
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1 },
+        { 'fuse_gate:': { ...CON, category: 'probe_ports' }, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && trees(trace).length === 0 && gates(trace).length === 2,
+        'category probe_ports with an unchanged kernel: no hash, gated again', [r.status, trace.labels]);
+    }
+    // a turn that gives up (fused false) ends the run as before, with no hash
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2 },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': { fused: false, correctness: 'fail', notes: 'gave up' }, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && trees(trace).length === 0 && gates(trace).length === 1
+        && r.reason === 'fusion_engineer PHASE=direct: gave up', 'contract + a turn that returns fused:false: unchanged behaviour', [r.status, r.reason]);
+    }
+    // direct_fallback=stages: a Contract problem is not handed to StageAuthor
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fallback: 'stages', direct_fixes: 2, stop_after: 'fuse' },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === true && r.route === 'direct' && trace.lanes.length === 0
+        && !trace.labels.some(l => l.startsWith('fuse_extract:')) && r.direct.fallback === undefined,
+      'direct_fallback=stages + contract_problem: no hybrid fallback', [r.status, r.route, trace.labels]);
+      // ... while a contract gate with no fix round left (no unchanged-kernel finding) falls back as before
+      const b = dRun({ direct_resume: 'true', direct_fallback: 'stages', direct_fixes: 0, stop_after: 'fuse' },
+        { 'fuse_gate:': (l) => (l.startsWith('fuse_gate:direct') ? CON : { ok: true, speedup: 0.4 }), 'fuse_tree:': sha('k1') });
+      const r2 = await b.run();
+      ok(r2.contract_problem === undefined && r2.direct.fallback !== undefined && trees(b.trace).length === 0,
+        'direct_fixes=0: no fix turn, no hash, the fallback decides as before', [r2.status, r2.direct.fallback]);
+    }
   }
 
   console.log('F2) route=direct speed refines (below direct_speed_target: the author again, each round gated)');
@@ -1260,6 +1365,16 @@ async function throws(a, stubs) {
         && /Do not rewrite it from scratch/.test(fp), 'the repair turn: REQUALIFY inputs, seed commit, renames, gate feedback');
       ok(r.requalify.gates.map(g => g.ok).join() === 'false,true' && r.requalify.gates[0].category === 'compile', 'gates recorded', r.requalify.gates);
       ok(!trace.labels.some(l => l.startsWith('fuse_keep:')), 'requalify: no speed refines', trace.labels);
+    }
+    // category contract in mode=requalify: every repair turn is gated, kernel_src is never hashed to skip a gate
+    {
+      const CON = { ok: false, category: 'contract', kernel_src_sha: 'k1', feedback: ['category: contract'], problems: ['probe: reference raised'] };
+      const { run, trace } = rqRun({ stop_after: 'fuse', direct_fixes: 2 }, { 'fuse_tree:': { ok: true, kernel_src_sha: 'k1', problems: [] } },
+        { 'fuse_gate:': CON });
+      const r = await run();
+      ok(r.status === 'requalify_failed' && r.contract_problem === undefined && r.requalify.fix_rounds === 2
+        && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 3 && !trace.labels.some(l => l.startsWith('fuse_tree:')),
+      'requalify + category contract + unchanged kernel: all repair turns gated (no contract short-cut)', [r.status, trace.labels]);
     }
     // every round fails: requalify_failed with the gate category
     {

@@ -1256,6 +1256,16 @@ const DIRECT_GATE_SCHEMA = obj({
 }, ['ok']);
 const KEEP_SCHEMA = obj({ ok: { type: 'boolean' }, commit: { type: ['string', 'null'] }, kernel_src_sha: { type: 'string' },
   problems: arrStr, notes: { type: 'string' } }, ['ok']);
+// A small Python program (argv: the workspace, MK_SCRIPTS): fuse_gate.py's own tree_sha of WS/kernel_src, i.e. what
+// a gate of the workspace as it is now would record as kernel_src_sha. Reads only; no GPU, no lock.
+const KERNEL_SHA_PY = [
+  'import json,os,sys',
+  'sys.path.insert(0,sys.argv[2])',
+  'import fuse_gate',
+  'print(json.dumps({"ok":True,"kernel_src_sha":fuse_gate.tree_sha(os.path.join(os.path.abspath(sys.argv[1]),"kernel_src")),"problems":[]}))',
+].join('\n');
+const KERNEL_SHA_SCHEMA = obj({ ok: { type: 'boolean' }, kernel_src_sha: { type: 'string' }, problems: arrStr,
+  notes: { type: 'string' } }, ['ok']);
 const speedOf = (g) => (g && g.speedup != null && Number.isFinite(Number(g.speedup)) ? Number(g.speedup) : null);
 
 // direct speed refines (docs/direct_layer.md): `first` passed the direct gate below DIRECT_SPEED_TARGET. Each round
@@ -1457,6 +1467,7 @@ async function directInCopy(layer, contract, rq) {
   };
   let fuse = null; let gate = null; let gatePath = ''; let feedback = null;
   let lastCl = null;   // W6: the classification of the last failing gate (value-mismatch categories only)
+  let contractProblem = false;   // the last gate said category contract and the fix turn left kernel_src as gated
   if (REQUALIFY) summary.numerics = [];
   const rqRound = (i) => (REQUALIFY && i > 0 ? {
     NUMERICS_EVIDENCE: `${FUSE_DIR}/requalify_numerics/round${i}.json`,
@@ -1514,6 +1525,26 @@ async function directInCopy(layer, contract, rq) {
           ...(lastCl ? { numerics: lastCl } : {}) } : {}),
         reason: `fusion_engineer PHASE=direct: ${fuse ? fuse.notes || fuse.correctness || 'fused false' : 'returned nothing'}` };
     }
+    // Category contract = a stage reference raised on probed data. The fix turn above still ran: a kernel-side cause
+    // (e.g. an exported port of the wrong shape) is repaired there, and for a Contract defect its notes say what to
+    // change in the Contract. When that turn left kernel_src exactly as the failing gate saw it (same
+    // kernel_src_sha), gating it again gives the same verdict: the run ends here with that gate, its feedback and
+    // the turn's notes, and no fix round is left to burn on it. Not in mode=requalify (its fix turns repair the old
+    // kernel and every repair is judged on an official gate). A hash that cannot be read is not "unchanged": the
+    // gate runs as before.
+    if (!REQUALIFY && i > 0 && gate && gate.category === 'contract' && gate.kernel_src_sha) {
+      const now = await runScript(`kernel_src hash reader for ${kind}`, `fuse_tree:direct:${kind}${sfx}`, 'Direct',
+        `python3 -c ${shq(KERNEL_SHA_PY)} ${shq(prep.workspace)} ${shq(MK_SCRIPTS)}`,
+        `${FUSE_DIR}/tree_r${i}_run`, KERNEL_SHA_SCHEMA);
+      if (now && now.ok === true && now.kernel_src_sha && now.kernel_src_sha === gate.kernel_src_sha) {
+        contractProblem = true;
+        summary.contract_problem = true;
+        log(`[${kind}] direct: the last gate (${gatePath}) failed with category contract and fix turn ${i} left kernel_src ` +
+          `unchanged (kernel_src_sha ${String(gate.kernel_src_sha).slice(0, 12)}): not gated again. The Contract needs the ` +
+          `repair: ${String(fuse.notes || '').slice(0, 800)}`);
+        break;
+      }
+    }
     gatePath = `${FUSE_DIR}/gate${i ? '_r' + i : ''}.json`;
     const gp = gatePath;
     gate = await untilVerdict(`[${kind}] direct fuse_gate`, (k) => runScript(`fuse_gate checker for ${kind}`,
@@ -1565,6 +1596,8 @@ async function directInCopy(layer, contract, rq) {
   if (!gate || gate.ok !== true) {
     return { ok: false, summary, fuse, gate, workspace: prep.workspace, fuseDir: FUSE_DIR,
       ...(lastCl ? { numerics: lastCl } : {}),
+      // the fix turn's notes: what it found about the Contract (the reason keeps the gate's own feedback)
+      ...(contractProblem ? { contract_problem: true, contract_notes: String((fuse && fuse.notes) || '').slice(0, 4000) } : {}),
       reason: `fuse_gate --phase direct: ${(feedback || []).join('; ')}`, ...(noVerdictOf(gate) ? { no_verdict: true } : {}) };
   }
   // mode=requalify: no speed refines (the requalified kernel is the old one, or its repair)
@@ -1664,7 +1697,8 @@ async function runLayer(layer) {
     phase('Direct');
     const dz = await directInCopy(layer, contract);
     out.direct = dz.summary;
-    if (!dz.ok && DIRECT_FALLBACK === 'stages' && !dz.no_verdict && dz.workspace) {
+    // contract_problem: the Contract itself is what failed, so re-authoring its stages (the hybrid fallback) cannot pass
+    if (!dz.ok && DIRECT_FALLBACK === 'stages' && !dz.no_verdict && dz.workspace && !dz.contract_problem) {
       const fb = await directFallback(layer, contract, dz);
       out.direct.fallback = fb.summary;
       if (fb.ok) {
@@ -1674,7 +1708,8 @@ async function runLayer(layer) {
         return Object.assign(out, { status: 'direct_failed', reason: `${dz.reason}; fallback: ${fb.reason}` });
       }
     } else if (!dz.ok) {
-      return Object.assign(out, { status: 'direct_failed', reason: dz.reason, ...(dz.no_verdict ? { no_verdict: true } : {}) });
+      return Object.assign(out, { status: 'direct_failed', reason: dz.reason, ...(dz.no_verdict ? { no_verdict: true } : {}),
+        ...(dz.contract_problem ? { contract_problem: true, contract_notes: dz.contract_notes } : {}) });
     } else {
       out.fuse = { route: 'direct', seed_speedup: dz.gate.speedup, launches_per_layer: dz.gate.launches_per_layer,
         native_launches_per_layer: dz.gate.native_launches_per_layer, gate: dz.gatePath,
