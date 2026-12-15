@@ -111,6 +111,12 @@ IS_SANDBOX=1 claude --dangerously-skip-permissions
 Then just describe what you want in natural language (examples below). Claude Code resolves the paths and
 invokes the `Workflow` tool for you.
 
+When launching a native background workflow via `claude -p`, set
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` first. Otherwise print mode can stop
+the workflow after 600 seconds and still exit successfully. This setting
+applies to the session hosting the workflow. GEAK's standalone
+[`run_workflow.mjs`](interface/runtime/engine/README.md) hosts the workflow itself.
+
 ---
 
 ## e2e_workflow — whole-model serving throughput ⭐
