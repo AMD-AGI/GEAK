@@ -51,7 +51,9 @@ Categories (§8), first one found in this order:
                  mk_runtime/sites.py) or the wall clock ran out
   probe_ports    a stage port of stages.json was not exported by the probe build, or the build did not run
                  (or report, probe.note(blocks=)) the MK_PROBE_BLOCKS it was asked for
-  contract       a reference could not run on probed data (e.g. it reads a captured boundary)
+  contract       a reference could not run on probed data (e.g. it reads a captured boundary); every stage
+                 whose reference raised gets its own ``problems`` line (first_failure stays the first one), and
+                 a failure of an earlier category lists them too, as ``also contract: ...`` lines
   handoff_race   repeats of one configuration differ and the first differing stage is also wrong (local) there,
                  or a stage is right with 1 block and wrong with more (repeats that differ but stay within the
                  stage's tol are a 'nondeterministic' finding, e.g. atomic accumulation by design)
@@ -93,6 +95,7 @@ THIS = os.path.abspath(__file__)
 RUNTIME_DIR = os.path.join(os.path.dirname(HERE), "runtime")
 DEFAULT_STEPS, DEFAULT_REPEATS, DEFAULT_BLOCKS, DEFAULT_CASES = 4, 3, "1,7,all", 2
 DEFAULT_TIMEOUT = 3600
+CONTRACT_ALSO_MAX, CONTRACT_ERR_CHARS = 6, 600   # further contract lines of one report; characters of each error
 CATEGORIES = ("compile", "resources", "hang", "probe_ports", "contract", "handoff_race", "state_write",
               "stage_numerics", "error_accumulation", "census", "hollow")
 FIRST_STEP = {
@@ -928,11 +931,36 @@ class Judge:
         pos = {s["id"]: k for k, s in enumerate(self.C.order)}
         return min(rows, key=lambda x: (pos[x[4]], x[2]))
 
+    @staticmethod
+    def contract_lines(contract_err, pre, skip=0):
+        """One ``problems`` line per stage whose reference raised (``contract_err``: (stage, error) of every judged
+        call; the first error of a stage, in the order found), without the first ``skip`` stages: at most
+        CONTRACT_ALSO_MAX stages, each error cut to CONTRACT_ERR_CHARS, then one line naming the stages left out."""
+        by = {}
+        for sid, e in contract_err:
+            by.setdefault(sid, str(e))
+        rows = list(by.items())[skip:]
+        out = []
+        for sid, e in rows[:CONTRACT_ALSO_MAX]:
+            if len(e) > CONTRACT_ERR_CHARS:
+                e = e[:CONTRACT_ERR_CHARS] + f" ... ({len(e) - CONTRACT_ERR_CHARS} more characters)"
+            out.append(f"{pre}: stage {sid}'s reference does not run on probed data: {e}")
+        rest = [sid for sid, _ in rows[CONTRACT_ALSO_MAX:]]
+        if rest:
+            out.append(f"{pre}: {len(rest)} more stage(s) whose reference does not run on probed data, not listed: "
+                       f"{', '.join(rest[:24])}{' ...' if len(rest) > 24 else ''}")
+        return out
+
     def classify(self, configs, setup_fail, hang, missing, contract_err, local_fail, kv_fail, race, blocks_ignored=()):
         P = self.problems
 
         def fail(cat, first, text):
             P.append(f"{cat}: {text}")
+            # the categories before contract (compile, hang, probe_ports) return first: the references that raised
+            # on the calls that were judged are reported with them (another problem, found in the same run; the
+            # category and first_failure stay this failure's), not one gate later
+            if cat != "contract":
+                P.extend(self.contract_lines(contract_err, "also contract (another problem, found in this run)"))
             return cat, dict(first, category=cat)
 
         if setup_fail:
@@ -968,8 +996,11 @@ class Judge:
                         f"the probe build {what} when MK_PROBE_BLOCKS asked for {b} (rank {r}): the block-count leg "
                         f"needs probe.requested_blocks() honoured and noted")
         if contract_err:
+            # first_failure and the first line: the first one, as before; then one line per further stage
             sid, e = contract_err[0]
-            return fail("contract", {"stage": sid}, f"stage {sid}'s reference does not run on probed data: {e}")
+            res = fail("contract", {"stage": sid}, f"stage {sid}'s reference does not run on probed data: {e}")
+            P.extend(self.contract_lines(contract_err, "contract", skip=1))
+            return res
         # repeats that differ: a race when that stage is also wrong on its own inputs there; differences that stay
         # inside the stage's tol on identical inputs are a nondeterministic design (atomic accumulation, e.g. the
         # moe_experts template's second GEMM): a finding, not a failure

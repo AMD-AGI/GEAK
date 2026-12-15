@@ -82,9 +82,12 @@ def _bad_ref(S, i, X, r):
     S.boundary(r, i, "scale")
     return (L.f64(X[r]["x"]),)
 
+def _raising_ref(S, i, X, r):
+    raise ValueError("no candidate")
+
 STAGE_IO = {
     "scale": {"inputs": None, "ref": {scale}, "native": None},
-    "route": {"inputs": None, "ref": route_ref, "native": None},
+    "route": {"inputs": None, "ref": {route}, "native": None},
     "state": {"inputs": None, "ref": state_ref, "native": None, "kv": True, "kv_ref": state_kv_ref},
 }
 CHECKS = {}
@@ -220,10 +223,10 @@ class ToyLayerTest(unittest.TestCase):
         shutil.rmtree(self.root)
         sys.modules.pop("ref_stages", None)
 
-    def write_contract(self, kv_write=True, scale_ref="scale_ref"):
+    def write_contract(self, kv_write=True, scale_ref="scale_ref", route_ref="route_ref"):
         CS._write_json(os.path.join(self.contract, "stages.json"), stages_doc(kv_write))
         with open(os.path.join(self.contract, "ref_stages.py"), "w") as fh:
-            fh.write(REFS.replace("{scale}", scale_ref))
+            fh.write(REFS.replace("{scale}", scale_ref).replace("{route}", route_ref))
         sys.modules.pop("ref_stages", None)
 
     def judge(self, faults=(), **kw):
@@ -413,6 +416,49 @@ class ToyLayerTest(unittest.TestCase):
         r = self.judge()
         self.assertEqual(r["category"], "contract")
         self.assertIn("captured boundary", r["problems"][0])
+        # one stage: one line (every call raises the same error), first_failure and first_step as before
+        self.assertEqual(len(r["problems"]), 1, r["problems"])
+        self.assertTrue(r["problems"][0].startswith("contract: stage scale's reference does not run on probed data: "))
+        self.assertEqual(r["first_failure"], {"stage": "scale", "category": "contract"})
+        self.assertEqual(r["first_step"], SP.FIRST_STEP["contract"])
+
+    def test_every_stage_whose_reference_raises_is_listed(self):
+        self.write_contract(scale_ref="_bad_ref", route_ref="_raising_ref")
+        r = self.judge()
+        self.assertEqual(r["category"], "contract")
+        self.assertEqual(r["first_failure"], {"stage": "scale", "category": "contract"})
+        self.assertEqual(len(r["problems"]), 2, r["problems"])                 # one line per stage, not per call
+        self.assertIn("stage scale's reference", r["problems"][0])
+        self.assertIn("captured boundary", r["problems"][0])
+        self.assertTrue(r["problems"][1].startswith("contract: stage route's reference does not run on probed "
+                                                    "data: ValueError: no candidate"), r["problems"][1])
+
+    def test_a_missing_port_still_reports_the_references_that_raised(self):
+        self.write_contract(scale_ref="_bad_ref")
+        r = self.judge({"missing_port"})
+        self.assertEqual(r["category"], "probe_ports")
+        self.assertEqual(r["first_failure"], {"stage": "route", "category": "probe_ports"})
+        self.assertEqual(r["first_step"], SP.FIRST_STEP["probe_ports"])
+        self.assertIn("route.y", r["problems"][0])
+        self.assertEqual(len(r["problems"]), 2, r["problems"])
+        also = r["problems"][1]
+        self.assertTrue(also.startswith("also contract (another problem, found in this run): stage scale's "
+                                        "reference does not run on probed data: "), also)
+        self.assertIn("captured boundary", r["problems"][1])
+        # without a reference that raised, the probe_ports report is the one line it was
+        self.write_contract()
+        self.assertEqual(len(self.judge({"missing_port"})["problems"]), 1)
+
+    def test_contract_lines_are_per_stage_cut_and_capped(self):
+        errs = [(f"s{k}", "E" * 2000) for k in range(10)] * 3
+        rows = SP.Judge.contract_lines(errs, "contract", skip=1)
+        self.assertEqual(len(rows), SP.CONTRACT_ALSO_MAX + 1)
+        self.assertTrue(rows[0].startswith("contract: stage s1's reference"))
+        self.assertIn("E" * SP.CONTRACT_ERR_CHARS + " ... (1400 more characters)", rows[0])
+        self.assertNotIn("E" * (SP.CONTRACT_ERR_CHARS + 1), rows[0])
+        self.assertEqual(rows[-1], "contract: 3 more stage(s) whose reference does not run on probed data, not "
+                                   "listed: s7, s8, s9")
+        self.assertEqual(SP.Judge.contract_lines([], "contract"), [])
 
     def test_a_rank_that_never_got_to_call_is_compile(self):
         recs = {"configs": [{"blocks": "all", "ranks": {
