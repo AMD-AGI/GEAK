@@ -1896,3 +1896,175 @@ def test_request_of_killed_waiter_in_other_pid_namespace_is_cleared(tmp_path, ot
         assert not request.exists() and not request.with_suffix(".lock").exists()
     finally:
         os.close(gpu0)
+
+
+# ---- a wait for an idle card that runs out says what was measured -------------------------------
+# The texts layer/scripts/stage_scaffold.py, freeze_layer.py and framework_port.py match to tell "no GPU lock"
+# from a verdict (their LOCK_TIMEOUT_RE, gpu_lock.sh part): the report lines must leave them as they are.
+LOCK_TIMEOUT_TEXT = (r"ERROR: (Failed to acquire GPU \S+ lock after|no free\+idle GPU in pool"
+                     r"|GPU \S+ still shows foreign work after)")
+OUTSIDE_HINT = "systemctl list-units | grep -i gpu"
+
+
+def fake_render_sysfs(tmp_path, cards):
+    """A `readlink` on PATH that answers gpu_lock.sh's sysfs lookup from tmp_path: {gpu id: (busy %, VRAM MB)}.
+
+    gpu_lock.sh reads /sys/class/drm/renderD<128 + 8 * id>/device through `readlink -f`; with this shim neither
+    the idle check nor its report touches a real card.
+    """
+    drm = tmp_path / "fake_drm"
+    for gpu_id, (busy, vram_mb) in cards.items():
+        device = drm / f"renderD{128 + 8 * gpu_id}"
+        device.mkdir(parents=True)
+        (device / "gpu_busy_percent").write_text(f"{busy}\n")
+        (device / "mem_info_vram_used").write_text(f"{vram_mb * 1048576}\n")
+    bin_dir = tmp_path / "fake_bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "readlink"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in /sys/class/drm/renderD*/device)\n'
+        '  n="${2#/sys/class/drm/renderD}"; d="' + str(drm) + '/renderD${n%/device}"\n'
+        '  [ -d "$d" ] || exit 1; echo "$d"; exit 0 ;;\n'
+        "esac\n"
+        "exit 1\n"
+    )
+    shim.chmod(0o755)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "GEAK_GPU_REQUIRE_IDLE": "1", "GEAK_GPU_SETTLE_S": "0"}
+
+
+@pytest.mark.parametrize("busy, vram_mb, said", [
+    (100, 2048, "busy 100% (limit 5%: NOT MET), VRAM used 2048MB (limit 1024MB: NOT MET)"),
+    (100, 300, "busy 100% (limit 5%: NOT MET), VRAM used 300MB (limit 1024MB: ok)"),
+    (3, 2048, "busy 3% (limit 5%: ok), VRAM used 2048MB (limit 1024MB: NOT MET)"),
+])
+def test_single_gpu_wrapper_reports_what_the_idle_check_measured(tmp_path, busy, vram_mb, said):
+    import re
+    marker = tmp_path / "ran"
+    env = wrapper_env(tmp_path, **fake_render_sysfs(tmp_path, {3: (busy, vram_mb)}))
+    result = run_wrapper(tmp_path, "3", "touch", str(marker), env=env)
+    assert result.returncode == 1 and not marker.exists(), result.stderr
+    assert f"  GPU 3 idle check now: {said}\n" in result.stderr
+    assert OUTSIDE_HINT in result.stderr and "amd-smi process shows none" in result.stderr
+    # the lines that were there before, word for word, after the report
+    assert result.stderr.endswith(
+        "ERROR: GPU 3 still shows foreign work after 0s (busy>5% or VRAM>1024MB); refusing to measure on it.\n"
+        "       This is a real co-tenant, not our own decaying tail -- that clears in ~3s.\n"
+        "       Raise GEAK_GPU_SETTLE_S, or set GEAK_GPU_REQUIRE_IDLE=0 to measure anyway.\n")
+    assert re.search(LOCK_TIMEOUT_TEXT, result.stderr)
+
+
+def test_single_gpu_wrapper_report_uses_the_configured_limits(tmp_path):
+    env = wrapper_env(tmp_path, **fake_render_sysfs(tmp_path, {3: (40, 5000)}),
+                      GEAK_GPU_MAX_BUSY_PCT="30", GEAK_GPU_MAX_VRAM_MB="8000")
+    result = run_wrapper(tmp_path, "3", "true", env=env)
+    assert result.returncode == 1
+    assert "GPU 3 idle check now: busy 40% (limit 30%: NOT MET), VRAM used 5000MB (limit 8000MB: ok)" in result.stderr
+
+
+@pytest.mark.parametrize("gpu_spec", ["3", "2,3"])
+def test_wrapper_on_an_idle_card_prints_no_idle_report(tmp_path, gpu_spec):
+    marker = tmp_path / "ran"
+    env = wrapper_env(tmp_path, **fake_render_sysfs(tmp_path, {2: (0, 200), 3: (0, 200)}))
+    result = run_wrapper(tmp_path, gpu_spec, "touch", str(marker), env=env)
+    assert result.returncode == 0 and marker.exists(), result.stderr
+    assert "idle check" not in result.stderr and OUTSIDE_HINT not in result.stderr and "NOTE: pool" not in result.stderr
+
+
+def test_pool_wrapper_timeout_reports_each_card_that_is_not_idle(tmp_path):
+    import re
+    marker = tmp_path / "ran"
+    env = wrapper_env(tmp_path, **fake_render_sysfs(tmp_path, {2: (100, 300), 3: (0, 4096)}))
+    result = run_wrapper(tmp_path, "2,3", "touch", str(marker), env=env)
+    assert result.returncode == 1 and not marker.exists(), result.stderr
+    lines = result.stderr.splitlines()
+    assert lines[-1] == "ERROR: no free+idle GPU in pool [2,3] after 1s"          # unchanged, and still last
+    assert re.search(LOCK_TIMEOUT_TEXT, result.stderr)
+    assert any(line.startswith("NOTE: pool [2,3] after ") and line.endswith(
+        "lock held by another command on GPU(s) [], lock free but not idle on GPU(s) [2 3]") for line in lines), lines
+    assert "  GPU 2 idle check now: busy 100% (limit 5%: NOT MET), VRAM used 300MB (limit 1024MB: ok)" in lines
+    assert "  GPU 3 idle check now: busy 0% (limit 5%: ok), VRAM used 4096MB (limit 1024MB: NOT MET)" in lines
+    assert OUTSIDE_HINT in result.stderr
+
+
+def test_pool_wrapper_timeout_on_held_locks_names_the_locks_not_the_idle_check(tmp_path):
+    (tmp_path / "locks").mkdir()
+    lanes = [str(tmp_path / "locks" / f"gpu_{g}.lock") for g in (0, 1)]
+    script = (f"import fcntl, time\nfs = [open(p, 'a') for p in {lanes!r}]\n"
+              "[fcntl.flock(f, fcntl.LOCK_EX) for f in fs]\nprint(flush=True); time.sleep(60)")
+    holder = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    try:
+        holder.stdout.readline()                                    # both lanes are held
+        result = run_wrapper(tmp_path, "0,1", "true")               # GEAK_GPU_REQUIRE_IDLE=0, GEAK_GPU_POOL_WAIT=1
+    finally:
+        holder.kill()
+        holder.wait()
+    lines = result.stderr.splitlines()
+    assert result.returncode == 1 and lines[-1] == "ERROR: no free+idle GPU in pool [0,1] after 1s", result.stderr
+    assert any(line.endswith("lock held by another command on GPU(s) [0 1], lock free but not idle on GPU(s) []")
+               for line in lines), lines
+    assert "idle check now" not in result.stderr and OUTSIDE_HINT not in result.stderr
+
+
+def test_group_wrapper_timeout_reports_what_the_idle_check_measured(tmp_path):
+    sysfs_root = tmp_path / "drm"
+    for gpu_id, busy, vram in ((0, 0, 0), (1, 100, 3 * 1024 * 1048576)):
+        device = sysfs_root / f"card{gpu_id}" / "device"
+        device.mkdir(parents=True)
+        (device / "gpu_busy_percent").write_text(f"{busy}\n")
+        (device / "mem_info_vram_used").write_text(f"{vram}\n")
+    env = wrapper_env(tmp_path, GEAK_GPU_SYSFS_ROOT=str(sysfs_root), GEAK_GPU_REQUIRE_IDLE="1",
+                      GEAK_GPU_POOL_WAIT="0.05")
+    result = run_wrapper(tmp_path, "group:0,1", "true", env=env)
+    lines = result.stderr.splitlines()
+    assert result.returncode == 2
+    assert lines[-1] == "ERROR: failed to acquire 2 GPU(s) from [0,1] after 0.05s"   # unchanged, and still last
+    assert any(line.startswith("[gpu_lease] waited ") and line.endswith(
+        "for 2 GPU(s) from [0,1]: the locks were free, but the idle check refused GPU(s) [0,1]") for line in lines), lines
+    assert "  GPU 0 idle check now: busy 0% (limit 5%: ok), VRAM used 0MB (limit 1024MB: ok)" in lines
+    assert "  GPU 1 idle check now: busy 100% (limit 5%: NOT MET), VRAM used 3072MB (limit 1024MB: NOT MET)" in lines
+    assert OUTSIDE_HINT in result.stderr
+
+
+def test_lease_timeout_on_held_locks_reports_the_locks(tmp_path, capfd):
+    gpu_lease = load_gpu_lease()
+    request = gpu_lease.GpuRequest.from_fixed_ids("0,1", count=2)
+    with gpu_lease.GpuLease(gpu_lease.GpuRequest.from_fixed_ids("1", count=1), lock_dir=tmp_path, wait_timeout_s=1):
+        with pytest.raises(gpu_lease.LeaseTimeout, match=r"^failed to acquire 2 GPU\(s\) from \[0,1\] after 0\.05s$"), \
+                gpu_lease.GpuLease(request, lock_dir=tmp_path, wait_timeout_s=0.05, poll_interval_s=0.005,
+                                   idle_checker=lambda gpu_id: True):
+            raise AssertionError("a held GPU must not be acquired")
+    err = capfd.readouterr().err
+    assert "the GPU locks are held by other commands (the idle check was not reached)" in err
+    assert "idle check now" not in err and OUTSIDE_HINT not in err
+
+
+def test_lease_wait_report_without_measured_values_and_on_a_long_wait(tmp_path, capfd):
+    gpu_lease = load_gpu_lease()
+    request = gpu_lease.GpuRequest.from_fixed_ids("0,1", count=2)
+    lease = gpu_lease.GpuLease(request, lock_dir=tmp_path, wait_timeout_s=0.2, poll_interval_s=0.005,
+                               idle_checker=lambda gpu_id: gpu_id != 1)    # a checker with no describe()
+    assert lease.report_interval_s == 300.0                                 # the default: no flood while waiting
+    lease.report_interval_s = 0.05
+    with pytest.raises(gpu_lease.LeaseTimeout):
+        lease.acquire()
+    reports = [line for line in capfd.readouterr().err.splitlines() if line.startswith("[gpu_lease] waited ")]
+    assert 2 <= len(reports) <= 6, reports                                  # during the wait, then at the timeout
+    assert all(line.endswith("the idle check refused GPU(s) [0,1]") for line in reports), reports
+    assert run_attempt(tmp_path, "0,1", 2) == "acquired"                    # the wait left no lock behind
+
+
+def test_sysfs_idle_checker_describe_matches_its_decision(tmp_path):
+    gpu_lease = load_gpu_lease()
+    for gpu_id, busy, vram in ((0, 5, 1024 * 1048576), (1, 6, 0), (2, 0, 1025 * 1048576)):
+        device = tmp_path / f"card{gpu_id}" / "device"
+        device.mkdir(parents=True)
+        (device / "gpu_busy_percent").write_text(f"{busy}\n")
+        (device / "mem_info_vram_used").write_text(f"{vram}\n")
+    checker = gpu_lease.SysfsIdleChecker(drm_root=tmp_path, fail_open=False)
+    assert checker.describe(0) == "GPU 0 idle check now: busy 5% (limit 5%: ok), VRAM used 1024MB (limit 1024MB: ok)"
+    assert checker.describe(1) == "GPU 1 idle check now: busy 6% (limit 5%: NOT MET), VRAM used 0MB (limit 1024MB: ok)"
+    assert checker.describe(2) == "GPU 2 idle check now: busy 0% (limit 5%: ok), VRAM used 1025MB (limit 1024MB: NOT MET)"
+    assert [checker(g) for g in (0, 1, 2)] == [True, False, False]
+    assert checker.describe(7) == "GPU 7 idle check: no sysfs device for it; counted as not idle" and checker(7) is False
+    assert "VRAM not checked" in gpu_lease.SysfsIdleChecker(drm_root=tmp_path, max_vram_mb=-1).describe(2)

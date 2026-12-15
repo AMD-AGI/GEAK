@@ -102,6 +102,14 @@ def _parse_gpu_ids(value: str) -> Sequence[int]:
     return ids
 
 
+def _wait_report_interval() -> float:
+    """Seconds between wait reports of a blocked acquire (GEAK_GPU_WAIT_REPORT_S, default 300)."""
+    try:
+        return max(1.0, float(os.environ.get("GEAK_GPU_WAIT_REPORT_S", "300")))
+    except ValueError:
+        return 300.0
+
+
 class LeaseTimeout(TimeoutError):
     """Raised when a complete GPU group cannot be acquired before the deadline."""
 
@@ -142,6 +150,29 @@ class SysfsIdleChecker:
             return self.fail_open
         vram_ok = self.max_vram_bytes is None or vram <= self.max_vram_bytes
         return busy <= self.max_busy_pct and vram_ok
+
+    def describe(self, gpu_id: int) -> str:
+        """What __call__ reads for this GPU, against its limits (for a wait report; decides nothing)."""
+        unknown = "counted as idle" if self.fail_open else "counted as not idle"
+        device = self._device_path(gpu_id)
+        if device is None:
+            return f"GPU {gpu_id} idle check: no sysfs device for it; {unknown}"
+        busy = _read_int(device / "gpu_busy_percent")
+        if busy is None:
+            return f"GPU {gpu_id} idle check: {device}/gpu_busy_percent is not readable; {unknown}"
+        text = (
+            f"GPU {gpu_id} idle check now: busy {busy}% (limit {self.max_busy_pct}%: "
+            f"{'ok' if busy <= self.max_busy_pct else 'NOT MET'})"
+        )
+        if self.max_vram_bytes is None:
+            return text + ", VRAM not checked"
+        vram = _read_int(device / "mem_info_vram_used")
+        if vram is None:
+            return text + f", {device}/mem_info_vram_used is not readable; {unknown}"
+        return text + (
+            f", VRAM used {vram // (1024 * 1024)}MB (limit {self.max_vram_bytes // (1024 * 1024)}MB: "
+            f"{'ok' if vram <= self.max_vram_bytes else 'NOT MET'})"
+        )
 
     def _device_path(self, gpu_id: int) -> Optional[Path]:
         mapped = self.device_map.get(gpu_id)
@@ -192,6 +223,10 @@ class GpuLease:
         self.reap_root = Path(reap_root) if reap_root is not None else None
         self.reap_interval_s = max(0.0, float(reap_interval_s))
         self._last_reap_monotonic = None
+        # What the last attempt of a waiting acquire() stopped on, for the wait report only:
+        # ("lock" | "stale lease" | "idle", the GPU ids it concerns).
+        self._blocked_by = ("lock", ())
+        self.report_interval_s = _wait_report_interval()
         self._gpu_fds = []
         self._selected_ids = None
         self.lease_id = f"{os.getpid()}-{time.time_ns()}"
@@ -242,6 +277,7 @@ class GpuLease:
         deadline = time.monotonic() + self.wait_timeout_s
         attempted = False
         rejected_groups = set()
+        next_report = time.monotonic() + self.report_interval_s
         try:
             self._open_request()
             # Clear OUR OWN leaked orphans up front so a self-inflicted busy pool does not
@@ -258,13 +294,15 @@ class GpuLease:
                     self._write_request()
                 acquired = self._try_acquire_group(excluded=rejected_groups)
                 if acquired:
+                    stale = self._has_live_stale_overlap()
                     if (
-                        self._has_live_stale_overlap()
+                        stale
                         or self.idle_checker is not None
                         and not all(
                             self.idle_checker(gpu_id) for gpu_id in self.selected_ids
                         )
                     ):
+                        self._blocked_by = ("stale lease" if stale else "idle", self.selected_ids)
                         rejected_groups.add(self.selected_ids)
                         self.release()
                         if len(rejected_groups) < len(self.request.candidate_groups()):
@@ -272,10 +310,15 @@ class GpuLease:
                     else:
                         self._write_metadata()
                         return
+                elif not rejected_groups:
+                    self._blocked_by = ("lock", ())
                 rejected_groups.clear()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     self._raise_timeout()
+                if time.monotonic() >= next_report:
+                    next_report = time.monotonic() + self.report_interval_s
+                    self._report_wait(self.wait_timeout_s - remaining)
                 # Pool still busy: retry our own-orphan reap (throttled) before waiting,
                 # in case a leak appeared or survived the first pass.
                 self._maybe_reap()
@@ -307,8 +350,42 @@ class GpuLease:
             )
             sys.stderr.flush()
 
+    def _report_wait(self, waited_s: float) -> None:
+        """Say on stderr what the wait is stopped on: at the timeout and every report_interval_s.
+
+        A load from outside this container or from a system service (e.g. a GPU stress test run
+        by systemd) fails the idle check but shows as no process in `amd-smi process`; without
+        the measured values a wait that ends in the timeout reads as GEAK hanging. Reports only.
+        """
+        try:
+            ids = ",".join(str(gpu_id) for gpu_id in self.request.pool_ids)
+            why, group = self._blocked_by
+            lines = [
+                f"[gpu_lease] waited {waited_s:.0f}s for {self.request.count} GPU(s) from [{ids}]: "
+                + {
+                    "lock": "the GPU locks are held by other commands (the idle check was not reached)",
+                    "stale lease": "a lease left by another command still covers GPU(s) ["
+                    + ",".join(str(g) for g in group) + "]",
+                    "idle": "the locks were free, but the idle check refused GPU(s) ["
+                    + ",".join(str(g) for g in group) + "]",
+                }[why]
+            ]
+            describe = getattr(self.idle_checker, "describe", None)
+            if why == "idle" and describe is not None:
+                lines += [f"  {describe(gpu_id)}" for gpu_id in group]
+                lines.append(
+                    "  A card that stays over a limit with no process on it (amd-smi process shows "
+                    "none) is loaded from outside this container: look for a system service "
+                    "(systemctl list-units | grep -i gpu) or another container."
+                )
+            sys.stderr.write("\n".join(lines) + "\n")
+            sys.stderr.flush()
+        except Exception:  # a report must never change the outcome of the wait
+            pass
+
     def _raise_timeout(self) -> None:
         ids = ",".join(str(gpu_id) for gpu_id in self.request.pool_ids)
+        self._report_wait(self.wait_timeout_s)
         raise LeaseTimeout(
             f"failed to acquire {self.request.count} GPU(s) from [{ids}] after "
             f"{self.wait_timeout_s:g}s"
