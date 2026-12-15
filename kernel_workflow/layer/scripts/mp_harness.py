@@ -217,6 +217,40 @@ def _cap_file_size():
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
 
 
+def _file_cap_note(path):
+    """Why a write of ``path`` failed, when the file stands at this process's RLIMIT_FSIZE (``_cap_file_size``); else "".
+
+    torch.save past the cap fails with ``RuntimeError: [enforce fail at inline_container.cc] . unexpected pos N vs M``
+    (the write is cut at the cap), which names neither the cap nor its setting.
+    """
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
+        if soft == resource.RLIM_INFINITY:
+            return ""
+        size = os.path.getsize(path)
+        if size < soft:
+            return ""
+        return (f"{RANK_MAX_FILE_ENV} cap reached: the per-file size cap of this rank is {soft / (1024 * 1024):g} MB "
+                f"({RANK_MAX_FILE_ENV}={os.environ.get(RANK_MAX_FILE_ENV) or f'unset, default {RANK_MAX_FILE_MB}'}; "
+                f"RLIMIT_FSIZE {soft} bytes) and the write of {path} stopped there ({size} bytes written): the file "
+                f"needs more. Raise {RANK_MAX_FILE_ENV} (MB; 0 = no cap) and rerun")
+    except (OSError, ValueError, ImportError):
+        return ""
+
+
+def _save_capped(torch, obj, path):
+    """``torch.save(obj, path)``; a failure that left ``path`` at the file size cap is raised with the cap named
+    (``_file_cap_note``), any other failure as it is."""
+    try:
+        torch.save(obj, path)
+    except Exception as exc:
+        note = _file_cap_note(path)
+        if not note:
+            raise
+        raise RuntimeError(f"{note} ({type(exc).__name__}: {' '.join(str(exc).split())[:300]})") from exc
+
+
 _TB_START = "Traceback (most recent call last):"
 _RANK_PREFIX_RE = re.compile(r"^\[rank\d+\]: ?")
 _EXC_LINE_RE = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt)\b")
@@ -1280,7 +1314,7 @@ class _Rank:
                 seeds["screened"] = pick.screened
             seeds["screen_stats"], seeds["screen_log"] = pick.stats, pick.log
             path = f"{a.baseline_blob}.rank{rank}.pt"
-            torch.save(blob, path)
+            _save_capped(torch, blob, path)
             with open(_seeds_path(a.baseline_blob, rank), "w") as fh:
                 json.dump(seeds, fh)
             if rank == 0 and (seeds["random"] or seeds["replay"]):
@@ -1292,7 +1326,7 @@ class _Rank:
         elif mode == "refs":
             book = RefBook(h)
             result.update(_correct(h, cases, meta, a, rank, torch, book))
-            torch.save(book.dump(), _refs_path(a.baseline_blob, rank))
+            _save_capped(torch, book.dump(), _refs_path(a.baseline_blob, rank))
         elif mode == "correct":
             path = _refs_path(a.baseline_blob, rank)
             if not os.path.isfile(path):

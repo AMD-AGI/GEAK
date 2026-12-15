@@ -557,6 +557,66 @@ class SupervisionTest(unittest.TestCase):
                 if mb == "1":
                     self.assertEqual(r.stdout.strip(), "27", "EFBIG past the cap, not a killed child")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "RLIMIT_FSIZE")
+    def test_a_save_cut_at_the_file_size_cap_names_the_cap_and_its_setting(self):
+        # handback check --gpu, width-2 fallback: each rank's refs file needed 48.5 GB under MK_RANK_MAX_FILE_MB=32768;
+        # torch.save failed with "inline_container.cc ... unexpected pos" and nothing named the cap.
+        scripts = str(Path(mp.__file__).resolve().parent)
+        body = textwrap.dedent(f'''
+            import os, sys, types
+            sys.path.insert(0, {scripts!r})
+            import mp_harness as mp
+            mp._cap_file_size()
+            def save(obj, path):                      # torch.save's shape of failure: a RuntimeError, the file cut
+                with open(path, "wb") as fh:
+                    try:
+                        fh.write(obj); fh.flush()
+                    except OSError:
+                        raise RuntimeError("[enforce fail at inline_container.cc:672] . unexpected pos 1048000 vs 1047896")
+            def missing(obj, path):
+                raise RuntimeError("Parent directory does not exist")
+            for fn, arg in ((save, sys.argv[1]), (missing, sys.argv[1] + ".none"), (missing, sys.argv[2])):
+                try:
+                    mp._save_capped(types.SimpleNamespace(save=fn), b"x" * int(sys.argv[3]), arg)
+                    print("SAVED")
+                except Exception as e:
+                    print(f"{{type(e).__name__}}: {{e}} | cause={{type(e.__cause__).__name__}}")
+            ''')
+        with tempfile.TemporaryDirectory() as tmp:
+            path, small = os.path.join(tmp, "_baseline_random.refs.rank0.pt"), os.path.join(tmp, "small.pt")
+            with open(small, "wb") as fh:
+                fh.write(b"y" * 10)
+
+            def lines(mb, nbytes):
+                env = {k: v for k, v in os.environ.items() if k != mp.RANK_MAX_FILE_ENV}
+                if mb is not None:
+                    env[mp.RANK_MAX_FILE_ENV] = mb
+                r = subprocess.run([sys.executable, "-c", body, path, small, str(nbytes)], capture_output=True,
+                                   text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.splitlines()
+
+            cut, gone, other = lines("1", 3 << 20)
+            self.assertEqual(os.path.getsize(path), 1 << 20, "the cap is what it was")
+            self.assertTrue(cut.startswith("RuntimeError: MK_RANK_MAX_FILE_MB cap reached: the per-file size cap of this "
+                                           "rank is 1 MB (MK_RANK_MAX_FILE_MB=1; RLIMIT_FSIZE 1048576 bytes)"), cut)
+            for part in (f"the write of {path} stopped there (1048576 bytes written)", "Raise MK_RANK_MAX_FILE_MB (MB; "
+                         "0 = no cap) and rerun", "(RuntimeError: [enforce fail at inline_container.cc:672] . unexpected "
+                         "pos 1048000 vs 1047896)", "cause=RuntimeError"):
+                self.assertIn(part, cut)
+            self.assertNotIn("\n", cut)
+            self.assertEqual(mp._rank_error(f"Traceback (most recent call last):\n  File x\n{cut.split(' | ')[0]}\n"),
+                             cut.split(" | ")[0][:800], "the driver's rank-error line leads with the cap")
+            # another failure, of a missing file or of a file below the cap, is raised as it is
+            for line in (gone, other):
+                self.assertEqual(line, "RuntimeError: Parent directory does not exist | cause=NoneType")
+            # a write that fits, a cap of 0 (none) and the default cap: saved, nothing raised
+            for mb, nbytes in (("1", 1000), ("0", 3 << 20), (None, 3 << 20)):
+                self.assertEqual(lines(mb, nbytes)[0], "SAVED", f"cap {mb}")
+                self.assertEqual(os.path.getsize(path), nbytes)
+        note = mp._file_cap_note(os.path.join(tempfile.gettempdir(), "no_such_file_for_the_cap_note"))
+        self.assertEqual(note, "")
+
     def test_log_tail_reads_only_the_end_and_flags_a_capped_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "rank0.log")
