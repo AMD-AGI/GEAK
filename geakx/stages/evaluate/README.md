@@ -12,12 +12,20 @@ Choose its scope for a decision, not to complete an inherited list of tests. Kee
 conditioning and active instrumentation comparable even for a screen; extra repetitions
 cannot repair a systematic mismatch.
 
-For model correctness, run the [GSM8K client](native-e2e/gsm8k_eval.py)
-on both arms with the same questions and decoding settings, outside timed traffic.
-Before scoring, Brain sets the question count (`--limit`) and maximum acceptable drop
-in percentage points in `PLAN.md`, honoring user or scenario requirements. For adoption,
-report both final-answer exact-match accuracies (correct/total) and compare the change
-(candidate minus reference) with the planned tolerance.
+Model correctness follows the InferenceX agentic eval (owner: `inferencex-e2e/infx/evals/EVALS.md`,
+`gsm8k.yaml`, `gpqa_diamond.yaml`, `thresholds.yaml` and the reviewer's Check 2(b)), unless
+the task names another publication target. Grade both arms outside timed traffic, on the
+server at the evaluated concurrency with real speculative acceptance (no simulated
+acceptance), through chat completions with the chat template:
+GSM8K on the full test set (5-shot, greedy, both strict-match and flexible-extract), plus
+GPQA Diamond at the settings the owner prescribes for that model and concurrency. Prefer the
+owner's own eval command; the [GSM8K client](native-e2e/gsm8k_eval.py) mirrors its GSM8K
+task for hosts without it, and `--limit` subsets are screens, not adoption evidence.
+A candidate passes when each task's strict-match score meets the owner's floor and is not
+materially weaker than the reference graded the same way:
+`reference − candidate > 2·sqrt(se_candidate² + se_reference²)`, binomial SE when none is
+reported (`gsm8k_eval.py --reference` computes this for GSM8K). Report both filters,
+the sample counts, the SEs and the verdict.
 
 Resolve each arm's repeats, required quality and deployment reuse from its native owner.
 The finalizer's `repeats` applies to the candidate; a fresh stock control has its own

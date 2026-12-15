@@ -52,73 +52,91 @@ g = _load("gsm8k_eval", "gsm8k_eval.py")
 
 
 # --------------------------------------------------------------------------- #
-# _norm
-# --------------------------------------------------------------------------- #
-class TestNorm(unittest.TestCase):
-    def test_strips_thousands_separators(self):
-        self.assertEqual(g._norm("1,234"), "1234")
-        self.assertEqual(g._norm("1,234,567"), "1234567")
-
-    def test_strips_currency(self):
-        self.assertEqual(g._norm("$5"), "5")
-        self.assertEqual(g._norm("$1,200"), "1200")
-
-    def test_strips_trailing_period(self):
-        self.assertEqual(g._norm("7."), "7")
-
-    def test_strips_surrounding_whitespace(self):
-        self.assertEqual(g._norm(" 8 "), "8")
-
-    def test_negative_is_preserved(self):
-        self.assertEqual(g._norm("-42"), "-42")
-
-
-# --------------------------------------------------------------------------- #
-# gold_answer
+# gold_answer / strict_pred / flexible_pred / is_correct -- lm-eval gsm8k.yaml scoring
 # --------------------------------------------------------------------------- #
 class TestGoldAnswer(unittest.TestCase):
-    def test_extracts_marked_answer(self):
+    def test_keeps_only_the_marked_answer(self):
         self.assertEqual(g.gold_answer("Janet sells them.\n#### 18"), "18")
 
-    def test_tolerates_missing_space_after_marker(self):
-        self.assertEqual(g.gold_answer("####18"), "18")
-
-    def test_normalises_separators(self):
+    def test_drops_thousands_separators(self):
         self.assertEqual(g.gold_answer("#### 1,000"), "1000")
 
     def test_negative_gold(self):
         self.assertEqual(g.gold_answer("#### -7"), "-7")
 
-    def test_absent_marker_is_none(self):
-        self.assertIsNone(g.gold_answer("There is no marked answer here."))
+    def test_only_the_last_marker_survives(self):
+        self.assertEqual(g.gold_answer("#### 1\nmore\n#### 2"), "2")
+
+
+class TestStrictPred(unittest.TestCase):
+    def test_takes_the_marker(self):
+        self.assertEqual(g.strict_pred("...so the total is\n#### 18"), "18")
+
+    def test_takes_the_last_marker(self):
+        self.assertEqual(g.strict_pred("#### 1\nwait, recompute\n#### 2"), "2")
+
+    def test_ignores_a_later_bare_number(self):
+        self.assertEqual(g.strict_pred("#### 7\nconfidence 99"), "7")
+
+    def test_requires_the_marker(self):
+        # strict-match has no fallback: an unmarked answer is invalid, as in lm-eval.
+        self.assertEqual(g.strict_pred("The answer is 42."), g.INVALID)
+
+    def test_requires_a_space_after_the_marker(self):
+        self.assertEqual(g.strict_pred("####42"), g.INVALID)
+
+
+class TestFlexiblePred(unittest.TestCase):
+    def test_takes_the_last_number(self):
+        self.assertEqual(g.flexible_pred("I think 3 then 42"), "42")
+
+    def test_keeps_currency_and_separators_for_cleaning(self):
+        self.assertEqual(g.flexible_pred("she earns $3,000 a month"), "$3,000")
+
+    def test_no_number_is_invalid(self):
+        self.assertEqual(g.flexible_pred("no numbers here"), g.INVALID)
+
+
+class TestIsCorrect(unittest.TestCase):
+    def test_cleaning_matches_lm_eval(self):
+        gold = g.gold_answer("#### 3000")
+        self.assertTrue(g.is_correct("$3,000", gold))
+        self.assertTrue(g.is_correct("3000.", gold))
+
+    def test_invalid_is_wrong(self):
+        self.assertFalse(g.is_correct(g.INVALID, g.gold_answer("#### 1")))
+
+    def test_wrong_number(self):
+        self.assertFalse(g.is_correct("4", g.gold_answer("#### 5")))
 
 
 # --------------------------------------------------------------------------- #
-# extract_pred -- strict "#### N" first, flexible last-number fallback
+# admission -- InferenceX Check 2(b) materially-weaker rule plus the score floor
 # --------------------------------------------------------------------------- #
-class TestExtractPred(unittest.TestCase):
-    def test_strict_match(self):
-        self.assertEqual(g.extract_pred("...so the total is\n#### 18"), "18")
+def _run(p, n=1319):
+    return {"em_strict": p, "se_strict": g.binomial_se(p, n)}
 
-    def test_strict_takes_the_last_marker(self):
-        # A reasoning model can emit the marker more than once; the final one is the answer.
-        self.assertEqual(g.extract_pred("#### 1\nwait, recompute\n#### 2"), "2")
 
-    def test_strict_beats_a_later_bare_number(self):
-        # Guards the ordering: a trailing number must not override an explicit marker.
-        self.assertEqual(g.extract_pred("#### 7\nconfidence 99"), "7")
+class TestAdmission(unittest.TestCase):
+    def test_equal_scores_pass(self):
+        self.assertTrue(g.admission(_run(0.95), _run(0.95), 0.90)["pass"])
 
-    def test_flexible_fallback_to_last_number(self):
-        self.assertEqual(g.extract_pred("The answer is 42."), "42")
+    def test_small_drop_within_two_se_passes(self):
+        # 2*sqrt(2)*SE at p~0.95, n=1319 is ~0.017.
+        verdict = g.admission(_run(0.94), _run(0.95), 0.90)
+        self.assertFalse(verdict["materially_weaker"])
+        self.assertTrue(verdict["pass"])
 
-    def test_flexible_fallback_handles_currency(self):
-        self.assertEqual(g.extract_pred("she earns $3,000 a month"), "3000")
+    def test_drop_beyond_two_se_fails(self):
+        verdict = g.admission(_run(0.92), _run(0.95), 0.90)
+        self.assertTrue(verdict["materially_weaker"])
+        self.assertFalse(verdict["pass"])
 
-    def test_no_number_at_all_is_none(self):
-        self.assertIsNone(g.extract_pred("no numbers here"))
+    def test_below_floor_fails_even_when_reference_is_low(self):
+        self.assertFalse(g.admission(_run(0.85), _run(0.85), 0.90)["pass"])
 
-    def test_empty_text_is_none(self):
-        self.assertIsNone(g.extract_pred(""))
+    def test_better_candidate_is_never_weaker(self):
+        self.assertFalse(g.admission(_run(0.97), _run(0.92), 0.90)["materially_weaker"])
 
 
 # --------------------------------------------------------------------------- #
@@ -332,6 +350,24 @@ class TestMainScoring(_MainHarness):
         self.assertEqual(summary["correct"], 2)
         self.assertEqual(summary["exact_match"], 0.5)
 
+    def test_strict_and_flexible_are_scored_separately(self):
+        summary, _, _ = self.run_main(n_test=4, limit=4, answer=lambda i: f"The answer is {i}")
+        self.assertEqual(summary["em_strict"], 0.0)
+        self.assertEqual(summary["em_flexible"], 1.0)
+        self.assertEqual(summary["exact_match"], summary["em_strict"])
+
+    def test_default_grades_the_full_test_set(self):
+        summary, _, seen = self.run_main(n_test=12)
+        self.assertEqual(summary["n_eff"], 12)
+        self.assertEqual(sorted(seen), list(range(12)))
+
+    def test_reference_adds_the_admission_verdict(self):
+        ref = os.path.join(self._tmp.name, "ref.json")
+        self.run_main(n_test=10, out=ref)
+        summary, _, _ = self.run_main(n_test=10, answer=lambda i: "#### 999", reference=ref, floor=0.5)
+        self.assertTrue(summary["admission"]["materially_weaker"])
+        self.assertFalse(summary["admission"]["pass"])
+
     def test_unparseable_generation_scores_wrong_not_crash(self):
         summary, _, _ = self.run_main(n_test=3, limit=3, answer=lambda i: "no digits at all")
         self.assertEqual(summary["correct"], 0)
@@ -400,7 +436,7 @@ class TestMainSummary(_MainHarness):
             blob = json.load(fh)
         self.assertEqual(blob["summary"], summary)
         self.assertEqual(len(blob["results"]), 3)
-        self.assertEqual(set(blob["results"][0]), {"idx", "gold", "pred", "ok"})
+        self.assertEqual(set(blob["results"][0]), {"idx", "gold", "pred", "ok", "pred_flexible", "ok_flexible"})
 
     def test_out_directory_is_created(self):
         out = os.path.join(self._tmp.name, "a", "b", "c.json")

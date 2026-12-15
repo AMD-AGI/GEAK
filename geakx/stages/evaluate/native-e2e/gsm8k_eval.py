@@ -1,41 +1,71 @@
 #!/usr/bin/env python3
 """Lightweight gsm8k accuracy eval against an OpenAI-compatible /v1 server (greedy, exact_match).
 
-Mirrors the SemiAnalysis InferenceX gsm8k method (lm-eval gsm8k.yaml): 5-shot, do_sample=false /
-temperature=0, answer on the last line as "#### <number>", scored by exact_match on the extracted
-number (strict "#### N" + flexible "last number" fallback). Samples a SUBSET (--limit) with a FIXED
-seed so the baseline and candidate servers see the IDENTICAL problems (apples-to-apples).
+Mirrors the SemiAnalysis InferenceX gsm8k task (lm-eval gsm8k.yaml): 5-shot, do_sample=false /
+temperature=0, answer on the last line as "#### <number>", scored as two lm-eval filters:
+strict-match (last "#### N") and flexible-extract (last number). The primary score is strict-match.
+The full test set is graded by default, as InferenceX does; --limit samples a subset with a FIXED
+seed so both servers see the IDENTICAL problems (a screen only).
+Differences from lm-eval: the first k train items are the shots (lm-eval samples them).
+
+With --reference <other run's --out file> and --floor, it also applies the InferenceX admission
+rule: strict-match >= floor and not materially weaker than the reference,
+reference - candidate > 2*sqrt(se_c^2 + se_r^2) with binomial SE.
 
 Self-contained (requests + datasets only) so there is no lm-eval dependency to install/break.
 
 Usage:
-  python3 gsm8k_eval.py --base-url http://127.0.0.1:30000/v1 --model <path> --limit 200 \
-      --out <dir>/gsm8k.json [--fewshot 5] [--max-tokens 512] [--concurrency 32]
-Prints a final line:  GSM8K_EXACT_MATCH=<0..1>
+  python3 gsm8k_eval.py --base-url http://127.0.0.1:30000/v1 --model <path> \
+      --out <dir>/gsm8k.json [--fewshot 5] [--max-tokens N] [--concurrency 32] \
+      [--reference <stock>/gsm8k.json --floor 0.90]
+Prints a final line:  GSM8K_EXACT_MATCH=<0..1>   (strict-match)
 """
-import argparse, json, os, re, sys, random, time
+import argparse, json, math, os, re, sys, random, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 from datasets import load_dataset
 
-ANS_RE = re.compile(r"####\s*(-?[0-9][0-9,]*\.?[0-9]*)")          # strict: the "#### N" line
-NUM_RE = re.compile(r"(-?[$0-9][0-9,]*\.?[0-9]*)")                # flexible: any number
+# lm-eval gsm8k.yaml filters and exact_match settings (InferenceX infx/evals/gsm8k.yaml).
+STRICT_RE = re.compile(r"#### (\-?[0-9\.\,]+)")           # strict-match: last "#### N"
+FLEX_RE = re.compile(r"(-?[$0-9.,]{2,})|(-?[0-9]+)")       # flexible-extract: last number
+IGNORE = [r",", r"\$", r"(?s).*#### ", r"\.$"]             # regexes_to_ignore, in order
+INVALID = "[invalid]"
+
+def _clean(s):
+    for pattern in IGNORE:
+        s = re.sub(pattern, "", s)
+    return s.lower()                                       # ignore_case: true
+
+def _last(regex, text):
+    ms = regex.findall(text)
+    if not ms:
+        return INVALID
+    m = ms[-1]
+    return next((g for g in m if g), INVALID) if isinstance(m, tuple) else m
 
 def gold_answer(a):
-    m = ANS_RE.search(a)
-    return _norm(m.group(1)) if m else None
+    return _clean(a)
 
-def _norm(s):
-    return s.replace(",", "").replace("$", "").rstrip(".").strip()
+def strict_pred(text):
+    return _last(STRICT_RE, text)
 
-def extract_pred(text):
-    # strict-match first (the "#### N" the prompt asks for), else flexible last-number
-    ms = ANS_RE.findall(text)
-    if ms:
-        return _norm(ms[-1])
-    ms = NUM_RE.findall(text)
-    return _norm(ms[-1]) if ms else None
+def flexible_pred(text):
+    return _last(FLEX_RE, text)
+
+def is_correct(pred, gold):
+    return pred != INVALID and _clean(pred) == gold
+
+def binomial_se(p, n):
+    return math.sqrt(p * (1 - p) / n) if n else 0.0
+
+def admission(cand, ref, floor):
+    """InferenceX gate on strict-match: meet the floor and not be materially weaker than ref."""
+    c, r = cand["em_strict"], ref["em_strict"]
+    margin = 2 * math.sqrt(cand["se_strict"] ** 2 + ref["se_strict"] ** 2)
+    weaker = (r - c) > margin
+    return {"reference_em_strict": r, "floor": floor, "margin": margin,
+            "materially_weaker": weaker, "pass": c >= floor and not weaker}
 
 def build_fewshot(train, k):
     shots = []
@@ -64,19 +94,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)            # e.g. http://127.0.0.1:30000/v1
     ap.add_argument("--model", required=True)               # served model name/path
-    ap.add_argument("--limit", type=int, default=200)       # subset size (InferenceX-style --limit)
+    ap.add_argument("--limit", type=int, default=None)      # subset size for a screen; default: full test set
     ap.add_argument("--fewshot", type=int, default=5)
     ap.add_argument("--max-tokens", type=int, default=1024)   # reasoning model needs room to finish CoT + answer
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="")
+    ap.add_argument("--reference", default="")              # another run's --out file
+    ap.add_argument("--floor", type=float, default=0.90)     # InferenceX thresholds.yaml gsm8k default
     a = ap.parse_args()
 
     ds = load_dataset("openai/gsm8k", "main")
     train, test = ds["train"], ds["test"]
     idx = list(range(len(test)))
     random.Random(a.seed).shuffle(idx)            # FIXED seed -> same subset for baseline & cand
-    idx = idx[: a.limit]
+    if a.limit is not None:
+        idx = idx[: a.limit]
     fewshot = build_fewshot(train, a.fewshot)
 
     def one(i):
@@ -86,24 +119,32 @@ def main():
         try:
             out = ask(a.base_url, a.model, prompt, a.max_tokens)
         except Exception as e:
-            return i, gold, None, f"ERR:{str(e)[:80]}"
-        return i, gold, extract_pred(out), out[-200:]
+            return i, gold, INVALID, INVALID, f"ERR:{str(e)[:80]}"
+        return i, gold, strict_pred(out), flexible_pred(out), out[-200:]
 
-    results, correct = [], 0
+    results, correct, flexible = [], 0, 0
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=a.concurrency) as ex:
         futs = [ex.submit(one, i) for i in idx]
         for n, f in enumerate(as_completed(futs), 1):
-            i, gold, pred, tail = f.result()
-            ok = (gold is not None and pred is not None and gold == pred)
+            i, gold, pred, flex, tail = f.result()
+            ok, ok_flex = is_correct(pred, gold), is_correct(flex, gold)
             correct += int(ok)
-            results.append({"idx": i, "gold": gold, "pred": pred, "ok": ok})
+            flexible += int(ok_flex)
+            results.append({"idx": i, "gold": gold, "pred": pred, "ok": ok, "pred_flexible": flex, "ok_flexible": ok_flex})
             if n % 25 == 0:
                 print(f"  [gsm8k] {n}/{len(idx)} running acc={correct/n:.4f}", file=sys.stderr)
-    score = correct / len(idx) if idx else 0.0
-    summary = {"task": "gsm8k", "exact_match": score, "n": len(idx), "correct": correct,
+    n = len(idx)
+    score = correct / n if n else 0.0
+    em_flex = flexible / n if n else 0.0
+    summary = {"task": "gsm8k", "exact_match": score, "n": n, "correct": correct,
+               "em_strict": score, "em_flexible": em_flex, "n_eff": n,
+               "se_strict": binomial_se(score, n), "se_flexible": binomial_se(em_flex, n),
                "fewshot": a.fewshot, "greedy": True, "seed": a.seed, "limit": a.limit,
                "base_url": a.base_url, "elapsed_s": round(time.time() - t0, 1)}
+    if a.reference:
+        with open(a.reference) as f:
+            summary["admission"] = admission(summary, json.load(f)["summary"], a.floor)
     if a.out:
         os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
         with open(a.out, "w") as f:
