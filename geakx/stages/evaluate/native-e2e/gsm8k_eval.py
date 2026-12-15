@@ -9,8 +9,9 @@ seed so both servers see the IDENTICAL problems (a screen only).
 Differences from lm-eval: the first k train items are the shots (lm-eval samples them).
 
 With --reference <other run's --out file> and --floor, it also applies the InferenceX admission
-rule: strict-match >= floor and not materially weaker than the reference,
-reference - candidate > 2*sqrt(se_c^2 + se_r^2) with binomial SE.
+rule: both filters >= floor (validate_scores.py checks every exact_match metric) and strict-match
+not materially weaker than the reference, reference - candidate > 2*sqrt(se_c^2 + se_r^2) with
+binomial SE (reviewer Check 2(b)).
 
 Self-contained (requests + datasets only) so there is no lm-eval dependency to install/break.
 
@@ -60,12 +61,14 @@ def binomial_se(p, n):
     return math.sqrt(p * (1 - p) / n) if n else 0.0
 
 def admission(cand, ref, floor):
-    """InferenceX gate on strict-match: meet the floor and not be materially weaker than ref."""
+    """InferenceX gate: every exact_match filter meets the floor (validate_scores.py), and
+    strict-match is not materially weaker than the reference (reviewer Check 2(b))."""
     c, r = cand["em_strict"], ref["em_strict"]
     margin = 2 * math.sqrt(cand["se_strict"] ** 2 + ref["se_strict"] ** 2)
     weaker = (r - c) > margin
-    return {"reference_em_strict": r, "floor": floor, "margin": margin,
-            "materially_weaker": weaker, "pass": c >= floor and not weaker}
+    above = min(c, cand.get("em_flexible", c)) >= floor
+    return {"reference_em_strict": r, "floor": floor, "above_floor": above, "margin": margin,
+            "materially_weaker": weaker, "pass": above and not weaker}
 
 def build_fewshot(train, k):
     shots = []

@@ -21,8 +21,9 @@ GSM8K on the full test set (5-shot, greedy, both strict-match and flexible-extra
 GPQA Diamond at the settings the owner prescribes for that model and concurrency. Prefer the
 owner's own eval command; the [GSM8K client](native-e2e/gsm8k_eval.py) mirrors its GSM8K
 task for hosts without it, and `--limit` subsets are screens, not adoption evidence.
-A candidate passes when each task's strict-match score meets the owner's floor and is not
-materially weaker than the reference graded the same way:
+A candidate passes when every exact-match filter of each task (GSM8K: strict-match and
+flexible-extract) meets the owner's floor, and its strict-match score is not materially weaker
+than the reference graded the same way:
 `reference − candidate > 2·sqrt(se_candidate² + se_reference²)`, binomial SE when none is
 reported (`gsm8k_eval.py --reference` computes this for GSM8K). Report both filters,
 the sample counts, the SEs and the verdict.

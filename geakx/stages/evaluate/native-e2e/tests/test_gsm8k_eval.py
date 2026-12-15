@@ -135,6 +135,12 @@ class TestAdmission(unittest.TestCase):
     def test_below_floor_fails_even_when_reference_is_low(self):
         self.assertFalse(g.admission(_run(0.85), _run(0.85), 0.90)["pass"])
 
+    def test_flexible_below_floor_fails(self):
+        cand = dict(_run(0.95), em_flexible=0.88)
+        verdict = g.admission(cand, _run(0.95), 0.90)
+        self.assertFalse(verdict["above_floor"])
+        self.assertFalse(verdict["pass"])
+
     def test_better_candidate_is_never_weaker(self):
         self.assertFalse(g.admission(_run(0.97), _run(0.92), 0.90)["materially_weaker"])
 
