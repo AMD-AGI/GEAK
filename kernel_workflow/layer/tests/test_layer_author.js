@@ -94,6 +94,7 @@ function roles(over) {
     'fuse_install:': { ok: true, problems: [] },
     'fuse_keep:': null,   // nothing kept: no direct speed refine unless a test sets it
     'fuse_tree:': null,   // kernel_src hash not read: a contract-category gate is followed by the usual gate unless a test sets it
+    'resume_tree:': null,   // direct_resume: the workspace's git status not read (= no uncommitted change) unless a test sets it
     'optimize_task:': { ok: true, task: '/eval/optimize/moe_swa/task', seed_sha256: 'feed',
       perf_baseline: { kind: 'kernel_src', dir: 'seed_src' } },
     'optimize_accept:': { ok: true, walked_back: 0, reached_seed: false,
@@ -620,6 +621,72 @@ async function throws(a, stubs) {
       const r2 = await b.run();
       ok(r2.contract_problem === undefined && r2.direct.fallback !== undefined && trees(b.trace).length === 0,
         'direct_fixes=0: no fix turn, no hash, the fallback decides as before', [r2.status, r2.direct.fallback]);
+    }
+  }
+
+  console.log('F1b) direct_resume: uncommitted changes of the resumed workspace are named, never dropped');
+  {
+    const FAIL = { ok: false, category: 'compile', feedback: ['category: compile'], problems: ['kernel_src/mk_adapter.py: torch.save in the hot path'] };
+    const PASS = { ok: true, problems: [], warnings: [], speedup: 1.2, launches_per_layer: 1, native_launches_per_layer: 18 };
+    const DIRTY = { ok: true, dirty: ['M kernel_src/mk_adapter.py', '?? kernel_src/dbg.py'], problems: [] };
+    const SAID = 'already had uncommitted changes (git status: M kernel_src/mk_adapter.py, ?? kernel_src/dbg.py)';
+    const gateSeq = (l) => (l.includes(':fix') ? PASS : FAIL);
+    const FIX = 'fusion_engineer:direct:moe_swa:fix1';
+    // dirty + the first gate fails: the fix turn's feedback says so, the summary records the files
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq, 'resume_tree:': DIRTY });
+      const r = await run();
+      const at = (l) => trace.labels.indexOf(l);
+      ok(r.status === 'stopped_after_fuse' && at('resume_tree:direct:moe_swa') >= 0
+        && at('resume_tree:direct:moe_swa') < at('fuse_gate:direct:moe_swa')
+        && trace.labels.filter(l => l.startsWith('resume_tree:')).length === 1,
+      'direct_resume: git status of the workspace is read once, before the first gate', trace.labels);
+      const sp = unq(trace.prompts['resume_tree:direct:moe_swa']);
+      ok(sp.includes('"status","--porcelain"') && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/resume_tree_run')
+        && !/git[", ]+(stash|checkout|reset|clean|add|commit)/.test(sp) && !sp.includes('GPU_LOCK=') && !/fuse_gate\.py/.test(sp),
+      'the read is git status only (nothing reverted, stashed or committed; no gate, no GPU lock)', sp.slice(sp.indexOf('python3'), sp.indexOf('python3') + 300));
+      const fp = trace.prompts[FIX] || '';
+      ok(fp.includes(SAID) && fp.includes('interrupted') && fp.includes('git checkout -- <file>') && fp.includes('category: compile'),
+        'dirty + a failing first gate: the first fix turn is told which files were uncommitted, after the gate feedback', fp.slice(fp.indexOf('GATE_FEEDBACK'), fp.indexOf('GATE_FEEDBACK') + 900));
+      ok(JSON.stringify(r.direct.resume_dirty) === JSON.stringify(DIRTY.dirty), 'summary.resume_dirty lists them', r.direct.resume_dirty);
+      ok(trace.logs.some(l => l.includes('direct_resume:') && l.includes('2 uncommitted change(s)') && l.includes('M kernel_src/mk_adapter.py')),
+        'the log names the uncommitted files', trace.logs.filter(l => l.includes('direct_resume')));
+    }
+    // dirty, two failing gates: only the first fix turn carries the note (the second gate ran on that turn's work)
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2 }, { 'fuse_gate:': FAIL, 'resume_tree:': DIRTY });
+      const r = await run();
+      ok(r.status === 'direct_failed' && (trace.prompts[FIX] || '').includes(SAID)
+        && !(trace.prompts['fusion_engineer:direct:moe_swa:fix2'] || '').includes('uncommitted')
+        && r.reason === 'fuse_gate --phase direct: ' + FAIL.feedback.concat(FAIL.problems).join('; '),
+      'the note is in the first fix turn only; the final reason is the last gate\'s', r.reason);
+    }
+    // dirty + the first gate passes: recorded, nothing else changes
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', stop_after: 'fuse' }, { 'resume_tree:': DIRTY });
+      const r = await run();
+      ok(r.status === 'stopped_after_fuse' && r.direct.resume_dirty.length === 2 && !trace.labels.some(l => l.startsWith('fusion_engineer:')),
+        'dirty + a passing first gate: recorded in the summary, no fix turn', [r.status, trace.labels]);
+    }
+    // clean, not a git repo, failed read, no answer: as before
+    const base = dRun({ direct_resume: 'true', direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq });
+    const rb = await base.run();
+    for (const [what, st] of [['a clean workspace', { ok: true, dirty: [], problems: [] }],
+      ['a workspace that is not a git repo', { ok: false, dirty: [], problems: ['not the top of a git repo: /w'] }],
+      ['a failed read that still lists files', { ok: false, dirty: ['M kernel_src/x.py'], problems: [], notes: 'Traceback' }],
+      ['no answer', null]]) {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq, 'resume_tree:': st });
+      const r = await run();
+      ok(r.status === rb.status && r.direct.resume_dirty === undefined && trace.prompts[FIX] === base.trace.prompts[FIX]
+        && JSON.stringify(r.direct) === JSON.stringify(rb.direct) && !trace.logs.some(l => l.includes('uncommitted')),
+      `${what}: same fix prompt and summary as with no status, no resume_dirty`, [r.status, r.direct]);
+    }
+    // not a resume: no status read at all
+    {
+      const { run, trace } = dRun({ direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq, 'resume_tree:': DIRTY });
+      const r = await run();
+      ok(r.status === 'stopped_after_fuse' && !trace.labels.some(l => l.startsWith('resume_tree:')) && r.direct.resume_dirty === undefined
+        && !(trace.prompts[FIX] || '').includes('uncommitted'), 'no direct_resume: git status is not read, nothing is added', trace.labels);
     }
   }
 

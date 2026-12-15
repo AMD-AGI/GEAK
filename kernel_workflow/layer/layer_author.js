@@ -1266,6 +1266,30 @@ const KERNEL_SHA_PY = [
 ].join('\n');
 const KERNEL_SHA_SCHEMA = obj({ ok: { type: 'boolean' }, kernel_src_sha: { type: 'string' }, problems: arrStr,
   notes: { type: 'string' } }, ['ok']);
+// direct_resume: the uncommitted changes of the resumed workspace (a git repo fuse_gate prepare made; kernel_src/ is
+// inside it), read only: `git status --porcelain` of FUSE_WORKSPACE, as ["<XY> <path>", ...]. ok false when the
+// workspace is not the top of its own git repo or git fails; then nothing is reported and the run is as before.
+const RESUME_DIRTY_PY = [
+  'import json,os,subprocess,sys',
+  'ws=os.path.abspath(sys.argv[1])',
+  'def git(*a):',
+  '    return subprocess.run(["git","-C",ws]+list(a),capture_output=True,text=True)',
+  'out={"ok":False,"dirty":[],"problems":[]}',
+  'try:',
+  '    top=git("rev-parse","--show-toplevel")',
+  '    st=git("status","--porcelain","--untracked-files=all")',
+  '    if top.returncode or os.path.realpath(top.stdout.strip())!=os.path.realpath(ws):',
+  '        out["problems"].append("not the top of a git repo: "+ws)',
+  '    elif st.returncode:',
+  '        out["problems"].append("git status failed: "+st.stderr.strip()[-300:])',
+  '    else:',
+  '        out["ok"]=True',
+  '        out["dirty"]=[(l[:2].strip()+" "+l[3:]).strip() for l in st.stdout.splitlines() if l.strip()][:200]',
+  'except Exception as e:',
+  '    out["problems"].append(repr(e)[:300])',
+  'print(json.dumps(out))',
+].join('\n');
+const RESUME_DIRTY_SCHEMA = obj({ ok: { type: 'boolean' }, dirty: arrStr, problems: arrStr, notes: { type: 'string' } }, ['ok']);
 const speedOf = (g) => (g && g.speedup != null && Number.isFinite(Number(g.speedup)) ? Number(g.speedup) : null);
 
 // direct speed refines (docs/direct_layer.md): `first` passed the direct gate below DIRECT_SPEED_TARGET. Each round
@@ -1415,6 +1439,28 @@ async function directInCopy(layer, contract, rq) {
     return { ok: false, summary, ...(REQUALIFY ? { rqCategory: 'prepare' } : {}),
       reason: `fuse_gate prepare --direct: ${problemsOf(prep, 'fuse_prepare').join('; ')}` };
   }
+  // direct_resume gates the workspace files AS THEY ARE, also changes an interrupted run never committed (e.g. an
+  // author stopped by its timeout mid-edit: a half-made change, a debug torch.save). They are the author's work and
+  // are neither dropped nor stashed here; they are named in the log, in summary.resume_dirty and, when the first
+  // gate fails, in the first fix turn's GATE_FEEDBACK, so that failure is not read as the committed kernel's.
+  let resumeDirty = [];
+  if (DIRECT_RESUME) {
+    const st = await runScript(`resumed workspace status reader for ${kind}`, `resume_tree:direct:${kind}`, 'Direct',
+      `python3 -c ${shq(RESUME_DIRTY_PY)} ${shq(prep.workspace)}`, `${FUSE_DIR}/resume_tree_run`, RESUME_DIRTY_SCHEMA);
+    resumeDirty = st && st.ok === true && Array.isArray(st.dirty)
+      ? st.dirty.filter(x => typeof x === 'string' && x.trim()).slice(0, 50) : [];
+    if (resumeDirty.length) {
+      summary.resume_dirty = resumeDirty;
+      log(`[${kind}] direct_resume: ${prep.workspace} has ${resumeDirty.length} uncommitted change(s) an earlier run left ` +
+        `(git status: ${resumeDirty.join(', ').slice(0, 1200)}). They are gated as they are (nothing is reverted or stashed); ` +
+        `a failure of the first gate may come from them, not from the last commit.`);
+    }
+  }
+  const resumeDirtyNote = () => `direct_resume: when this run started, FUSE_WORKSPACE already had uncommitted changes ` +
+    `(git status: ${resumeDirty.slice(0, 20).join(', ')}${resumeDirty.length > 20 ? `, ... ${resumeDirty.length} in all` : ''}). ` +
+    `An earlier run that was interrupted left them and the gate above ran on them; they may be half-made (e.g. a debug ` +
+    `torch.save). Look at them first (git status, git diff): keep and finish what is useful, or go back to the last ` +
+    `commit (git checkout -- <file>, git stash).`;
   let seed = null;
   if (REQUALIFY) {
     seed = await runScript(`requalify seed runner for ${kind}`, `requalify_seed:${kind}`, 'Direct',
@@ -1587,6 +1633,8 @@ async function directInCopy(layer, contract, rq) {
       feedback = feedback.concat([`repair turn ${i} returned fused:false naming numerics ` +
         `(${String(fuse.notes || fuse.correctness || '').slice(0, 600)})`]);
     }
+    // the resumed workspace's first gate ran on uncommitted changes: the first fix turn is told so
+    if (i === 0 && resumeDirty.length) feedback = feedback.concat([resumeDirtyNote()]);
     if (noVerdictOf(gate)) {
       log(`[${kind}] direct: fuse_gate got NO VERDICT (GPU lock / IPC fault); not a fix round: ${feedback.join('; ').slice(0, 800)}`);
       break;
