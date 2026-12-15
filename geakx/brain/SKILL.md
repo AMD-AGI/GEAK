@@ -269,3 +269,4 @@ with actual limits and remaining work, not a rejected candidate, an empty ready 
 or a planner's decision to stop proposing.
 Preserve continuations for unfinished work. At handoff or a requested route review,
 invoke [Report](../stages/report/README.md) to explain the actual route and parallel work.
+When the campaign ends, publish the admitted best result with [KB upload](../stages/publish/kb-upload/SKILL.md).
