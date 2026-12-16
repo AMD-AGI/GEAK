@@ -9,6 +9,7 @@ GPU and bottleneck; the [operator collection](../operator/README.md) holds opera
 - [profile_bottleneck](profile_bottleneck/README.md) — profilers, timing protocol, reading a bottleneck, engagement checks
 - [quantization](quantization/README.md) — formats, FNUZ vs OCP, block/MX scaling, kernel-level accuracy gates
 - [expert_recipes](expert_recipes/README.md) — authoring skills (FlyDSL, Gluon, …) and per-language tuning recipes
+- [monokernel](monokernel/README.md) — persistent whole-layer and multi-rank fused kernels: when to fuse, sync, levers, measurement
 - [case_studies](case_studies/README.md) — kernel-level case studies
 - [workflows](workflows/README.md) — optimizing a single kernel, choosing a backend, roofline analysis
 - [cards.md](cards.md) — cross-operator method cards (rendered from `corpus/decisions.yaml`)

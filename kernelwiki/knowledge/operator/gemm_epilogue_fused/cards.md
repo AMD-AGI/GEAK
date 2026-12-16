@@ -17,10 +17,27 @@ Design traits that some cards require (`requires`):
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`allreduce-residual-rmsnorm-lamport`](#allreduce-residual-rmsnorm-lamport) | performance | reported | triton/hip/flydsl | How should the TP decode all-reduce -> residual add -> RMSNorm (-> fp8) boundary be built? |
 | [`fused-gemm-regime-specific-chain`](#fused-gemm-regime-specific-chain) | performance | reported | all | Which fusion boundary helps each regime of a normalization/GEMM chain? |
 | [`gemm-gated-feed-forward-atomic-output`](#gemm-gated-feed-forward-atomic-output) | constraint | source-only | triton | What does the fused gated feed-forward body require of its output buffer? |
 | [`flydsl-cshuffle-epilogue`](#flydsl-cshuffle-epilogue) | performance | source-only | flydsl | When can a FlyDSL GEMM route its accumulators through an LDS CShuffle epilogue, and what does it cost? |
 | [`gemm-blockscale-fused-affine-split`](#gemm-blockscale-fused-affine-split) | semantics | source-only | triton | Where does an affine epilogue belong when the GEMM is split over K? |
+
+<a id="allreduce-residual-rmsnorm-lamport"></a>
+### How should the TP decode all-reduce -> residual add -> RMSNorm (-> fp8) boundary be built?
+
+`allreduce-residual-rmsnorm-lamport` · performance · evidence: **reported** · applies: lang triton/hip/flydsl; gfx gfx950
+
+**When:** tensor-parallel decode, 2/4/8 GPUs, about two such boundaries per layer
+**Try:**
+- Use a Lamport push all-reduce: uncached IPC inboxes, a sentinel value and rotating buffers so no barrier is needed; one-shot for a few rows, reduce-scatter + all-gather push above that.
+- Keep the norm kernel light (one program per row) and fuse the static fp8 quant into it.
+- Check that every rank gets identical bits and that it works under graph replay without buffer registration.
+**Why:** Two HIP kernels (custom all-reduce + norm) or the older fused HIP kernel were both slower; the fp8 output otherwise costs a third kernel.
+**Limits:** Upstream supports bf16 input, hidden a power of two 512-16384, 2/4/8 GPUs; tested on 4 GPUs at H=8192.
+**Reported:**
+- gain reported: Faster than CAR + rmsnorm2d_fwd_with_add and the fused HIP allreduce_rmsnorm at every row count 1-2048, bf16 and fp8; the norm part alone 1.15-2.2x (https://github.com/ROCm/aiter/pull/8257).
+**Read more:** [triton_aiter.md](backend/triton_aiter.md)
 
 <a id="fused-gemm-regime-specific-chain"></a>
 ### Which fusion boundary helps each regime of a normalization/GEMM chain?

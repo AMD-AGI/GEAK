@@ -268,6 +268,43 @@ cards:
       - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/cut-valu-on-the-prefill-arm-with-native-casts-and-packed-dot-fused-norm-gemm-gfx950-prefill.md
       artifacts: not_published
       verification: not_reproduced
+- id: allreduce-residual-rmsnorm-lamport
+  type: performance_candidate
+  axes:
+  - fusion
+  - communication
+  - launch_overhead
+  match:
+    operator_families:
+    - gemm_epilogue_fused
+    - qk_norm_rope_cache
+    target_languages:
+    - triton
+    - hip
+    - flydsl
+    gfx:
+    - gfx950
+  question: How should the TP decode all-reduce -> residual add -> RMSNorm (-> fp8) boundary be built?
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - tensor-parallel decode, 2/4/8 GPUs, about two such boundaries per layer
+  actions:
+  - 'Use a Lamport push all-reduce: uncached IPC inboxes, a sentinel value and rotating buffers so no barrier is needed; one-shot
+    for a few rows, reduce-scatter + all-gather push above that.'
+  - Keep the norm kernel light (one program per row) and fuse the static fp8 quant into it.
+  - Check that every rank gets identical bits and that it works under graph replay without buffer registration.
+  why:
+  - Two HIP kernels (custom all-reduce + norm) or the older fused HIP kernel were both slower; the fp8 output otherwise costs
+    a third kernel.
+  limitations:
+  - Upstream supports bf16 input, hidden a power of two 512-16384, 2/4/8 GPUs; tested on 4 GPUs at H=8192.
+  experience:
+  - outcome: beneficial
+    summary: Faster than CAR + rmsnorm2d_fwd_with_add and the fused HIP allreduce_rmsnorm at every row count 1-2048, bf16
+      and fp8; the norm part alone 1.15-2.2x (https://github.com/ROCm/aiter/pull/8257).
+  references:
+  - knowledge/operator/gemm_epilogue_fused/backend/triton_aiter.md
 shared_cards:
 - flydsl-a8-data-movement-helpers
 - flydsl-a8-interleaved-schedule

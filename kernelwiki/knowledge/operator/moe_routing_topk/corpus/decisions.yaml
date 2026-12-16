@@ -312,4 +312,78 @@ cards:
           - routing_semantics
           - implementation_contract
           backend: hip
+- id: moe-routing-preamble-one-kernel
+  type: performance_candidate
+  axes:
+  - launch_overhead
+  - fusion
+  match:
+    operator_families:
+    - moe_routing_topk
+    - fused_moe_grouped_gemm
+    target_languages:
+    - hip
+    - flydsl
+    - triton
+    gfx:
+    - gfx950
+  question: Should the MoE routing preamble (top-k, sort, activation quant + scatter) be one kernel at decode?
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - decode-sized M (up to ~100 tokens) where each preamble kernel runs only 5-7 us
+  actions:
+  - Fuse grouped top-k, both moe_sorting phases and the MXFP4 quant-sort into one launch (two above ~104 tokens); fold the
+    moe_buf zero-fill into it.
+  - 'Time the whole preamble chain, not one kernel: `moe_sorting` is one Python call but two kernels.'
+  why:
+  - Each boundary is a launch plus an HBM round trip; at decode those gaps cost more than the work.
+  limitations:
+  - Upstream's first version is constrained to gfx950, bf16 in, hidden 4096, <= 512 experts, one expert group, biased grouped
+    top-k.
+  experience:
+  - outcome: beneficial
+    summary: '4 kernels -> 1: 1.57-1.99x on the preamble at M 1-128 (E=320, top-8); up to 9% end to end at low concurrency
+      (https://github.com/ROCm/aiter/pull/5150).'
+  references:
+  - knowledge/operator/moe_routing_topk/backend/hip_aiter.md
+- id: topk-routing-degenerate-rows
+  type: constraint
+  axes:
+  - correctness
+  match:
+    operator_families:
+    - moe_routing_topk
+    - fused_moe_grouped_gemm
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Which router inputs break top-k kernels that pass random-input tests?
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - any top-k / grouped top-k routing kernel, authored or baseline
+  actions:
+  - Add test rows that are all-NaN, rows with fewer valid experts than top-k, and tiny groups (2 experts per group). Require
+    top-k distinct ids and finite weights on every row.
+  - 'Do not use the same sentinel for ''invalid score'' and ''already taken'': once valid experts run out the argmax tie picks
+    a taken or fake index.'
+  why:
+  - 'Repeated ids are not inert at weight 0: fused MoE queues every (token, expert) pair, and persistent kernels that size
+    queues for one entry per token fault the GPU.'
+  limitations:
+  - Production routers (e.g. 256/8/4/8) take other kernels and were unaffected; the bug shows in reduced routers and warmup
+    NaNs.
+  experience:
+  - outcome: constraint
+    summary: topk_gating/topk_softmax repeated expert 0 on all-NaN warmup rows and faulted an emsort fMoE kernel (https://github.com/ROCm/aiter/pull/8385).
+  - outcome: constraint
+    summary: grouped_topk with 2 experts per group returned NaN weights for 12-16% of tokens (https://github.com/ROCm/aiter/pull/8855).
+  references:
+  - knowledge/operator/moe_routing_topk/backend/hip_aiter.md
 shared_cards: []

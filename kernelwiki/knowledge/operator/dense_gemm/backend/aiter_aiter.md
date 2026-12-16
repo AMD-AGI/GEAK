@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: dense_gemm
 backend: aiter
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Dense matrix multiplication — AITER aiter
@@ -16,141 +15,47 @@ Separate the arithmetic kernel from weight preparation and dispatch. Compare til
 
 This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton, Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files (8 more in `git log e9995854a..3d4c106a1` on these files):
 
-### `aiter/ops/deepgemm.py`
+- 2026-12-15 — [HIP] [Bugfix] bf16 GEMM bpreshuffle: fall back to FlyDSL when the asm table lacks the arch ([#9564](https://github.com/ROCm/aiter/pull/9564))
+- 2026-12-15 — [FlyDSL] [AOT] Move the AOT runtime modules from aiter/ops/flydsl to aiter/aot/flydsl ([#9671](https://github.com/ROCm/aiter/pull/9671))
+- 2026-12-07 — [FlyDSL] AOT warmup instead of prebuild: warm a tuned GEMM shape up on its first lookup ([#9125](https://github.com/ROCm/aiter/pull/9125))
+- 2026-11-20 — [GEMM] Restore Torch fallback for CPU tensors ([#8251](https://github.com/ROCm/aiter/pull/8251))
+- 2026-11-18 — [Triton/Gluon] [OPUS] [FlyDSL] Route seventeen more ops through the kernel plugin interface ([#8075](https://github.com/ROCm/aiter/pull/8075))
+- 2026-11-17 — [HIP] [OPUS] [FlyDSL] Add OPUS FP4 indexer writer and shared BF16 GEMM weights ([#7798](https://github.com/ROCm/aiter/pull/7798))
+- 2026-11-04 — [FlyDSL] Glm5 2 qkv proj opt for gfx950 ([#6427](https://github.com/ROCm/aiter/pull/6427))
+- 2026-10-27 — [Bugfix] Declare gemm_a16w16 non-mutating so torch.compile stops reading past packed bias views ([#6902](https://github.com/ROCm/aiter/pull/6902))
+- 2026-10-27 — [FlyDSL] perf(flydsl): cache per-config host work on the GEMM launch path ([#6762](https://github.com/ROCm/aiter/pull/6762))
+- 2026-10-27 — [HIP] [OPUS] [FlyDSL] gfx950 MXFP8 bmm: 1x32 weight scales, grouped XCD order, MiniMax-M3 configs ([#6060](https://github.com/ROCm/aiter/pull/6060))
+- 2026-10-27 — [HIP] [CK] [OPUS] OPUS global kid to local kid ([#6937](https://github.com/ROCm/aiter/pull/6937))
+- 2026-10-22 — [Triton/Gluon] [HIP] [FlyDSL] fix(topk): graph-safe end=None; tgemm.mm(out=); one amax floor ([#6833](https://github.com/ROCm/aiter/pull/6833))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/deepgemm.py) · **Recent**
+## Files and entry points
 
-Source documentation: DeepGEMM front-end (CK backend). Hosts the CK-backed deepgemm_ck binding plus a thin deepgemm() wrapper. Opus entries have been extracted under aiter.ops.opus.*; see aiter.ops.opus.gemm_a16w16_opus for BF16 matmul and aiter.ops.opus.opus_gemm_a16w16_tune for id-based kernel selection. opus_gemm_a16w16_tune is kept here as a deprecation shim for one release to ease migration from the old aggregate entry.
+- [`aiter/ops/deepgemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/deepgemm.py) — DeepGEMM front-end (CK backend).
+  `deepgemm_ck`, `deepgemm`, `opus_gemm_a16w16_tune`
+- [`aiter/ops/gemm_op_a16w16.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/gemm_op_a16w16.py) · *changed* — 1 when `gemm_a16w16_asm` without a kernelName finds a kernel for N on the running arch, else 0.
+  `gemm_a16w16_asm_has_kernel`, `get_semaphore_workspace`, `gemm_a16w16_asm`, `_gemm_a16w16_asm`, `_get_semaphore_workspace_keyed`
+- [`aiter/ops/gemm_op_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/gemm_op_common.py) · *changed* — Whether a replay of the whole table has a FlyDSL kernel to build for the device: some shape of it has (:func:`_has_tuned_rows`).
+  `has_device_rows`, `warm_up_tuned_shape`, `get_padded_m`, `find_padded_m_row`, `mxscale_w_scale_block`, `mxscale_bmm_groups_of_block`, `mxscale_w_scale_block_cell`, `with_mxscale_w_scale_block` +3
+- [`aiter/tuned_gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/tuned_gemm.py) · *changed* — * Copyright (C) Advanced Micro Devices, Inc.
+  `get_GEMM_A16W16_config_`, `is_skinny_default_shape`, `get_GEMM_A16W16_tuned_config`, `get_GEMM_A16W16_config`, `save_shapes`, `gen_gemm_a16w16_fake_tensor`, `gemm_a16w16`, `gemm_a16w16_out` +17
 
-Symbols: `deepgemm_ck`, `deepgemm`, `opus_gemm_a16w16_tune`.
+## Tuned configs
 
-Parameters referenced in this file: `splitK`.
+Tuning choices read by the matching wrapper, not proof of a gain. Per-shape files override DEFAULT.
 
-### `aiter/ops/gemm_op_a16w16.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/gemm_op_a16w16.py) · **Recent**
-
-Source documentation: Return a per-(device, stream) zero-initialized semaphore workspace. SplitK a16w16 ASM kernels use an atomic-counter protocol where the last workgroup performs the reduction phase. Concurrent launches on different streams must not share the same atomic counter, or the counts get mixed and the reduction phase never fires (deadlock).
-
-Symbols: `_gemm_a16w16_asm`, `_get_semaphore_workspace_keyed`, `get_semaphore_workspace`, `gemm_a16w16_asm`.
-
-Parameters referenced in this file: `splitK`.
-
-### `aiter/ops/gemm_op_common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/gemm_op_common.py) · **Recent**
-
-Source documentation: (row, M it was tuned at): the row for M itself, else for M padded at the two getPaddedM granularities, the walk the CK / asm lookups make. key maps an M to the table key; row is None when no level hits.
-
-Symbols: `get_padded_m`, `find_padded_m_row`, `mxscale_w_scale_block`, `with_mxscale_w_scale_block`.
-
-### `aiter/tuned_gemm.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/tuned_gemm.py) · **Recent**
-
-Source documentation: * Copyright (C) Advanced Micro Devices, Inc. All rights reserved. * Copyright (C) 2024-2026, The vLLM team. * * Licensed under the Apache License, Version 2.0 (the "License"); * you may not use this file except in compliance with the License.
-
-Symbols: `_get_flydsl_gemm_kernels`, `get_GEMM_A16W16_config_`, `is_skinny_default_shape`, `get_GEMM_A16W16_tuned_config`, `get_GEMM_A16W16_config`, `save_shapes`, `gen_gemm_a16w16_fake_tensor`, `gemm_a16w16`, `skinny_gemm`, `hipb_gemm`, `torch_gemm`, `asm_gemm`, `flydsl_gemm`, `opus_gemm`, `triton_gemm`, `TunedGemm`.
-
-Parameters referenced in this file: `splitK`, `split_k`.
-
-## Configuration references
-
-Use the matching wrapper/config loader. These files are tuning choices, not standalone proof of a performance gain.
-
-- [aiter/configs/bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/bf16_tuned_gemm.csv)
-- [aiter/configs/bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/dsr1_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/dsr1_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/dsv3_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/dsv3_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/dsv3_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/dsv3_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/dsv41_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/dsv41_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/dsv4_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/dsv4_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/dsv4_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/dsv4_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/flux2_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/flux2_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/glm47_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm47_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/glm47_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm47_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/glm53_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm53_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/glm53_flash_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm53_flash_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/glm53_flash_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm53_flash_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/glm5_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm5_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/glm5_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm5_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/glm5_untuned_gemm_bf16.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/glm5_untuned_gemm_bf16.csv)
-- [aiter/configs/model_configs/gptoss_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/gptoss_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/gptoss_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/gptoss_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/inkling_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/inkling_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/kimi_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/kimi_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/kimi_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/kimi_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/kimik2_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/kimik2_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/kimik2_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/kimik2_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/kimik3_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/kimik3_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/kimik3_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/kimik3_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/llama405B_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/llama405B_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/llama405B_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/llama405B_untuned_gemm.csv)
-- [aiter/configs/model_configs/llama405B_untuned_gemm_bf16.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/llama405B_untuned_gemm_bf16.csv)
-- [aiter/configs/model_configs/llama70B_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/llama70B_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/llama70B_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/llama70B_untuned_gemm.csv)
-- [aiter/configs/model_configs/llama70B_untuned_gemm_bf16.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/llama70B_untuned_gemm_bf16.csv)
-- [aiter/configs/model_configs/minimax_m3_eagle_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/minimax_m3_eagle_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/minimax_m3_eagle_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/minimax_m3_eagle_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/muse_glimmer_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/muse_glimmer_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/q3vl_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/q3vl_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/q3vl_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/q3vl_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/qwen32B_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen32B_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/qwen32B_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen32B_untuned_gemm.csv)
-- [aiter/configs/model_configs/qwen32B_untuned_gemm_bf16.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen32B_untuned_gemm_bf16.csv)
-- [aiter/configs/model_configs/qwen38_flash_next_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen38_flash_next_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/qwen38_flash_next_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen38_flash_next_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/qwen3_5_397b_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen3_5_397b_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/qwen3_5_397b_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen3_5_397b_untuned_gemm.csv)
-- [aiter/configs/model_configs/qwen3_8_27b_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen3_8_27b_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/qwen3_8_2p4t_a95b_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen3_8_2p4t_a95b_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/qwen3_8_2p4t_a95b_bf16_untuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen3_8_2p4t_a95b_bf16_untuned_gemm.csv)
-- [aiter/configs/model_configs/qwen3_8b_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/qwen3_8b_bf16_tuned_gemm.csv)
-- [aiter/configs/model_configs/wan22_bf16_tuned_gemm.csv](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/configs/model_configs/wan22_bf16_tuned_gemm.csv)
+- [`aiter/configs`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/configs) — 413 files
+- [`aiter/configs/model_configs`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/configs/model_configs) — 351 files
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/test_deepgemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_deepgemm.py)
 
-- [op_tests/test_deepgemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_deepgemm.py)
-- [op_tests/test_f4gemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_f4gemm.py)
-- [op_tests/test_flydsl_hgemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_hgemm.py)
-- [op_tests/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a16w16.py)
-- [op_tests/test_gemm_codegen.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_codegen.py)
-- [op_tests/test_gemm_group32_interface.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_group32_interface.py)
-- [op_tests/test_opus_a16w16_gemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_opus_a16w16_gemm.py)
-- [op_tests/flydsl_tests/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/flydsl_tests/test_gemm_a16w16.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w16.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w16_gated.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w16_gated.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w16_gating.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w16_gating.py)
-- [op_tests/triton_tests/gemm/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/__init__.py)
-- [op_tests/triton_tests/gemm/basic/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/__init__.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a16w16.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a16w16_gated.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a16w16_gated.py)
-- [op_tests/triton_tests/gemm/batched/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/batched/__init__.py)
-- [op_tests/triton_tests/gemm/fused/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/fused/__init__.py)
-- [op_tests/triton_tests/gemm/grouped/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/grouped/__init__.py)
-- [op_tests/triton_tests/gemm/grouped/test_gmm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/grouped/test_gmm.py)
-- [op_tests/triton_tests/torch_compile/test_compile_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/torch_compile/test_compile_gemm_a16w16.py)
+## Older notes
 
-## Performance and validation
-
-Measure packing and split-K reduction separately, then include both in the deployed operator cost. Keep accumulation and epilogue semantics unchanged.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](aiter.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](aiter.md) — dated; check their source revision before reusing a claim.

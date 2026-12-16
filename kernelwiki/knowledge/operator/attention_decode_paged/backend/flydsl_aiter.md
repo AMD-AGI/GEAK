@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: attention_decode_paged
 backend: flydsl
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Paged and unified attention decode — AITER flydsl
@@ -16,137 +15,63 @@ Paged attention must preserve the block table, sequence lengths, causal mask, qu
 
 FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define the implementation. Separate first-use compilation from steady-state timing.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files (14 more in `git log e9995854a..3d4c106a1` on these files):
 
-### `aiter/ops/flydsl/pa_decode.py`
+- 2026-11-16 — [FlyDSL] [Perf] pa_decode: gfx950 reducer issues all partition loads in one rung ([#7701](https://github.com/ROCm/aiter/pull/7701))
+- 2026-11-13 — [FlyDSL] [Perf] pa_decode: gfx942 schedule tuning (K/V streaming, latency hiding, grid-size policies) ([#7709](https://github.com/ROCm/aiter/pull/7709))
+- 2026-11-13 — [FlyDSL] [Perf] pa_decode: gfx950 fused BF16 MTP4 verify tile, decode load scheduling and lean FP8 MTP4; four paths extended to gfx942 ([#7700](https://github.com/ROCm/aiter/pull/7700))
+- 2026-11-06 — [FlyDSL] Move _e8m0_byte_to_f32 into mxfp4_gemm_common ([#7424](https://github.com/ROCm/aiter/pull/7424))
+- 2026-11-05 — [FlyDSL] Make PA planner batch and capacity runtime values ([#7205](https://github.com/ROCm/aiter/pull/7205))
+- 2026-11-04 — [FlyDSL] pa_decode: MXFP4 K/V in the shared PA tile kernel (gfx950, query_length 1) ([#7056](https://github.com/ROCm/aiter/pull/7056))
+- 2026-11-03 — [FlyDSL] pa_decode: peel the last KV tile so only it carries the V tail mask ([#7197](https://github.com/ROCm/aiter/pull/7197))
+- 2026-10-30 — [FlyDSL] Use HIP to query XCC count and share it with FlyDSL PA ([#6645](https://github.com/ROCm/aiter/pull/6645))
+- 2026-10-30 — [FlyDSL] pa_decode: zero V rows past the context before PV ([#7092](https://github.com/ROCm/aiter/pull/7092))
+- 2026-10-28 — [FlyDSL] Simplify PA decode reducer bound and reuse shared helpers ([#7077](https://github.com/ROCm/aiter/pull/7077))
+- 2026-10-27 — [FlyDSL] Tdm new interface refactor: make_tdm_atom -> make_tile_tdm_atom ([#6718](https://github.com/ROCm/aiter/pull/6718))
+- 2026-10-27 — [FlyDSL] [Misc] Make FlyDSL PA decode kernels identifiable in traces ([#6940](https://github.com/ROCm/aiter/pull/6940))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/pa_decode.py) · **Recent**
+## Files and entry points
 
-Source documentation: FP8 or BF16 paged-attention decode on gfx942/gfx950/gfx1250. Cache layouts are logical, not preshuffled. K/V use E4M3 FNUZ on gfx942 and OCP on gfx950/gfx1250. See kernels.pa_decode_kernel for Q/P quantization and MFMA/WMMA specialization details. Native BF16 uses unscaled, 8-element packed K/V caches. gfx1250 also accepts FP16 queries and plain BF16 V caches.
-
-Symbols: `_flydsl_pointer_dtype`, `launch_pa_decode_ps_reduce`, `pa_decode`.
-
-### `aiter/ops/flydsl/pa_decode_tuning.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/pa_decode_tuning.py) · **Recent**
-
-Source documentation: Native FlyDSL autotuning and cached work-plan preparation for PA decode. Run with: python -m aiter.ops.flydsl.pa_decode_tuning --help
-
-Symbols: `_tuning_cache_tag`, `_cache_geometry`, `_PADecodeAutotuneResources`, `_pa_decode_configs`, `_pa_decode_default`, `_validate_pa_decode_config`, `_pa_decode_autotuner`, `_get_pa_decode_autotuner`, `prepare_pa_decode_plan`, `_positive_int`, `_parse_args`, `_quantize_kv`, `_make_tuning_inputs`, `main`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/context.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/context.py) · **Recent**
-
-Source documentation: Per-CTA operands, thread ownership and partition bounds for PA decode. Initialization stays explicit so the pipeline controls the order of global loads. Loop-carried softmax and output values are passed as SSA values, not stored here.
-
-Symbols: `PaDecodeContext`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/op_epilog.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/op_epilog.py) · **Recent**
-
-Source documentation: Normalize PA output and store packed partition partials.
-
-Symbols: `PaDecodeEpilogue`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/op_gemm.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/op_gemm.py) · **Recent**
-
-Source documentation: FP8/BF16 operand conversion and QK/PV MFMA/WMMA operations.
-
-Symbols: `PaDecodeGemm`, `Gfx1250Gemm`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/op_lds.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/op_lds.py) · **Recent**
-
-Source documentation: LDS views, query staging and paged K/V/scale loads.
-
-Symbols: `PaDecodeLds`, `PaDecodeQueryLoader`, `PaDecodeKVLoader`, `Gfx1250Memory`.
-
-Parameters referenced in this file: `BLOCK_THREADS`, `num_warps`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/op_softmax.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/op_softmax.py) · **Recent**
-
-Source documentation: PA score masking, online softmax, and BF16/FP8 probability staging.
-
-Symbols: `PaDecodeSoftmax`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/pipeline.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/pipeline.py) · **Recent**
-
-Source documentation: PA decode prologue and single-/multi-query tile pipelines. The pipeline owns instruction ordering. Operation helpers keep descriptors and compile-time policy; loop-carried K/V, maxima, denominators and outputs remain explicit SSA values. Every LDS publication/retirement barrier stays here.
-
-Symbols: `PaDecodePipeline`, `Gfx1250Bf16Pipeline`, `Gfx1250Pipeline`.
-
-### `aiter/ops/flydsl/kernels/pa_decode/traits.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode/traits.py) · **Recent**
-
-Source documentation: Compile-time specialization and storage layout for paged-attention decode.
-
-Symbols: `d256_pipe`, `max_tiles_per_task`, `stage_page_capacity`, `_bf16_lds_bytes`, `PaDecodeSchedule`, `PaDecodeTraits`, `Gfx1250Traits`.
-
-Parameters referenced in this file: `BLOCK_THREADS`.
-
-### `aiter/ops/flydsl/kernels/pa_decode_kernel.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode_kernel.py) · **Recent**
-
-Source documentation: FP8 and BF16 paged-attention tile kernel. K/V use e4m3 (FNUZ on gfx942, OCP on gfx950/gfx1250); BF16/FP16 Q and probabilities P are quantized to FP8. Q/key scales fold into QK, value scale and 1/FP8_MAX into the epilogue; softmax max/sum stay f32. Tuned gfx950 BF16 per-token MTP3/MTP4 and the head-256 page-16/64 pipe use K128 MFMA instead of K32, preserving normalized Q/P and operand layouts.
-
-Symbols: `compile_pa_decode_tile`, `compile_gfx1250_pa_decode`.
-
-Parameters referenced in this file: `BLOCK_THREADS`.
-
-### `aiter/ops/flydsl/kernels/pa_decode_plan.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode_plan.py) · **Recent**
-
-Source documentation: GPU work planning for FlyDSL paged attention with mixed context lengths.
-
-Symbols: `compile_pa_decode_plan`, `PADecodePlan`, `plan_pa_decode`.
-
-### `aiter/ops/flydsl/kernels/pa_decode_reduce.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/pa_decode_reduce.py) · **Recent**
-
-Source documentation: Partitioned-softmax reduction kernel for FlyDSL paged attention.
-
-Symbols: `_shuffle_offsets`, `_fast_div`, `compile_pa_decode_ps_reduce`.
+- [`aiter/ops/flydsl/pa_decode.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/pa_decode.py) · *changed* — FP8, BF16 or MXFP4 paged-attention decode on gfx942/gfx950/gfx1250.
+  `pa_decode_nhd_max_query_length`, `pa_decode_default_workgroup_budget`, `launch_pa_decode_ps_reduce`, `pa_decode`, `_constant_scale`, `_kv_fx_dtype`, `_default_workgroup_budget`, `_nhd_strides` +3
+- [`aiter/ops/flydsl/pa_decode_tuning.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/pa_decode_tuning.py) · *changed* — Native FlyDSL autotuning and cached work-plan preparation for PA decode.
+  `prepare_pa_decode_plan`, `main`, `_tuning_cache_tag`, `_cache_geometry`, `_PADecodeAutotuneResources`, `_pa_decode_configs`, `_pa_decode_default`, `_validate_pa_decode_config` +6
+- [`aiter/ops/flydsl/kernels/pa_decode/context.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/context.py) · *changed* — Per-CTA operands, thread ownership and partition bounds for PA decode.
+  `PaDecodeContext`
+- [`aiter/ops/flydsl/kernels/pa_decode/op_epilog.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/op_epilog.py) · *changed* — Normalize PA output and store packed partition partials.
+  `PaDecodeEpilogue`
+- [`aiter/ops/flydsl/kernels/pa_decode/op_gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/op_gemm.py) · *changed* — FP8/BF16 operand conversion and QK/PV MFMA/WMMA operations.
+  `PaDecodeGemm`, `Gfx1250Gemm`
+- [`aiter/ops/flydsl/kernels/pa_decode/op_lds.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/op_lds.py) · *changed* — LDS views, query staging and paged K/V/scale loads.
+  `PaDecodeLds`, `PaDecodeQueryLoader`, `PaDecodeKVLoader`, `Gfx1250Memory`, `Gfx1250Mxfp4Loader`, `_gptr`, `_fp4_dword_to_bf16`
+- [`aiter/ops/flydsl/kernels/pa_decode/op_softmax.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/op_softmax.py) · *changed* — PA score masking, online softmax, and BF16/FP8 probability staging.
+  `PaDecodeSoftmax`
+- [`aiter/ops/flydsl/kernels/pa_decode/pipeline.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/pipeline.py) · *changed* — PA decode prologue and single-/multi-query tile pipelines.
+  `PaDecodePipeline`, `Gfx1250Bf16Pipeline`, `Gfx1250Bf16WavePipeline`, `Gfx1250WavePipeline`, `Gfx1250Pipeline`, `Gfx1250Mxfp4Pipeline`, `_store_quantized`
+- [`aiter/ops/flydsl/kernels/pa_decode/traits.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/traits.py) · *changed* — Compile-time specialization and storage layout for paged-attention decode.
+  `pa_fx_dtypes`, `nvfp4_kv`, `d256_pipe`, `d256_page64_pipe`, `nhd_max_query_length`, `require_nhd_pipe`, `max_tiles_per_task`, `stage_page_capacity` +7
+- [`aiter/ops/flydsl/kernels/pa_decode_kernel.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode_kernel.py) · *changed* — FP8 and BF16 paged-attention tile kernel.
+  `mxfp4_gfx1250_query_splits`, `mxfp4_gfx1250_resident_ctas`, `compile_pa_decode_tile`, `nvfp4_query_splits`, `gfx1250_tile_traits`, `compile_gfx1250_pa_decode`, `_dtype_tag`, `_pa_decode_tile_kernel_name`
+- [`aiter/ops/flydsl/kernels/pa_decode_plan.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode_plan.py) · *changed* — GPU work planning for FlyDSL paged attention with mixed context lengths.
+  `compile_pa_decode_plan`, `PADecodePlan`, `plan_pa_decode`, `_lds_max_batch`, `_block_threads`, `_step_slots`
+- [`aiter/ops/flydsl/kernels/pa_decode_reduce.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode_reduce.py) · *changed* — Partitioned-softmax reduction kernel for FlyDSL paged attention.
+  `compile_pa_decode_ps_reduce`, `_shuffle_offsets`, `_fast_div`
+- [`aiter/ops/flydsl/unified_attention.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/unified_attention.py) · **new** — FlyDSL unified-attention entrypoint.
+  `unified_attention_flydsl`
+- [`aiter/ops/flydsl/unified_attention_kernels.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/unified_attention_kernels.py) · **new** — FlyDSL fp8 paged unified attention on gfx950.
+  `is_flydsl_available`, `flydsl_unified_attention`, `_buckets_for`, `_bucket_batch_chunks`, `_warm_up`, `_kernel`, `_get_kernel`, `_pa_decode_supports_fp8_query` +16
+- [`aiter/ops/flydsl/kernels/pa_decode/op_merge.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/op_merge.py) · **new** — Merge gfx1250 PA decode partitions in the tile kernel.
+  `Gfx1250PartitionMerge`, `Gfx1250ClusterMerge`, `Gfx1250OutputQuant`, `Gfx1250OutputMxQuant`, `_global_pointer`, `_softmax_weight`, `_combine`, `_cluster_sync` +4
+- [`aiter/ops/flydsl/kernels/pa_decode/op_mxfp8.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/pa_decode/op_mxfp8.py) · **new** — MXFP8 output of the PA decode epilogues: o_proj's group-32 FP8 input.
+  `group_code`, `group_reciprocal`, `MxFp8Groups`, `lane_masks`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
-
-- [op_tests/cpp/test_pa_decode_gluon_aot.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/cpp/test_pa_decode_gluon_aot.py)
-- [op_tests/op_benchmarks/triton/bench_pa_decode.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_pa_decode.py)
-- [op_tests/op_benchmarks/triton/bench_paged_attention_output_gate.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_paged_attention_output_gate.py)
-- [op_tests/op_benchmarks/triton/bench_unified_attention.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_unified_attention.py)
-- [op_tests/test_flydsl_pa_decode.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_pa_decode.py)
-- [op_tests/test_pa_decode_bf16_asm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_pa_decode_bf16_asm.py)
-- [op_tests/triton_tests/attention/test_pa_decode.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_pa_decode.py)
-- [op_tests/triton_tests/attention/test_paged_attention_output_gate.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_paged_attention_output_gate.py)
-- [op_tests/triton_tests/attention/test_unified_attention.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_unified_attention.py)
-- [op_tests/triton_tests/test_pa_decode_gluon.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/test_pa_decode_gluon.py)
-
-## Performance and validation
-
-Record page size, KV length distribution, head dimensions, number of query tokens and split count. Time the full split/reduce path; verify multi-token decode causality.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+- [`op_tests/cpp/test_pa_decode_gluon_aot.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/cpp/test_pa_decode_gluon_aot.py)
+- [`op_tests/test_flydsl_pa_decode.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_flydsl_pa_decode.py)
+- [`op_tests/test_pa_decode_bf16_asm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_pa_decode_bf16_asm.py)
+- [`op_tests/triton_tests/attention/test_pa_decode.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/attention/test_pa_decode.py)

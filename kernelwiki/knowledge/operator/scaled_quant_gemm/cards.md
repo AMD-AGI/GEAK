@@ -17,6 +17,7 @@ Design traits that some cards require (`requires`):
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`decode-gemm-latency-levers`](#decode-gemm-latency-levers) | performance | reported | flydsl/hip/asm | A decode-size block-scaled GEMM is latency-bound: which levers remove fixed cost rather than FLOPs? |
 | [`mxfp8-shape-specific-native-path`](#mxfp8-shape-specific-native-path) | performance | reported | all | How should a native per-32 E8M0 GEMM be tuned across prefill and decode? |
 | [`quant-gemm-dequant-dependency-chain`](#quant-gemm-dequant-dependency-chain) | performance | reported | all | Which dequantization work is on the GEMM critical path? |
 | [`quant-gemm-engaged-tuning-surface`](#quant-gemm-engaged-tuning-surface) | performance | reported | all | Which configuration or source edit controls the live FP8 blockscale GEMM? |
@@ -29,6 +30,23 @@ Design traits that some cards require (`requires`):
 | [`flydsl-a8-preshuffle-config-space`](#flydsl-a8-preshuffle-config-space) | performance | source-only | flydsl | Which tile, LDS-stage, epilogue, async and occupancy combinations will the FlyDSL A8 (fp8/int8) preshuffle GEMM build, and how do they differ by architecture? |
 | [`gemm-blockscale-k-loop-scale-application`](#gemm-blockscale-k-loop-scale-application) | semantics | source-only | flydsl | How does a 128x128 block-scale GEMM apply its scales inside the K loop, and what does that fix about tile_k and the scale indexing? |
 | [`gemm-blockscale-shipped-bucket-structure`](#gemm-blockscale-shipped-bucket-structure) | performance | source-only | flydsl | Which configuration does the Triton block-scale baseline run for each case, and what does AITER ship instead where it tuned small and large M separately? |
+
+<a id="decode-gemm-latency-levers"></a>
+### A decode-size block-scaled GEMM is latency-bound: which levers remove fixed cost rather than FLOPs?
+
+`decode-gemm-latency-levers` · performance · evidence: **reported** · applies: lang flydsl/hip/asm; gfx gfx950
+
+**When:** decode M (tens to a few hundred), prologue / split-K reduce / tile fill-drain dominate
+**Try:**
+- Preload kernel arguments: decode-size launches waited ~560 cycles on the first kernarg s_load (ATT trace).
+- Prefetch the next tile's scales one step early, off the MFMA critical path.
+- Split K across the waves of one workgroup and reduce in LDS (no split-K workspace, no reduce launch).
+- Persistent tiles only when the tile count is an exact multiple of the CU count (256·P), prefetching across tile boundaries.
+**Why:** At decode M the fixed costs exceed the MFMA time.
+**Limits:** Gains are per row; upstream picked rows by interleaved cold-weight timing under CUDA graph on two GPUs.
+**Reported:**
+- gain reported: DeepSeek-V4.1 decode dense MXFP8 GEMMs: up to 7% per decode step on MI355X (https://github.com/ROCm/aiter/pull/9221).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md)
 
 <a id="mxfp8-shape-specific-native-path"></a>
 ### How should a native per-32 E8M0 GEMM be tuned across prefill and decode?
@@ -298,6 +316,7 @@ Design traits that some cards require (`requires`):
 - [`flydsl-lds-pipeline-depth`](../dense_gemm/cards.md#flydsl-lds-pipeline-depth) — How many LDS stages should the K loop keep in flight, and what does each one cost?
 - [`flydsl-mfma-fragment-lane-layout`](../dense_gemm/cards.md#flydsl-mfma-fragment-lane-layout) — Which lane holds which row and column of a 16x16 MFMA fragment in AITER's FlyDSL kernels, and what does that fix for loads, in-register scaling and stores?
 - [`flydsl-splitk-hot-loop-schedule-bundle`](../splitk_streamk_gemm/cards.md#flydsl-splitk-hot-loop-schedule-bundle) — What explicit instruction-order bundle can seed a hand-scheduled FlyDSL split-K GEMM hot loop?
+- [`flydsl-toolchain-bump-check-k-loop-waits`](../dense_gemm/cards.md#flydsl-toolchain-bump-check-k-loop-waits) — After a FlyDSL/LLVM upgrade, why can an async-copy GEMM lose 13-27% with identical source?
 - [`flydsl-xor16-lds-layout-consistency`](../dense_gemm/cards.md#flydsl-xor16-lds-layout-consistency) — How should a FlyDSL GEMM apply an XOR16 LDS layout without making stores and loads disagree?
 - [`gemm-asm-tile-inventory-and-selection`](../dense_gemm/cards.md#gemm-asm-tile-inventory-and-selection) — Which tiles and split-K capabilities does AITER's hand-written ASM ship per architecture, and how does its launcher choose among them for a shape?
 - [`gemm-default-backend-routing`](../dense_gemm/cards.md#gemm-default-backend-routing) — Which backend does AITER's own dispatch pick when no tuned row exists, and how does that differ between gfx942 and gfx950?
@@ -306,3 +325,4 @@ Design traits that some cards require (`requires`):
 - [`gemm-split-k-when-grid-underfills`](../splitk_streamk_gemm/cards.md#gemm-split-k-when-grid-underfills) — When does a GEMM case need split-K to fill the machine, and what does choosing it commit the rest of the kernel to?
 - [`gemm-streamed-operand-cache-policy`](../dense_gemm/cards.md#gemm-streamed-operand-cache-policy) — Which operand loads and output stores should carry a streaming (non-temporal) cache policy, and which should keep the default?
 - [`gemm-workgroup-xcd-mapping`](../dense_gemm/cards.md#gemm-workgroup-xcd-mapping) — How should a FlyDSL GEMM map workgroup IDs onto output tiles and XCDs, and where does AITER already do it?
+- [`two-wave-group-lds-reuse-race`](../dense_gemm/cards.md#two-wave-group-lds-reuse-race) — When wave groups share LDS buffers, what makes a kernel occasionally wrong under load?

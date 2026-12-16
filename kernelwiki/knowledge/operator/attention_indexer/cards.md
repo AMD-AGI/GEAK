@@ -17,6 +17,7 @@ Design traits that some cards require (`requires`):
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
 | [`indexer-single-query-vector-path`](#indexer-single-query-vector-path) | performance | reported | all | When can a single-query index score use a vector reduction instead of a degenerate matrix product? |
+| [`stable-decode-topk-form-by-width`](#stable-decode-topk-form-by-width) | performance | reported | flydsl/hip/triton | For a stable (deterministic) decode top-k, which launch form should a (rows, width, k) cell take? |
 | [`indexer-dcp-merge-ownership`](#indexer-dcp-merge-ownership) | constraint | source-only | flydsl | How does DCP top-k merge preserve rank ownership and physical KV slots? |
 | [`indexer-fp8-architecture-format`](#indexer-fp8-architecture-format) | constraint | source-only | flydsl | Which FP8 format conversions does the contiguous FlyDSL MQA logits path require? |
 | [`indexer-paged-mxfp4-layout`](#indexer-paged-mxfp4-layout) | constraint | source-only | flydsl | Which packed payload, scale and tile constraints accompany paged MXFP4 scoring? |
@@ -41,6 +42,22 @@ Design traits that some cards require (`requires`):
 **Reported:**
 - mixed: A historical sparse-attention report included a separate decode index-score vector specialization alongside its prefill sub-tiling change.
 **Read more:** [README.md](README.md), [README.md](../../general/README.md)
+
+<a id="stable-decode-topk-form-by-width"></a>
+### For a stable (deterministic) decode top-k, which launch form should a (rows, width, k) cell take?
+
+`stable-decode-topk-form-by-width` · performance · evidence: **reported** · applies: lang flydsl/hip/triton; gfx gfx950
+
+**When:** decode top-k over indexer scores with few rows (tens to ~128) and widths from 8K to 512K columns
+**Try:**
+- Pick the form per (width, k, rows) cell instead of one kernel: one-block kernel for planes 8193..20000 wide, an index sort of the selected indices from 4096 keys per row, 32768-key parts for long rows, and as many parts as free CUs allow at k <= 512.
+- Admit a form for a band only if it is >= 1.05x faster than what the gate picks without it, measured with the bound at both the buffer width and the live length; re-fit bands when a new kernel lands.
+- Check rows x blocks: one block per row uses 2-16% of 256 CUs at decode, so 'flat in batch size' means under-filled, not saturated.
+**Why:** Few rows leave most CUs idle; the right split depends on width and k, and a stale band can route callers that state their true bound to a slower kernel.
+**Limits:** Selections must stay index-identical to the form they replace (stable mode).
+**Reported:**
+- gain reported: Shape-picked forms for DeepSeek-V4.1 decode top-k (https://github.com/ROCm/aiter/pull/8877); dropping one stale band: 8-12% faster on 16385..20000 planes (https://github.com/ROCm/aiter/pull/9598).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md)
 
 <a id="indexer-dcp-merge-ownership"></a>
 ### How does DCP top-k merge preserve rank ownership and physical KV slots?

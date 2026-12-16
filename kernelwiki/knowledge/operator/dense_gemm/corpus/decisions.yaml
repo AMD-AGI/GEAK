@@ -2076,6 +2076,81 @@ cards:
           axes:
           - compute_instruction
           backend: triton
+- id: two-wave-group-lds-reuse-race
+  type: constraint
+  axes:
+  - correctness
+  - memory_access
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - splitk_streamk_gemm
+    - mla_attention
+    - attention_decode_paged
+    target_languages:
+    - flydsl
+    - hip
+    - asm
+    - gluon
+    - triton
+  question: When wave groups share LDS buffers, what makes a kernel occasionally wrong under load?
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - two or more wave groups run the same loop offset by a barrier and reuse LDS tiles (B tile, exchange tile, C staging)
+  actions:
+  - '`s_barrier` does not wait for other waves'' outstanding LDS reads: issue `s_waitcnt lgkmcnt(0)` before the barrier that
+    lets another group overwrite a tile, and retire `vmcnt` for global->LDS loads before reusing their destination.'
+  - In the C store, let each group read back only the LDS rows its own waves wrote.
+  - 'Stress-test: thousands of launches with a 256 MiB-1 GiB copy running on a second stream, comparing every launch bit for
+    bit to a reference launch. Identical-input launches that differ are a race, not numerics.'
+  why:
+  - Issue timing alone orders the read before the overwrite; contention breaks it.
+  limitations:
+  - Barriers cost little in the fixed kernels (+0.2-1% on 128x128 tiles).
+  experience:
+  - outcome: constraint
+    summary: 'FlyDSL half-tile HGEMM: 376/3000 (MiniMax-M3 Eagle row) and 1544/3000 launches wrong before, 0 after (https://github.com/ROCm/aiter/pull/9543).'
+  - outcome: constraint
+    summary: ASM MLA decode objects on gfx950/gfx942 had the same class of LDS races (https://github.com/ROCm/aiter/pull/9518,
+      https://github.com/ROCm/aiter/pull/9487, https://github.com/ROCm/aiter/pull/9329).
+  references:
+  - knowledge/operator/dense_gemm/backend/flydsl_aiter.md
+  - knowledge/operator/mla_attention/backend/asm_aiter.md
+- id: flydsl-toolchain-bump-check-k-loop-waits
+  type: constraint
+  axes:
+  - scheduling
+  - memory_access
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    target_languages:
+    - flydsl
+    gfx:
+    - gfx950
+  question: After a FlyDSL/LLVM upgrade, why can an async-copy GEMM lose 13-27% with identical source?
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - FlyDSL GEMM with async global->LDS DMA for A and buffer loads for B in the K loop
+  actions:
+  - 'After any compiler bump, diff the K-loop ISA: look for `s_waitcnt vmcnt(0)` before each K-loop barrier where the design
+    expects vmcnt(num_b_loads).'
+  - Fence the DMA (`rocdl.sched_barrier(0)` after the A DMA) and make the hot-loop scheduler budget only the B loads left
+    in its region.
+  why:
+  - vmcnt retires in issue order; FlyDSL 0.5.5's LLVM hoists B loads above the A DMA, so every wait drains all loads and the
+    next stage no longer overlaps the MFMAs.
+  limitations:
+  - Measured on gfx950; gfx942 shipped rows use use_async_copy=0.
+  experience:
+  - outcome: constraint
+    summary: use_async_copy=1 rows went from 13-27% slower under 0.5.5 to within 1.4% of 0.5.3, bitwise identical (https://github.com/ROCm/aiter/pull/9316).
+  references:
+  - knowledge/operator/dense_gemm/backend/flydsl_aiter.md
 shared_cards:
 - flydsl-a8-data-movement-helpers
 - flydsl-a8-interleaved-schedule
@@ -2091,3 +2166,4 @@ shared_cards:
 - gemm-blockscale-shipped-bucket-structure
 - gemm-skinny-decode-wave-split
 - gemm-split-k-when-grid-underfills
+- decode-gemm-latency-levers

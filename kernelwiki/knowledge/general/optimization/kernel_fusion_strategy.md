@@ -67,6 +67,7 @@ when it changes the binding bottleneck. See `[operators/gemm_epilogue_fused/over
 - Mismatched bias/shape in a fused GEMM epilogue ⇒ defeats the aiter lookup
   (`[optimization/autotuning_methodology.md](autotuning_methodology.md)` 9-tuple).
 - Over-fusing into a megakernel that spills and runs slower than the staged version.
+- Persistent whole-layer or multi-rank fusion (monokernel / megakernel): see [monokernel/](../monokernel/README.md) — it pays when it removes a wait, not a launch.
 
 ## Verify
 - Counters: HBM traffic should drop and the binding roof should change after fusion

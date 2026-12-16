@@ -447,3 +447,4 @@ shared_cards:
 - attention-mla-reduce-abi
 - attention-query-kv-tile-pipeline
 - attention-split-kv-merge
+- two-wave-group-lds-reuse-race

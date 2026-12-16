@@ -690,4 +690,43 @@ cards:
       - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/sparse-attn-triton2triton-opt-gfx942-gfx950.md
       artifacts: not_published
       verification: not_reproduced
+- id: stable-decode-topk-form-by-width
+  type: performance_candidate
+  axes:
+  - parallelism
+  - implementation_variant
+  match:
+    operator_families:
+    - attention_indexer
+    - sparse_attention_nsa
+    target_languages:
+    - flydsl
+    - hip
+    - triton
+    gfx:
+    - gfx950
+  question: For a stable (deterministic) decode top-k, which launch form should a (rows, width, k) cell take?
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - decode top-k over indexer scores with few rows (tens to ~128) and widths from 8K to 512K columns
+  actions:
+  - 'Pick the form per (width, k, rows) cell instead of one kernel: one-block kernel for planes 8193..20000 wide, an index
+    sort of the selected indices from 4096 keys per row, 32768-key parts for long rows, and as many parts as free CUs allow
+    at k <= 512.'
+  - Admit a form for a band only if it is >= 1.05x faster than what the gate picks without it, measured with the bound at
+    both the buffer width and the live length; re-fit bands when a new kernel lands.
+  - 'Check rows x blocks: one block per row uses 2-16% of 256 CUs at decode, so ''flat in batch size'' means under-filled,
+    not saturated.'
+  why:
+  - Few rows leave most CUs idle; the right split depends on width and k, and a stale band can route callers that state their
+    true bound to a slower kernel.
+  limitations:
+  - Selections must stay index-identical to the form they replace (stable mode).
+  experience:
+  - outcome: beneficial
+    summary: 'Shape-picked forms for DeepSeek-V4.1 decode top-k (https://github.com/ROCm/aiter/pull/8877); dropping one stale
+      band: 8-12% faster on 16385..20000 planes (https://github.com/ROCm/aiter/pull/9598).'
+  references:
+  - knowledge/operator/attention_indexer/backend/flydsl_aiter.md
 shared_cards: []

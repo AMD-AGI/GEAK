@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: scaled_quant_gemm
 backend: flydsl
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Scaled and mixed-precision GEMM — AITER flydsl
@@ -16,258 +15,102 @@ The quantization format, scale granularity and scale layout are part of the oper
 
 FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define the implementation. Separate first-use compilation from steady-state timing.
 
-## Scope and evidence
-
-This page selects LLM inference paths. Shared upstream files and test suites can also contain training code; use their forward cases with gradients and dropout disabled. Explicit gradient-only implementations, tests and configurations are omitted.
-
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
-
-## Implementation files and entry points
-
-### `aiter/ops/flydsl/gemm_a16wfp4.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_a16wfp4.py) · **Recent**
-
-Source documentation: High-level gfx950 dense BF16 x MXFP4 FlyDSL API.
-
-Symbols: `DenseGemmConfig`, `PreshuffledA16WFP4Weight`, `_require_gfx950`, `a16wfp4_shape_supported`, `a16wfp4_config_legal`, `_select_tile_n`, `_select_k_wave`, `_decode_tile_n`, `_decode_config`, `_select_gemm_config`, `_validate_buffer_limits`, `prepare_gemm_a16wfp4_weight`, `flydsl_gemm_a16wfp4`.
-
-Parameters referenced in this file: `tile_k`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/gemm_a8w8_bpreshuffle_8wave.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_a8w8_bpreshuffle_8wave.py) · **Recent**
-
-Source documentation: 8-wave CDNA4 (gfx950) backend for the FlyDSL a8w8 ptpc bpreshuffle GEMM.
-
-Symbols: `_lazy_import`, `lds_bytes`, `_validate`, `compile_8wave_gemm`, `_as_1d_fp32`, `_as_i8`, `flydsl_8wave_gemm_a8`, `parse_8wave_kernel_name`, `run_gemm_a8w8_bpreshuffle_8wave`.
-
-Parameters referenced in this file: `BLOCK_K`, `BLOCK_M`, `BLOCK_N`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/gemm_a8w8_mxfp8.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_a8w8_mxfp8.py) · **Recent**
-
-Source documentation: FlyDSL mxfp8 GEMM on a (16, 16)-preshuffled weight, on whichever arch has a kernel for the operands' w_scale block and scale layouts -- the 2-D counterpart of batched_gemm_a8w8. XQ [M, K] fp8, WQ [N, K] fp8 preshuffled, x_scale / w_scale e8m0, Out [M, N] bf16 / fp16. Each scale's layout is read off its rank: a 2-D scale is the unshuffled row-major one ("row": x_scale [M, K / 32], w_scale [N / WN, K / WK]), a 1-D one a pre-shuffled flat buffer ("mfma_tile").
-
-Symbols: `_runner`, `_scale_layout`, `gemm_a8w8_mxfp8_supported`, `run_gemm_a8w8_mxfp8`.
-
-### `aiter/ops/flydsl/gemm_a8w8_mxfp8_8wave.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_a8w8_mxfp8_8wave.py) · **Recent**
-
-Source documentation: 8-wave CDNA4 (gfx950) backend for the FlyDSL mxfp8 (1x32 e8m0) bpreshuffle GEMM.
-
-Symbols: `_lazy_import`, `lds_bytes`, `_validate`, `compile_mxfp8_8wave_gemm`, `_as_u8`, `flydsl_mxfp8_8wave_gemm`, `make_mxfp8_8wave_kernel_name`, `parse_mxfp8_8wave_kernel_name`, `run_gemm_a8w8_mxfp8_8wave`.
-
-Parameters referenced in this file: `BLOCK_K`, `BLOCK_M`, `BLOCK_N`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_common.py) · **Recent**
-
-Source documentation: Tune spaces for every FlyDSL a8w8 (ptpc) bpreshuffle pipeline on CDNA. One operator, two pipelines, swept together under the same flydsl libtype so a single --libtype flydsl run picks one winner per shape: * preshuffle -- 4-wave MFMA, gfx942 + gfx950, fp8 or int8 weights. * 8wave -- 8-wave CDNA4 MFMA_Scale, gfx950 only, fp8 only.
-
-Symbols: `kernelInstance`, `_ki`, `_smem_align`, `_smem_finalize_size`, `preshuffle_gemm_estimated_lds_bytes`, `kernel_instance_estimated_lds_bytes`, `max_lds_bytes_for_tune`, `_padded_m`, `kernel_fits_shape`, `_vgpr_per_simd`, `_estimate_max_wpe`, `k_split_candidates`, `_build_kernels_list`, `EightWaveKernelInstance`, `kernel_instance_estimated_lds_bytes_8wave`, `kernel_fits_shape_8wave`, `is_8wave_enabled`, `_build_kernels_list_8wave`, `Pipeline`.
-
-Parameters referenced in this file: `BLOCK_K`, `BLOCK_K_8WAVE`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_wmma_common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_wmma_common.py) · **Recent**
-
-Source documentation: Full-style gfx1250 WMMA candidates for a8w8 (ptpc) bpreshuffle GEMM.
-
-Symbols: `WmmaKernelInstance`, `_align_up`, `_ceil_div`, `_tile_valid`, `_cluster_valid`, `kernel_instance_estimated_lds_bytes`, `_build_kernels_list`, `kernel_fits_shape`.
-
-Parameters referenced in this file: `num_buffers`, `split_k`, `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxfp8_128_bpreshuffle_wmma_common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxfp8_128_bpreshuffle_wmma_common.py) · **Recent**
-
-Source documentation: Full-style gfx1250 WMMA candidates for mxfp8_128 bpreshuffle GEMM.
-
-Symbols: `WmmaKernelInstance`, `_align_up`, `_ceil_div`, `_tile_valid`, `_cluster_valid`, `_mxfp8_128_stage_scale_bytes`, `kernel_instance_estimated_lds_bytes`, `_build_kernels_list`, `kernel_fits_shape`, `compute_grid_ctas`, `is_compute_kernel`.
-
-Parameters referenced in this file: `num_buffers`, `split_k`, `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxscale_preshuffle_common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxscale_preshuffle_common.py) · **Recent**
-
-Source documentation: Tune catalog for the FlyDSL MXFP4/MXFP6/MXFP8 preshuffle GEMM (gfx950 MFMA). Mirrors the aiter a8w8-bpreshuffle tune catalog style (kernelInstance + name + build_kernels_list), but the mxscale_preshuffle kernel exposes only tile_m/n/k + waves_per_eu as perf knobs (no async/lds/cshuffle/xcd/scheduler/split-K), so the candidate schema and kernelName grammar are correspondingly small.
-
-Symbols: `_estimate_max_wpe`, `_a_row_bytes`, `make_kernel_name`, `kernelInstance`, `parse_kernel_name`, `row_scale_panel`, `col_scale_panel`, `estimated_lds_bytes`, `_max_lds_bytes`, `instance_valid`, `fits_shape`, `_build_kernels_list`, `candidates_for`, `EightWaveKernelInstance`, `fits_shape_8wave`, `Pipeline`, `_fits_mxpsh_row`, `_fits_mxpsh_row_w32x32`, `_fits_8wave_w32x32`, `_fits_mxpsh_row_w128x128`, `_fits_8wave_w128x128`.
-
-Parameters referenced in this file: `split_k`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/mxfp4_gemm1_kernels.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/mxfp4_gemm1_kernels.py) · **Recent**
-
-Source documentation: Launch GEMM1; v2 output keeps payload rows in expert-sorted order.
-
-Symbols: `_get_compiled_mxfp4_gemm1_port`, `_assert_supported`, `flydsl_mxfp4_gemm1`.
-
-### `aiter/ops/flydsl/mxfp8_bpreshuffle_gemm_gfx1250.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/mxfp8_bpreshuffle_gemm_gfx1250.py) · **Recent**
-
-Source documentation: gfx1250 FlyDSL backend for mxfp8_128 / mxfp8_32 bpreshuffle GEMM. mxfp8_128: fp8 e4m3 activations/weights with fp8_e8m0 block scales over a 128-element block (distinct from the fp32-scale blockscale GEMM). mxfp8_32: A scales are row-major (M, K//32) by default, optionally 32x4 shuffled; B scales are always 32x4 shuffled (N, K//32).
-
-Symbols: `_fused_splitk_ok`, `_lazy_import`, `_require_e8m0_scale`, `check_persistent_n_tiles`, `_run_mxfp8_bpreshuffle_gemm_a8_gfx1250`, `_parse_name`, `parse_wmma_kernel_name`, `parse_mxfp8_32_wmma_kernel_name`, `compute_kernel_k_pair`, `cluster_m_grid_ok`, `resolve_cluster_m`, `cluster_m_fallback_values`, `is_compute_wmma_kernel_name`, `_resolved_wmma_config`, `run_gemm_a8w8_mxfp8_128_bpreshuffle_gfx1250`, `run_gemm_a8w8_mxfp8_32_bpreshuffle_gfx1250`.
-
-Parameters referenced in this file: `BLOCK_K`, `num_buffers`, `split_k`, `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/gemm/mxscale_preshuffle.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm/mxscale_preshuffle.py) · **Recent**
-
-Source documentation: MXFP4/MXFP6/MXFP8 A x MXFP4/MXFP8 B preshuffle GEMM (gfx950): per-32 E8M0 scales folded into a scaled 16x16x128 fx.gemm; A streams global->LDS via double-buffered async DMA. Layout matches the host preshuffle (shuffle_weight_w4(.,16) + shuffle_scale_w4).
-
-Symbols: `_load_partial`, `_make_dma_layouts`, `_scale_mma_atoms`, `_bq_view`, `_launch_gemm_impl`, `launch_gemm`, `launch_gemm_fused`, `launch_splitk_reduce`.
-
-Parameters referenced in this file: `split_k`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gemm_a16wfp4.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a16wfp4.py) · **Recent**
-
-Source documentation: gfx950 dense BF16 x MXFP4 GEMM kernel. The activation is consumed as BF16 without quantization. Preshuffled packed E2M1 weights and E8M0 block scales are loaded directly into registers, where v_cvt_scalef32_pk_bf16_fp4 produces transient BF16 fragments for mfma_f32_16x16x32_bf16. A dequantized weight matrix is never written to global memory. The K loop double-buffers A-LDS. Prefill (k_wave=1) still issues the next A/B tile before MFMA.
-
-Symbols: `compile_gemm_a16wfp4`.
-
-Parameters referenced in this file: `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gemm_a16wfp4_helpers.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a16wfp4_helpers.py) · **Recent**
-
-Source documentation: Components for the gfx950 dense BF16 x MXFP4 GEMM.
-
-Symbols: `DenseGemmTraits`, `make_dense_operand_loaders`, `make_dense_accumulators`, `load_b_tile`, `advance_k_tile`, `load_a_frags`, `_mma_order`, `compute_dense_tile`, `reduce_dense_k_wave`, `make_dense_store`, `store_dense_bf16`.
-
-Parameters referenced in this file: `tile_k`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gemm_a8w8_256x256_gfx1250.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a8w8_256x256_gfx1250.py) · **Recent**
-
-Source documentation: A8W8 (FP8 E4M3 activation x FP8 E4M3 weight) 256x256 / 128x256 MXscale GEMM for gfx1250.
-
-Symbols: `launch_gemm_a8w8_256x256`.
-
-Parameters referenced in this file: `num_buffers`, `num_warps`, `split_k`, `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/gemm_a8w8_8wave.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a8w8_8wave.py) · **Recent**
-
-Source documentation: 8-wave FP8 matmul with row-wise scaling for AMD CDNA4 (gfx950 only).
-
-Symbols: `make_fp8_buffer_tensor`, `swizzle_128`, `compute_global_swizzle`, `pack_i32x4_i32x8`, `wait_barrier`, `G2SLoader`, `S2RLoader`, `StoreC`, `Mfma16x16x128`, `_xcd_swizzle_any`, `compile_fp8_gemm_8w`.
-
-Parameters referenced in this file: `BLOCK_K`, `BLOCK_M`, `BLOCK_N`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gemm_a8w8_gfx1250.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a8w8_gfx1250.py) · **Recent**
-
-Source documentation: FP8xFP8 preshuffle GEMM kernels for gfx1250.
-
-Symbols: `launch_gemm_a8w8`.
-
-Parameters referenced in this file: `num_buffers`, `num_warps`, `split_k`, `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/mxfp4_gemm1.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mxfp4_gemm1.py) · **Recent**
-
-Source documentation: Pick the deepest K pipeline that still fits two workgroups per CU.
-
-Symbols: `gemm1_grid`, `_gemm1_body`, `_bm_constants`, `default_k_stages`, `default_epi_splits`, `compile_gemm1_a4w4_port`.
-
-### `aiter/ops/flydsl/kernels/mxfp4_gemm2.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mxfp4_gemm2.py) · **Recent**
-
-Symbols: `aq_bytes_for`, `saq_slot_bytes`, `tiling`, `_issue_a_load_lds`, `compile_gemm2_a4w4_port`, `_gemm2_body`, `_flat_bf16_epilog`, `_cshuffle_flat_bf16_epilog`, `_flat_mxfp4_epilog`, `_atomic_bf16_epilog`.
-
-### `aiter/ops/flydsl/kernels/mxfp4_gemm_common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mxfp4_gemm_common.py) · **Recent**
-
-Source documentation: XOR16 swizzle for an FP8 LDS row whose width is 128 or 256 bytes.
-
-Symbols: `_raw`, `_udiv`, `_umod`, `_scale_mma_atoms`, `_lds_ptr3`, `_gep3`, `_global_base_ptr1`, `_gep1`, `_global_ptr1`, `_global_i32_at`, `_global_f32_at`, `_global_i32_load`, `_global_scalar_tiles`, `_scalar_store`, `_layout_idx`, `_buffer_rsrc`, `_lds_swizzle_mask`, `lds_swizzle_mask_f8`, `lds_dma_dst`, `global_typed_ptr`, `_global_i32_buffer_view`, `_global_i32_buffer_tiles`, `lds_typed_ptr`, `lds_vec_load`, `lds_dma_atom_128`, `flat_buffer_view`, `_fabs_f32`, `_e8m0_roundup`, `_e8m0_from_amax`, `_inline_e8m0`, `_pkmax_u16`, `_clamp_gate_up_batch`, `_swiglu_mul_batch`, `_situ_mul_batch`, `_activation_mul_batch`, `_umax_i32`, `_dpp_umax_step`, `_inline_dpp_quad_amax`, `_inline_dpp_pair_amax`, `k_half_for`, `k_tiles_total_for`, `kunroll_for`, `kas_c_k1_for`, `kbs_c_k1_for`, `num_n_blocks_for`, `kbs_c_n1_for`, `bq_bytes_for`, `bscale_bytes_for`, `kmchunks_for`, `lds_acc_bytes_for`, `fp8out_scale_blk`, `fp8out_row_bytes`.
-
-### `aiter/ops/flydsl/kernels/mxfp8_gemm_8wave.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mxfp8_gemm_8wave.py) · **Recent**
-
-Source documentation: 8-wave MXFP8 matmul (per-1x32 E8M0 scales) for AMD CDNA4 (gfx950 only). Ported from FlyDSL kernels/gemm/mxfp8_gemm_8wave.py (incl. ROCm/FlyDSL#1275, row-major scales). The K pipeline is the a8w8 ptpc 8-wave one (gemm_a8w8_8wave), whose loaders it shares; the MFMA carries the E8M0 scales, so the epilogue only converts. MxMfma issues one scaled atom per 16x16 tile with scale_a= / scale_b=, the form the pinned FlyDSL takes.
-
-Symbols: `ScalePreshuffledS2R`, `ScaleRawLds`, `MxMfma`, `StoreBf16`, `compile_mxfp8_gemm_8w`.
-
-Parameters referenced in this file: `BLOCK_K`, `BLOCK_M`, `BLOCK_N`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/mxfp4_gemm2_kernels.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/mxfp4_gemm2_kernels.py)
-
-Symbols: `_epilog_of`, `_get_compiled_mxfp4_gemm2_port`, `_dummy_out_scale`, `_assert_supported`, `flydsl_mxfp4_gemm2`.
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
+
+## Upstream changes since `e9995854a` (2026-10-21)
+
+Most relevant commits touching these files (31 more in `git log e9995854a..3d4c106a1` on these files):
+
+- 2026-12-10 — [FlyDSL] [Perf] gfx950: K-wave MXFP8 decode GEMM and persistent bmm for DSv4.1 decode ([#9221](https://github.com/ROCm/aiter/pull/9221))
+- 2026-12-08 — [FlyDSL] [MoE][Perf] MXMOE: skip the BM16 sort on tuned 1-8 token rows (`_unsorted`), up to 1.35x ([#9360](https://github.com/ROCm/aiter/pull/9360))
+- 2026-12-07 — [FlyDSL] [MoE][Perf] MXMOE GEMM1 K split for BM16 inline quant ([#9123](https://github.com/ROCm/aiter/pull/9123))
+- 2026-12-03 — [HIP] [FlyDSL] [Perf] gfx950: 4-wave MXFP8 for DSv4.1 32x32 dense and batched wo_a GEMMs ([#8975](https://github.com/ROCm/aiter/pull/8975))
+- 2026-12-01 — [FlyDSL] [Bugfix] MoE: re-base each expert's MXFP4 weights past 4 GiB ([#8297](https://github.com/ROCm/aiter/pull/8297))
+- 2026-11-30 — [FlyDSL] [Perf] MiniMax-M3.1 TP4 decode QKV front as one op: one-launch (1-64 rows) + split-K (65-128 rows) GEMM / norm / RoPE / NVFP4 insert ([#8607](https://github.com/ROCm/aiter/pull/8607))
+- 2026-11-26 — [FlyDSL] [Perf] gfx950: persistent 4-wave MXFP8 GEMM kernel, tuner backend and MiniMax-M3.1 o_proj_full rows ([#8582](https://github.com/ROCm/aiter/pull/8582))
+- 2026-11-17 — [CK] [FlyDSL] [JIT] [Kernel] Add gfx950 4-wave INT8 bpreshuffle GEMM ([#6828](https://github.com/ROCm/aiter/pull/6828))
+- 2026-11-02 — [CK] [FlyDSL] Introduce FP8 a8w8 gemm kernel with fp32 blockscale to uplift the MI355 blockwise gemm perf ([#5969](https://github.com/ROCm/aiter/pull/5969))
+- 2026-10-28 — [FlyDSL] Fix/flydsl a8w8 tuner gfx942 no async copy ([#6704](https://github.com/ROCm/aiter/pull/6704))
+- 2026-10-27 — [FlyDSL] Tdm new interface refactor: make_tdm_atom -> make_tile_tdm_atom ([#6718](https://github.com/ROCm/aiter/pull/6718))
+- 2026-10-26 — [FlyDSL] [gfx950] Fix 8-wave a8w8 GEMM reading LDS before the last tile lands ([#6368](https://github.com/ROCm/aiter/pull/6368))
+
+## Files and entry points
+
+- [`aiter/ops/flydsl/gemm_a16wfp4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a16wfp4.py) — High-level gfx950 dense BF16 x MXFP4 FlyDSL API.
+  `DenseGemmConfig`, `PreshuffledA16WFP4Weight`, `a16wfp4_shape_supported`, `a16wfp4_config_legal`, `prepare_gemm_a16wfp4_weight`, `flydsl_gemm_a16wfp4`, `_require_gfx950`, `_select_tile_n` +5
+- [`aiter/ops/flydsl/gemm_a8w8_bpreshuffle_8wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_bpreshuffle_8wave.py) · *changed* — 8-wave CDNA4 (gfx950) backend for the FlyDSL a8w8 ptpc bpreshuffle GEMM.
+  `lds_bytes`, `compile_8wave_gemm`, `flydsl_8wave_gemm_a8`, `parse_8wave_kernel_name`, `run_gemm_a8w8_bpreshuffle_8wave`, `_lazy_import`, `_validate`, `_as_1d_fp32` +1
+- [`aiter/ops/flydsl/gemm_a8w8_mxfp8.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_mxfp8.py) — FlyDSL mxfp8 GEMM on a (16, 16)-preshuffled weight, on whichever arch has a kernel for the operands' w_scale block and scale layouts -- the 2-D counterpart of batched_gemm_a8w8.
+  `gemm_a8w8_mxfp8_supported`, `run_gemm_a8w8_mxfp8`, `_runner`, `_scale_layout`
+- [`aiter/ops/flydsl/gemm_a8w8_mxfp8_8wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_mxfp8_8wave.py) · *changed* — 8-wave CDNA4 (gfx950) backend for the FlyDSL mxfp8 (1x32 e8m0) bpreshuffle GEMM.
+  `lds_bytes`, `fits_shape`, `compile_mxfp8_8wave_gemm`, `flydsl_mxfp8_8wave_gemm`, `tail_split_n1`, `make_mxfp8_8wave_kernel_name`, `parse_mxfp8_8wave_kernel_name`, `run_gemm_a8w8_mxfp8_8wave` +4
+- [`aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_common.py) · *changed* — Tune spaces for every FlyDSL a8w8 (ptpc) bpreshuffle pipeline on CDNA.
+  `kernelInstance`, `kernel_name_for_quant_dtype`, `preshuffle_gemm_estimated_lds_bytes`, `kernel_instance_estimated_lds_bytes`, `max_lds_bytes_for_tune`, `kernel_fits_shape`, `k_split_candidates`, `EightWaveKernelInstance` +16
+- [`aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_wmma_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_wmma_common.py) · *changed* — Full-style gfx1250 WMMA candidates for a8w8 (ptpc) bpreshuffle GEMM.
+  `WmmaKernelInstance`, `kernel_instance_estimated_lds_bytes`, `kernel_fits_shape`, `_align_up`, `_ceil_div`, `_tile_valid`, `_cluster_valid`, `_build_kernels_list`
+- [`aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxfp8_128_bpreshuffle_wmma_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxfp8_128_bpreshuffle_wmma_common.py) · *changed* — Full-style gfx1250 WMMA candidates for mxfp8_128 bpreshuffle GEMM.
+  `WmmaKernelInstance`, `kernel_instance_estimated_lds_bytes`, `kernel_fits_shape`, `compute_grid_ctas`, `is_compute_kernel`, `_align_up`, `_ceil_div`, `_tile_valid` +3
+- [`aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxscale_preshuffle_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxscale_preshuffle_common.py) · *changed* — Tune catalog for the FlyDSL MXFP4/MXFP6/MXFP8 preshuffle GEMM (gfx950 MFMA).
+  `make_kernel_name`, `kernelInstance`, `parse_kernel_name`, `row_scale_panel`, `col_scale_panel`, `prefetch_depth`, `estimated_lds_bytes`, `instance_valid` +22
+- [`aiter/ops/flydsl/mxfp4_gemm1_kernels.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/mxfp4_gemm1_kernels.py) · *changed* — Launch GEMM1; v2 output keeps payload rows in expert-sorted order.
+  `flydsl_mxfp4_gemm1`, `_get_compiled_mxfp4_gemm1_port`, `_assert_supported`
+- [`aiter/ops/flydsl/mxfp8_bpreshuffle_gemm_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/mxfp8_bpreshuffle_gemm_gfx1250.py) · *changed* — gfx1250 FlyDSL backend for mxfp8_128 / mxfp8_32 bpreshuffle GEMM.
+  `gemm_a8w8_launcher`, `splitk_reduce_launcher`, `check_persistent_n_tiles`, `parse_wmma_kernel_name`, `parse_mxfp8_32_wmma_kernel_name`, `compute_kernel_k_pair`, `compute_kernel_k_tiles_class`, `cluster_m_grid_ok` +11
+- [`aiter/ops/flydsl/kernels/gemm/mxscale_preshuffle.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm/mxscale_preshuffle.py) · *changed* — MXFP4/MXFP6/MXFP8 A x MXFP4/MXFP8 B preshuffle GEMM (gfx950): per-32 E8M0 scales folded into a scaled 16x16x128 fx.gemm; A streams global->LDS via double-buffered async DMA.
+  `launch_gemm`, `launch_gemm_fused`, `launch_splitk_reduce`, `_load_partial`, `_make_dma_layouts`, `_scale_mma_atoms`, `_bq_view`, `_launch_gemm_impl`
+- [`aiter/ops/flydsl/kernels/gemm_a16wfp4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16wfp4.py) · *changed* — gfx950 dense BF16 x MXFP4 GEMM kernel.
+  `compile_gemm_a16wfp4`
+- [`aiter/ops/flydsl/kernels/gemm_a16wfp4_helpers.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16wfp4_helpers.py) · *changed* — Components for the gfx950 dense BF16 x MXFP4 GEMM.
+  `DenseGemmTraits`, `make_dense_operand_loaders`, `make_dense_accumulators`, `load_b_tile`, `advance_k_tile`, `load_a_frags`, `compute_dense_tile`, `reduce_dense_k_wave` +3
+- [`aiter/ops/flydsl/kernels/gemm_a8w8_256x256_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a8w8_256x256_gfx1250.py) · *changed* — A8W8 (FP8 E4M3 activation x FP8 E4M3 weight) 256x256 / 128x256 MXscale GEMM for gfx1250.
+  `launch_gemm_a8w8_256x256`
+- [`aiter/ops/flydsl/kernels/gemm_a8w8_8wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a8w8_8wave.py) · *changed* — 8-wave FP8 matmul with row-wise scaling for AMD CDNA4 (gfx950 only).
+  `make_fp8_buffer_tensor`, `swizzle_128`, `compute_global_swizzle`, `pack_i32x4_i32x8`, `wait_barrier`, `G2SLoader`, `S2RLoader`, `StoreC` +4
+- [`aiter/ops/flydsl/kernels/gemm_a8w8_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a8w8_gfx1250.py) · *changed* — FP8xFP8 preshuffle GEMM kernels for gfx1250.
+  `launch_gemm_a8w8`
+- [`aiter/ops/flydsl/kernels/mxfp4_gemm1.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp4_gemm1.py) · *changed* — Pick the deepest K pipeline that still fits two workgroups per CU.
+  `gemm1_grid`, `default_k_stages`, `default_epi_splits`, `compile_gemm1_a4w4_port`, `_gemm1_body`, `_bm_constants`
+- [`aiter/ops/flydsl/kernels/mxfp4_gemm2.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp4_gemm2.py) · *changed*
+  `aq_bytes_for`, `saq_slot_bytes`, `tiling`, `compile_gemm2_a4w4_port`, `_issue_a_load_lds`, `_gemm2_body`, `_flat_bf16_epilog`, `_cshuffle_flat_bf16_epilog` +2
+- [`aiter/ops/flydsl/kernels/mxfp4_gemm_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp4_gemm_common.py) · *changed* — XOR16 swizzle for an FP8 LDS row whose width is 128 or 256 bytes.
+  `lds_swizzle_mask_f8`, `lds_dma_dst`, `global_typed_ptr`, `lds_typed_ptr`, `lds_vec_load`, `lds_dma_atom_128`, `flat_buffer_view`, `k_half_for` +50
+- [`aiter/ops/flydsl/kernels/mxfp8_gemm_8wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp8_gemm_8wave.py) · *changed* — 8-wave MXFP8 matmul (per-1x32 E8M0 scales) for AMD CDNA4 (gfx950 only).
+  `barrier_if_zero`, `ScalePreshuffledS2R`, `ScaleRawLds`, `MxMfma`, `StoreBf16`, `StoreF32Slab`, `compile_mxfp8_gemm_8w`
+- [`aiter/ops/flydsl/mxfp4_gemm2_kernels.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/mxfp4_gemm2_kernels.py) · *changed*
+  `flydsl_mxfp4_gemm2`, `_epilog_of`, `_get_compiled_mxfp4_gemm2_port`, `_dummy_out_scale`, `_assert_supported`
+- [`aiter/ops/flydsl/gemm_tune/flydsl_gemm_a4w4_mxscale_bpreshuffle_wmma_common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_tune/flydsl_gemm_a4w4_mxscale_bpreshuffle_wmma_common.py) · **new** — gfx1250 FlyDSL candidates for the MXFP4 (a4w4) bpreshuffle GEMM.
+  `A4W4KernelInstance`, `general_lds_bytes`, `compute_lds_bytes`, `kernel_lds_bytes`, `kernel_fits_shape`, `candidates_for_shape`, `_ceil_div`, `_align_up` +3
+- [`aiter/ops/flydsl/gemm_a8w8_blockscale.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_blockscale.py) · **new** — Aiter adapter for the rebased half-M, raw-DMA FP8 blockscale kernel.
+  `is_supported`, `run_gemm_a8w8_blockscale`, `_prepare_scales`, `_compile_gemm`
+- [`aiter/ops/flydsl/gemm_a8w8_bpreshuffle_4wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_bpreshuffle_4wave.py) · **new** — Runtime wrapper for the gfx950 4-wave signed-INT8 bpreshuffle GEMM.
+  `is_4wave_kernel_name`, `make_4wave_kernel_name`, `parse_4wave_kernel_name`, `validate_4wave_config`, `compile_4wave_gemm`, `default_4wave_kernel_name`, `supports_4wave_int8_shape`, `check_bias` +6
+- [`aiter/ops/flydsl/gemm_a8w8_mxfp8_4wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_mxfp8_4wave.py) · **new** — 4-wave CDNA4 (gfx950) backend for the FlyDSL mxfp8 (1x32 / 32x32 e8m0) bpreshuffle GEMM.
+  `make_mxfp8_4wave_kernel_name`, `parse_mxfp8_4wave_kernel_name`, `fits_shape`, `compile_mxfp8_4wave_gemm`, `launch_plan`, `flydsl_mxfp8_4wave_gemm`, `launch_mxfp8_4wave_shuffled`, `run_gemm_a8w8_mxfp8_4wave` +8
+- [`aiter/ops/flydsl/gemm_a8w8_mxfp8_kwave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a8w8_mxfp8_kwave.py) · **new** — K-wave decode backend for the FlyDSL mxfp8 (1x32 / 32x32 e8m0) bpreshuffle GEMM on gfx950.
+  `make_mxfp8_kwave_kernel_name`, `parse_mxfp8_kwave_kernel_name`, `fits_shape`, `compile_mxfp8_kwave_gemm`, `kwave_plan`, `run_gemm_a8w8_mxfp8_kwave`, `_tile_ok`, `_nk_plan` +1
+- [`aiter/ops/flydsl/kernels/gemm_a8w8_blockscale_8wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a8w8_blockscale_8wave.py) · **new** — gfx950 FP8 GEMM: C = A @ B.T, FP32 accumulation and BF16/FP16 output.
+  `compile_gemm_fp8_8wave`, `_buffer_resource`, `_lds_byte_ptr`
+- [`aiter/ops/flydsl/kernels/gemm_a8w8_int8_4wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a8w8_int8_4wave.py) · **new** — 4-wave true-INT8 matmul with row-wise scaling for AMD CDNA4 (gfx950 only).
+  `G2SGlobal`, `compile_int8_gemm_4w`, `_a_chunk_swizzle`, `_a_lds_read_base`, `_b_lds_read_base`, `_lane_offset`, `_mfma_i8`
+- [`aiter/ops/flydsl/kernels/mxfp8_gemm_4wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp8_gemm_4wave.py) · **new** — 4-wave MXFP8 GEMM for gfx950: C[M, N] = A[M, K] @ W[N, K]^T with per-32 e8m0 scales on both operands (the scaled MFMA applies them), bf16 out.
+  `row_stationary_order`, `wait_barrier`, `G2SLoaderAsm`, `S2RLoader`, `MfmaRowStationary`, `ScaleGatherLDS`, `ScaleLoaderLDS`, `StoreCLds` +17
+- [`aiter/ops/flydsl/kernels/mxfp8_gemm_kwave_decode.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp8_gemm_kwave_decode.py) · **new** — K-wave MXFP8 decode GEMM for gfx950: C[M, N] = A[M, K] @ W[N, K]^T, per-32 e8m0 scales on both operands, bf16 out, one launch (no split-K workspace or reduce kernel).
+  `lookahead`, `panel_layout`, `lds_bytes`, `config_ok`, `compile_mxfp8_gemm_kwave`, `_buffer_view`, `_lds_ptr`, `_global_ptr` +1
+- [`aiter/ops/flydsl/kernels/mxfp8_gemm_decode_splitk.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mxfp8_gemm_decode_splitk.py) · **new** — gfx950 MXFP8 x MXFP8 split-K decode GEMM on the public row-major activation, fp32 partial slabs out.
+  `supported`, `row_config`, `compile_mxfp8_gemm_decode_splitk`, `mxfp8_gemm_decode_splitk`
+- [`aiter/ops/flydsl/gemm_a6w6_4wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a6w6_4wave.py) · **new** — Runtime wrapper for the gfx950 4-wave MXFP6 (A6W6) GEMM.
+  `make_kernel_name`, `parse_kernel_name`, `compile_a6w6_gemm`, `run_gemm_a6w6_4wave`, `run_named_gemm_a6w6_4wave`, `_lazy_import`, `_launcher_key`, `_compile_a6w6_gemm`
+- [`aiter/ops/flydsl/kernels/gemm_a6w6_4wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a6w6_4wave.py) · **new** — 4-wave MXFP6 (A6W6) GEMM for AMD CDNA4 (gfx950 only): C = A * B^T in BF16.
+  `G2SOperand`, `G2SScales`, `Schedule`, `compile_a6w6_gemm_4w`, `_readfirstlane`, `_set_m0`, `_lds_dma`, `_lds_load` +4
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py)
+- [`op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py)
+- [`op_tests/test_gemm_a8w8_bpreshuffle_pad_k.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_gemm_a8w8_bpreshuffle_pad_k.py)
+- [`op_tests/test_gemm_a8w8_mxfp8_bpreshuffle.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_gemm_a8w8_mxfp8_bpreshuffle.py)
+- [`op_tests/triton_tests/gemm/basic/test_gemm_a16wfp4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/gemm/basic/test_gemm_a16wfp4.py)
 
-- [op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py)
-- [op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py)
-- [op_tests/op_benchmarks/hip/bench_gemm_mixed_mxfp.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/hip/bench_gemm_mixed_mxfp.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w8_blockscale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w8_blockscale.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a8w8.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a8w8.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a8w8_blockscale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a8w8_blockscale.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a8w8_per_token_scale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a8w8_per_token_scale.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a8wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a8wfp4.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_afp4wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_afp4wfp4.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_afp8wfp8.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_afp8wfp8.py)
-- [op_tests/test_gemm_a16w8_asm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a16w8_asm.py)
-- [op_tests/test_gemm_a4w4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a4w4.py)
-- [op_tests/test_gemm_a4w6.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a4w6.py)
-- [op_tests/test_gemm_a6w4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a6w4.py)
-- [op_tests/test_gemm_a6w6.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a6w6.py)
-- [op_tests/test_gemm_a8w8.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a8w8.py)
-- [op_tests/test_gemm_a8w8_blockscale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a8w8_blockscale.py)
-- [op_tests/test_gemm_a8w8_blockscale_cktile_aq_rowmajor.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a8w8_blockscale_cktile_aq_rowmajor.py)
-- [op_tests/test_gemm_a8w8_blockscale_fallback.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a8w8_blockscale_fallback.py)
-- [op_tests/test_gemm_a8w8_bpreshuffle_pad_k.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a8w8_bpreshuffle_pad_k.py)
-- [op_tests/test_gemm_a8w8_mxfp8_bpreshuffle.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a8w8_mxfp8_bpreshuffle.py)
-- [op_tests/test_mxfp8fp4gemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_mxfp8fp4gemm.py)
-- [op_tests/test_quant_mxfp4_gemm_fused.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_quant_mxfp4_gemm_fused.py)
-- [op_tests/test_quant_mxfp6_gemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_quant_mxfp6_gemm.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a16w8_blockscale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a16w8_blockscale.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a16wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a16wfp4.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a8w8.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a8w8.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a8w8_blockscale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a8w8_blockscale.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a8w8_per_token_scale.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a8w8_per_token_scale.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a8wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a8wfp4.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_afp4wfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_afp4wfp4.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_afp8wfp8.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_afp8wfp8.py)
-- [op_tests/tuning_tests/test_gemm_a8w8_blockscale_cktile_instances.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/tuning_tests/test_gemm_a8w8_blockscale_cktile_instances.py)
+## Older notes
 
-## Performance and validation
-
-Compare identical quantized inputs and scale tensors. Count quantization, shuffle and reduction kernels when they execute on the live path.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](flydsl.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](flydsl.md) — dated; check their source revision before reusing a claim.

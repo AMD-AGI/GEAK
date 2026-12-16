@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: moe_dispatch_combine
 backend: hip
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # All to all dispatch combine — AITER hip
@@ -16,40 +15,23 @@ Entry points in this family have distinct input, layout and numerical contracts.
 
 HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-These communication entry points are retained for expert-parallel MoE dispatch and combine. Evaluate them together with routing, expert GEMMs and the final combine.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+Most relevant commits touching these files:
 
-## Implementation files and entry points
+- 2026-11-27 — [HIP] comms: general all_to_all (MXFP8 codes + e8m0 scales, registered buffers, graph-capturable) in the custom_all_reduce family ([#8587](https://github.com/ROCm/aiter/pull/8587))
 
-### `csrc/kernels/sp_head_exchange.cu`
+## Files and entry points
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/sp_head_exchange.cu) · **Recent**
-
-Symbols: `__launch_bounds__`.
+- [`csrc/kernels/sp_head_exchange.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sp_head_exchange.cu) · *changed*
+  `__launch_bounds__`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/multigpu_tests/test_sp_head_exchange.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/multigpu_tests/test_sp_head_exchange.py)
 
-- [op_tests/multigpu_tests/test_mori_all2all.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/multigpu_tests/test_mori_all2all.py)
-- [op_tests/multigpu_tests/test_sp_head_exchange.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/multigpu_tests/test_sp_head_exchange.py)
-- [op_tests/test_all2all_manager_lifecycle.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_all2all_manager_lifecycle.py)
+## Older notes
 
-## Performance and validation
-
-Compare identical inputs, layouts and outputs on the target architecture. Include preparation and postprocessing that execute in the live path.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](hip.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](hip.md) — dated; check their source revision before reusing a claim.

@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: sparse_attention_nsa
 backend: opus
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Sparse attention — AITER opus
@@ -16,46 +15,32 @@ Sparse kernels consume selected pages, blocks or token indices. Selection granul
 
 OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code to the launched entry and verify that the intended instance engages.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-This page selects LLM inference paths. Shared upstream files and test suites can also contain training code; use their forward cases with gradients and dropout disabled. Explicit gradient-only implementations, tests and configurations are omitted.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+Most relevant commits touching these files:
 
-## Implementation files and entry points
+- 2026-12-10 — [Triton/Gluon] [OPUS] Register sp_qkv_fused, mla_sparse_prefill_v4, causal_conv1d_split_qkv with kernel provider interface ([#9205](https://github.com/ROCm/aiter/pull/9205))
+- 2026-11-18 — [Triton/Gluon] [OPUS] [FlyDSL] Route seventeen more ops through the kernel plugin interface ([#8075](https://github.com/ROCm/aiter/pull/8075))
+- 2026-11-12 — [OPUS] [RFC #7240] Route MLA sparse prefill where its two public spellings converge ([#7791](https://github.com/ROCm/aiter/pull/7791))
+- 2026-10-26 — [ASM] [HIP] [OPUS] Add gfx950 MLA v4.1 and split-K for the opus MLA sparse prefill and move it to ctypes ([#6675](https://github.com/ROCm/aiter/pull/6675))
 
-### `aiter/ops/pa_sparse_prefill_opus.py`
+Removed upstream (no longer listed): `op_tests/test_pa_sparse_prefill.py`
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/pa_sparse_prefill_opus.py) · **Recent**
+## Files and entry points
 
-Source documentation: OPUS-based sparse paged prefill attention for DeepSeek-V4. Two-region sparse scaled-dot-product attention over a paged prefix source (unified_kv) and a flat per-fwd extend source (kv), with a per-head softmax-denominator sink. The two regions share a single online-softmax accumulator, making the order region-invariant. The user-facing entry is :func:pa_sparse_prefill_opus, which dispatches on the running GPU.
-
-Symbols: `_dispatch`, `pa_sparse_prefill_gfx950_opus_fwd`, `pa_sparse_prefill_gfx950_opus_split_fwd`, `pa_sparse_prefill_gfx1250_opus_fwd`, `_auto_kv_splits`, `_pa_sparse_prefill_opus_fake`, `pa_sparse_prefill_opus`, `pa_sparse_prefill_fp8_gfx950_opus_fwd`, `pa_sparse_prefill_fp8_gfx1250_opus_fwd`, `_pa_sparse_prefill_fp8_opus_fake`, `pa_sparse_prefill_fp8_opus`.
+- [`aiter/ops/pa_sparse_prefill_opus.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/pa_sparse_prefill_opus.py) · *changed* — Opus-pinned MLA sparse prefill entries, kept for existing callers.
+  `pa_sparse_prefill_gfx950_opus_split_fwd`, `pa_sparse_prefill_opus`, `pa_sparse_prefill_fp8_opus`, `_pa_sparse_prefill_opus_fake`, `_pa_sparse_prefill_fp8_opus_fake`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
-
-- [op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py)
-- [op_tests/op_benchmarks/triton/bench_sparse_mla.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_sparse_mla.py)
-- [op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py)
-- [op_tests/test_jit_cache_transaction.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_jit_cache_transaction.py)
-- [op_tests/test_pa_sparse_prefill.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_pa_sparse_prefill.py)
-- [op_tests/test_vsa_sparse_attention.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_vsa_sparse_attention.py)
-- [op_tests/triton_tests/attention/test_pa_decode_sparse.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_pa_decode_sparse.py)
-- [op_tests/triton_tests/attention/test_pa_prefill_sparse.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_pa_prefill_sparse.py)
-- [op_tests/triton_tests/attention/test_sparse_mla.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_sparse_mla.py)
-- [op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py)
-- [op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py)
-
-## Performance and validation
-
-Include index preparation when comparing complete operators and validate empty selections, tail blocks and causal boundaries.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+- [`op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py)
+- [`op_tests/op_benchmarks/triton/bench_sparse_mla.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/op_benchmarks/triton/bench_sparse_mla.py)
+- [`op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py)
+- [`op_tests/test_vsa_sparse_attention.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_vsa_sparse_attention.py)
+- [`op_tests/triton_tests/attention/test_pa_decode_sparse.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/attention/test_pa_decode_sparse.py)
+- [`op_tests/triton_tests/attention/test_pa_prefill_sparse.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/attention/test_pa_prefill_sparse.py)
+- [`op_tests/triton_tests/attention/test_sparse_mla.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/attention/test_sparse_mla.py)
+- [`op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py)
+- [`op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py)

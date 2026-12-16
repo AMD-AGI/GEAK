@@ -1,0 +1,3266 @@
+commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+date: '2026-12-16'
+pages:
+- path: knowledge/operator/attention_decode_paged/backend/asm_aiter.md
+  title: 'Paged and unified attention decode: AITER asm'
+  operator: attention_decode_paged
+  backend: asm
+  h1: Paged and unified attention decode — AITER asm
+  intro: 'Paged attention must preserve the block table, sequence lengths, causal mask, query-head to KV-head mapping and
+    cache dtype. Split-KV exposes parallelism at the cost of partial buffers and a reduction pass.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files: []
+  configs: []
+  code_objects:
+  - hsa/gfx1250/pa_decode_bf16
+  - hsa/gfx942
+  - hsa/gfx942/pa
+  - hsa/gfx950/pa
+  tests:
+  - op_tests/cpp/test_pa_decode_gluon_aot.py
+  - op_tests/test_flydsl_pa_decode.py
+  - op_tests/test_pa_decode_bf16_asm.py
+  - op_tests/triton_tests/attention/test_pa_decode.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_decode_paged/backend/flydsl_aiter.md
+  title: 'Paged and unified attention decode: AITER flydsl'
+  operator: attention_decode_paged
+  backend: flydsl
+  h1: Paged and unified attention decode — AITER flydsl
+  intro: 'Paged attention must preserve the block table, sequence lengths, causal mask, query-head to KV-head mapping and
+    cache dtype. Split-KV exposes parallelism at the cost of partial buffers and a reduction pass.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/pa_decode.py
+  - aiter/ops/flydsl/pa_decode_tuning.py
+  - aiter/ops/flydsl/kernels/pa_decode/context.py
+  - aiter/ops/flydsl/kernels/pa_decode/op_epilog.py
+  - aiter/ops/flydsl/kernels/pa_decode/op_gemm.py
+  - aiter/ops/flydsl/kernels/pa_decode/op_lds.py
+  - aiter/ops/flydsl/kernels/pa_decode/op_softmax.py
+  - aiter/ops/flydsl/kernels/pa_decode/pipeline.py
+  - aiter/ops/flydsl/kernels/pa_decode/traits.py
+  - aiter/ops/flydsl/kernels/pa_decode_kernel.py
+  - aiter/ops/flydsl/kernels/pa_decode_plan.py
+  - aiter/ops/flydsl/kernels/pa_decode_reduce.py
+  - aiter/ops/flydsl/unified_attention.py
+  - aiter/ops/flydsl/unified_attention_kernels.py
+  - aiter/ops/flydsl/kernels/pa_decode/op_merge.py
+  - aiter/ops/flydsl/kernels/pa_decode/op_mxfp8.py
+  configs: []
+  tests:
+  - op_tests/cpp/test_pa_decode_gluon_aot.py
+  - op_tests/test_flydsl_pa_decode.py
+  - op_tests/test_pa_decode_bf16_asm.py
+  - op_tests/triton_tests/attention/test_pa_decode.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_decode_paged/backend/gluon_aiter.md
+  title: 'Paged and unified attention decode: AITER gluon'
+  operator: attention_decode_paged
+  backend: gluon
+  h1: Paged and unified attention decode — AITER gluon
+  intro: 'Paged attention must preserve the block table, sequence lengths, causal mask, query-head to KV-head mapping and
+    cache dtype. Split-KV exposes parallelism at the cost of partial buffers and a reduction pass.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/gluon/pa_decode_gluon.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/unified_attention_2d.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/unified_attention_3d.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/paged_attention_output_gate.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/paged_attention_output_gate_short_context.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/unified_attention.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/unified_attention_reduce.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/attention/unified_attention
+  - aiter/ops/triton/configs/gfx950/gluon/attention/unified_attention
+  tests:
+  - op_tests/op_benchmarks/triton/bench_paged_attention_output_gate.py
+  - op_tests/op_benchmarks/triton/bench_unified_attention.py
+  - op_tests/triton_tests/attention/test_paged_attention_output_gate.py
+  - op_tests/triton_tests/attention/test_unified_attention.py
+  - op_tests/test_unified_attention.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_decode_paged/backend/hip_aiter.md
+  title: 'Paged and unified attention decode: AITER hip'
+  operator: attention_decode_paged
+  backend: hip
+  h1: Paged and unified attention decode — AITER hip
+  intro: 'Paged attention must preserve the block table, sequence lengths, causal mask, query-head to KV-head mapping and
+    cache dtype. Split-KV exposes parallelism at the cost of partial buffers and a reduction pass.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/pa.h
+  configs: []
+  tests:
+  - op_tests/cpp/test_pa_decode_gluon_aot.py
+  - op_tests/test_flydsl_pa_decode.py
+  - op_tests/test_pa_decode_bf16_asm.py
+  - op_tests/triton_tests/attention/test_pa_decode.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_decode_paged/backend/triton_aiter.md
+  title: 'Paged and unified attention decode: AITER triton'
+  operator: attention_decode_paged
+  backend: triton
+  h1: Paged and unified attention decode — AITER triton
+  intro: 'Paged attention must preserve the block table, sequence lengths, causal mask, query-head to KV-head mapping and
+    cache dtype. Split-KV exposes parallelism at the cost of partial buffers and a reduction pass.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/attention/lean_atten_paged.py
+  - aiter/ops/triton/attention/pa_decode.py
+  - aiter/ops/triton/attention/paged_attention_output_gate.py
+  - aiter/ops/triton/attention/unified_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/lean_atten_paged.py
+  - aiter/ops/triton/_triton_kernels/attention/pa_decode.py
+  - aiter/ops/triton/_triton_kernels/attention/unified_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/dao_ai/fwd_decode.py
+  configs:
+  - aiter/ops/triton/configs/gfx1100/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx1150/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx1151/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx1200/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx1201/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx1250/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx942/triton/attention/unified_attention
+  - aiter/ops/triton/configs/gfx950/triton/attention/pa_decode
+  - aiter/ops/triton/configs/gfx950/triton/attention/unified_attention
+  tests:
+  - op_tests/op_benchmarks/triton/bench_paged_attention_output_gate.py
+  - op_tests/op_benchmarks/triton/bench_unified_attention.py
+  - op_tests/triton_tests/attention/test_paged_attention_output_gate.py
+  - op_tests/triton_tests/attention/test_unified_attention.py
+  - op_tests/test_unified_attention.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - aiter/ops/triton/_triton_kernels/flash_attn_triton_amd/fwd_decode.py -> aiter/ops/triton/_triton_kernels/attention/dao_ai/fwd_decode.py
+  files_removed: []
+- path: knowledge/operator/attention_indexer/backend/aiter_aiter.md
+  title: 'Attention index scoring and selection: AITER aiter'
+  operator: attention_indexer
+  backend: aiter
+  h1: Attention index scoring and selection — AITER aiter
+  intro: 'These kernels compute or select scores used to choose sparse-attention tokens/pages. Paged and contiguous caches,
+    FP8/MXFP4 storage and prefill/decode schedules are separate contracts.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/msa_block_select.py
+  - aiter/ops/fp8_mqa_logits.py
+  - aiter/ops/topk_decode_gate.py
+  configs: []
+  tests:
+  - op_tests/multigpu_tests/test_msa_block_select_cp.py
+  - op_tests/test_msa_block_select.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_indexer/backend/flydsl_aiter.md
+  title: 'Attention index scoring and selection: AITER flydsl'
+  operator: attention_indexer
+  backend: flydsl
+  h1: Attention index scoring and selection — AITER flydsl
+  intro: 'These kernels compute or select scores used to choose sparse-attention tokens/pages. Paged and contiguous caches,
+    FP8/MXFP4 storage and prefill/decode schedules are separate contracts.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/dcp_topk_merge.py
+  - aiter/ops/flydsl/fp8_mqa_logits_kernels.py
+  - aiter/ops/flydsl/kernels/dcp_topk_merge.py
+  - aiter/ops/flydsl/kernels/minimax_m3_index_score.py
+  - aiter/ops/flydsl/kernels/minimax_m3_index_score_prefill.py
+  - aiter/ops/flydsl/kernels/mqa_logits/fp8_mqa_logits.py
+  - aiter/ops/flydsl/kernels/mqa_logits/fp8_paged_mqa_logits.py
+  - aiter/ops/flydsl/kernels/mqa_logits/fp8_paged_mqa_logits_gfx950.py
+  - aiter/ops/flydsl/kernels/mqa_logits/pa_mqa_logits_fp4.py
+  - aiter/ops/flydsl/kernels/mqa_logits/pa_mqa_logits_fp4_common.py
+  - aiter/ops/flydsl/kernels/mqa_logits/pa_mqa_logits_fp4_prefill.py
+  - aiter/ops/flydsl/kernels/mqa_logits/pa_mqa_logits_fp4_rowgroup.py
+  - aiter/ops/flydsl/kernels/minimax_m3_index_score_split4.py
+  - aiter/ops/flydsl/index_score_decode.py
+  - aiter/ops/flydsl/index_score_prefill.py
+  - aiter/ops/flydsl/kernels/mqa_logits/qsa_flydsl_layout.py
+  - aiter/ops/flydsl/kernels/topk/topk_launch.py
+  - aiter/ops/flydsl/kernels/topk/topk_per_row_decode_adaptive.py
+  - aiter/ops/flydsl/kernels/topk/topk_per_row_small_k_wave.py
+  - aiter/ops/flydsl/topk/row_lens.py
+  - aiter/ops/flydsl/topk/topk_per_row_radix_stream.py
+  configs: []
+  tests:
+  - op_tests/test_flydsl_dcp_topk_merge.py
+  - op_tests/test_flydsl_fp8_mqa_logits.py
+  - op_tests/test_flydsl_fp8_paged_mqa_logits.py
+  - op_tests/test_flydsl_minimax_m3_index_score.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4_prefill.py
+  - op_tests/test_pa_mqa_logits_mxfp4_opus.py
+  - op_tests/test_pa_mqa_logits_offset.py
+  - op_tests/triton_tests/attention/test_fp8_mqa_logits.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_2d_context_lens.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_mxfp4.py
+  - op_tests/triton_tests/utils/pa_mqa_logits_mxfp4_ref.py
+  - op_tests/test_fp8_mqa_logits.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_indexer/backend/gluon_aiter.md
+  title: 'Attention index scoring and selection: AITER gluon'
+  operator: attention_indexer
+  backend: gluon
+  h1: Attention index scoring and selection — AITER gluon
+  intro: 'These kernels compute or select scores used to choose sparse-attention tokens/pages. Paged and contiguous caches,
+    FP8/MXFP4 storage and prefill/decode schedules are separate contracts.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/gluon/pa_mqa_logits.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/fp8_mqa_logits.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/fp8_mqa_logits.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/pa_mqa_logits_mxfp4.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fp8_mqa_logits.py
+  - op_tests/op_benchmarks/triton/bench_pa_mqa_logits_mxfp4.py
+  - op_tests/test_flydsl_fp8_mqa_logits.py
+  - op_tests/test_flydsl_fp8_paged_mqa_logits.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4_prefill.py
+  - op_tests/test_pa_mqa_logits_mxfp4_opus.py
+  - op_tests/test_pa_mqa_logits_offset.py
+  - op_tests/triton_tests/attention/test_fp8_mqa_logits.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_2d_context_lens.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_mxfp4.py
+  - op_tests/triton_tests/utils/pa_mqa_logits_mxfp4_ref.py
+  - op_tests/test_fp8_mqa_logits.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_indexer/backend/hip_aiter.md
+  title: 'Attention index scoring and selection: AITER hip'
+  operator: attention_indexer
+  backend: hip
+  h1: Attention index scoring and selection — AITER hip
+  intro: 'These kernels compute or select scores used to choose sparse-attention tokens/pages. Paged and contiguous caches,
+    FP8/MXFP4 storage and prefill/decode schedules are separate contracts.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode.cu
+  - csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill.cu
+  - csrc/kernels/sparse_attn/msa/pa_sparse_block_select.hpp
+  - csrc/kernels/sparse_attn/msa/pa_sparse_block_select_entry.cu
+  - csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode_q2.cu
+  - csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill_nvfp4.cu
+  - csrc/kernels/fp8_mqa_logits.cu
+  - csrc/kernels/topk_per_row_sampled_kernels.cu
+  configs: []
+  tests:
+  - op_tests/multigpu_tests/test_msa_block_select_cp.py
+  - op_tests/test_flydsl_minimax_m3_index_score.py
+  - op_tests/test_msa_block_select.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_indexer/backend/opus_aiter.md
+  title: 'Attention index scoring and selection: AITER opus'
+  operator: attention_indexer
+  backend: opus
+  h1: Attention index scoring and selection — AITER opus
+  intro: 'These kernels compute or select scores used to choose sparse-attention tokens/pages. Paged and contiguous caches,
+    FP8/MXFP4 storage and prefill/decode schedules are separate contracts.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - aiter/ops/opus/pa_mqa_logits_mxfp4.py
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_pybind.cu
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4.cu
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4.h
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_common.cuh
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_gfx950.cu
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_gfx950_common.cuh
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_gfx950_kv.cuh
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_gfx950_qshare.cuh
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_gfx950_rows.cuh
+  - aiter/ops/opus/mqa_topk_bf16.py
+  - csrc/kernels/opus_mqa_logits/mqa_topk_bf16/mqa_topk_bf16_gfx950.cu
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fp8_mqa_logits.py
+  - op_tests/op_benchmarks/triton/bench_pa_mqa_logits_mxfp4.py
+  - op_tests/test_flydsl_fp8_mqa_logits.py
+  - op_tests/test_flydsl_fp8_paged_mqa_logits.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4_prefill.py
+  - op_tests/test_pa_mqa_logits_mxfp4_opus.py
+  - op_tests/test_pa_mqa_logits_offset.py
+  - op_tests/triton_tests/attention/test_fp8_mqa_logits.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_2d_context_lens.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_mxfp4.py
+  - op_tests/triton_tests/utils/pa_mqa_logits_mxfp4_ref.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_kernels.cu
+  - csrc/kernels/opus_mqa_logits/pa_mqa_logits_mxfp4/pa_mqa_logits_mxfp4_opus.h
+- path: knowledge/operator/attention_indexer/backend/triton_aiter.md
+  title: 'Attention index scoring and selection: AITER triton'
+  operator: attention_indexer
+  backend: triton
+  h1: Attention index scoring and selection — AITER triton
+  intro: 'These kernels compute or select scores used to choose sparse-attention tokens/pages. Paged and contiguous caches,
+    FP8/MXFP4 storage and prefill/decode schedules are separate contracts.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/attention/fp8_mqa_logits.py
+  - aiter/ops/triton/attention/pa_mqa_logits.py
+  - aiter/ops/triton/attention/pa_mqa_logits_mxfp4.py
+  - aiter/ops/triton/_triton_kernels/attention/block_lut.py
+  - aiter/ops/triton/_triton_kernels/attention/fp8_mqa_logits.py
+  - aiter/ops/triton/_triton_kernels/attention/pa_mqa_logits.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fp8_mqa_logits.py
+  - op_tests/op_benchmarks/triton/bench_pa_mqa_logits_mxfp4.py
+  - op_tests/test_flydsl_fp8_mqa_logits.py
+  - op_tests/test_flydsl_fp8_paged_mqa_logits.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4.py
+  - op_tests/test_flydsl_pa_mqa_logits_fp4_prefill.py
+  - op_tests/test_pa_mqa_logits_mxfp4_opus.py
+  - op_tests/test_pa_mqa_logits_offset.py
+  - op_tests/triton_tests/attention/test_fp8_mqa_logits.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_2d_context_lens.py
+  - op_tests/triton_tests/attention/test_pa_mqa_logits_mxfp4.py
+  - op_tests/triton_tests/utils/pa_mqa_logits_mxfp4_ref.py
+  - op_tests/test_fp8_mqa_logits.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_prefill_fmha/backend/aiter_aiter.md
+  title: 'Prefill and full attention: AITER aiter'
+  operator: attention_prefill_fmha
+  backend: aiter
+  h1: Prefill and full attention — AITER aiter
+  intro: 'Tiled attention interleaves QK products, online softmax and probability-value products. Inference paths require
+    the correct causal or variable-length mask, head layout and KV-cache contract. Use forward entry points with dropout disabled.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/attention.py
+  - aiter/ops/mha.py
+  - aiter/ops/mha_v4.py
+  - aiter/ops/mha_v4_quant.py
+  - aiter/test_mha_common.py
+  configs: []
+  tests:
+  - op_tests/test_mha.py
+  - op_tests/test_mha_fp8.py
+  - op_tests/test_mha_native_splitkv.py
+  - op_tests/test_mha_optional_flydsl.py
+  - op_tests/test_mha_v4.py
+  - op_tests/test_mha_v4_sparse.py
+  - op_tests/test_mha_varlen.py
+  - op_tests/test_mha_varlen_fp8.py
+  - op_tests/test_mha_varlen_large_kv.py
+  - op_tests/triton_tests/attention/mha_test_utils.py
+  - op_tests/triton_tests/attention/test_mha.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_mha_flydsl.py
+- path: knowledge/operator/attention_prefill_fmha/backend/asm_aiter.md
+  title: 'Prefill and full attention: AITER asm'
+  operator: attention_prefill_fmha
+  backend: asm
+  h1: Prefill and full attention — AITER asm
+  intro: 'Tiled attention interleaves QK products, online softmax and probability-value products. Inference paths require
+    the correct causal or variable-length mask, head layout and KV-cache contract. Use forward entry points with dropout disabled.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files: []
+  configs: []
+  code_objects:
+  - hsa/gfx1250/fmha_fwd_bf16
+  - hsa/gfx1250/fmha_fwd_bf16_varlen
+  - hsa/gfx1250/fmha_fwd_mxfp8
+  - hsa/gfx942/fmha_v3_fwd
+  - hsa/gfx942/fmha_v3_fwd/MI300
+  - hsa/gfx942/fmha_v3_fwd/MI308
+  - hsa/gfx942/fmha_v4_fwd
+  - hsa/gfx942/fmha_v4_fwd/MI300
+  - hsa/gfx950/fmha_v3_fwd
+  - hsa/gfx950/fmha_v4_fwd
+  - hsa/gfx950/reduce
+  tests:
+  - op_tests/cpp/mha/compile.py
+  - op_tests/test_flydsl_fmha.py
+  - op_tests/test_fmha_fwd_mxfp8_asm.py
+  - op_tests/test_fmha_fwd_with_sink_asm.py
+  history: asm.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/attention_prefill_fmha/backend/flydsl_aiter.md
+  title: 'Prefill and full attention: AITER flydsl'
+  operator: attention_prefill_fmha
+  backend: flydsl
+  h1: Prefill and full attention — AITER flydsl
+  intro: 'Tiled attention interleaves QK products, online softmax and probability-value products. Inference paths require
+    the correct causal or variable-length mask, head layout and KV-cache contract. Use forward entry points with dropout disabled.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/fmha_kernels.py
+  - aiter/ops/flydsl/kernels/flash_attn_func_fp8_gfx950.py
+  - aiter/ops/flydsl/kernels/fmha_gfx1201/flash_attn_func.py
+  - aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_buffer_managers.py
+  - aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_fwd_prefill_a16w16_m32x8.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/flash_attn_fp8_gfx950.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/op_combine.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/op_epilog.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/op_gemm.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/op_lds.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/op_softmax.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/pipeline.py
+  - aiter/ops/flydsl/kernels/fmha_dense_gfx950.py
+  - aiter/ops/flydsl/kernels/varlen_fwd_gfx950.py
+  - aiter/ops/flydsl/kernels/batch_prefill_gfx950.py
+  - aiter/ops/flydsl/kernels/fmha_gfx950/operand_layouts.py
+  configs: []
+  tests:
+  - op_tests/test_flydsl_fmha.py
+  - op_tests/test_fmha_fwd_mxfp8_asm.py
+  - op_tests/test_fmha_fwd_with_sink_asm.py
+  - op_tests/test_fmha_fwd_with_sink_varlen_asm.py
+  - op_tests/triton_tests/attention/test_na3d_flash.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - aiter/ops/flydsl/kernels/flash_attn_func_gfx1201.py -> aiter/ops/flydsl/kernels/fmha_gfx1201/flash_attn_func.py
+  - aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_b16_buffer_managers.py -> aiter/ops/flydsl/kernels/fmha_gfx1250/fmha_buffer_managers.py
+  files_removed: []
+- path: knowledge/operator/attention_prefill_fmha/backend/gluon_aiter.md
+  title: 'Prefill and full attention: AITER gluon'
+  operator: attention_prefill_fmha
+  backend: gluon
+  h1: Prefill and full attention — AITER gluon
+  intro: 'Tiled attention interleaves QK products, online softmax and probability-value products. Inference paths require
+    the correct causal or variable-length mask, head layout and KV-cache contract. Use forward entry points with dropout disabled.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/mha.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/mha_fp8.py
+  configs:
+  - aiter/ops/triton/configs/gfx950/gluon/attention/chunk_delta_attn
+  - aiter/ops/triton/configs/gfx950/gluon/attention/mha
+  tests:
+  - op_tests/test_mha.py
+  - op_tests/test_mha_fp8.py
+  - op_tests/test_mha_native_splitkv.py
+  - op_tests/test_mha_optional_flydsl.py
+  - op_tests/test_mha_v4.py
+  - op_tests/test_mha_v4_sparse.py
+  - op_tests/test_mha_varlen.py
+  - op_tests/test_mha_varlen_fp8.py
+  - op_tests/test_mha_varlen_large_kv.py
+  - op_tests/triton_tests/attention/mha_test_utils.py
+  - op_tests/triton_tests/attention/test_mha.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_mha_flydsl.py
+- path: knowledge/operator/attention_prefill_fmha/backend/hip_aiter.md
+  title: 'Prefill and full attention: AITER hip'
+  operator: attention_prefill_fmha
+  backend: hip
+  h1: Prefill and full attention — AITER hip
+  intro: 'Tiled attention interleaves QK products, online softmax and probability-value products. Inference paths require
+    the correct causal or variable-length mask, head layout and KV-cache contract. Use forward entry points with dropout disabled.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/fmha_fwd_bf16_opus_launch.h
+  - csrc/include/fmha_fwd_hd128_bf16_opus.h
+  - csrc/include/fmha_fwd_hd128_bf16_opus_defs.h
+  - csrc/include/fmha_fwd_hd128_bf16_opus_kernel.hpp
+  - csrc/include/fmha_fwd_hd192_v128_bf16_opus_defs.h
+  - csrc/include/fmha_fwd_hd192_v128_bf16_opus_kernel.hpp
+  - csrc/include/mha_v4_quant.h
+  - csrc/include/torch/fmha_fwd_bf16_opus.h
+  - csrc/include/torch/mha_v4_fwd.h
+  - csrc/kernels/mha_native/mha_fwd_native_splitkv.cu
+  - csrc/kernels/mha_native/mha_native.h
+  - csrc/kernels/mha_v4_quant.cu
+  - csrc/include/attention_ck.h
+  - csrc/include/attention_dtypes.h
+  - csrc/include/fmha_fwd_hd192_v128_bf16_opus.h
+  - csrc/include/mha_common.h
+  - csrc/include/mha_fwd.h
+  - csrc/include/torch/mha_batch_prefill.h
+  - csrc/include/torch/mha_fwd.h
+  - csrc/include/torch/mha_v3_fwd.h
+  - csrc/include/torch/mha_v3_varlen_fwd.h
+  - csrc/include/torch/mha_varlen_fwd.h
+  - csrc/kernels/mha_common.cu
+  - csrc/kernels/mha_native/fmha_fwd_d64_bf16_combine.cu
+  - csrc/kernels/mha_native/fmha_fwd_d64_bf16_msk0_split.cu
+  - csrc/kernels/mha_native/fmha_fwd_d64_bf16_msk1_split.cu
+  - csrc/kernels/mha_native/fused/op_combine.hpp
+  - csrc/kernels/mha_native/fused/op_epilog.hpp
+  - csrc/kernels/mha_native/fused/op_gemm.hpp
+  - csrc/kernels/mha_native/fused/op_lds.hpp
+  - csrc/kernels/mha_native/fused/op_softmax.hpp
+  - csrc/kernels/mha_native/fused/pipeline.hpp
+  - csrc/kernels/mha_native/mha_native_launch.h
+  - csrc/kernels/mha_native/runner/params.hpp
+  - csrc/include/fmha_fwd_hd128_bf16_opus_swa.h
+  - csrc/include/fmha_fwd_hd128_bf16_opus_swa_kernel.hpp
+  configs: []
+  tests:
+  - op_tests/test_flydsl_fmha.py
+  - op_tests/test_fmha_fwd_mxfp8_asm.py
+  - op_tests/test_fmha_fwd_with_sink_asm.py
+  - op_tests/test_fmha_fwd_with_sink_varlen_asm.py
+  - op_tests/test_mha.py
+  - op_tests/test_mha_fp8.py
+  - op_tests/test_mha_native_splitkv.py
+  - op_tests/test_mha_optional_flydsl.py
+  - op_tests/test_mha_varlen.py
+  - op_tests/test_mha_varlen_fp8.py
+  - op_tests/test_mha_varlen_large_kv.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_mha_flydsl.py
+- path: knowledge/operator/attention_prefill_fmha/backend/triton_aiter.md
+  title: 'Prefill and full attention: AITER triton'
+  operator: attention_prefill_fmha
+  backend: triton
+  h1: Prefill and full attention — AITER triton
+  intro: 'Tiled attention interleaves QK products, online softmax and probability-value products. Inference paths require
+    the correct causal or variable-length mask, head layout and KV-cache contract. Use forward entry points with dropout disabled.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/attention/chunked_pa_prefill.py
+  - aiter/ops/triton/attention/dsv4_indexer.py
+  - aiter/ops/triton/attention/extend_attention.py
+  - aiter/ops/triton/attention/fav3_sage.py
+  - aiter/ops/triton/attention/fav3_sage_attention_mxfp4_wrapper.py
+  - aiter/ops/triton/attention/mha.py
+  - aiter/ops/triton/attention/mha_v3.py
+  - aiter/ops/triton/attention/na3d_flash.py
+  - aiter/ops/triton/attention/pa_prefill.py
+  - aiter/ops/triton/attention/pod_attention.py
+  - aiter/ops/triton/attention/prefill_attention.py
+  - aiter/ops/triton/attention/utils.py
+  - aiter/ops/triton/fusions/attn_res.py
+  - aiter/ops/triton/quant/mxfp6_fmha_pack.py
+  - aiter/ops/triton/quant/sage_attention_quant_wrappers.py
+  - aiter/ops/triton/_triton_kernels/attention/chunked_pa_prefill.py
+  - aiter/ops/triton/_triton_kernels/attention/extend_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/fav3_sage_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/fav3_sage_attention_mxfp4.py
+  - aiter/ops/triton/_triton_kernels/attention/mha.py
+  - aiter/ops/triton/_triton_kernels/attention/na3d_flash.py
+  - aiter/ops/triton/_triton_kernels/attention/pa_prefill.py
+  - aiter/ops/triton/_triton_kernels/attention/pod_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/prefill_attention.py
+  - aiter/ops/triton/_triton_kernels/common/mha_kernel_utils.py
+  - aiter/ops/triton/_triton_kernels/attention/dao_ai/common.py
+  - aiter/ops/triton/_triton_kernels/attention/dao_ai/fwd_prefill.py
+  - aiter/ops/triton/_triton_kernels/attention/dao_ai/interface_v2.py
+  - aiter/ops/triton/_triton_kernels/attention/dao_ai/interface_v3.py
+  - aiter/ops/triton/_triton_kernels/attention/dao_ai/utils.py
+  - aiter/ops/triton/_triton_kernels/fusions/attn_res.py
+  - aiter/ops/triton/_triton_kernels/quant/sage_attention_quant.py
+  - aiter/ops/triton/attention/mha_fp8.py
+  - aiter/ops/triton/attention/mha_mxfp8.py
+  - aiter/ops/triton/attention/mxfp8_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/mxfp8_attention_kernel.py
+  - aiter/ops/triton/attention/block_scale_fp8_attention.py
+  - aiter/ops/triton/_triton_kernels/attention/block_scale_fp8_attention_kernel.py
+  - aiter/ops/triton/_triton_kernels/attention/lse_merge.py
+  configs:
+  - aiter/ops/triton/configs/gfx1101/triton/attention/mha
+  - aiter/ops/triton/configs/gfx1150/triton/attention/mha
+  - aiter/ops/triton/configs/gfx1151/triton/attention/mha
+  - aiter/ops/triton/configs/gfx1200/triton/attention/mha
+  - aiter/ops/triton/configs/gfx1201/triton/attention/mha
+  - aiter/ops/triton/configs/gfx1250/triton/attention/chunk_delta_attn
+  - aiter/ops/triton/configs/gfx1250/triton/attention/extend_attention
+  - aiter/ops/triton/configs/gfx1250/triton/attention/mha
+  - aiter/ops/triton/configs/gfx942/triton/attention/chunk_delta_attn
+  - aiter/ops/triton/configs/gfx942/triton/attention/extend_attention
+  - aiter/ops/triton/configs/gfx942/triton/attention/fav3_sage
+  - aiter/ops/triton/configs/gfx942/triton/attention/mha
+  - aiter/ops/triton/configs/gfx942/triton/attention/na3d_flash
+  - aiter/ops/triton/configs/gfx950/triton/attention/chunk_delta_attn
+  - aiter/ops/triton/configs/gfx950/triton/attention/extend_attention
+  - aiter/ops/triton/configs/gfx950/triton/attention/fav3_sage
+  - aiter/ops/triton/configs/gfx950/triton/attention/fav3_sage_mxfp4
+  - aiter/ops/triton/configs/gfx950/triton/attention/mha
+  - aiter/ops/triton/configs/gfx950/triton/attention/na3d_flash
+  - aiter/ops/triton/configs/gfx950/triton/fusions/attn_res_gate_separate
+  - aiter/ops/triton/configs/gfx950/triton/fusions/attn_res_gate_separate_close_block
+  - aiter/ops/triton/configs/gfx950/triton/fusions/attn_res_sequence
+  tests:
+  - op_tests/test_flydsl_fmha.py
+  - op_tests/test_fmha_fwd_mxfp8_asm.py
+  - op_tests/test_fmha_fwd_with_sink_asm.py
+  - op_tests/test_fmha_fwd_with_sink_varlen_asm.py
+  - op_tests/test_mha.py
+  - op_tests/test_mha_fp8.py
+  - op_tests/test_mha_native_splitkv.py
+  - op_tests/triton_tests/attention/test_dsv4_indexer.py
+  - op_tests/triton_tests/attention/test_fav3_sage.py
+  - op_tests/triton_tests/attention/test_fav3_sage_compile.py
+  - op_tests/triton_tests/attention/test_na3d_flash.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - aiter/ops/triton/_triton_kernels/flash_attn_triton_amd/common.py -> aiter/ops/triton/_triton_kernels/attention/dao_ai/common.py
+  - aiter/ops/triton/_triton_kernels/flash_attn_triton_amd/fwd_prefill.py -> aiter/ops/triton/_triton_kernels/attention/dao_ai/fwd_prefill.py
+  - aiter/ops/triton/_triton_kernels/flash_attn_triton_amd/interface_v2.py -> aiter/ops/triton/_triton_kernels/attention/dao_ai/interface_v2.py
+  - aiter/ops/triton/_triton_kernels/flash_attn_triton_amd/interface_v3.py -> aiter/ops/triton/_triton_kernels/attention/dao_ai/interface_v3.py
+  - aiter/ops/triton/_triton_kernels/flash_attn_triton_amd/utils.py -> aiter/ops/triton/_triton_kernels/attention/dao_ai/utils.py
+  files_removed:
+  - op_tests/test_mha_flydsl.py
+- path: knowledge/operator/batched_gemm/backend/aiter_aiter.md
+  title: 'Batched matrix multiplication: AITER aiter'
+  operator: batched_gemm
+  backend: aiter
+  h1: Batched matrix multiplication — AITER aiter
+  intro: 'Batch strides and batch size affect dispatch as well as M/N/K. A batch axis can expose parallelism that a single
+    small GEMM lacks. Quantized variants add per-batch, per-token or block scale layouts.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/batched_gemm_op_a8w8.py
+  - aiter/ops/batched_gemm_op_bf16.py
+  configs:
+  - aiter/configs
+  - aiter/configs/model_configs
+  tests:
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a16wfp4.py
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8_mxscale_bpreshuffle.py
+  - op_tests/test_batched_gemm_bf16.py
+  - op_tests/test_flydsl_batched_gemm.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_afp4wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_bf16.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/batched_gemm/backend/ck_aiter.md
+  title: 'Batched matrix multiplication: AITER ck'
+  operator: batched_gemm
+  backend: ck
+  h1: Batched matrix multiplication — AITER ck
+  intro: 'Batch strides and batch size affect dispatch as well as M/N/K. A batch axis can expose parallelism that a single
+    small GEMM lacks. Quantized variants add per-batch, per-token or block scale layouts.
+
+
+    CK implementations select generated/template instances. The selected instance, layout and specialization determine behavior;
+    compare through the same public wrapper and include required packing or reduction.'
+  files:
+  - csrc/ck_batched_gemm_a8w8/batched_gemm_a8w8.cu
+  - csrc/ck_batched_gemm_a8w8/batched_gemm_a8w8_tune.cu
+  - csrc/ck_batched_gemm_a8w8/include/batched_gemm_a8w8.h
+  - csrc/ck_batched_gemm_bf16/batched_gemm_bf16.cu
+  - csrc/ck_batched_gemm_bf16/batched_gemm_bf16_tune.cu
+  - csrc/ck_batched_gemm_bf16/include/batched_gemm_bf16.h
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a16wfp4.py
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8_mxscale_bpreshuffle.py
+  - op_tests/test_batched_gemm_bf16.py
+  - op_tests/test_flydsl_batched_gemm.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_afp4wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_bf16.py
+  history: ck.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/batched_gemm/backend/flydsl_aiter.md
+  title: 'Batched matrix multiplication: AITER flydsl'
+  operator: batched_gemm
+  backend: flydsl
+  h1: Batched matrix multiplication — AITER flydsl
+  intro: 'Batch strides and batch size affect dispatch as well as M/N/K. A batch axis can expose parallelism that a single
+    small GEMM lacks. Quantized variants add per-batch, per-token or block scale layouts.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/batched_gemm_a8w8.py
+  - aiter/ops/flydsl/batched_gemm_a8w8_gfx1250.py
+  - aiter/ops/flydsl/batched_gemm_a8w8_gfx950.py
+  - aiter/ops/flydsl/batched_gemm_mxfp4.py
+  - aiter/ops/flydsl/kernels/bmm_a8w8_mxscale_gfx950.py
+  - aiter/ops/flydsl/kernels/mxfp4_preshuffle_batched_gemm_gfx1250_tdm.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a16wfp4.py
+  - op_tests/test_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8_mxscale_bpreshuffle.py
+  - op_tests/test_batched_gemm_bf16.py
+  - op_tests/test_flydsl_batched_gemm.py
+  - op_tests/triton_tests/fusions/test_fused_bmm_rope_kv_cache.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_afp4wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_bf16.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/batched_gemm/backend/gluon_aiter.md
+  title: 'Batched matrix multiplication: AITER gluon'
+  operator: batched_gemm
+  backend: gluon
+  h1: Batched matrix multiplication — AITER gluon
+  intro: 'Batch strides and batch size affect dispatch as well as M/N/K. A batch axis can expose parallelism that a single
+    small GEMM lacks. Quantized variants add per-batch, per-token or block scale layouts.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/batched/batched_gemm_a16w8.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/batched/batched_gemm_bf16.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/batched_gemm_a16w16
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/batched_gemm_a16w8
+  tests:
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a16wfp4.py
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8_mxscale_bpreshuffle.py
+  - op_tests/test_batched_gemm_bf16.py
+  - op_tests/test_flydsl_batched_gemm.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_afp4wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_bf16.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/batched_gemm/backend/opus_aiter.md
+  title: 'OPUS BMM: exact-id BF16 and MXFP8 variants'
+  operator: batched_gemm
+  backend: opus
+  h1: 'OPUS BMM: exact-id BF16 and MXFP8 variants'
+  manual: true
+- path: knowledge/operator/batched_gemm/backend/triton_aiter.md
+  title: 'Batched matrix multiplication: AITER triton'
+  operator: batched_gemm
+  backend: triton
+  h1: Batched matrix multiplication — AITER triton
+  intro: 'Batch strides and batch size affect dispatch as well as M/N/K. A batch axis can expose parallelism that a single
+    small GEMM lacks. Quantized variants add per-batch, per-token or block scale layouts.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/fusions/fused_bmm_rope_kv_cache.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_a16w8.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_a16wfp4.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_a8w8.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_afp4wfp4.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_afp4wfp4_pre_quant.py
+  - aiter/ops/triton/gemm/batched/batched_gemm_bf16.py
+  - aiter/ops/triton/_triton_kernels/fusions/fused_bmm_rope_kv_cache.py
+  - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_a16wfp4.py
+  - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_a8w8.py
+  - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_afp4wfp4.py
+  - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_bf16.py
+  configs:
+  - aiter/ops/triton/configs/gfx1201/triton/gemm/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/batched_gemm_a16w16
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/batched_gemm_a16wfp4
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/batched_gemm_a8w8
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/batched_gemm_afp4wfp4
+  - aiter/ops/triton/configs/gfx942/triton/gemm/batched_gemm_a16w16
+  - aiter/ops/triton/configs/gfx942/triton/gemm/batched_gemm_a8w8
+  - aiter/ops/triton/configs/gfx942/triton/gemm/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant
+  - aiter/ops/triton/configs/gfx950/triton/gemm/batched_gemm_a16w16
+  - aiter/ops/triton/configs/gfx950/triton/gemm/batched_gemm_a16wfp4
+  - aiter/ops/triton/configs/gfx950/triton/gemm/batched_gemm_a8w8
+  - aiter/ops/triton/configs/gfx950/triton/gemm/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant
+  - aiter/ops/triton/configs/gfx950/triton/gemm/batched_gemm_afp4wfp4
+  tests:
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a16wfp4.py
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - op_tests/op_benchmarks/triton/bench_batched_gemm_afp4wfp4.py
+  - op_tests/op_benchmarks/triton/bench_fused_bmm_rope_kv_cache.py
+  - op_tests/test_batched_gemm_a8w8.py
+  - op_tests/test_batched_gemm_a8w8_mxscale_bpreshuffle.py
+  - op_tests/test_batched_gemm_bf16.py
+  - op_tests/triton_tests/fusions/test_fused_bmm_rope_kv_cache.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16w8.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a16wfp4.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+  - op_tests/triton_tests/gemm/batched/test_batched_gemm_afp4wfp4.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/chunked_prefill/backend/triton_aiter.md
+  title: Chunked prefill over an existing paged prefix
+  operator: chunked_prefill
+  backend: triton
+  h1: Chunked prefill over an existing paged prefix
+  manual: true
+- path: knowledge/operator/compressed_attention/backend/flydsl_aiter.md
+  title: 'Compressed attention: AITER flydsl'
+  operator: compressed_attention
+  backend: flydsl
+  h1: Compressed attention — AITER flydsl
+  intro: 'Compression changes the representation consumed by attention; fused paths combine preparation and attention steps.
+    Compression ratio, positional features and cache layout must match the source wrapper.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/kernels/fused_compress_attn.py
+  - aiter/ops/flydsl/kernels/fused_compress_attn_common.py
+  - aiter/ops/flydsl/kernels/fused_compress_attn_gfx1250.py
+  - aiter/ops/flydsl/kernels/fused_compress_attn_hca.py
+  - aiter/ops/flydsl/kernels/fused_compress_attn_hca_gfx1250.py
+  - aiter/ops/kpool_compress.py
+  - csrc/kernels/kpool_compress.cu
+  - aiter/ops/triton/fusions/fused_compress_attn.py
+  configs: []
+  tests:
+  - op_tests/test_flydsl_compress_attn.py
+  - op_tests/op_benchmarks/triton/bench_fused_compress_attn.py
+  - op_tests/triton_tests/fusions/test_fused_compress_attn.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/context_parallel_attention/backend/aiter_aiter.md
+  title: Round-robin context-parallel MLA and index selection
+  operator: context_parallel_attention
+  backend: aiter
+  h1: Round-robin context-parallel MLA and index selection
+  manual: true
+- path: knowledge/operator/dense_gemm/backend/aiter_aiter.md
+  title: 'Dense matrix multiplication: AITER aiter'
+  operator: dense_gemm
+  backend: aiter
+  h1: Dense matrix multiplication — AITER aiter
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/deepgemm.py
+  - aiter/ops/gemm_op_a16w16.py
+  - aiter/ops/gemm_op_common.py
+  - aiter/tuned_gemm.py
+  configs:
+  - aiter/configs
+  - aiter/configs/model_configs
+  tests:
+  - op_tests/test_deepgemm.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/asm_aiter.md
+  title: 'Dense matrix multiplication: AITER asm'
+  operator: dense_gemm
+  backend: asm
+  h1: Dense matrix multiplication — AITER asm
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files: []
+  configs: []
+  code_objects:
+  - hsa/gfx1250/f4gemm
+  - hsa/gfx942/bf16gemm
+  - hsa/gfx942/i8gemm
+  - hsa/gfx950/bf16gemm
+  - hsa/gfx950/i8gemm
+  tests:
+  - op_tests/flydsl_tests/test_gemm_a16w16.py
+  - op_tests/test_deepgemm.py
+  - op_tests/test_f4gemm.py
+  - op_tests/test_flydsl_hgemm.py
+  history: asm.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/ck_aiter.md
+  title: 'Dense matrix multiplication: AITER ck'
+  operator: dense_gemm
+  backend: ck
+  h1: Dense matrix multiplication — AITER ck
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    CK implementations select generated/template instances. The selected instance, layout and specialization determine behavior;
+    compare through the same public wrapper and include required packing or reduction.'
+  files:
+  - csrc/ck_deepgemm/deepgemm.cu
+  - csrc/ck_deepgemm/include/deepgemm.h
+  configs: []
+  tests:
+  - op_tests/test_deepgemm.py
+  history: ck.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/flydsl_aiter.md
+  title: 'Dense matrix multiplication: AITER flydsl'
+  operator: dense_gemm
+  backend: flydsl
+  h1: Dense matrix multiplication — AITER flydsl
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/bpreshuffle_gemm_gfx1250.py
+  - aiter/ops/flydsl/gemm_a16w16_gfx1250.py
+  - aiter/ops/flydsl/gemm_a16w16_policy.py
+  - aiter/ops/flydsl/gemm_kernels.py
+  - aiter/ops/flydsl/kernels/gather_gemm_8wave.py
+  - aiter/ops/flydsl/kernels/gemm_a16w16_gfx950.py
+  - aiter/ops/flydsl/kernels/gemm_a16w16_gfx950_utils.py
+  - aiter/ops/flydsl/kernels/gemm_a16w16_kernel_gfx1250.py
+  - aiter/ops/flydsl/kernels/gemm_common_gfx1250.py
+  - aiter/ops/flydsl/kernels/preshuffle_gemm.py
+  - aiter/ops/flydsl/gemm_a16w16_band.py
+  - aiter/ops/flydsl/gemm_a16w16_ring.py
+  - aiter/ops/flydsl/kernels/gemm_a16w16_band_gfx950.py
+  - aiter/ops/flydsl/kernels/gemm_a16w16_ring_gfx950.py
+  - aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py
+  - aiter/ops/flydsl/kernels/gemm_hooks.py
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/test_gemm_a16w16.py
+  - op_tests/test_deepgemm.py
+  - op_tests/test_f4gemm.py
+  - op_tests/test_flydsl_hgemm.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/gluon_aiter.md
+  title: 'Dense matrix multiplication: AITER gluon'
+  operator: dense_gemm
+  backend: gluon
+  h1: Dense matrix multiplication — AITER gluon
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/basic/gemm_a16w16.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/basic/gemm_a16w16_persistent.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/gemm_a16w16
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/gemm_a16w16_persistent
+  tests:
+  - op_tests/flydsl_tests/test_gemm_a16w16.py
+  - op_tests/test_deepgemm.py
+  - op_tests/test_f4gemm.py
+  - op_tests/test_flydsl_hgemm.py
+  history: gluon.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/hip_aiter.md
+  title: 'Dense matrix multiplication: AITER hip'
+  operator: dense_gemm
+  backend: hip
+  h1: Dense matrix multiplication — AITER hip
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/kernels/iq2r/iq2r_gemm_gfx950.cu
+  - csrc/include/gemm_common.h
+  - csrc/include/gemm_dispatch_utils.h
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/test_gemm_a16w16.py
+  - op_tests/test_deepgemm.py
+  - op_tests/test_f4gemm.py
+  - op_tests/test_flydsl_hgemm.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/opus_aiter.md
+  title: 'Dense matrix multiplication: AITER opus'
+  operator: dense_gemm
+  backend: opus
+  h1: Dense matrix multiplication — AITER opus
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - aiter/ops/opus/gemm_op_a16w16.py
+  - csrc/opus_gemm/include/opus_bmm.h
+  - csrc/opus_gemm/include/opus_gemm.h
+  - csrc/opus_gemm/opus_bmm.cu
+  - csrc/opus_gemm/opus_gemm.cu
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/test_gemm_a16w16.py
+  - op_tests/test_deepgemm.py
+  - op_tests/test_f4gemm.py
+  - op_tests/test_flydsl_hgemm.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/dense_gemm/backend/triton_aiter.md
+  title: 'Dense matrix multiplication: AITER triton'
+  operator: dense_gemm
+  backend: triton
+  h1: Dense matrix multiplication — AITER triton
+  intro: 'Separate the arithmetic kernel from weight preparation and dispatch. Compare tiles at the actual M/N/K, strides,
+    output type and weight layout. Small M often needs a different grid or split-K policy from prefill.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/gemm/basic/gemm_a16w16.py
+  - aiter/ops/triton/gemm/basic/gemm_a16w16_atomic.py
+  - aiter/ops/triton/gemm/basic/gemm_a16w16_gated.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16w16.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16w16_atomic.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16w16_gated.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16w16_persistent.py
+  configs:
+  - aiter/ops/triton/configs/gfx1100/triton/gemm/gemm_a16w16
+  - aiter/ops/triton/configs/gfx1150/triton/gemm/gemm_a16w16
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16w16
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16w16_atomic
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16w16_gated
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16w16_persistent
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/grouped
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a16w16
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a16w16_atomic
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a16w16_gated
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a16w16_persistent
+  - aiter/ops/triton/configs/gfx942/triton/gemm/grouped
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16w16
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16w16_atomic
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16w16_gated
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16w16_persistent
+  - aiter/ops/triton/configs/gfx950/triton/gemm/grouped
+  tests:
+  - op_tests/op_benchmarks/triton/bench_gemm_a16w16_gated.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16w16_gated.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/fused_moe_grouped_gemm/backend/aiter_aiter.md
+  title: 'Fused MoE compute and communication: AITER aiter'
+  operator: fused_moe_grouped_gemm
+  backend: aiter
+  h1: Fused MoE compute and communication — AITER aiter
+  intro: 'These paths fuse several stages of MoE, sometimes including inter-GPU communication. Their synchronization and buffer
+    ownership are part of correctness, alongside local GEMM arithmetic.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/comm_fused_moe_runtime.py
+  configs:
+  - aiter/configs
+  tests:
+  - op_tests/multigpu_tests/test_comm_fused_moe.py
+  - op_tests/tuners/tune_comm_fused_moe.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/fused_moe_grouped_gemm/backend/flydsl_aiter.md
+  title: 'Fused MoE compute and communication: AITER flydsl'
+  operator: fused_moe_grouped_gemm
+  backend: flydsl
+  h1: Fused MoE compute and communication — AITER flydsl
+  intro: 'These paths fuse several stages of MoE, sometimes including inter-GPU communication. Their synchronization and buffer
+    ownership are part of correctness, alongside local GEMM arithmetic.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/comm_fused_moe_host.py
+  - aiter/ops/flydsl/mega_moe_tp.py
+  - aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/collectives.py
+  - aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/config.py
+  - aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/direct.py
+  - aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/megakernel.py
+  - aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/producer.py
+  - aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/window.py
+  - aiter/ops/flydsl/kernels/mega_moe/dispatch.py
+  - aiter/ops/flydsl/kernels/mega_moe/gemm1.py
+  - aiter/ops/flydsl/kernels/mega_moe/gemm2.py
+  - aiter/ops/flydsl/kernels/mega_moe/gemm_util.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_config.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_prepare.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2_aligned_pair.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_v2.py
+  - aiter/ops/flydsl/kernels/mega_moe/quant.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/combine.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/compact_plan.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/config.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/dispatch_tdm.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/mega_moe.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_gather_shim.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_prims.py
+  - aiter/ops/flydsl/kernels/mega_moe_gfx1250/types.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/bigm_compute.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/common.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/communication.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/gemm.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_config.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_kernel.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/schedule.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/sp_rs_norm.py
+  - aiter/ops/flydsl/comm_collectives_host_shared.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_fused_gemm.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_large_m.py
+  - aiter/ops/flydsl/kernels/mega_moe/mega_moe_small_m.py
+  - aiter/ops/flydsl/kernels/mega_moe/v41_shared_expert.py
+  - aiter/ops/flydsl/kernels/mega_moe/gemm_ring.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/chain.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/chain_gemm.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/chain_router.py
+  - aiter/ops/flydsl/kernels/mega_moe_tp/smallm.py
+  - aiter/ops/flydsl/kernels/moe_apreshuffled_quant_scatter.py
+  - aiter/ops/flydsl/kernels/moe_slots_shared_reduce.py
+  - aiter/ops/flydsl/moe_a16w4_policy.py
+  - aiter/ops/flydsl/fused_moe_fp8_blockscale_gfx942.py
+  configs: []
+  tests:
+  - op_tests/multigpu_tests/test_comm_fused_moe.py
+  - op_tests/multigpu_tests/test_mega_moe_tp.py
+  - op_tests/tuners/tune_comm_fused_moe.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - aiter/ops/flydsl/kernels/mega_moe/envs.py
+- path: knowledge/operator/gemm_epilogue_fused/backend/aiter_aiter.md
+  title: 'GEMM fusion boundaries: AITER dispatch'
+  operator: gemm_epilogue_fused
+  backend: aiter
+  h1: GEMM fusion boundaries in AITER
+  manual: true
+- path: knowledge/operator/gemm_epilogue_fused/backend/triton_aiter.md
+  title: 'Gemm epilogue fused: AITER triton'
+  operator: gemm_epilogue_fused
+  backend: triton
+  h1: Gemm epilogue fused — AITER triton
+  intro: 'Entry points in this family have distinct input, layout and numerical contracts. Read the wrapper and its reference
+    before choosing a replacement.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/gemm/feed_forward/ff_a16w16.py
+  - aiter/ops/triton/gemm/feed_forward/ff_a16w16_fused_gated.py
+  - aiter/ops/triton/gemm/feed_forward/ff_a16w16_fused_ungated.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_a16w16_quant_x.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_a8w8_blockscale_a16w16.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_a8w8_blockscale_mul_add.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_a8w8_blockscale_split_cat.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_afp4wfp4_a16w16.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_afp4wfp4_mul_add.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_afp4wfp4_split_cat.py
+  - aiter/ops/triton/_triton_kernels/gemm/feed_forward/ff_a16w16_fused_gated.py
+  - aiter/ops/triton/_triton_kernels/gemm/feed_forward/ff_a16w16_fused_ungated.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a16w16_quant_x.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a8w8_blockscale_a16w16.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a8w8_blockscale_mul_add.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a8w8_blockscale_split_cat.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_afp4wfp4_a16w16.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_afp4wfp4_mul_add.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_afp4wfp4_split_cat.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a16w16_mul_add.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_a16w16_mul_add.py
+  - aiter/ops/triton/comms/fused/all_reduce_add_rmsnorm.py
+  - aiter/ops/triton/_triton_kernels/comms/fused/all_reduce_add_rmsnorm.py
+  - aiter/ops/triton/comms/fused/all_reduce_rmsnorm_quant.py
+  - aiter/ops/triton/comms/fused/moe_combine_reduce_scatter.py
+  - aiter/ops/triton/normalization/fused_reduce_add_rmsnorm.py
+  - aiter/ops/triton/comms/triton_ar.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/ff_a16w16_fused
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/fused_gemm_a8w8_blockscale_a16w16
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/fused_gemm_afp4wfp4_a16w16
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/fused_gemm_afp4wfp4_preshuffled_a16w16
+  - aiter/ops/triton/configs/gfx942/triton/gemm/ff_a16w16_fused
+  - aiter/ops/triton/configs/gfx942/triton/gemm/fused_gemm_a8w8_blockscale_a16w16
+  - aiter/ops/triton/configs/gfx950/triton/gemm/ff_a16w16_fused
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_gemm_a8w8_blockscale_a16w16
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_gemm_a8w8_blockscale_mul_add
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_gemm_afp4wfp4_a16w16
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_gemm_afp4wfp4_mul_add
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_gemm_afp4wfp4_preshuffled_a16w16
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_gemm_a8w8_blockscale_a16w16.py
+  - op_tests/op_benchmarks/triton/bench_fused_gemm_a8w8_blockscale_mul_add.py
+  - op_tests/op_benchmarks/triton/bench_fused_gemm_afp4wfp4_a16w16.py
+  - op_tests/op_benchmarks/triton/bench_fused_gemm_afp4wfp4_mul_add.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_a8w8_blockscale_a16w16.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_a8w8_blockscale_mul_add.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_a8w8_blockscale_split_cat.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_afp4wfp4_a16w16.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_afp4wfp4_mul_add.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_afp4wfp4_split_cat.py
+  - op_tests/op_benchmarks/triton/bench_fused_gemm_a16w16_mul_add.py
+  - op_tests/triton_tests/gemm/fused/test_fused_gemm_a16w16_mul_add.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/gqa_mqa_attention/backend/triton_aiter.md
+  title: GQA and MQA in unified paged attention
+  operator: gqa_mqa_attention
+  backend: triton
+  h1: GQA and MQA in unified paged attention
+  manual: true
+- path: knowledge/operator/grouped_gemm_moe/backend/aiter_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER aiter'
+  operator: grouped_gemm_moe
+  backend: aiter
+  h1: Grouped GEMM and MoE expert computation — AITER aiter
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/fhmoe.py
+  - aiter/fhmoe_contract.py
+  - aiter/fused_moe.py
+  - aiter/fused_moe_bf16_asm.py
+  - aiter/fused_moe_dp_shared_expert.py
+  - aiter/fused_moe_registry.py
+  - aiter/ops/moe_mxfp4_aux.py
+  - aiter/ops/moe_op.py
+  configs:
+  - aiter/configs
+  - aiter/configs/model_configs
+  tests:
+  - op_tests/test_fhmoe.py
+  - op_tests/test_flydsl_moe_aux.py
+  - op_tests/test_moe_dp_share_expert.py
+  - op_tests/test_moe_local_expert_ids.py
+  - op_tests/test_mxfp4_moe_aux_codegen.py
+  - op_tests/tuners/tune_fhmoe.py
+  - op_tests/tuning_tests/test_fhmoe_tuner.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/grouped_gemm_moe/backend/asm_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER asm'
+  operator: grouped_gemm_moe
+  backend: asm
+  h1: Grouped GEMM and MoE expert computation — AITER asm
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files: []
+  configs: []
+  code_objects:
+  - hsa/gfx942
+  - hsa/gfx942/fmoe
+  - hsa/gfx942/fmoe/gelu
+  - hsa/gfx942/fmoe/silu
+  - hsa/gfx942/fmoe_2stages
+  - hsa/gfx950/fmoe
+  - hsa/gfx950/fmoe/gelu
+  - hsa/gfx950/fmoe/silu
+  - hsa/gfx950/fmoe/situv2
+  - hsa/gfx950/fmoe_2stages
+  tests:
+  - op_tests/flydsl_tests/test_flydsl_grouped_gemm.py
+  - op_tests/flydsl_tests/test_flydsl_moe.py
+  - op_tests/flydsl_tests/test_moe_mxfp4_inter_dim_align.py
+  - op_tests/multigpu_tests/bench_mega_moe.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/grouped_gemm_moe/backend/ck_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER ck'
+  operator: grouped_gemm_moe
+  backend: ck
+  h1: Grouped GEMM and MoE expert computation — AITER ck
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    CK implementations select generated/template instances. The selected instance, layout and specialization determine behavior;
+    compare through the same public wrapper and include required packing or reduction.'
+  files:
+  - csrc/ck_gemm_moe_2stages_codegen/gemm_moe_ck2stages.cu
+  - csrc/ck_tile_gemm_moe_2stages/include/moe_cktile2stages.h
+  - csrc/ck_tile_gemm_moe_2stages/moe_cktile2stages.cu
+  - csrc/ck_gemm_moe_2stages_codegen/gemm_moe_ck2stages.h
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/test_flydsl_grouped_gemm.py
+  - op_tests/flydsl_tests/test_flydsl_moe.py
+  - op_tests/flydsl_tests/test_moe_mxfp4_inter_dim_align.py
+  - op_tests/multigpu_tests/bench_mega_moe.py
+  history: ck.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/grouped_gemm_moe/backend/flydsl_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER flydsl'
+  operator: grouped_gemm_moe
+  backend: flydsl
+  h1: Grouped GEMM and MoE expert computation — AITER flydsl
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/fhmoe.py
+  - aiter/ops/flydsl/fused_moe_gfx942.py
+  - aiter/ops/flydsl/grouped_gemm_mxfp4.py
+  - aiter/ops/flydsl/grouped_moe_gfx1250.py
+  - aiter/ops/flydsl/moe_common.py
+  - aiter/ops/flydsl/moe_kernels.py
+  - aiter/ops/flydsl/kernels/fhmoe.py
+  - aiter/ops/flydsl/kernels/mixed_moe_gemm_2stage.py
+  - aiter/ops/flydsl/kernels/mixed_moe_gemm_2stage_common.py
+  - aiter/ops/flydsl/kernels/moe_2stage_a16wmix/gemm1.py
+  - aiter/ops/flydsl/kernels/moe_2stage_a16wmix/gemm2.py
+  - aiter/ops/flydsl/kernels/moe_2stage_a16wmix/utils.py
+  - aiter/ops/flydsl/kernels/moe_contiguous_psum.py
+  - aiter/ops/flydsl/kernels/moe_fused_route_quant_scatter.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/common.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm1.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm2.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm2_1x4.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm2_8x1.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm2_8x1_compact.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/quant.py
+  - aiter/ops/flydsl/kernels/mxmoe_dispatcher.py
+  - aiter/ops/flydsl/kernels/mxmoe_gemm_v2.py
+  - aiter/ops/flydsl/kernels/moe_herd_route_psum.py
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/test_flydsl_grouped_gemm.py
+  - op_tests/test_fhmoe.py
+  - op_tests/test_moe_2stage.py
+  - op_tests/tuners/tune_fhmoe.py
+  - op_tests/tuning_tests/test_fhmoe_tuner.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/grouped_gemm_moe/backend/gluon_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER gluon'
+  operator: grouped_gemm_moe
+  backend: gluon
+  h1: Grouped GEMM and MoE expert computation — AITER gluon
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/moe/moe_op_gemm_a16w4.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/moe/moe_op_gemm_a4w4.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/moe/moe_op_gemm_a8w4.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/moe/reduce.py
+  - aiter/ops/triton/_gluon_kernels/gfx942/moe/moe_op_gemm_int8_smoothquant.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/moe/moe_op_gemm_a16w4.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/moe/a4w4
+  - aiter/ops/triton/configs/gfx1250/gluon/moe/a8w4
+  tests:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a16w4.py
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4.py
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_int8_smoothquant.py
+  - op_tests/triton_tests/moe/test_moe_gemm_a16w4.py
+  - op_tests/triton_tests/moe/test_moe_gemm_a8w4.py
+  - op_tests/triton_tests/moe/test_moe_gemm_int8_smoothquant.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4_cudagraph.py -> op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4.py
+  files_removed:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4_proton.py
+- path: knowledge/operator/grouped_gemm_moe/backend/hip_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER hip'
+  operator: grouped_gemm_moe
+  backend: hip
+  h1: Grouped GEMM and MoE expert computation — AITER hip
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/moe_mxfp4_aux.h
+  - csrc/include/moe_op.h
+  - csrc/include/moe_topk_op.h
+  - csrc/kernels/iq2r/iq2r_moe_aux_gfx950.cu
+  - csrc/kernels/mxfp4_moe/moe_mxfp4_aux.cu
+  - csrc/include/moe_ck.h
+  - csrc/kernels/mxfp4_moe/common/arithmetic.hpp
+  - csrc/kernels/mxfp4_moe/moe_aux/codegen/mxfp4_moe_aux_dispatch.h
+  - csrc/kernels/fmoe_g1u1_bf16_small_m.cu
+  configs: []
+  tests:
+  - op_tests/test_flydsl_moe_aux.py
+  - op_tests/test_moe_a16w16_default_dispatch.py
+  - op_tests/test_moe_glm5_fp4_ep_dispatch.py
+  - op_tests/test_moe_mxfp4_inter_dim_dispatch.py
+  - op_tests/test_mxfp4_moe_aux_codegen.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/grouped_gemm_moe/backend/opus_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER opus'
+  operator: grouped_gemm_moe
+  backend: opus
+  h1: Grouped GEMM and MoE expert computation — AITER opus
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - aiter/ops/opus/moe_stage1_a8w4.py
+  - aiter/ops/opus/moe_stage2_a8w4.py
+  - csrc/opus_moe/include/opus_moe.h
+  - csrc/opus_moe/opus_moe.cu
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4.py
+  - op_tests/triton_tests/moe/test_moe_gemm_a8w4.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4_cudagraph.py -> op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4.py
+  files_removed:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4_proton.py
+- path: knowledge/operator/grouped_gemm_moe/backend/triton_aiter.md
+  title: 'Grouped GEMM and MoE expert computation: AITER triton'
+  operator: grouped_gemm_moe
+  backend: triton
+  h1: Grouped GEMM and MoE expert computation — AITER triton
+  intro: 'MoE execution couples token/expert sorting with gate/up projection, activation and down projection. The row distribution
+    per expert, top-k, padded block count and placement of routing weights affect both work and correctness.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/gemm/grouped/gmm.py
+  - aiter/ops/triton/moe/moe_op_gemm_a16w4.py
+  - aiter/ops/triton/moe/moe_op_gemm_a4w4.py
+  - aiter/ops/triton/moe/moe_op_gemm_a8w4.py
+  - aiter/ops/triton/moe/moe_op_gemm_a8w8.py
+  - aiter/ops/triton/moe/moe_op_gemm_a8w8_blockscale.py
+  - aiter/ops/triton/moe/moe_op_gemm_int8_smoothquant.py
+  - aiter/ops/triton/moe/moe_situ_epilogue.py
+  - aiter/ops/triton/moe/quant_moe.py
+  - aiter/ops/triton/moe/reduce.py
+  - aiter/ops/triton/moe/sonicmoe.py
+  - aiter/ops/triton/_triton_kernels/common/moe_common.py
+  - aiter/ops/triton/_triton_kernels/gemm/grouped/gmm.py
+  - aiter/ops/triton/_triton_kernels/moe/activations.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_a16w4.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_a4w4.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_a8w4.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_a8w8.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_a8w8_blockscale.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_int8_smoothquant.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_situ_epilogue.py
+  - aiter/ops/triton/_triton_kernels/moe/quant_moe.py
+  - aiter/ops/triton/_triton_kernels/moe/reduce.py
+  - aiter/ops/triton/_triton_kernels/moe/sonicmoe/grouped_gemm.py
+  - aiter/ops/triton/_triton_kernels/moe/sonicmoe/token_gather.py
+  - aiter/ops/triton/moe/moe_op_gemm_a16w16.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/triton/moe/a8w4
+  - aiter/ops/triton/configs/gfx942/triton/moe/a16w4
+  - aiter/ops/triton/configs/gfx942/triton/moe/mxfp8_fnuz
+  - aiter/ops/triton/configs/gfx942/triton/moe/sonicmoe_bf16
+  - aiter/ops/triton/configs/gfx950/triton/moe/a8w4
+  - aiter/ops/triton/configs/gfx950/triton/moe/mxfp8_fnuz
+  tests:
+  - op_tests/flydsl_tests/test_flydsl_grouped_gemm.py
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a16w4.py
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4.py
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_int8_smoothquant.py
+  - op_tests/op_benchmarks/triton/bench_moe_situ_epilogue.py
+  - op_tests/test_moe_blockscale.py
+  - op_tests/triton_tests/moe/test_moe_gemm_a16w4.py
+  - op_tests/triton_tests/moe/test_moe_gemm_a8w4.py
+  - op_tests/triton_tests/moe/test_moe_gemm_a8w8_blockscale.py
+  - op_tests/triton_tests/moe/test_moe_gemm_int8_smoothquant.py
+  - op_tests/triton_tests/moe/test_moe_situ_epilogue.py
+  - op_tests/triton_tests/moe/test_sonicmoe.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4_cudagraph.py -> op_tests/op_benchmarks/triton/bench_moe_gemm_a8w4.py
+  files_removed: []
+- path: knowledge/operator/linear_attention_gated_delta/backend/aiter_aiter.md
+  title: 'Linear attention and gated delta rules: AITER aiter'
+  operator: linear_attention_gated_delta
+  backend: aiter
+  h1: Linear attention and gated delta rules — AITER aiter
+  intro: 'Prefill commonly uses chunked state updates while decode applies a recurrent update. State layout, gate transforms,
+    convolution state and in-place update order must match the wrapper.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/chunk_gated_delta_rule_fwd_h.py
+  - aiter/ops/fused_split_gdr_update.py
+  - aiter/ops/gdr_decode_packed_bf16.py
+  configs:
+  - aiter/configs
+  - aiter/configs/model_configs
+  tests:
+  - op_tests/op_benchmarks/triton/bench_chunk_kda.py
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_block.py
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_snapshot_dtype.py
+  - op_tests/test_flydsl_gdr_mtp.py
+  - op_tests/test_gated_delta_rule.py
+  - op_tests/test_gdr_decode_packed_bf16.py
+  - op_tests/test_split_gdr_update.py
+  - op_tests/triton_tests/attention/test_chunk_kda.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_rearrange_sigmoid_gdr.py
+  - op_tests/triton_tests/gated_delta_net/test_gated_delta_rule_strided_qk.py
+  - op_tests/triton_tests/kimi_delta_attn/test_chunk_delta_attn_fwd.py
+  - op_tests/triton_tests/utils/gdr_mtp_refs.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/linear_attention_gated_delta/backend/flydsl_aiter.md
+  title: 'Linear attention and gated delta rules: AITER flydsl'
+  operator: linear_attention_gated_delta
+  backend: flydsl
+  h1: Linear attention and gated delta rules — AITER flydsl
+  intro: 'Prefill commonly uses chunked state updates while decode applies a recurrent update. State layout, gate transforms,
+    convolution state and in-place update order must match the wrapper.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/linear_attention_kernels.py
+  - aiter/ops/flydsl/linear_attention_prefill_kernels.py
+  - aiter/ops/flydsl/kernels/gdr_common.py
+  - aiter/ops/flydsl/kernels/gdr_decode.py
+  - aiter/ops/flydsl/kernels/gdr_prefill/chunk_gated_delta_h.py
+  - aiter/ops/flydsl/kernels/gdr_prefill/gdn_prepare.py
+  - aiter/ops/flydsl/gdn_fused_prefill.py
+  - aiter/ops/flydsl/kernels/gdn_decode_verify.py
+  - aiter/ops/flydsl/kernels/gdr_prefill/gdn_fused_prefill.py
+  - aiter/ops/flydsl/kernels/causal_conv1d_prefill.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_block.py
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_snapshot_dtype.py
+  - op_tests/test_flydsl_gdr_mtp.py
+  - op_tests/test_flydsl_linear_attention.py
+  - op_tests/test_flydsl_linear_attention_prefill.py
+  - op_tests/test_gated_delta_rule.py
+  - op_tests/test_gdn_prepare.py
+  - op_tests/test_gdr_decode_packed_bf16.py
+  - op_tests/test_split_gdr_update.py
+  - op_tests/triton_tests/attention/test_chunk_kda.py
+  - op_tests/triton_tests/gated_delta_net/test_gated_delta_rule_strided_qk.py
+  - op_tests/triton_tests/kimi_delta_attn/test_chunk_delta_attn_fwd.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/linear_attention_gated_delta/backend/gluon_aiter.md
+  title: 'Linear attention and gated delta rules: AITER gluon'
+  operator: linear_attention_gated_delta
+  backend: gluon
+  h1: Linear attention and gated delta rules — AITER gluon
+  intro: 'Prefill commonly uses chunked state updates while decode applies a recurrent update. State layout, gate transforms,
+    convolution state and in-place update order must match the wrapper.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/chunk_kda/prepare.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/chunk_kda/walk.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/kda_decode.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/chunk_kda/prepare.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/chunk_kda/walk.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/kda_decode.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/gated_delta_net/fused_gdn_decode_qkvz.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/gated_delta_net/fused_gdn_prefill_qkvz.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k1.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/gated_delta_net/fused_gdn_decode_qkvz_ratio.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/attention/chunk_kda
+  - aiter/ops/triton/configs/gfx1250/gluon/attention/kda_decode
+  - aiter/ops/triton/configs/gfx950/gluon/attention/chunk_kda
+  - aiter/ops/triton/configs/gfx950/gluon/attention/kda_decode
+  tests:
+  - op_tests/op_benchmarks/triton/bench_flash_kda.py
+  - op_tests/op_benchmarks/triton/bench_fused_gdn_decode_qkvz.py
+  - op_tests/op_benchmarks/triton/bench_fused_gdn_prefill_qkvz.py
+  - op_tests/test_gdn_prepare.py
+  - op_tests/triton_tests/attention/test_chunk_kda.py
+  - op_tests/triton_tests/attention/test_kda.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_gdn_decode_qkvz.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_gdn_prefill_qkvz.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_kda_decode.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_kda_decode_unified.py
+  - op_tests/triton_tests/kimi_delta_attn/test_flash_kda.py
+  - op_tests/triton_tests/utils/kda_ref.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/linear_attention_gated_delta/backend/hip_aiter.md
+  title: 'Linear attention and gated delta rules: AITER hip'
+  operator: linear_attention_gated_delta
+  backend: hip
+  h1: Linear attention and gated delta rules — AITER hip
+  intro: 'Prefill commonly uses chunked state updates while decode applies a recurrent update. State layout, gate transforms,
+    convolution state and in-place update order must match the wrapper.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/gdr_decode_packed_bf16.h
+  - csrc/kernels/chunk_gated_delta_rule_fwd_h.cu
+  - csrc/kernels/gdr_decode_packed_bf16.cu
+  - csrc/include/chunk_gated_delta_rule_fwd_h.h
+  - csrc/include/fused_split_gdr_update.h
+  - csrc/kernels/fused_split_gdr_update.cu
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_chunk_kda.py
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_block.py
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_snapshot_dtype.py
+  - op_tests/test_flydsl_gdr_mtp.py
+  - op_tests/test_gated_delta_rule.py
+  - op_tests/test_gdr_decode_packed_bf16.py
+  - op_tests/test_split_gdr_update.py
+  - op_tests/triton_tests/attention/test_chunk_kda.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_rearrange_sigmoid_gdr.py
+  - op_tests/triton_tests/gated_delta_net/test_gated_delta_rule_strided_qk.py
+  - op_tests/triton_tests/kimi_delta_attn/test_chunk_delta_attn_fwd.py
+  - op_tests/triton_tests/utils/gdr_mtp_refs.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/linear_attention_gated_delta/backend/triton_aiter.md
+  title: 'Linear attention and gated delta rules: AITER triton'
+  operator: linear_attention_gated_delta
+  backend: triton
+  h1: Linear attention and gated delta rules — AITER triton
+  intro: 'Prefill commonly uses chunked state updates while decode applies a recurrent update. State layout, gate transforms,
+    convolution state and in-place update order must match the wrapper.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/attention/chunk_kda.py
+  - aiter/ops/triton/attention/kda.py
+  - aiter/ops/triton/gated_delta_net/fused_gdn_decode_qkvz.py
+  - aiter/ops/triton/gated_delta_net/fused_gdn_prefill_qkvz.py
+  - aiter/ops/triton/gated_delta_net/fused_kda_decode.py
+  - aiter/ops/triton/gated_delta_net/fused_kda_decode_unified.py
+  - aiter/ops/triton/gated_delta_net/fused_rearrange_sigmoid_gdr.py
+  - aiter/ops/triton/gated_delta_net/gated_delta_rule.py
+  - aiter/ops/triton/kimi_delta_attn/chunk_delta_attn.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/decode/fused_conv_recurrent_norm.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/decode/fused_conv_recurrent_norm_unified.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/decode/fused_rearrange_sigmoid_gdr.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/decode/fused_recurrent.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/decode/fused_sigmoid_gating_recurrent.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/fused_qkvzba_split.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/gated_delta_rule_utils.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/prefill/chunk.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/prefill/chunk_delta_h.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/prefill/chunk_o.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/prefill/fused_cumsum_kkt.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/prefill/fused_gdn_gating_prefill.py
+  - aiter/ops/triton/_triton_kernels/gated_delta_net/prefill/fused_solve_tril_recompute.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/chunk_delta_attn_utils.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/chunk_fwd.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/flash_kda.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/gate.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/gla_output.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/intra_attn.py
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/wy_fast.py
+  - aiter/ops/triton/attention/kda_gating.py
+  configs:
+  - aiter/ops/triton/configs/gfx950/triton/attention/fused_kda_decode
+  tests:
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_block.py
+  - op_tests/op_benchmarks/triton/bench_gated_delta_rule_snapshot_dtype.py
+  - op_tests/test_gated_delta_rule.py
+  - op_tests/triton_tests/attention/test_chunk_kda.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_gdn_decode_qkvz.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_gdn_prefill_qkvz.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_kda_decode_unified.py
+  - op_tests/triton_tests/gated_delta_net/test_fused_rearrange_sigmoid_gdr.py
+  - op_tests/triton_tests/gated_delta_net/test_gated_delta_rule_strided_qk.py
+  - op_tests/triton_tests/kimi_delta_attn/test_chunk_delta_attn_fwd.py
+  - op_tests/triton_tests/kimi_delta_attn/test_fast_launch.py
+  - op_tests/triton_tests/kimi_delta_attn/test_flash_kda.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - aiter/ops/triton/_triton_kernels/kimi_delta_attn/fast_launch.py
+- path: knowledge/operator/mla_attention/backend/aiter_aiter.md
+  title: 'Multi-head latent attention: AITER aiter'
+  operator: mla_attention
+  backend: aiter
+  h1: Multi-head latent attention — AITER aiter
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/mla.py
+  configs: []
+  tests:
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/test_mla_flydsl.py
+  - op_tests/test_mla_ltx.py
+  - op_tests/test_mla_persistent.py
+  - op_tests/test_mla_persistent_round_robin.py
+  - op_tests/test_mla_prefill_ps.py
+  - op_tests/test_mla_reduce.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/mla_attention/backend/asm_aiter.md
+  title: 'Multi-head latent attention: AITER asm'
+  operator: mla_attention
+  backend: asm
+  h1: Multi-head latent attention — AITER asm
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files:
+  - aiter/ops/asm/mla_decode_v4.py
+  configs: []
+  code_objects:
+  - hsa/gfx1250/mla
+  - hsa/gfx1250/mla_dsl
+  - hsa/gfx1250/mla_v4
+  - hsa/gfx1250/mla_v4_opus
+  - hsa/gfx942/mla
+  - hsa/gfx950/mla
+  - hsa/gfx950/mla_opus
+  - hsa/gfx950/mla_v4
+  tests:
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/test_mla_flydsl.py
+  - op_tests/test_mla_ltx.py
+  - op_tests/test_mla_persistent.py
+  - op_tests/test_mla_persistent_round_robin.py
+  - op_tests/test_mla_prefill_ps.py
+  - op_tests/test_mla_reduce.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/mla_attention/backend/flydsl_aiter.md
+  title: 'Multi-head latent attention: AITER flydsl'
+  operator: mla_attention
+  backend: flydsl
+  h1: Multi-head latent attention — AITER flydsl
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/gather_kv_b_proj.py
+  - aiter/ops/flydsl/gather_kv_b_proj_gfx1250.py
+  - aiter/ops/flydsl/mla_kernels.py
+  - aiter/ops/flydsl/mla_reduce_kernels.py
+  - aiter/ops/flydsl/kernels/gather_kv_b_proj_gfx1250.py
+  - aiter/ops/flydsl/kernels/mla_gfx1250/mla_common.py
+  - aiter/ops/flydsl/kernels/mla_gfx1250/mla_pagesize1_bf16_bf16.py
+  - aiter/ops/flydsl/kernels/mla_gfx1250/mla_pagesize1_fp8_fp8.py
+  - aiter/ops/flydsl/kernels/mla_gfx1250/mla_pagesize64_fp8_fp8.py
+  - aiter/ops/flydsl/kernels/mla_reduce.py
+  configs: []
+  tests:
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_gather_kv_b_proj.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/test_mla_flydsl.py
+  - op_tests/test_mla_ltx.py
+  - op_tests/test_mla_persistent.py
+  - op_tests/test_mla_reduce.py
+  - op_tests/triton_tests/test_gather_kv_b_proj.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/mla_attention/backend/gluon_aiter.md
+  title: 'Multi-head latent attention: AITER gluon'
+  operator: mla_attention
+  backend: gluon
+  h1: Multi-head latent attention — AITER gluon
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/gluon/mla_gluon.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/mla.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/mla_gluon_split.py
+  configs: []
+  tests:
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/test_mla_flydsl.py
+  - op_tests/test_mla_ltx.py
+  - op_tests/test_mla_persistent.py
+  - op_tests/test_mla_persistent_round_robin.py
+  - op_tests/test_mla_prefill_ps.py
+  - op_tests/test_mla_reduce.py
+  - op_tests/op_benchmarks/triton/bench_mla_gluon.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/mla_attention/backend/hip_aiter.md
+  title: 'Multi-head latent attention: AITER hip'
+  operator: mla_attention
+  backend: hip
+  h1: Multi-head latent attention — AITER hip
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/mla_metadata.h
+  - csrc/kernels/mla/metadata.cu
+  - csrc/kernels/mla/reduce.cu
+  - csrc/kernels/mla/reduce_instances/nh10_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh112_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh128_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh128_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh12_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh16_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh16_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh1_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh24_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh2_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh32_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh32_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh40_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh48_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh48_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh4_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh64_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh64_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh64_hd64.cu
+  - csrc/kernels/mla/reduce_instances/nh80_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh8_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh8_hd512.cu
+  - csrc/kernels/mla/reduce_instances/nh96_hd128.cu
+  - csrc/kernels/mla/reduce_instances/nh96_hd512.cu
+  - csrc/include/mla.h
+  - csrc/include/mla_hk.h
+  - csrc/include/mla_reduce.h
+  - csrc/kernels/mla/hk_v32_decode_fwd.cu
+  - csrc/kernels/mla/hk_v40_decode_fwd.cu
+  - csrc/include/mla_reduce_cases.h
+  - csrc/kernels/mla/reduce_instances/nh12_hd128.cu
+  - csrc/kernels/mla/fp8/prefetch.cu
+  - csrc/kernels/mla/fp8/rotating.cu
+  - csrc/kernels/mla/fp8/small.cu
+  - csrc/kernels/mla/fp8/streaming.cu
+  - csrc/kernels/mla/opus_mla_prefill_fwd.cu
+  - csrc/kernels/mla/sparse_mla_fp8.cu
+  configs: []
+  tests:
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/test_mla_flydsl.py
+  - op_tests/test_mla_ltx.py
+  - op_tests/test_mla_persistent.py
+  - op_tests/test_mla_persistent_round_robin.py
+  - op_tests/test_mla_reduce.py
+  - op_tests/test_mla_v40_persistent.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - csrc/include/mla_v4_prefill_opus.h
+- path: knowledge/operator/mla_attention/backend/opus_aiter.md
+  title: 'Multi-head latent attention: AITER opus'
+  operator: mla_attention
+  backend: opus
+  h1: Multi-head latent attention — AITER opus
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_16mx4_64nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_16mx4_64nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mx1_16nx4.cu
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mx1_16nx4.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mxt_32nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mxt_32nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_16mx1_16nx8.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_16mx1_32nx4.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_16mx8_32nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx2_32nx2.cu
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx2_32nx2.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx4_64nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx4_64nx1.hpp
+  - csrc/kernels/mla/opus/mla_decode_kargs.h
+  - csrc/kernels/mla/opus/gfx950/mla_decode_mxfp8_16mx8_32nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_decode_traits.h
+  - csrc/kernels/mla/opus/gfx950/mla_global_load.hpp
+  - csrc/kernels/mla/opus_mla_decode_fwd.cu
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_a8w4_16mx1_16nx4.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_a8w4_16mx4_64nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_a8w4_16mx4_64nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_a8w8_16mx1_16nx4.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_a8w8_16mx4_64nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_a8w8_16mx4_64nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v41_prefill_traits.h
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_a16w16_16mx1_16nx4.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_a16w16_32mx4_32nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_a16w16_32mx4_32nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_a8w8_16mx1_16nx4.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_a8w8_32mx4_32nx1.cu
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_a8w8_32mx4_32nx1.hpp
+  - csrc/kernels/mla/opus/gfx950/mla_v4_prefill_traits.h
+  - csrc/kernels/mla/opus/mla_prefill_kargs.h
+  - aiter/ops/opus/mla.py
+  - aiter/ops/opus/mla_flat.py
+  configs: []
+  tests:
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/test_mla_flydsl.py
+  - op_tests/test_mla_ltx.py
+  - op_tests/test_mla_persistent.py
+  - op_tests/test_mla_persistent_round_robin.py
+  - op_tests/test_mla_prefill_ps.py
+  - op_tests/test_mla_reduce.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved:
+  - csrc/kernels/mla/opus/mla_decode_a16w16_16mx4_64nx1.cu -> csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_16mx4_64nx1.cu
+  - csrc/kernels/mla/opus/mla_decode_a16w16_16mx4_64nx1.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_16mx4_64nx1.hpp
+  - csrc/kernels/mla/opus/mla_decode_a16w16_32mx1_16nx4.cu -> csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mx1_16nx4.cu
+  - csrc/kernels/mla/opus/mla_decode_a16w16_32mx1_16nx4.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mx1_16nx4.hpp
+  - csrc/kernels/mla/opus/mla_decode_a16w16_32mxt_32nx1.cu -> csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mxt_32nx1.cu
+  - csrc/kernels/mla/opus/mla_decode_a16w16_32mxt_32nx1.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a16w16_32mxt_32nx1.hpp
+  - csrc/kernels/mla/opus/mla_decode_a8w8_16mx1_16nx8.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_16mx1_16nx8.hpp
+  - csrc/kernels/mla/opus/mla_decode_a8w8_16mx1_32nx4.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_16mx1_32nx4.hpp
+  - csrc/kernels/mla/opus/mla_decode_a8w8_16mx8_32nx1.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_16mx8_32nx1.hpp
+  - csrc/kernels/mla/opus/mla_decode_a8w8_32mx2_32nx2.cu -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx2_32nx2.cu
+  - csrc/kernels/mla/opus/mla_decode_a8w8_32mx2_32nx2.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx2_32nx2.hpp
+  - csrc/kernels/mla/opus/mla_decode_a8w8_32mx4_64nx1.cu -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx4_64nx1.cu
+  - csrc/kernels/mla/opus/mla_decode_a8w8_32mx4_64nx1.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_a8w8_32mx4_64nx1.hpp
+  - csrc/kernels/mla/opus/mla_decode_mxfp8_16mx8_32nx1.hpp -> csrc/kernels/mla/opus/gfx950/mla_decode_mxfp8_16mx8_32nx1.hpp
+  - csrc/kernels/mla/opus/mla_decode_traits.h -> csrc/kernels/mla/opus/gfx950/mla_decode_traits.h
+  - csrc/kernels/mla/opus/mla_global_load.hpp -> csrc/kernels/mla/opus/gfx950/mla_global_load.hpp
+  files_removed: []
+- path: knowledge/operator/mla_attention/backend/triton_aiter.md
+  title: 'Multi-head latent attention: AITER triton'
+  operator: mla_attention
+  backend: triton
+  h1: Multi-head latent attention — AITER triton
+  intro: 'MLA combines latent KV storage with non-positional and positional query/key components. Cache representation and
+    projection placement can move substantial work between GEMM and attention.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/attention/mla.py
+  - aiter/ops/triton/attention/mla_decode_rope.py
+  - aiter/ops/triton/fusions/fused_mla_prefill_qkv_fp8.py
+  - aiter/ops/triton/gather_kv_b_proj.py
+  - aiter/ops/triton/_triton_kernels/attention/mla.py
+  - aiter/ops/triton/_triton_kernels/attention/mla_decode_rope.py
+  - aiter/ops/triton/_triton_kernels/fusions/fused_mla_prefill_qkv_fp8.py
+  - aiter/ops/triton/_triton_kernels/gather_kv_b_proj.py
+  - aiter/ops/triton/fusions/fused_bf16_bmm_cat_quant_pad_mla.py
+  configs:
+  - aiter/ops/triton/configs/gfx1201/triton/gemm/fused_fp8_bmm_rope_cat_and_cache_mla
+  - aiter/ops/triton/configs/gfx1250/triton/attention/mla_decode_rope
+  - aiter/ops/triton/configs/gfx1250/triton/fusions/fused_mla_prefill_qkv_fp8
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/fused_fp8_bmm_rope_cat_and_cache_mla
+  - aiter/ops/triton/configs/gfx942/triton/attention/mla_decode_rope
+  - aiter/ops/triton/configs/gfx942/triton/gemm/fused_fp8_bmm_rope_cat_and_cache_mla
+  - aiter/ops/triton/configs/gfx950/triton/attention/mla_decode_rope
+  - aiter/ops/triton/configs/gfx950/triton/fusions/fused_mla_prefill_qkv_fp8
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_fp4_bmm_rope_cat_and_cache_mla
+  - aiter/ops/triton/configs/gfx950/triton/gemm/fused_fp8_bmm_rope_cat_and_cache_mla
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_mla_prefill_qkv_fp8.py
+  - op_tests/op_benchmarks/triton/bench_mla_decode_rope.py
+  - op_tests/test_concat_cache_mla.py
+  - op_tests/test_concat_cache_mla_seg.py
+  - op_tests/test_flydsl_gather_kv_b_proj.py
+  - op_tests/test_flydsl_mla_reduce.py
+  - op_tests/test_mla.py
+  - op_tests/test_mla_decode_gate.py
+  - op_tests/test_mla_decode_pagesize64.py
+  - op_tests/triton_tests/attention/test_mla_decode_rope.py
+  - op_tests/triton_tests/fusions/test_fused_mla_prefill_qkv_fp8.py
+  - op_tests/triton_tests/test_gather_kv_b_proj.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_dispatch_combine/backend/aiter_aiter.md
+  title: 'All to all dispatch combine: AITER aiter'
+  operator: moe_dispatch_combine
+  backend: aiter
+  h1: All to all dispatch combine — AITER aiter
+  intro: 'Entry points in this family have distinct input, layout and numerical contracts. Read the wrapper and its reference
+    before choosing a replacement.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/sp_head_exchange.py
+  configs: []
+  tests:
+  - op_tests/multigpu_tests/test_sp_head_exchange.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_dispatch_combine/backend/flydsl_aiter.md
+  title: 'MoE dispatch and combine: AITER flydsl'
+  operator: moe_dispatch_combine
+  backend: flydsl
+  h1: MoE dispatch and combine — AITER flydsl
+  intro: 'Dispatch moves tokens into expert-local order; combine reverses that mapping and applies routing weights. Gather/scatter
+    locality, atomics and reduction ordering determine the useful optimization space.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_kernel.py
+  - aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_op.py
+  - aiter/ops/flydsl/kernels/moe_g2l_lut.py
+  - aiter/ops/flydsl/kernels/moe_gather_reduce.py
+  - aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/moe_reduce.py
+  - aiter/ops/flydsl/kernels/moe_reduce.py
+  - aiter/ops/flydsl/kernels/moe_scatter_copy_preshuffle_scale.py
+  - aiter/ops/flydsl/kernels/moe_scatter_copy_token.py
+  - aiter/ops/flydsl/kernels/mega_moe_internode/mega_moe_internode.py
+  - aiter/ops/flydsl/kernels/mega_moe_internode/single_kernel.py
+  - aiter/ops/flydsl/kernels/mega_moe_internode/communication.py
+  - aiter/ops/flydsl/kernels/mega_moe_internode/stage2_pipeline.py
+  - aiter/ops/flydsl/kernels/mega_moe/dispatch.py
+  - aiter/ops/flydsl/attention_a2a_intranode.py
+  - aiter/ops/flydsl/kernels/attention_output_a2a_intranode_kernel.py
+  configs: []
+  tests:
+  - op_tests/multigpu_tests/test_dispatch_combine.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_dispatch_combine/backend/hip_aiter.md
+  title: 'All to all dispatch combine: AITER hip'
+  operator: moe_dispatch_combine
+  backend: hip
+  h1: All to all dispatch combine — AITER hip
+  intro: 'Entry points in this family have distinct input, layout and numerical contracts. Read the wrapper and its reference
+    before choosing a replacement.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/kernels/sp_head_exchange.cu
+  configs: []
+  tests:
+  - op_tests/multigpu_tests/test_sp_head_exchange.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_routing_topk/backend/aiter_aiter.md
+  title: 'MoE routing, sorting and token assignment: AITER aiter'
+  operator: moe_routing_topk
+  backend: aiter
+  h1: MoE routing, sorting and token assignment — AITER aiter
+  intro: 'Routing selects experts and constructs the token order consumed by expert GEMMs. Softmax/sigmoid, grouped selection,
+    padding and expert-id conventions vary across entry points.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/moe_sorting.py
+  - aiter/ops/fused_moe_router.py
+  - aiter/ops/moe_limits.py
+  configs: []
+  tests:
+  - op_tests/test_moe_sorting.py
+  - op_tests/test_moe_sorting_mxfp4.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_routing_topk/backend/flydsl_aiter.md
+  title: 'MoE routing, sorting and token assignment: AITER flydsl'
+  operator: moe_routing_topk
+  backend: flydsl
+  h1: MoE routing, sorting and token assignment — AITER flydsl
+  intro: 'Routing selects experts and constructs the token order consumed by expert GEMMs. Softmax/sigmoid, grouped selection,
+    padding and expert-id conventions vary across entry points.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/kernels/moe_route_maps.py
+  - aiter/ops/flydsl/kernels/moe_sorting_kernel.py
+  - aiter/ops/flydsl/moe_sorting.py
+  - aiter/ops/flydsl/sqrtsoftplus_topk.py
+  - aiter/ops/flydsl/kernels/topk/sqrtsoftplus_topk.py
+  - aiter/ops/flydsl/kernels/moe_sorting_herd.py
+  - aiter/ops/flydsl/kernels/moe_sorting_onewg.py
+  configs: []
+  tests:
+  - op_tests/test_moe_sorting.py
+  - op_tests/test_moe_sorting_mxfp4.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_routing_topk/backend/hip_aiter.md
+  title: 'MoE routing, sorting and token assignment: AITER hip'
+  operator: moe_routing_topk
+  backend: hip
+  h1: MoE routing, sorting and token assignment — AITER hip
+  intro: 'Routing selects experts and constructs the token order consumed by expert GEMMs. Softmax/sigmoid, grouped selection,
+    padding and expert-id conventions vary across entry points.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/moe_sorting_opus.h
+  - csrc/kernels/moe_align_block_size_kernels.cu
+  - csrc/kernels/moe_fused_gate.cu
+  - csrc/kernels/topk_gating/topk_sigmoid.cu
+  - csrc/kernels/topk_gating/topk_softmax.cu
+  - csrc/kernels/topk_gating/topk_sqrtsoftplus.cu
+  - csrc/kernels/topk_gating_kernels.cu
+  - csrc/kernels/topk_softmax_kernels.cu
+  - csrc/kernels/topk_softmax_kernels_group.cu
+  - csrc/include/moe_sorting.h
+  - csrc/kernels/fused_moe_router.cu
+  configs: []
+  tests:
+  - op_tests/test_moe_sorting.py
+  - op_tests/test_moe_sorting_mxfp4.py
+  - op_tests/test_moe_topk_gating.py
+  - op_tests/test_topk_softmax.py
+  - op_tests/test_topk_softmax_shared_gate.py
+  - op_tests/triton_tests/moe/moe_routing/test_topk_gating.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_routing_topk/backend/opus_aiter.md
+  title: 'MoE routing, sorting and token assignment: AITER opus'
+  operator: moe_routing_topk
+  backend: opus
+  h1: MoE routing, sorting and token assignment — AITER opus
+  intro: 'Routing selects experts and constructs the token order consumed by expert GEMMs. Softmax/sigmoid, grouped selection,
+    padding and expert-id conventions vary across entry points.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - aiter/ops/moe_sorting_opus.py
+  configs: []
+  tests:
+  - op_tests/test_moe_sorting.py
+  - op_tests/test_moe_sorting_mxfp4.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/moe_routing_topk/backend/triton_aiter.md
+  title: 'MoE routing, sorting and token assignment: AITER triton'
+  operator: moe_routing_topk
+  backend: triton
+  h1: MoE routing, sorting and token assignment — AITER triton
+  intro: 'Routing selects experts and constructs the token order consumed by expert GEMMs. Softmax/sigmoid, grouped selection,
+    padding and expert-id conventions vary across entry points.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/fusions/fused_routing_from_topk.py
+  - aiter/ops/triton/moe/moe_routing/bitmatrix.py
+  - aiter/ops/triton/moe/moe_routing/minunique.py
+  - aiter/ops/triton/moe/moe_routing/routing.py
+  - aiter/ops/triton/moe/moe_routing/topk.py
+  - aiter/ops/triton/moe/moe_routing/topk_gating.py
+  - aiter/ops/triton/_triton_kernels/fusions/fused_routing_from_topk.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/bitmatrix.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/bitmatrix_sonicmoe.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/expt_data.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/minunique.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/routing.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/routing_sonicmoe.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/topk.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/topk_gating.py
+  - aiter/ops/triton/_triton_kernels/moe/moe_routing/utils.py
+  configs: []
+  tests:
+  - op_tests/test_moe_topk_gating.py
+  - op_tests/test_topk_softmax.py
+  - op_tests/test_topk_softmax_shared_gate.py
+  - op_tests/triton_tests/moe/moe_routing/test_moe_routing.py
+  - op_tests/triton_tests/moe/moe_routing/test_moe_routing_herd.py
+  - op_tests/triton_tests/moe/moe_routing/test_topk_gating.py
+  - op_tests/triton_tests/torch_compile/test_compile_moe_routing.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/qk_norm_rope_cache/backend/aiter_aiter.md
+  title: 'Fused Q/K normalization, RoPE and cache writes: AITER aiter'
+  operator: qk_norm_rope_cache
+  backend: aiter
+  h1: Fused Q/K normalization, RoPE and cache writes — AITER aiter
+  intro: 'This fusion couples normalization with rotary position encoding and sometimes quantization, splitting and paged
+    cache writes. Position ids, Q/K head counts, rotary convention and cache slot mappings are part of the contract.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/fused_qk_norm_mrope_cache_quant.py
+  - aiter/ops/fused_qk_norm_rope_cache_quant.py
+  - aiter/ops/fused_qknorm_idxrqknorm.py
+  - aiter/ops/fused_norm_rope_attn_rope_cast.py
+  - aiter/ops/flydsl/pull_allreduce_rmsnorm.py
+  - aiter/ops/flydsl/layernorm.py
+  - aiter/ops/flydsl/kernels/layernorm.py
+  - aiter/ops/mega_mhc.py
+  - csrc/kernels/mega_mhc.cu
+  - csrc/kernels/mhc_post_pre_gfx950.cu
+  - aiter/ops/fused_indexed_gated_residual.py
+  - aiter/ops/flydsl/kernels/hyper_connection_gated_residual/op.py
+  - aiter/ops/flydsl/kernels/hyper_connection_gated_residual/fused.py
+  - aiter/ops/flydsl/kernels/hyper_connection_gated_residual/skinny.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_gate_fp8_quant.py
+  - op_tests/test_flydsl_qk_norm_rope_quant.py
+  - op_tests/test_fused_qk_norm_mrope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_1way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_2way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/test_fused_qknorm_idxrqknorm.py
+  - op_tests/triton_tests/fusions/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_cached.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_gate_fp8_quant.py
+  - op_tests/test_fused_norm_rope_attn_rope_cast.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/qk_norm_rope_cache/backend/flydsl_aiter.md
+  title: 'Fused Q/K normalization, RoPE and cache writes: AITER flydsl'
+  operator: qk_norm_rope_cache
+  backend: flydsl
+  h1: Fused Q/K normalization, RoPE and cache writes — AITER flydsl
+  intro: 'This fusion couples normalization with rotary position encoding and sometimes quantization, splitting and paged
+    cache writes. Position ids, Q/K head counts, rotary convention and cache slot mappings are part of the contract.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/kernels/qk_norm_rope_quant.py
+  - aiter/ops/flydsl/kernels/qk_prep.py
+  - aiter/ops/flydsl/kernels/qk_prep_epilogue.py
+  - aiter/ops/flydsl/kernels/qkv_chain.py
+  - aiter/ops/flydsl/kernels/qkv_reduce_insert.py
+  - aiter/ops/flydsl/kernels/rot_quant.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_gate_fp8_quant.py
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_group_quant.py
+  - op_tests/op_benchmarks/triton/bench_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/test_flydsl_qk_norm_rope_quant.py
+  - op_tests/test_fused_qk_norm_rope_1way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_2way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_cached.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_gate_fp8_quant.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/qk_norm_rope_cache/backend/gluon_aiter.md
+  title: 'Fused Q/K normalization, RoPE and cache writes: AITER gluon'
+  operator: qk_norm_rope_cache
+  backend: gluon
+  h1: Fused Q/K normalization, RoPE and cache writes — AITER gluon
+  intro: 'This fusion couples normalization with rotary position encoding and sometimes quantization, splitting and paged
+    cache writes. Position ids, Q/K head counts, rotary convention and cache slot mappings are part of the contract.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/fusions/fused_qk_norm_rope_group_quant.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/fusions/fused_qk_norm_rope_group_quant
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_gate_fp8_quant.py
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_group_quant.py
+  - op_tests/op_benchmarks/triton/bench_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/test_flydsl_qk_norm_rope_quant.py
+  - op_tests/test_fused_qk_norm_rope_1way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_2way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_cached.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_gate_fp8_quant.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/qk_norm_rope_cache/backend/hip_aiter.md
+  title: 'Fused Q/K normalization, RoPE and cache writes: AITER hip'
+  operator: qk_norm_rope_cache
+  backend: hip
+  h1: Fused Q/K normalization, RoPE and cache writes — AITER hip
+  intro: 'This fusion couples normalization with rotary position encoding and sometimes quantization, splitting and paged
+    cache writes. Position ids, Q/K head counts, rotary convention and cache slot mappings are part of the contract.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.
+
+
+    **Additional Q/K normalization and quantization fusion.** The [fused Q/K RMSNorm wrapper](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/aiter/ops/fused_qk_rmsnorm_group_quant.py)
+    and [native kernel body](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/csrc/kernels/fused_qk_rmsnorm_group_quant.cu)
+    expose preparation variants for quantized attention inputs. They were previously filed with standalone normalization rather
+    than this attention-fusion family.
+
+
+    `fused_qk_rmsnorm_group_quant` supports a quantized-Q path with FP8 or packed FP4 output when the caller supplies output
+    and scale buffers. Packed FP4 rejects transposed scales at this snapshot. Per-token quantization uses the separate `fused_qk_rmsnorm_per_token_quant`
+    entry; passing group size zero through the group-quantized path is rejected. These routines do not by themselves imply
+    RoPE or a paged cache write: compare the actual fused boundary required by the attention consumer.
+
+
+    Validate the Q/K normalization results, quantized Q payload and scales together using the [group-quant tests](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/op_tests/test_fused_qk_rmsnorm_group_quant.py)
+    and [per-token tests](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/op_tests/test_fused_qk_rmsnorm_per_token_quant.py).
+    This addition is pinned to AITER `b3ad6c461703` and adds no GPU measurements.'
+  files:
+  - csrc/include/fused_qk_norm_rope_cache_quant.h
+  - csrc/include/fused_qknorm_idxrqknorm.h
+  - csrc/kernels/fused_qk_norm.cu
+  - csrc/kernels/fused_qk_norm_mrope_cache_quant.cu
+  - csrc/kernels/fused_qk_norm_rope_cache_quant.cu
+  - csrc/kernels/fused_qknorm_idxrqknorm.cu
+  - csrc/include/fused_qk_norm_mrope_cache_quant.h
+  - csrc/kernels/mla/fused_norm_rope_attn_rope_cast/fused_norm_rope_attn_rope_cast.cu
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_gate_fp8_quant.py
+  - op_tests/test_flydsl_qk_norm_rope_quant.py
+  - op_tests/test_fused_qk_norm_mrope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_1way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_2way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/test_fused_qknorm_idxrqknorm.py
+  - op_tests/triton_tests/fusions/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_cached.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_gate_fp8_quant.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/qk_norm_rope_cache/backend/triton_aiter.md
+  title: 'Fused Q/K normalization, RoPE and cache writes: AITER triton'
+  operator: qk_norm_rope_cache
+  backend: triton
+  h1: Fused Q/K normalization, RoPE and cache writes — AITER triton
+  intro: 'This fusion couples normalization with rotary position encoding and sometimes quantization, splitting and paged
+    cache writes. Position ids, Q/K head counts, rotary convention and cache slot mappings are part of the contract.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/fusions/fused_qk_norm_rope_group_quant.py
+  - aiter/ops/triton/fusions/fused_reduce_qk_norm_rope_swa_write.py
+  - aiter/ops/triton/fusions/k_norm_rope_mxfp4_cache.py
+  - aiter/ops/triton/rope/fused_qk_norm_rope_cached.py
+  - aiter/ops/triton/rope/fused_qk_norm_rope_gate_fp8_quant.py
+  - aiter/ops/triton/rope/fused_qkv_split_qk_norm_rope_cache.py
+  - aiter/ops/triton/rope/fused_qkv_split_qk_rope.py
+  - aiter/ops/triton/rope/q_rope_mxfp4_quant.py
+  - aiter/ops/triton/_triton_kernels/fusions/fused_reduce_qk_norm_rope_swa_write.py
+  - aiter/ops/triton/_triton_kernels/fusions/k_norm_rope_mxfp4_cache.py
+  - aiter/ops/triton/_triton_kernels/rope/fused_qk_norm_rope_cached.py
+  - aiter/ops/triton/_triton_kernels/rope/fused_qk_norm_rope_gate_fp8_quant.py
+  - aiter/ops/triton/_triton_kernels/rope/fused_qkv_split_qk_norm_rope_cache.py
+  - aiter/ops/triton/_triton_kernels/rope/fused_qkv_split_qk_rope.py
+  - aiter/ops/triton/_triton_kernels/rope/q_rope_mxfp4_quant.py
+  - aiter/ops/triton/attention/fused_attention_qk_norm_rope.py
+  configs:
+  - aiter/ops/triton/configs/gfx950/triton/fusions/fused_reduce_qk_norm_rope_swa_write
+  tests:
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_gate_fp8_quant.py
+  - op_tests/op_benchmarks/triton/bench_fused_qk_norm_rope_group_quant.py
+  - op_tests/op_benchmarks/triton/bench_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/test_flydsl_qk_norm_rope_quant.py
+  - op_tests/test_fused_qk_norm_mrope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_1way_perhead.py
+  - op_tests/test_fused_qk_norm_rope_cache_quant.py
+  - op_tests/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_qk_norm_rope_group_quant.py
+  - op_tests/triton_tests/fusions/test_fused_reduce_qk_norm_rope_swa_write.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_cached.py
+  - op_tests/triton_tests/rope/test_fused_qk_norm_rope_gate_fp8_quant.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/aiter_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER aiter'
+  operator: scaled_quant_gemm
+  backend: aiter
+  h1: Scaled and mixed-precision GEMM — AITER aiter
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/gemm_op_a16w8.py
+  - aiter/ops/gemm_op_a4w4.py
+  - aiter/ops/gemm_op_a4w6.py
+  - aiter/ops/gemm_op_a6w4.py
+  - aiter/ops/gemm_op_a6w6.py
+  - aiter/ops/gemm_op_a8w4.py
+  - aiter/ops/gemm_op_a8w8.py
+  - aiter/ops/gemm_op_mixed_mxfp.py
+  - aiter/ops/mxfp8fp4gemm_common.py
+  configs:
+  - aiter/configs
+  - aiter/configs/model_configs
+  tests:
+  - op_tests/op_benchmarks/hip/bench_gemm_mixed_mxfp.py
+  - op_tests/op_benchmarks/triton/bench_gemm_a16w8_blockscale.py
+  - op_tests/test_gemm_a16w8_asm.py
+  - op_tests/test_gemm_a4w6.py
+  - op_tests/test_gemm_a6w4.py
+  - op_tests/test_gemm_a6w6.py
+  - op_tests/test_mxfp8fp4gemm.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16w8_blockscale.py
+  history: aiter.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/asm_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER asm'
+  operator: scaled_quant_gemm
+  backend: asm
+  h1: Scaled and mixed-precision GEMM — AITER asm
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files: []
+  configs: []
+  code_objects:
+  - hsa/gfx1250/f4gemm
+  - hsa/gfx1250/mxfp8fp4gemm
+  - hsa/gfx942
+  - hsa/gfx942/f4gemm
+  - hsa/gfx942/fp8gemm_blockscale
+  - hsa/gfx950
+  - hsa/gfx950/a16w8gemm
+  - hsa/gfx950/f4f6gemm
+  - hsa/gfx950/f4gemm
+  - hsa/gfx950/f6f4gemm
+  - hsa/gfx950/f6gemm
+  - hsa/gfx950/fp8gemm_blockscale
+  tests:
+  - op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py
+  - op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py
+  - op_tests/test_gemm_a16w8_asm.py
+  - op_tests/test_gemm_a4w4.py
+  history: asm.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/ck_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER ck'
+  operator: scaled_quant_gemm
+  backend: ck
+  h1: Scaled and mixed-precision GEMM — AITER ck
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    CK implementations select generated/template instances. The selected instance, layout and specialization determine behavior;
+    compare through the same public wrapper and include required packing or reduction.'
+  files:
+  - csrc/ck_gemm_a4w4_blockscale/gemm_a4w4_blockscale.cu
+  - csrc/ck_gemm_a4w4_blockscale/gemm_a4w4_blockscale_tune.cu
+  - csrc/ck_gemm_a4w4_blockscale/include/gemm_a4w4_blockscale.h
+  - csrc/cktile_gemm_a8w8_bpreshuffle/gemm_a8w8_bpreshuffle_cktile.cu
+  - csrc/ck_gemm_a8w8/gemm_a8w8.cu
+  - csrc/ck_gemm_a8w8/gemm_a8w8_tune.cu
+  - csrc/ck_gemm_a8w8/include/gemm_a8w8.h
+  - csrc/ck_gemm_a8w8_blockscale/gemm_a8w8_blockscale.cu
+  - csrc/ck_gemm_a8w8_blockscale/gemm_a8w8_blockscale_cktile.cu
+  - csrc/ck_gemm_a8w8_blockscale/gemm_a8w8_blockscale_cktile_tune.cu
+  - csrc/ck_gemm_a8w8_blockscale/gemm_a8w8_blockscale_lookup_bf16.cu
+  - csrc/ck_gemm_a8w8_blockscale/gemm_a8w8_blockscale_lookup_fp16.cu
+  - csrc/ck_gemm_a8w8_blockscale/gemm_a8w8_blockscale_tune.cu
+  - csrc/ck_gemm_a8w8_blockscale/include/gemm_a8w8_blockscale.h
+  - csrc/ck_gemm_a8w8_blockscale/include/gemm_a8w8_blockscale_bpreshuffle_cktile.h
+  - csrc/ck_gemm_a8w8_blockscale/include/gemm_a8w8_blockscale_cktile.h
+  - csrc/ck_gemm_a8w8_blockscale_bpreshuffle/gemm_a8w8_blockscale_bpreshuffle.cu
+  - csrc/ck_gemm_a8w8_blockscale_bpreshuffle/gemm_a8w8_blockscale_bpreshuffle_tune.cu
+  - csrc/ck_gemm_a8w8_blockscale_bpreshuffle/include/gemm_a8w8_blockscale_bpreshuffle.h
+  - csrc/ck_gemm_a8w8_bpreshuffle/gemm_a8w8_bpreshuffle.cu
+  - csrc/ck_gemm_a8w8_bpreshuffle/gemm_a8w8_bpreshuffle_tune.cu
+  - csrc/ck_gemm_a8w8_bpreshuffle/include/gemm_a8w8_bpreshuffle.h
+  - csrc/cktile_gemm_a8w8_bpreshuffle/gemm_a8w8_bpreshuffle_cktile_tune.cu
+  - csrc/cktile_gemm_a8w8_bpreshuffle/include/gemm_a8w8_bpreshuffle_cktile.h
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_gemm_a16w8_blockscale.py
+  - op_tests/op_benchmarks/triton/bench_gemm_a8w8_blockscale.py
+  - op_tests/test_gemm_a8w8_blockscale.py
+  - op_tests/test_gemm_a8w8_blockscale_cktile_aq_rowmajor.py
+  - op_tests/test_gemm_a8w8_blockscale_fallback.py
+  - op_tests/test_gemm_a8w8_bpreshuffle_pad_k.py
+  - op_tests/test_gemm_a8w8_mxfp8_bpreshuffle.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16w8_blockscale.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a8w8_blockscale.py
+  - op_tests/tuning_tests/test_gemm_a8w8_blockscale_cktile_instances.py
+  history: ck.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/flydsl_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER flydsl'
+  operator: scaled_quant_gemm
+  backend: flydsl
+  h1: Scaled and mixed-precision GEMM — AITER flydsl
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/gemm_a16wfp4.py
+  - aiter/ops/flydsl/gemm_a8w8_bpreshuffle_8wave.py
+  - aiter/ops/flydsl/gemm_a8w8_mxfp8.py
+  - aiter/ops/flydsl/gemm_a8w8_mxfp8_8wave.py
+  - aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_common.py
+  - aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_bpreshuffle_wmma_common.py
+  - aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxfp8_128_bpreshuffle_wmma_common.py
+  - aiter/ops/flydsl/gemm_tune/flydsl_gemm_mxscale_preshuffle_common.py
+  - aiter/ops/flydsl/mxfp4_gemm1_kernels.py
+  - aiter/ops/flydsl/mxfp8_bpreshuffle_gemm_gfx1250.py
+  - aiter/ops/flydsl/kernels/gemm/mxscale_preshuffle.py
+  - aiter/ops/flydsl/kernels/gemm_a16wfp4.py
+  - aiter/ops/flydsl/kernels/gemm_a16wfp4_helpers.py
+  - aiter/ops/flydsl/kernels/gemm_a8w8_256x256_gfx1250.py
+  - aiter/ops/flydsl/kernels/gemm_a8w8_8wave.py
+  - aiter/ops/flydsl/kernels/gemm_a8w8_gfx1250.py
+  - aiter/ops/flydsl/kernels/mxfp4_gemm1.py
+  - aiter/ops/flydsl/kernels/mxfp4_gemm2.py
+  - aiter/ops/flydsl/kernels/mxfp4_gemm_common.py
+  - aiter/ops/flydsl/kernels/mxfp8_gemm_8wave.py
+  - aiter/ops/flydsl/mxfp4_gemm2_kernels.py
+  - aiter/ops/flydsl/gemm_tune/flydsl_gemm_a4w4_mxscale_bpreshuffle_wmma_common.py
+  - aiter/ops/flydsl/gemm_a8w8_blockscale.py
+  - aiter/ops/flydsl/gemm_a8w8_bpreshuffle_4wave.py
+  - aiter/ops/flydsl/gemm_a8w8_mxfp8_4wave.py
+  - aiter/ops/flydsl/gemm_a8w8_mxfp8_kwave.py
+  - aiter/ops/flydsl/kernels/gemm_a8w8_blockscale_8wave.py
+  - aiter/ops/flydsl/kernels/gemm_a8w8_int8_4wave.py
+  - aiter/ops/flydsl/kernels/mxfp8_gemm_4wave.py
+  - aiter/ops/flydsl/kernels/mxfp8_gemm_kwave_decode.py
+  - aiter/ops/flydsl/kernels/mxfp8_gemm_decode_splitk.py
+  - aiter/ops/flydsl/gemm_a6w6_4wave.py
+  - aiter/ops/flydsl/kernels/gemm_a6w6_4wave.py
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py
+  - op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py
+  - op_tests/test_gemm_a8w8_bpreshuffle_pad_k.py
+  - op_tests/test_gemm_a8w8_mxfp8_bpreshuffle.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16wfp4.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/gluon_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER gluon'
+  operator: scaled_quant_gemm
+  backend: gluon
+  h1: Scaled and mixed-precision GEMM — AITER gluon
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/basic/gemm_a8w8_blockscale.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/basic/gemm_mxfp4.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/gemm/basic/gemm_mxfp8.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/gemm/basic/gemm_a8w8.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/gemm/basic/gemm_a8w8_blockscale.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/gemm/basic/gemm_afp4wfp4.py
+  configs:
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/gemm_a8w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/gemm_afp4wfp4_preshuffled
+  - aiter/ops/triton/configs/gfx1250/gluon/gemm/gemm_afp8wfp8_preshuffled
+  - aiter/ops/triton/configs/gfx950/gluon/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx950/gluon/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx950/gluon/gemm/gemm_afp4wfp4
+  tests:
+  - op_tests/op_benchmarks/triton/bench_gemm_a16w8_blockscale.py
+  - op_tests/op_benchmarks/triton/bench_gemm_a8w8_blockscale.py
+  - op_tests/op_benchmarks/triton/bench_gemm_afp4wfp4.py
+  - op_tests/test_gemm_a8w8_blockscale.py
+  - op_tests/test_gemm_a8w8_blockscale_cktile_aq_rowmajor.py
+  - op_tests/test_gemm_a8w8_blockscale_fallback.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16w8_blockscale.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a8w8_blockscale.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_afp4wfp4.py
+  - op_tests/tuning_tests/test_gemm_a8w8_blockscale_cktile_instances.py
+  history: gluon.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/hip_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER hip'
+  operator: scaled_quant_gemm
+  backend: hip
+  h1: Scaled and mixed-precision GEMM — AITER hip
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/kernels/quant_mxfp4_gemm.cu
+  - csrc/kernels/quant_mxfp6_gemm.cu
+  configs: []
+  tests:
+  - op_tests/test_quant_mxfp6_gemm.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/opus_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER opus'
+  operator: scaled_quant_gemm
+  backend: opus
+  h1: Scaled and mixed-precision GEMM — AITER opus
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - aiter/ops/opus/gemm_op_a8w8.py
+  configs: []
+  tests:
+  - op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py
+  - op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py
+  - op_tests/test_gemm_a16w8_asm.py
+  - op_tests/test_gemm_a4w4.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/scaled_quant_gemm/backend/triton_aiter.md
+  title: 'Scaled and mixed-precision GEMM: AITER triton'
+  operator: scaled_quant_gemm
+  backend: triton
+  h1: Scaled and mixed-precision GEMM — AITER triton
+  intro: 'The quantization format, scale granularity and scale layout are part of the operator contract. Follow the wrapper
+    from logical K to packed storage K and from source weights to the kernel-specific preshuffle.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/gemm/basic/gemm_a16w8_blockscale.py
+  - aiter/ops/triton/gemm/basic/gemm_a16wfp4.py
+  - aiter/ops/triton/gemm/basic/gemm_a8w8.py
+  - aiter/ops/triton/gemm/basic/gemm_a8w8_blockscale.py
+  - aiter/ops/triton/gemm/basic/gemm_a8w8_blockscale_group32.py
+  - aiter/ops/triton/gemm/basic/gemm_a8w8_per_token_scale.py
+  - aiter/ops/triton/gemm/basic/gemm_a8wfp4.py
+  - aiter/ops/triton/gemm/basic/gemm_afp4wfp4.py
+  - aiter/ops/triton/gemm/basic/gemm_afp4wfp4_pre_quant_atomic.py
+  - aiter/ops/triton/gemm/basic/gemm_afp8wfp8.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16w8_blockscale.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16wfp4.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a8w8.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a8w8_blockscale.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a8w8_per_token_scale.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a8wfp4.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_afp4wfp4.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_afp8wfp8.py
+  - aiter/ops/triton/gemm/basic/gemm_a16w4.py
+  - aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a16w4.py
+  configs:
+  - aiter/ops/triton/configs/gfx1100/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx1101/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx1150/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx1150/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx1150/triton/gemm/gemm_afp4wfp4
+  - aiter/ops/triton/configs/gfx1151/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx1151/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx1151/triton/gemm/gemm_afp4wfp4
+  - aiter/ops/triton/configs/gfx1201/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx1201/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx1201/triton/gemm/gemm_a8w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16w8_blockscale
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16wfp4
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a16wfp4_preshuffled
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a8w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a8w8_per_token_scale
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_a8wfp4
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp4wfp4
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp4wfp4_preshuffled
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8_a128_w1x32
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8_a128_w32x32
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8_a32_w128x128
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8_a32_w1x32
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8_a32_w32x32
+  - aiter/ops/triton/configs/gfx1250/triton/gemm/gemm_afp8wfp8_preshuffled
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a16w8_blockscale
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a16w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a8w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_a8w8_per_token_scale
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8_a128_w1x32
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8_a128_w32x32
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8_a32_w128x128
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8_a32_w1x32
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8_a32_w32x32
+  - aiter/ops/triton/configs/gfx942/triton/gemm/gemm_afp8wfp8_preshuffled
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16w8_blockscale
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16wfp4
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a16wfp4_preshuffled
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a8w8
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a8w8_blockscale
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a8w8_blockscale_preshuffled
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a8w8_per_token_scale
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_a8wfp4
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp4wfp4
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp4wfp4_preshuffled
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8_a128_w1x32
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8_a128_w32x32
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8_a32_w128x128
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8_a32_w1x32
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8_a32_w32x32
+  - aiter/ops/triton/configs/gfx950/triton/gemm/gemm_afp8wfp8_preshuffled
+  tests:
+  - op_tests/flydsl_tests/bench_flydsl_gemm_a16wfp4.py
+  - op_tests/flydsl_tests/test_flydsl_gemm_a16wfp4.py
+  - op_tests/op_benchmarks/triton/bench_gemm_a16w8_blockscale.py
+  - op_tests/op_benchmarks/triton/bench_gemm_a8w8_per_token_scale.py
+  - op_tests/test_gemm_a16w8_asm.py
+  - op_tests/test_gemm_a8w8_blockscale.py
+  - op_tests/test_gemm_a8w8_blockscale_cktile_aq_rowmajor.py
+  - op_tests/test_gemm_a8w8_blockscale_fallback.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16w8_blockscale.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a16wfp4.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a8w8_blockscale.py
+  - op_tests/triton_tests/gemm/basic/test_gemm_a8w8_per_token_scale.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/shared_expert_fusion/backend/flydsl_aiter.md
+  title: 'FHMoE: routed and shared experts in one execution path'
+  operator: shared_expert_fusion
+  backend: flydsl
+  h1: 'FHMoE: routed and shared experts in one execution path'
+  manual: true
+- path: knowledge/operator/skinny_gemv_decode/backend/hip_aiter.md
+  title: 'Small-M decode GEMM: three HIP dispatch paths'
+  operator: skinny_gemv_decode
+  backend: hip
+  h1: 'Small-M decode GEMM: three HIP dispatch paths'
+  manual: true
+- path: knowledge/operator/sliding_window_attention/backend/triton_aiter.md
+  title: 'Sliding-window attention: mask and tile-pruning variants'
+  operator: sliding_window_attention
+  backend: triton
+  h1: 'Sliding-window attention: mask and tile-pruning variants'
+  manual: true
+- path: knowledge/operator/sparse_attention_nsa/backend/aiter_aiter.md
+  title: 'Sparse attention: AITER aiter'
+  operator: sparse_attention_nsa
+  backend: aiter
+  h1: Sparse attention — AITER aiter
+  intro: 'Sparse kernels consume selected pages, blocks or token indices. Selection granularity, duplicates, padding and causal
+    masking affect the logical work independently of dense attention shapes.
+
+
+    This page describes AITER public wrappers and dispatch. AITER is the implementation provider; inspect the called Triton,
+    Gluon, FlyDSL, HIP, CK, ASM or OPUS path before attributing performance to a backend.'
+  files:
+  - aiter/ops/mla_sparse_prefill.py
+  - aiter/ops/msa_attention.py
+  - aiter/ops/qsa.py
+  - aiter/ops/vsa_sparse_attention.py
+  - aiter/ops/mla_sparse_prefill_v41_asm.py
+  - aiter/ops/sparse_mla.py
+  - aiter/ops/flydsl/qsa_sparse_decode.py
+  - aiter/ops/flydsl/qsa_sparse_prefill.py
+  - aiter/ops/flydsl/kernels/qsa/sparse_decode_attn.py
+  - aiter/ops/flydsl/kernels/qsa/sparse_decode_reduce.py
+  - aiter/ops/flydsl/kernels/qsa/sparse_prefill_direct.py
+  - aiter/ops/flydsl/kernels/qsa/sparse_prefill_union.py
+  - aiter/ops/flydsl/kernels/sparse_pa_nvfp4_decode.py
+  - aiter/ops/flydsl/kernels/sparse_pa_nvfp4_prefill.py
+  - aiter/ops/flydsl/kernels/sparse_pa_nvfp4_select.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py
+  - op_tests/test_vsa_sparse_attention.py
+  - op_tests/triton_tests/attention/test_pa_decode_sparse.py
+  - op_tests/triton_tests/attention/test_pa_prefill_sparse.py
+  - op_tests/triton_tests/attention/test_sparse_mla.py
+  - op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py
+  - op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py
+  - op_tests/test_mla_sparse_prefill.py
+  - op_tests/test_mla_sparse_prefill_v41_asm.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_pa_sparse_prefill.py
+- path: knowledge/operator/sparse_attention_nsa/backend/gluon_aiter.md
+  title: 'Sparse attention: AITER gluon'
+  operator: sparse_attention_nsa
+  backend: gluon
+  h1: Sparse attention — AITER gluon
+  intro: 'Sparse kernels consume selected pages, blocks or token indices. Selection granularity, duplicates, padding and causal
+    masking affect the logical work independently of dense attention shapes.
+
+
+    Gluon code exposes layouts and asynchronous data movement explicitly. Keep architecture-specific layouts, buffer counts
+    and synchronization tied to the selected implementation; a similarly named Triton wrapper may select Gluon only for particular
+    conditions.'
+  files:
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/pa_prefill_sparse.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/sparse_mla.py
+  - aiter/ops/triton/_gluon_kernels/gfx1250/attention/pa_decode_sparse.py
+  - aiter/ops/triton/_gluon_kernels/gfx950/attention/sparse_mla_fp8.py
+  configs:
+  - aiter/ops/triton/configs/gfx942/gluon/attention/sparse_mla
+  - aiter/ops/triton/configs/gfx950/gluon/attention/sparse_mla
+  tests:
+  - op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py
+  - op_tests/test_vsa_sparse_attention.py
+  - op_tests/triton_tests/attention/test_pa_decode_sparse.py
+  - op_tests/triton_tests/attention/test_pa_prefill_sparse.py
+  - op_tests/triton_tests/attention/test_sparse_mla.py
+  - op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py
+  - op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py
+  - op_tests/op_benchmarks/bench_sparse_mla_fp8.py
+  - op_tests/op_benchmarks/triton/bench_pa_decode_sparse.py
+  - op_tests/test_sparse_mla_fp8.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_pa_sparse_prefill.py
+- path: knowledge/operator/sparse_attention_nsa/backend/hip_aiter.md
+  title: 'Sparse attention: AITER hip'
+  operator: sparse_attention_nsa
+  backend: hip
+  h1: Sparse attention — AITER hip
+  intro: 'Sparse kernels consume selected pages, blocks or token indices. Selection granularity, duplicates, padding and causal
+    masking affect the logical work independently of dense attention shapes.
+
+
+    HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions
+    as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.'
+  files:
+  - csrc/include/vsa_sparse_attention.h
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py
+  - op_tests/test_vsa_sparse_attention.py
+  - op_tests/triton_tests/attention/test_pa_decode_sparse.py
+  - op_tests/triton_tests/attention/test_pa_prefill_sparse.py
+  - op_tests/triton_tests/attention/test_sparse_mla.py
+  - op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py
+  - op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py
+  history: hip.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_pa_sparse_prefill.py
+- path: knowledge/operator/sparse_attention_nsa/backend/opus_aiter.md
+  title: 'Sparse attention: AITER opus'
+  operator: sparse_attention_nsa
+  backend: opus
+  h1: Sparse attention — AITER opus
+  intro: 'Sparse kernels consume selected pages, blocks or token indices. Selection granularity, duplicates, padding and causal
+    masking affect the logical work independently of dense attention shapes.
+
+
+    OPUS implementations combine architecture-aware policies and native kernel instances. Follow policy and dispatch code
+    to the launched entry and verify that the intended instance engages.'
+  files:
+  - aiter/ops/pa_sparse_prefill_opus.py
+  configs: []
+  tests:
+  - op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py
+  - op_tests/test_vsa_sparse_attention.py
+  - op_tests/triton_tests/attention/test_pa_decode_sparse.py
+  - op_tests/triton_tests/attention/test_pa_prefill_sparse.py
+  - op_tests/triton_tests/attention/test_sparse_mla.py
+  - op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py
+  - op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_pa_sparse_prefill.py
+- path: knowledge/operator/sparse_attention_nsa/backend/triton_aiter.md
+  title: 'Sparse attention: AITER triton'
+  operator: sparse_attention_nsa
+  backend: triton
+  h1: Sparse attention — AITER triton
+  intro: 'Sparse kernels consume selected pages, blocks or token indices. Selection granularity, duplicates, padding and causal
+    masking affect the logical work independently of dense attention shapes.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/attention/pa_decode_sparse.py
+  - aiter/ops/triton/attention/pa_prefill_sparse.py
+  - aiter/ops/triton/attention/qsa.py
+  - aiter/ops/triton/attention/sparse_mla.py
+  - aiter/ops/triton/attention/sparse_mla_dsv4_train.py
+  - aiter/ops/triton/_triton_kernels/attention/pa_decode_sparse.py
+  - aiter/ops/triton/_triton_kernels/attention/qsa.py
+  - aiter/ops/triton/_triton_kernels/attention/sparse_attention_dsv4.py
+  - aiter/ops/triton/_triton_kernels/attention/sparse_mla_dsv4_train.py
+  - aiter/ops/triton/_triton_kernels/attention/unified_attention_sparse_mla.py
+  - aiter/ops/triton/attention/unified_attention_sparse_mla.py
+  configs:
+  - aiter/ops/triton/configs/gfx942/triton/attention/sparse_attention_dsv4
+  - aiter/ops/triton/configs/gfx942/triton/attention/sparse_mla_dsv4_train
+  - aiter/ops/triton/configs/gfx950/triton/attention/sparse_mla_dsv4_train
+  tests:
+  - op_tests/op_benchmarks/triton/bench_sparse_attention_dsv4.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla.py
+  - op_tests/op_benchmarks/triton/bench_sparse_mla_dsv4_train.py
+  - op_tests/test_vsa_sparse_attention.py
+  - op_tests/triton_tests/attention/test_pa_decode_sparse.py
+  - op_tests/triton_tests/attention/test_pa_prefill_sparse.py
+  - op_tests/triton_tests/attention/test_sparse_mla.py
+  - op_tests/triton_tests/attention/test_sparse_mla_dsv4_train.py
+  - op_tests/triton_tests/attention/test_unified_attention_sparse_mla.py
+  - op_tests/op_benchmarks/triton/bench_pa_decode_sparse.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed:
+  - op_tests/test_pa_sparse_prefill.py
+- path: knowledge/operator/splitk_streamk_gemm/backend/asm_aiter.md
+  title: 'Splitk streamk gemm: AITER asm'
+  operator: splitk_streamk_gemm
+  backend: asm
+  h1: Splitk streamk gemm — AITER asm
+  intro: 'Entry points in this family have distinct input, layout and numerical contracts. Read the wrapper and its reference
+    before choosing a replacement.
+
+
+    AITER ships architecture-specific code objects and dispatch metadata. Binary family names identify candidates, but do
+    not prove supported shapes or performance; follow the wrapper and metadata that select an object.'
+  files: []
+  configs: []
+  code_objects:
+  - hsa/gfx942
+  - hsa/gfx942/bf16gemm
+  - hsa/gfx950/bf16gemm
+  tests:
+  - op_tests/tuning_tests/test_asm_splitk_guard.py
+  history: asm.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/splitk_streamk_gemm/backend/flydsl_aiter.md
+  title: 'Splitk streamk gemm: AITER flydsl'
+  operator: splitk_streamk_gemm
+  backend: flydsl
+  h1: Splitk streamk gemm — AITER flydsl
+  intro: 'Entry points in this family have distinct input, layout and numerical contracts. Read the wrapper and its reference
+    before choosing a replacement.
+
+
+    FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define
+    the implementation. Separate first-use compilation from steady-state timing.'
+  files:
+  - aiter/ops/flydsl/kernels/gemm_a8w8_splitk_reduce_gfx1250.py
+  - aiter/ops/flydsl/kernels/splitk_epilogue.py
+  - aiter/ops/flydsl/kernels/splitk_fused_epilogue_gfx1250.py
+  configs: []
+  tests:
+  - op_tests/tuning_tests/test_asm_splitk_guard.py
+  history: flydsl.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+- path: knowledge/operator/splitk_streamk_gemm/backend/opus_aiter.md
+  title: 'OPUS Split-K: workspace, cluster launch and fused reduction'
+  operator: splitk_streamk_gemm
+  backend: opus
+  h1: 'OPUS Split-K: workspace, cluster launch and fused reduction'
+  manual: true
+- path: knowledge/operator/splitk_streamk_gemm/backend/triton_aiter.md
+  title: 'Splitk streamk gemm: AITER triton'
+  operator: splitk_streamk_gemm
+  backend: triton
+  h1: Splitk streamk gemm — AITER triton
+  intro: 'Entry points in this family have distinct input, layout and numerical contracts. Read the wrapper and its reference
+    before choosing a replacement.
+
+
+    Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific
+    JSON and wrapper-derived split counts can override apparent defaults.'
+  files:
+  - aiter/ops/triton/_triton_kernels/common/splitk_reduce.py
+  - aiter/ops/triton/gemm/fused/fused_gemm_a16w16_dual_splitk.py
+  - aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a16w16_dual_splitk.py
+  - aiter/ops/triton/utils/fused_splitk.py
+  configs: []
+  tests:
+  - op_tests/tuning_tests/test_asm_splitk_guard.py
+  history: triton.md
+  previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+  files_moved: []
+  files_removed: []
+previous_commit: e9995854abbd935f0190b19abebe9938b6b90cca
+previous_date: '2026-10-21'

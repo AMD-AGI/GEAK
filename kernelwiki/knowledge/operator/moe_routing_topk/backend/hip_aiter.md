@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: moe_routing_topk
 backend: hip
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # MoE routing, sorting and token assignment — AITER hip
@@ -16,100 +15,56 @@ Routing selects experts and constructs the token order consumed by expert GEMMs.
 
 HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files (4 more in `git log e9995854a..3d4c106a1` on these files):
 
-### `csrc/include/moe_sorting_opus.h`
+- 2026-12-09 — [HIP][Bugfix] grouped_topk: score and mask every expert of a group ([#8855](https://github.com/ROCm/aiter/pull/8855))
+- 2026-12-07 — [HIP] [MoE] topk_gating, topk_softmax: keep ids distinct when a row runs out of valid experts ([#8385](https://github.com/ROCm/aiter/pull/8385))
+- 2026-12-04 — [HIP] [Perf] Route large gfx942 MoE sorts to multi-phase ([#7337](https://github.com/ROCm/aiter/pull/7337))
+- 2026-11-30 — [HIP] [Perf] MoE routing top-k: readlane/DPP instead of ds_bpermute ([#7338](https://github.com/ROCm/aiter/pull/7338))
+- 2026-11-30 — [HIP] Perf/opus moe sort latency ([#8316](https://github.com/ROCm/aiter/pull/8316))
+- 2026-11-19 — fix(moe_sorting): pad ids name the tensor's height, not num_local_tokens ([#7640](https://github.com/ROCm/aiter/pull/7640))
+- 2026-11-06 — [HIP] [Bugfix] Skip grouped top-k launches with zero tokens ([#7376](https://github.com/ROCm/aiter/pull/7376))
+- 2026-11-04 — [HIP] [Perf] Route gfx950 Opus MoE sort auto dispatch to multi-phase for E=384 decode ([#7359](https://github.com/ROCm/aiter/pull/7359))
+- 2026-11-03 — [HIP] [OPUS] [Perf] Route gfx950 E=128..255 decode at M>=17 to multi-phase MoE sorting ([#7134](https://github.com/ROCm/aiter/pull/7134))
+- 2026-10-28 — [HIP] [Bugfix] Keep MX quant-sort and multi-phase MoE sort in bounds under num_local_tokens ([#7085](https://github.com/ROCm/aiter/pull/7085))
+- 2026-10-28 — [HIP] [FlyDSL] Register top-k for E % 4 and mixed-dtype bias, a16w4 stage2 reduce mode, tuned tables ([#7067](https://github.com/ROCm/aiter/pull/7067))
+- 2026-10-26 — feat: pad-row routing count, custom all_gatherv, MoE quant-sort race fix ([#6916](https://github.com/ROCm/aiter/pull/6916))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/include/moe_sorting_opus.h) · **Recent**
+## Files and entry points
 
-Symbols: `__launch_bounds__`, `wave_cumsum`, `wave_reduce`.
-
-### `csrc/kernels/moe_align_block_size_kernels.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/moe_align_block_size_kernels.cu) · **Recent**
-
-Symbols: `index`, `moe_align_block_size_kernel`.
-
-### `csrc/kernels/moe_fused_gate.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/moe_fused_gate.cu) · **Recent**
-
-Symbols: `cmp_gt`, `cmp_eq`, `moe_fused_gate_impl`, `moe_fused_gate_kernel`, `moe_fused_gate_kernel_dynamic`.
-
-### `csrc/kernels/topk_gating/topk_sigmoid.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/topk_gating/topk_sigmoid.cu) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/topk_gating/topk_softmax.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/topk_gating/topk_softmax.cu) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/topk_gating/topk_sqrtsoftplus.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/topk_gating/topk_sqrtsoftplus.cu) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/topk_gating_kernels.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/topk_gating_kernels.cu) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/topk_softmax_kernels.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/topk_softmax_kernels.cu) · **Recent**
-
-Symbols: `moeSoftmax`, `moeTopK`, `topkGatingSoftmax`, `applySharedExpertSigmoid`, `moe_sum_kernel`, `topkGatingSoftmaxFusedGate`.
-
-### `csrc/kernels/topk_softmax_kernels_group.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/topk_softmax_kernels_group.cu) · **Recent**
-
-Symbols: `wave_reduce`, `cumsum_topk_with_pivot`, `wave_reduce_max2`, `wave_reduce_argmax2`, `warpReduceMax`, `legacy_topk_lane_rank`, `legacy_topk_tie_rank`, `topk_candidate_better`, `emit_legacy_ordered_topk`, `blockReduceMax`, `grouped_topk_kernel`, `topk_reg_kernel`, `grouped_topk_opt_sort_kernel`.
-
-### `csrc/include/moe_sorting.h`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/include/moe_sorting.h)
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
+- [`csrc/include/moe_sorting_opus.h`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/include/moe_sorting_opus.h) · *changed*
+  `__launch_bounds__`
+- [`csrc/kernels/moe_align_block_size_kernels.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/moe_align_block_size_kernels.cu)
+  `moe_align_block_size_kernel`
+- [`csrc/kernels/moe_fused_gate.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/moe_fused_gate.cu) · *changed*
+  `moe_fused_gate_kernel`, `moe_fused_gate_kernel_dynamic`
+- [`csrc/kernels/topk_gating/topk_sigmoid.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_gating/topk_sigmoid.cu)
+- [`csrc/kernels/topk_gating/topk_softmax.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_gating/topk_softmax.cu)
+- [`csrc/kernels/topk_gating/topk_sqrtsoftplus.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_gating/topk_sqrtsoftplus.cu)
+- [`csrc/kernels/topk_gating_kernels.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_gating_kernels.cu) · *changed*
+  `parse_score_func`, `topk_gating`
+- [`csrc/kernels/topk_softmax_kernels.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_softmax_kernels.cu) · *changed*
+  `moeSoftmax`, `moeTopK`, `topkGatingSoftmax`, `applySharedExpertSigmoid`, `moe_sum_kernel`, `topkGatingSoftmaxFusedGate`
+- [`csrc/kernels/topk_softmax_kernels_group.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_softmax_kernels_group.cu) · *changed* — @Script: topk_softmax_kernels_group.cu @Author: valarLip @Email: lingpeng.jin@amd.com @Create At: 2025-03-01 12:16:14 @Last Modified By: valarLip @Last Modified At: 2025-09-15 15:08:25 @Description: This is description.
+  `grouped_topk_kernel`, `topk_reg_kernel`, `topk_reg_mw_kernel`, `grouped_topk_opt_sort_kernel`, `biased_grouped_topk_w32_kernel`
+- [`csrc/include/moe_sorting.h`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/include/moe_sorting.h)
+  `moe_sorting_fwd`
+- [`csrc/kernels/fused_moe_router.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/fused_moe_router.cu) · **new**
+  `__launch_bounds__`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/test_moe_sorting.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_moe_sorting.py)
+- [`op_tests/test_moe_sorting_mxfp4.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_moe_sorting_mxfp4.py)
+- [`op_tests/test_moe_topk_gating.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_moe_topk_gating.py)
+- [`op_tests/test_topk_softmax.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_topk_softmax.py)
+- [`op_tests/test_topk_softmax_shared_gate.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_topk_softmax_shared_gate.py)
+- [`op_tests/triton_tests/moe/moe_routing/test_topk_gating.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/triton_tests/moe/moe_routing/test_topk_gating.py)
 
-- [op_tests/op_benchmarks/hip/bench_mxfp4_moe_sort_quant.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/hip/bench_mxfp4_moe_sort_quant.py)
-- [op_tests/test_moe_sorting.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_moe_sorting.py)
-- [op_tests/test_moe_sorting_mxfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_moe_sorting_mxfp4.py)
-- [op_tests/test_moe_topk_gating.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_moe_topk_gating.py)
-- [op_tests/test_topk_softmax.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_topk_softmax.py)
-- [op_tests/test_topk_softmax_shared_gate.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_topk_softmax_shared_gate.py)
-- [op_tests/triton_tests/moe/moe_routing/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/moe/moe_routing/__init__.py)
-- [op_tests/triton_tests/moe/moe_routing/test_moe_routing.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/moe/moe_routing/test_moe_routing.py)
-- [op_tests/triton_tests/moe/moe_routing/test_moe_routing_herd.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/moe/moe_routing/test_moe_routing_herd.py)
-- [op_tests/triton_tests/moe/moe_routing/test_topk_gating.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/moe/moe_routing/test_topk_gating.py)
-- [op_tests/triton_tests/torch_compile/test_compile_moe_routing.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/torch_compile/test_compile_moe_routing.py)
+## Older notes
 
-## Performance and validation
-
-Check ties, repeated experts, masked tokens, output weights and padding. For small batches measure host launch cost as well as device time.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](hip.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](hip.md) — dated; check their source revision before reusing a claim.

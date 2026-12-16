@@ -51,3 +51,7 @@ Design traits that some cards require (`requires`):
 - A BMM fusion belongs to the Q/K cache-preparation contract as well as the projection; copying only its dot loop is incomplete.
 - No new speedup is established by the fused source.
 **Read more:** [README.md](README.md)
+
+## Also relevant: cards owned by other operators
+
+- [`allreduce-residual-rmsnorm-lamport`](../gemm_epilogue_fused/cards.md#allreduce-residual-rmsnorm-lamport) — How should the TP decode all-reduce -> residual add -> RMSNorm (-> fp8) boundary be built?

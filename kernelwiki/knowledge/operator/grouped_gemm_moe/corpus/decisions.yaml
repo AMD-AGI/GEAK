@@ -531,3 +531,5 @@ shared_cards:
 - moe-route-map-capacity
 - moe-sort-padding-sentinels
 - moe-weighted-gather-dropped-routes
+- mxmoe-decode-drop-sort-and-split-k
+- asm-mxfp4-fmoe-wrong-output-columns

@@ -48,3 +48,4 @@ cards:
 shared_cards:
 - attention-paged-kv-addressing
 - attention-window-prefix-boundaries
+- fmha-gfx950-flydsl-took-ck-fallbacks

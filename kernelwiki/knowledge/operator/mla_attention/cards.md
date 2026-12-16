@@ -64,3 +64,4 @@ Design traits that some cards require (`requires`):
 ## Also relevant: cards owned by other operators
 
 - [`attention-paged-kv-addressing`](../attention_decode_paged/cards.md#attention-paged-kv-addressing) — What must remain consistent when loading a paged KV cache?
+- [`two-wave-group-lds-reuse-race`](../dense_gemm/cards.md#two-wave-group-lds-reuse-race) — When wave groups share LDS buffers, what makes a kernel occasionally wrong under load?

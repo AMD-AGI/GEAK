@@ -165,6 +165,7 @@ Design traits that some cards require (`requires`):
 
 ## Also relevant: cards owned by other operators
 
+- [`asm-mxfp4-fmoe-wrong-output-columns`](../fused_moe_grouped_gemm/cards.md#asm-mxfp4-fmoe-wrong-output-columns) — Can an AITER fused-MoE baseline on gfx950 be trusted element by element?
 - [`flydsl-a8-data-movement-helpers`](../scaled_quant_gemm/cards.md#flydsl-a8-data-movement-helpers) — Which global-to-LDS and LDS-to-register helpers do the FlyDSL A8 and MoE GEMMs share, and which access widths do they fix?
 - [`flydsl-a8-interleaved-schedule`](../scaled_quant_gemm/cards.md#flydsl-a8-interleaved-schedule) — How does the FlyDSL A8 kernel interleave LDS reads, global loads and MFMAs, and how does that differ between gfx942 and gfx950?
 - [`flydsl-async-copy-by-family`](../dense_gemm/cards.md#flydsl-async-copy-by-family) — Is global-to-LDS async copy a knob, a fixed fact, or unavailable — per FlyDSL kernel family and architecture?
@@ -182,3 +183,4 @@ Design traits that some cards require (`requires`):
 - [`moe-route-map-capacity`](../moe_dispatch_combine/cards.md#moe-route-map-capacity) — What is the mapping between token routes and grouped expert rows?
 - [`moe-sort-padding-sentinels`](../moe_routing_topk/cards.md#moe-sort-padding-sentinels) — Which outputs of expert sorting are part of the downstream GEMM ABI?
 - [`moe-weighted-gather-dropped-routes`](../moe_dispatch_combine/cards.md#moe-weighted-gather-dropped-routes) — Where are route weights applied, and how are dropped routes excluded?
+- [`mxmoe-decode-drop-sort-and-split-k`](../fused_moe_grouped_gemm/cards.md#mxmoe-decode-drop-sort-and-split-k) — At 1-8 decode tokens, where does a low-bit fused MoE lose time besides the GEMMs?

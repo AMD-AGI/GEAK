@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: dense_gemm
 backend: flydsl
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Dense matrix multiplication — AITER flydsl
@@ -16,143 +15,67 @@ Separate the arithmetic kernel from weight preparation and dispatch. Compare til
 
 FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define the implementation. Separate first-use compilation from steady-state timing.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files (15 more in `git log e9995854a..3d4c106a1` on these files):
 
-### `aiter/ops/flydsl/bpreshuffle_gemm_gfx1250.py`
+- 2026-12-15 — [FlyDSL] [Perf] Apply Group-M on gfx950 full-tile A16W16 fallback grids ([#9552](https://github.com/ROCm/aiter/pull/9552))
+- 2026-12-12 — [Bugfix] Fix two wrong-output races in the gfx950 half-tile HGEMM ([#9543](https://github.com/ROCm/aiter/pull/9543))
+- 2026-12-08 — [Perf] Restore the K-loop load overlap of the FlyDSL async-copy FP8 preshuffle GEMM under FlyDSL 0.5.5 (Hyperloom) ([#9316](https://github.com/ROCm/aiter/pull/9316))
+- 2026-12-02 — [FlyDSL] [Bugfix] Fix gfx950 FlyDSL HGEMM output offset overflow ([#8929](https://github.com/ROCm/aiter/pull/8929))
+- 2026-11-26 — [FlyDSL] Launch the planner, GDN, conv3d, FP8 attention and MegaMoE launchers through the AOT cache ([#8600](https://github.com/ROCm/aiter/pull/8600))
+- 2026-11-17 — [HIP] [OPUS] [FlyDSL] Add OPUS FP4 indexer writer and shared BF16 GEMM weights ([#7798](https://github.com/ROCm/aiter/pull/7798))
+- 2026-11-16 — [FlyDSL][gfx950] Add balanced FT split-K and tune BF16 (128,7168,12288) ([#7866](https://github.com/ROCm/aiter/pull/7866))
+- 2026-11-04 — [FlyDSL] Glm5 2 qkv proj opt for gfx950 ([#6427](https://github.com/ROCm/aiter/pull/6427))
+- 2026-10-28 — [HIP] [FlyDSL] Register top-k for E % 4 and mixed-dtype bias, a16w4 stage2 reduce mode, tuned tables ([#7067](https://github.com/ROCm/aiter/pull/7067))
+- 2026-10-27 — [FlyDSL] perf(flydsl): cache per-config host work on the GEMM launch path ([#6762](https://github.com/ROCm/aiter/pull/6762))
+- 2026-10-27 — [FlyDSL] Tdm new interface refactor: make_tdm_atom -> make_tile_tdm_atom ([#6718](https://github.com/ROCm/aiter/pull/6718))
+- 2026-10-27 — [FlyDSL] Cache compiled FlyDSL launchers on host paths ([#6946](https://github.com/ROCm/aiter/pull/6946))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/bpreshuffle_gemm_gfx1250.py) · **Recent**
+## Files and entry points
 
-Source documentation: gfx1250 (WMMA) backend for the FlyDSL a8w8 bpreshuffle GEMM.
-
-Symbols: `_lazy_import`, `_as_1d_fp32`, `run_preshuffle_gemm_a8_gfx1250`, `parse_wmma_kernel_name`, `run_gemm_a8w8_bpreshuffle_gfx1250`.
-
-Parameters referenced in this file: `BLOCK_K`, `num_buffers`, `split_k`, `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/gemm_a16w16_gfx1250.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_a16w16_gfx1250.py) · **Recent**
-
-Source documentation: gfx1250 FlyDSL backend for the A16W16 GEMM: torch-facing wrapper.
-
-Symbols: `_lazy_import`, `_p`, `_cached_launcher`, `_split_k_counters`, `gemm_a16w16`.
-
-Parameters referenced in this file: `num_buffers`, `split_k`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/gemm_a16w16_policy.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_a16w16_policy.py) · **Recent**
-
-Source documentation: Shape-aware policy selection for the FlyDSL A16W16 GEMM.
-
-Symbols: `GemmConfigPruner`, `gfx1250_lds_bytes`, `_gfx1250_configs`, `get_flydsl_a16w16_configs`.
-
-Parameters referenced in this file: `split_k`.
-
-### `aiter/ops/flydsl/gemm_kernels.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/gemm_kernels.py) · **Recent**
-
-Source documentation: High-level FlyDSL GEMM APIs.
-
-Symbols: `_normalize_dtype_name`, `flydsl_hgemm_kernel_name`, `get_flydsl_hgemm_kernel_params`, `flydsl_hgemm`, `_get_compile_fn`, `_get_preshuffle_split_buffers`, `_check_preshuffle_flat_buffer_capacity`, `_check_preshuffle_split_capacity`, `flydsl_preshuffle_gemm_a8`.
-
-Parameters referenced in this file: `num_buffers`, `split_k`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gather_gemm_8wave.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gather_gemm_8wave.py) · **Recent**
-
-Source documentation: 8-wave fused gather + kv_b_proj expansion for DeepSeek MLA on CDNA4 (gfx950).
-
-Symbols: `_raw`, `lds_block_n`, `_gather_a_offsets`, `_WideG2SLoader`, `BlockScale`, `_pack_fp8`, `StoreKV`, `_RopeCopy`, `compile_gather_kv_b_proj_8w`.
-
-Parameters referenced in this file: `BLOCK_K`, `BLOCK_M`, `BLOCK_N`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gemm_a16w16_gfx950.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a16w16_gfx950.py) · **Recent**
-
-Source documentation: Compute C[M, N] = A[M, K] @ B[K, N]. Each layout character controls only the corresponding tensor stride: N is row-major and T is column-major. Logical tensor shapes never change. Inputs that violate the selected layout or DMA alignment are rejected. Set user_kwargs["split_k"] above 1 to atomically reduce K partitions. Set user_kwargs["k_waves"] above 1 for full-tile workgroup-local slice-K. out_dtype may be the input dtype or torch.float32.
-
-Symbols: `GemmA16W16Gfx950Param`, `GemmABLoadContext`, `AsyncLoadTile`, `make_gemm_a16w16_gfx950_param`, `make_gemm_a16w16_gfx950_kernel_name`, `make_gemm_ab_lds_layouts`, `make_gemm_ab_load_context`, `async_load_to_lds`, `write_cshuffle_vec_to_global`, `gemm_a16w16_gfx950_kernel`, `gemm_a16w16_hti_gfx950_kernel`, `gemm_a16w16_gfx950`, `make_gemm_a16w16_param_and_validate`, `assert_no_k_tail`, `get_split_k_buffers`, `_dynamic_tensor_arg`, `gemm_a16w16`.
-
-Parameters referenced in this file: `split_k`.
-
-### `aiter/ops/flydsl/kernels/gemm_a16w16_gfx950_utils.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a16w16_gfx950_utils.py) · **Recent**
-
-Symbols: `wait_vmcnt_and_barrier`, `get_llvm_ptr`, `_global_sync_ptr`, `store_global_f32_vec`, `BlockSwizzle`, `SplitKProtocol`, `make_lds_layout`, `make_transposed_lds_layout`, `get_wave_lds_offset`, `swizzled_col_idx`, `transposed_contiguous_idx`.
-
-Parameters referenced in this file: `BLOCK_M`, `BLOCK_N`, `BLOCK_THREADS`, `split_k`.
-
-### `aiter/ops/flydsl/kernels/gemm_a16w16_kernel_gfx1250.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_a16w16_kernel_gfx1250.py) · **Recent**
-
-Symbols: `_f32`, `apply_activation_scalar`, `compile_gemm_a16w16`.
-
-Parameters referenced in this file: `num_buffers`, `num_warps`, `split_k`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/gemm_common_gfx1250.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/gemm_common_gfx1250.py) · **Recent**
-
-Source documentation: Shared utilities for gfx1250 GEMM kernels (fp16 / mxfp4 / mxfp8).
-
-Symbols: `make_lds_copy_ops`, `make_sgpr_opaque`, `_lds_ptr`, `lds_load_b128_raw`, `lds_load_b32_raw`, `lds_store_b128_raw`, `workgroup_barrier`, `pipeline_fence`, `pipeline_fence_signal`, `pipeline_fence_wait`, `fmin_f32`, `fclamp_f32`, `_fma_f32`, `fused_silu_swiglu_elem`, `_tanh_f32`, `situv2_consts`, `fused_situv2_elem`, `batched_situv2`, `batched_silu_swiglu`.
-
-### `aiter/ops/flydsl/kernels/preshuffle_gemm.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/preshuffle_gemm.py) · **Recent**
-
-Source documentation: Preshuffle GEMM (layout API): f16/bf16/fp8/int8, ping-pong scf.for loop with scheduler hints.
-
-Symbols: `_get_preload`, `compile_preshuffle_gemm`.
-
-Parameters referenced in this file: `split_k`, `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
+- [`aiter/ops/flydsl/bpreshuffle_gemm_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/bpreshuffle_gemm_gfx1250.py) · *changed* — gfx1250 (WMMA) backend for the FlyDSL a8w8 bpreshuffle GEMM.
+  `run_preshuffle_gemm_a8_gfx1250`, `reduce_splitk_partials_gfx1250`, `parse_wmma_kernel_name`, `run_gemm_a8w8_bpreshuffle_gfx1250`, `_lazy_import`, `_as_1d_fp32`, `_launch_splitk_reduce`
+- [`aiter/ops/flydsl/gemm_a16w16_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a16w16_gfx1250.py) · *changed* — gfx1250 FlyDSL backend for the A16W16 GEMM: torch-facing wrapper.
+  `gemm_a16w16`, `_lazy_import`, `_p`, `_cached_launcher`, `_split_k_counters`
+- [`aiter/ops/flydsl/gemm_a16w16_policy.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a16w16_policy.py) · *changed* — Shape-aware policy selection for the FlyDSL A16W16 GEMM.
+  `GemmConfigPruner`, `gfx1250_lds_bytes`, `get_flydsl_ring_configs`, `get_flydsl_ring_splitk_configs`, `get_flydsl_a16w16_configs`, `_gfx1250_configs`, `_gfx1250_tdm_configs`
+- [`aiter/ops/flydsl/gemm_kernels.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_kernels.py) · *changed* — High-level FlyDSL GEMM APIs.
+  `flydsl_hgemm_kernel_name`, `get_flydsl_hgemm_kernel_params`, `flydsl_hgemm_policy_runs_on`, `flydsl_hgemm`, `flydsl_preshuffle_gemm_a8`, `_normalize_dtype_name`, `_validate_k_stagger`, `_validate_b_non_temporal` +9
+- [`aiter/ops/flydsl/kernels/gather_gemm_8wave.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gather_gemm_8wave.py) — 8-wave fused gather + kv_b_proj expansion for DeepSeek MLA on CDNA4 (gfx950).
+  `lds_block_n`, `BlockScale`, `StoreKV`, `compile_gather_kv_b_proj_8w`, `_raw`, `_gather_a_offsets`, `_WideG2SLoader`, `_pack_fp8` +1
+- [`aiter/ops/flydsl/kernels/gemm_a16w16_gfx950.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16w16_gfx950.py) · *changed* — Compute C[M, N] = A[M, K] @ B[K, N].
+  `GemmA16W16Gfx950Param`, `GemmABLoadContext`, `AsyncLoadTile`, `make_gemm_a16w16_gfx950_param`, `make_gemm_a16w16_gfx950_kernel_name`, `make_gemm_ab_lds_layouts`, `make_gemm_ab_load_context`, `async_load_to_lds` +10
+- [`aiter/ops/flydsl/kernels/gemm_a16w16_gfx950_utils.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16w16_gfx950_utils.py) · *changed*
+  `wait_vmcnt_and_barrier`, `wait_lds_and_barrier`, `get_llvm_ptr`, `store_global_f32_vec`, `BlockSwizzle`, `SplitKProtocol`, `make_lds_layout`, `make_transposed_lds_layout` +4
+- [`aiter/ops/flydsl/kernels/gemm_a16w16_kernel_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16w16_kernel_gfx1250.py) · *changed*
+  `apply_activation_scalar`, `compile_gemm_a16w16`, `_f32`
+- [`aiter/ops/flydsl/kernels/gemm_common_gfx1250.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_common_gfx1250.py) · *changed* — Shared utilities for gfx1250 GEMM kernels (fp16 / mxfp4 / mxfp8).
+  `get_flush_lds_size`, `flush_lds_store`, `make_lds_copy_ops`, `make_gemm_grid`, `make_sgpr_opaque`, `prefetch_kernel_code`, `lds_load_b128_raw`, `lds_load_b32_raw` +16
+- [`aiter/ops/flydsl/kernels/preshuffle_gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/preshuffle_gemm.py) · *changed* — Preshuffle GEMM (layout API): f16/bf16/fp8/int8, ping-pong scf.for loop with scheduler hints.
+  `compile_preshuffle_gemm`, `_get_preload`
+- [`aiter/ops/flydsl/gemm_a16w16_band.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a16w16_band.py) · **new** — Validated band-stream decode configurations and launch contract.
+  `band_stream_config`, `band_stream_name_supported`, `gemm_a16w16_band`
+- [`aiter/ops/flydsl/gemm_a16w16_ring.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/gemm_a16w16_ring.py) · **new** — Host op for the gfx950 small-M BF16 ring GEMM (``out = x @ w^T``, 1 <= M <= 128), e.g.
+  `ring_tiling`, `ring_tilings`, `ring_config`, `ring_name_tiling`, `ring_supported`, `shuffle_weight_ring`, `unshuffle_weight_ring`, `gemm_a16w16_ring` +3
+- [`aiter/ops/flydsl/kernels/gemm_a16w16_band_gfx950.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16w16_band_gfx950.py) · **new** — BF16 decode band-stream policy for gfx950.
+  `build_band_stream`, `_as_i32`, `_rsrc`, `_bstore`, `_swizzle_xor16`, `_lds_ptr3`, `_gep`
+- [`aiter/ops/flydsl/kernels/gemm_a16w16_ring_gfx950.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16w16_ring_gfx950.py) · **new** — BF16 small-M ring GEMM for gfx950: ``out[M, N] = x[M, K] @ w[N, K]^T``, 1 <= M <= 128.
+  `ring_depth`, `supported_shape`, `fits`, `compile_ring`, `_sb`, `_lds_ptr`, `_barrier`
+- [`aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py) · **new** — Skinny A16W16 GEMM for gfx950 (the FlyDSL HGEMM ``sk`` policy).
+  `skinny_config_error`, `compile_gemm_a16w16_skinny_gfx950`, `gemm_a16w16_skinny`
+- [`aiter/ops/flydsl/kernels/gemm_hooks.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/gemm_hooks.py) · **new** — Hooks: code that a persistent multi-role FlyDSL GEMM runs inside its kernel.
+  `GemmHooks`, `validate_roles`, `name_suffix`, `role_block_coords`, `make_host_steps`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/flydsl_tests/test_gemm_a16w16.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/flydsl_tests/test_gemm_a16w16.py)
+- [`op_tests/test_deepgemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_deepgemm.py)
+- [`op_tests/test_f4gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_f4gemm.py)
+- [`op_tests/test_flydsl_hgemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_flydsl_hgemm.py)
 
-- [op_tests/flydsl_tests/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/flydsl_tests/test_gemm_a16w16.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w16.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w16_gated.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w16_gated.py)
-- [op_tests/op_benchmarks/triton/bench_gemm_a16w16_gating.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_gemm_a16w16_gating.py)
-- [op_tests/test_deepgemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_deepgemm.py)
-- [op_tests/test_f4gemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_f4gemm.py)
-- [op_tests/test_flydsl_hgemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_hgemm.py)
-- [op_tests/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_a16w16.py)
-- [op_tests/test_gemm_codegen.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_codegen.py)
-- [op_tests/test_gemm_group32_interface.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_gemm_group32_interface.py)
-- [op_tests/test_opus_a16w16_gemm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_opus_a16w16_gemm.py)
-- [op_tests/triton_tests/gemm/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/__init__.py)
-- [op_tests/triton_tests/gemm/basic/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/__init__.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a16w16.py)
-- [op_tests/triton_tests/gemm/basic/test_gemm_a16w16_gated.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/basic/test_gemm_a16w16_gated.py)
-- [op_tests/triton_tests/gemm/batched/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/batched/__init__.py)
-- [op_tests/triton_tests/gemm/fused/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/fused/__init__.py)
-- [op_tests/triton_tests/gemm/grouped/__init__.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/grouped/__init__.py)
-- [op_tests/triton_tests/gemm/grouped/test_gmm.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/gemm/grouped/test_gmm.py)
-- [op_tests/triton_tests/torch_compile/test_compile_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/torch_compile/test_compile_gemm_a16w16.py)
+## Older notes
 
-## Performance and validation
-
-Measure packing and split-K reduction separately, then include both in the deployed operator cost. Keep accumulation and epilogue semantics unchanged.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](flydsl.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](flydsl.md) — dated; check their source revision before reusing a claim.

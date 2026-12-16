@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: splitk_streamk_gemm
 backend: triton
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Splitk streamk gemm — AITER triton
@@ -16,38 +15,31 @@ Entry points in this family have distinct input, layout and numerical contracts.
 
 Follow the public Python wrapper into the launchable Triton function. Tune only parameters that reach that launch; architecture-specific JSON and wrapper-derived split counts can override apparent defaults.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files:
 
-### `aiter/ops/triton/_triton_kernels/common/splitk_reduce.py`
+- 2026-11-24 — [Triton/Gluon] Add gemm_a16w32: bf16 x fp32-weight GEMM (fp32 FMA at small M, bf16x3 MFMA above) ([#7770](https://github.com/ROCm/aiter/pull/7770))
+- 2026-11-12 — [Triton/Gluon] Fused a16w16 GEMM with a separate tile and split-K per output ([#7228](https://github.com/ROCm/aiter/pull/7228))
+- 2026-10-22 — [Bugfix] Compute Triton split-K partial offsets in int64 ([#6758](https://github.com/ROCm/aiter/pull/6758))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/triton/_triton_kernels/common/splitk_reduce.py)
+## Files and entry points
 
-Symbols: `_gemm_splitk_reduce_kernel`, `_batched_gemm_splitk_reduce_kernel`.
-
-Parameters referenced in this file: `BLOCK_SIZE_M`, `BLOCK_SIZE_N`.
+- [`aiter/ops/triton/_triton_kernels/common/splitk_reduce.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/triton/_triton_kernels/common/splitk_reduce.py) · *changed*
+  `_gemm_splitk_reduce_kernel`, `_batched_gemm_splitk_reduce_kernel`, `_tile_on_xcd`, `_sum_splits_on_xcd`
+- [`aiter/ops/triton/gemm/fused/fused_gemm_a16w16_dual_splitk.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/triton/gemm/fused/fused_gemm_a16w16_dual_splitk.py) · **new** — Computes the 16 bit matmul Y = X x WT for W = [W1; W2] in one launch, with a separate tile size and split-K for each part: W1 is the first N1 = N - n2 rows, W2 the last n2 rows.
+  `fused_gemm_a16w16_dual_splitk`, `_part_splitk_params`
+- [`aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a16w16_dual_splitk.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/triton/_triton_kernels/gemm/fused/fused_gemm_a16w16_dual_splitk.py) · **new**
+  `_dual_splitk_tile`, `_fused_gemm_a16w16_dual_splitk_kernel`, `_dual_splitk_reduce_tile`, `_fused_gemm_a16w16_dual_splitk_reduce_kernel`, `_get_config`
+- [`aiter/ops/triton/utils/fused_splitk.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/triton/utils/fused_splitk.py) · **new** — Host side of fused split-K: per-stream arrival counters and the partials.
+  `split_counters`, `fused_splitk_workspace`, `_split_counters_keyed`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/tuning_tests/test_asm_splitk_guard.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/tuning_tests/test_asm_splitk_guard.py)
 
-- [op_tests/tuning_tests/test_asm_splitk_guard.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/tuning_tests/test_asm_splitk_guard.py)
+## Older notes
 
-## Performance and validation
-
-Compare identical inputs, layouts and outputs on the target architecture. Include preparation and postprocessing that execute in the live path.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](triton.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](triton.md) — dated; check their source revision before reusing a claim.

@@ -8,7 +8,7 @@ Use this page to pick at most a few files, read those, and go back to measuring.
 
 ## 1. Find the operator your kernel belongs to
 
-If one persistent kernel runs a whole decoder layer and exchanges data across tensor- or expert-parallel ranks, start with [timing and tuning a persistent monokernel](knowledge/general/profile_bottleneck/persistent_monokernel.md).
+If one persistent kernel runs a whole decoder layer (monokernel) or a whole multi-rank operator such as MegaMoE (megakernel), start with [monokernel/](knowledge/general/monokernel/README.md): when fusing pays, sync and residency rules, ranked levers, measurement and debugging.
 
 | Your kernel computes … | Read `knowledge/operator/…` |
 | --- | --- |
@@ -36,8 +36,9 @@ Inside an operator directory, read in this order and stop when you have a direct
    kernel's. A card in another language is a porting idea, not a recipe.
 3. `tuning.md`, `numerics.md`, `fusion.md` — short operator-specific notes.
 4. `backend/<lang>.md` — older GEAK implementation notes for one language (dated; check the date).
-5. `backend/<lang>_aiter.md` — walkthrough of the pinned AITER source for that language: file paths, entry points,
-   parameters, tests. Long reference pages: search them for the symbol or file you need instead of reading them.
+5. `backend/<lang>_aiter.md` — the AITER source for that language pinned to a recent commit (date in the page): what
+   changed upstream since the previous pin, files with entry points, tuned-config directories and tests. Regenerated
+   by `tools/agent/aiter_pages.py`.
 
 `corpus/decisions.yaml` is the machine-readable source of `cards.md`; read the card instead. `corpus/tuned_configs.yaml`
 (dense_gemm, scaled_quant_gemm) lists the tile configurations AITER ships per shape bucket: seeds for a config search.

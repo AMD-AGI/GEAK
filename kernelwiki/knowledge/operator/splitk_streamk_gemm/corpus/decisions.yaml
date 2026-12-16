@@ -499,3 +499,5 @@ shared_cards:
 - gemm-shape-regime-routing
 - gemm-streamed-operand-cache-policy
 - gemm-workgroup-xcd-mapping
+- two-wave-group-lds-reuse-race
+- decode-gemm-latency-levers

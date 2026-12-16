@@ -15,9 +15,45 @@ Design traits that some cards require (`requires`):
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`fmha-gfx950-flydsl-took-ck-fallbacks`](#fmha-gfx950-flydsl-took-ck-fallbacks) | performance | reported | flydsl/hip/triton/gluon | On gfx950, what made FlyDSL prefill attention beat the CK fallback, and which calls still belong to CK? |
+| [`mha-split-only-the-tail-tile`](#mha-split-only-the-tail-tile) | performance | reported | all | When one partial query tile per head leaves a whole extra wave of CUs, should the whole sequence be KV-split? |
 | [`prefill-live-path-and-phase`](#prefill-live-path-and-phase) | performance | reported | all | Which prefill path and phase actually benefit from an attention change? |
 | [`attention-online-softmax-mask`](#attention-online-softmax-mask) | semantics | source-only | triton/flydsl/gluon | How must tiled forward attention preserve masking and online softmax normalization? |
 | [`attention-query-kv-tile-pipeline`](#attention-query-kv-tile-pipeline) | performance | source-only | triton/gluon/flydsl | Which coupled decisions should be explored when changing attention tile sizes? |
+
+<a id="fmha-gfx950-flydsl-took-ck-fallbacks"></a>
+### On gfx950, what made FlyDSL prefill attention beat the CK fallback, and which calls still belong to CK?
+
+`fmha-gfx950-flydsl-took-ck-fallbacks` · performance · evidence: **reported** · applies: lang flydsl/hip/triton/gluon; gfx gfx950
+
+**When:** gfx950 prefill/extend attention (dense BSHD, varlen or paged batch prefill), bf16/fp16 or per-tensor fp8; the call is not one ASM v3 / mha_v4 / OPUS already serves
+**Try:**
+- Stage K/V into LDS with async DMA (gathered through the page table for paged KV) and overlap it with QK, online softmax and PV; read V^T from LDS with `ds_read_b64_tr_b16`/`_b8`.
+- Apply the mask only on diagonal and tail tiles; run the heaviest query tiles first; keep one GQA group on one XCD.
+- Pick 128 query rows when the grid still fills >= 80% of the CUs, else 64 (also smaller tiles for Sq <= 128).
+- For fp8 use the f8f6f4 32x32x64 / 16x16x128 MFMAs (2x the rate of the fp8 32x32x16 / 16x16x32); fold the q·k descale into the softmax scale and the v descale into the final normalisation; scale P by 2^8 before its fp8 cast so small probabilities stay normal.
+- A/B against the previous dispatch with the kill switches `AITER_DISABLE_FLYDSL_MHA_FWD=1`, `AITER_DISABLE_FLYDSL_VARLEN=1`, `AITER_DISABLE_FLYDSL_BATCH_PREFILL=1`.
+**Why:** These calls previously fell through to CK because ASM v3 needs seqlen_q > 128 and only a few configurations have ASM kernels; CK also faulted at hd64 and gave intermittent wrong output at page 16 + causal on gfx950.
+**Limits:** Upstream kept CK for sinks under a left window (the FlyDSL varlen kernel walks every key tile; CK 1.4-12.5x faster) and for soft cap on 128-row tiles (CK 1.02-1.73x faster). An AITER-default baseline after 2026-12-09 is already this FlyDSL path: record the AITER commit with every prefill-attention baseline.
+**Reported:**
+- gain reported: Dense flash_attn_func, MI355X, 18 shapes: 1.35x geomean vs CK, 18/18 faster (https://github.com/ROCm/aiter/pull/9749).
+- gain reported: flash_attn_varlen_func bf16/fp16 calls that ran on CK: 1.00-1.50x, ~1.18x geomean (https://github.com/ROCm/aiter/pull/9742).
+- gain reported: mha_batch_prefill_func linear KV: bf16 1.41x geomean (1.04-2.39x), fp8 2.20x (1.63-2.99x) over 72 configurations (https://github.com/ROCm/aiter/pull/9194).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md)
+
+<a id="mha-split-only-the-tail-tile"></a>
+### When one partial query tile per head leaves a whole extra wave of CUs, should the whole sequence be KV-split?
+
+`mha-split-only-the-tail-tile` · performance · evidence: **reported** · applies: lang all
+
+**When:** batch 1 (or few sequences), one workgroup per (head, query tile); the full tiles cover at least one full round of the CUs and a few tail tiles remain
+**Try:**
+- Run the full tiles unsplit and split only the tail rows over key ranges in a second launch; merge only those rows. Choose it with the same cost model as the uniform split and keep whichever is cheaper.
+**Why:** A uniform KV split shrinks the tail round only proportionally and pays a merge over every row; the tail-only split removes the round and merges a few rows.
+**Limits:** Not usable when the caller needs the LSE written in place by one launch.
+**Reported:**
+- gain reported: mha_v4 kv_splits=auto: 1.10x geomean on the MI355X shapes that take it (1.04-1.18x), 1.12x with short keys (https://github.com/ROCm/aiter/pull/9472).
+**Read more:** [asm_aiter.md](backend/asm_aiter.md)
 
 <a id="prefill-live-path-and-phase"></a>
 ### Which prefill path and phase actually benefit from an attention change?

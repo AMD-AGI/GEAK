@@ -1182,6 +1182,43 @@ cards:
       - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/where-the-headroom-is-not-and-the-two-floors-that-tell-you-s-quantized-gemm-gfx950-compute-bound.md
       artifacts: not_published
       verification: not_reproduced
+- id: decode-gemm-latency-levers
+  type: performance_candidate
+  axes:
+  - launch_overhead
+  - parallelism
+  - memory_access
+  match:
+    operator_families:
+    - scaled_quant_gemm
+    - dense_gemm
+    - batched_gemm
+    - splitk_streamk_gemm
+    target_languages:
+    - flydsl
+    - hip
+    - asm
+    gfx:
+    - gfx950
+  question: 'A decode-size block-scaled GEMM is latency-bound: which levers remove fixed cost rather than FLOPs?'
+  evidence_level: reported_experience
+  status: candidate_only
+  conditions:
+  - decode M (tens to a few hundred), prologue / split-K reduce / tile fill-drain dominate
+  actions:
+  - 'Preload kernel arguments: decode-size launches waited ~560 cycles on the first kernarg s_load (ATT trace).'
+  - Prefetch the next tile's scales one step early, off the MFMA critical path.
+  - Split K across the waves of one workgroup and reduce in LDS (no split-K workspace, no reduce launch).
+  - Persistent tiles only when the tile count is an exact multiple of the CU count (256·P), prefetching across tile boundaries.
+  why:
+  - At decode M the fixed costs exceed the MFMA time.
+  limitations:
+  - Gains are per row; upstream picked rows by interleaved cold-weight timing under CUDA graph on two GPUs.
+  experience:
+  - outcome: beneficial
+    summary: 'DeepSeek-V4.1 decode dense MXFP8 GEMMs: up to 7% per decode step on MI355X (https://github.com/ROCm/aiter/pull/9221).'
+  references:
+  - knowledge/operator/scaled_quant_gemm/backend/flydsl_aiter.md
 shared_cards:
 - flydsl-async-copy-by-family
 - flydsl-cshuffle-epilogue
@@ -1198,3 +1235,5 @@ shared_cards:
 - gemm-split-k-when-grid-underfills
 - gemm-streamed-operand-cache-policy
 - gemm-workgroup-xcd-mapping
+- two-wave-group-lds-reuse-race
+- flydsl-toolchain-bump-check-k-loop-waits

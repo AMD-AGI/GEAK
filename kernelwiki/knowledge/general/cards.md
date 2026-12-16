@@ -12,6 +12,11 @@ How to read a card:
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`aiter-baseline-moves-under-you`](#aiter-baseline-moves-under-you) | constraint | reported | all | What exactly is 'the AITER baseline', and how do you A/B against it? |
+| [`aiter-config-env-replaces-table`](#aiter-config-env-replaces-table) | constraint | reported | all | Does pointing `AITER_CONFIG_*` at a CSV add rows to AITER's tuned table? |
+| [`profiler-counter-units-and-cache-flush`](#profiler-counter-units-and-cache-flush) | constraint | reported | all | Which profiler and harness defaults distort memory-bound kernel numbers on MI355X? |
+| [`ut-arm-identity-traps`](#ut-arm-identity-traps) | constraint | reported | all | Which unit-test setups make two arms differ for reasons other than the kernel? |
+| [`graph-node-launch-floor`](#graph-node-launch-floor) | performance | reported | all | Under CUDA/HIP graph replay, what does each extra kernel launch cost, and what can host-side work save? |
 | [`method-causal-resource-model`](#method-causal-resource-model) | performance | reported | all | How should roofline and counter observations guide a concrete experiment? |
 | [`method-conditional-negative-results`](#method-conditional-negative-results) | performance | reported | all | When should an optimization direction that previously failed be tested again? |
 | [`method-end-to-end-attribution`](#method-end-to-end-attribution) | performance | reported | all | How should isolated improvements be evaluated as an end-to-end change? |
@@ -20,6 +25,93 @@ How to read a card:
 | [`method-live-binary-and-integration`](#method-live-binary-and-integration) | performance | reported | all | How can an optimization be tied to the code and call path that actually ran? |
 | [`method-paired-measurement-controls`](#method-paired-measurement-controls) | performance | reported | all | How can a small performance change be distinguished from measurement drift? |
 | [`method-register-limited-occupancy`](#method-register-limited-occupancy) | performance | reported | all | What resource limits occupancy on a matrix-core kernel? |
+
+<a id="aiter-baseline-moves-under-you"></a>
+### What exactly is 'the AITER baseline', and how do you A/B against it?
+
+`aiter-baseline-moves-under-you` · constraint · evidence: **reported** · applies: lang all
+
+**When:** the baseline or the deployment calls AITER's default dispatch
+**Try:**
+- Record the AITER commit (and FlyDSL version) with every baseline number; the default kernel for the same call changes between images.
+- Use AITER's own kill switches as the A/B control when they exist (e.g. `AITER_DISABLE_FLYDSL_MHA_FWD`, `AITER_DISABLE_FLYDSL_VARLEN`, `AITER_DISABLE_FLYDSL_BATCH_PREFILL`, `AITER_FLYDSL_KERNARG_PRELOAD=0`).
+- Confirm the kernel that actually ran by name in a profiler trace, not by the dispatch you expect.
+**Why:** Between 2026-10-21 and 2026-12-16 AITER moved gfx950 prefill attention and layernorm to FlyDSL, retuned MoE and GEMM rows, and changed fallbacks (bf16 preshuffled GEMM falls back to FlyDSL HGEMM when the asm table lacks the arch).
+**Limits:** A win against an old image may already be in the new one; a loss may be against a kernel that is now wrong-output-fixed and slower.
+**Reported:**
+- constraint: Dense/varlen/batch prefill FlyDSL defaults (https://github.com/ROCm/aiter/pull/9749, https://github.com/ROCm/aiter/pull/9742, https://github.com/ROCm/aiter/pull/9194); layernorm on FlyDSL (https://github.com/ROCm/aiter/pull/9426); bf16 bpreshuffle fallback (https://github.com/ROCm/aiter/pull/9564).
+**Read more:** [flydsl_aiter.md](../operator/attention_prefill_fmha/backend/flydsl_aiter.md)
+
+<a id="aiter-config-env-replaces-table"></a>
+### Does pointing `AITER_CONFIG_*` at a CSV add rows to AITER's tuned table?
+
+`aiter-config-env-replaces-table` · constraint · evidence: **reported** · applies: lang all
+
+**When:** an A/B or deployment overlays tuned rows through an `AITER_CONFIG_*` environment variable
+**Try:**
+- A single path replaces the whole shipped table (shipped + model_configs merge); it does not add to it. Build one pre-merged table (your rows first, `drop_duplicates` on gfx, cu_num, M, N, K keeping the first) and assert the shipped key set is a subset of it.
+- With a colon-joined list the merge happens, but the later lookup is last-wins: put your table last.
+- Prove engagement per shape with `AITER_LOG_TUNED_CONFIG=1` (kernel name per M,N,K) in a separate identity run, never in a timed leg; it adds jitter. Bit-identical outputs between arms are expected when only M/N tiling changed.
+**Why:** Nothing errors: the candidate silently loses the shipped tuning, gets slower on shapes that had rows and looks normal on shapes that did not.
+**Limits:** The fMoE table additionally matches only exact padded-M tiers with no downward fallback; take the token column from production logs (`using 2stage` lines), not intuition.
+**Reported:**
+- constraint: GEAK: a 4-row bf16 overlay shrank the loaded table from 3006 rows to 4 and reversed an in-run null control.
+**Read more:** [SKILL.md](expert_recipes/tuning/tuning-aiter/SKILL.md)
+
+<a id="profiler-counter-units-and-cache-flush"></a>
+### Which profiler and harness defaults distort memory-bound kernel numbers on MI355X?
+
+`profiler-counter-units-and-cache-flush` · constraint · evidence: **reported** · applies: lang all
+
+**When:** roofline, HBM-byte or decode A/B numbers on gfx950
+**Try:**
+- rocprofv3 `FETCH_SIZE`/`WRITE_SIZE` are KiB. A ratio to the model that is constant across sizes is a unit bug.
+- rocprof-compute 3.4.0 (ROCm 7.2) under-reports gfx950 HBM read bytes 2x (TCC_BUBBLE reads 0); compare its SOL and L2 panels, or use the size-class counters.
+- Flush caches before timed samples by reading a large buffer, not writing it: a 512 MiB `zero_()` leaves dirty lines whose write-back competes with the timed kernel and inflates candidates that read less HBM.
+- Eager event timing after a sync includes 35-45 us of host dispatch; do not use it as the roofline numerator.
+**Why:** These errors are silent and look like physics (cache residency, bandwidth headroom).
+**Limits:** Versions matter: ROCm 10's FETCH_SIZE did not show the 2x read under-count.
+**Reported:**
+- constraint: GEAK: write-flush decode MoE A/B read 1.40x; read-flush and no-flush read 1.10-1.13x.
+- constraint: GEAK: fixing the 2x read count moved a decode indexer from 48% to 93.5% of the HBM roof.
+**Read more:** [benchmarking_methodology.md](profile_bottleneck/benchmarking_methodology.md)
+
+<a id="ut-arm-identity-traps"></a>
+### Which unit-test setups make two arms differ for reasons other than the kernel?
+
+`ut-arm-identity-traps` · constraint · evidence: **reported** · applies: lang all
+
+**When:** an isolated A/B or correctness test of one kernel against a baseline
+**Try:**
+- Triton autotune: if the key omits the size that varies (e.g. seq), whichever arm runs first fixes the config; warm both arms on the same shape before any timed leg.
+- Triton on AMD specialises on storage size: a tensor whose storage is <= 2 GiB gets `pointer_range 32` (buffer ops). Shrinking a server-sized pool in the test compiles a different variant; int arguments == 1 become constexpr.
+- Rebuilding inputs per repetition can change routing: `moe_sorting` is not deterministic on identical inputs, so build arguments once outside the repeat loop before calling a kernel non-deterministic.
+- Hooks that capture reference I/O during CUDA graph capture record placeholder buffers (outputs all zero); capture from steady-state replay or an eager leg.
+- Run the candidate once in a process that imported the serving framework: sglang replaces `triton.next_power_of_2` with a plain function, which fails inside `@triton.jit`.
+**Why:** Each of these produced a confident but wrong verdict in GEAK runs.
+**Limits:** Framework- and version-specific; re-check on your image.
+**Reported:**
+- constraint: GEAK: a bit-identical candidate read 0.78x until both arms were warmed on the same shape.
+- constraint: GEAK: moe_sorting changed m_indices 4/4 rebuilds; differences sat only on ref==0 elements.
+**Read more:** [correctness_gates.md](expert_recipes/tuning/tuning-core/correctness_gates.md)
+
+<a id="graph-node-launch-floor"></a>
+### Under CUDA/HIP graph replay, what does each extra kernel launch cost, and what can host-side work save?
+
+`graph-node-launch-floor` · performance · evidence: **reported** · applies: lang all
+
+**When:** the deployment replays decode as a graph (vLLM/SGLang decode)
+**Try:**
+- Count launches first: on MI355X an empty Triton kernel inside a replayed graph costs 2.26-2.41 us regardless of grid, and graph nodes dispatch serially. A split-K + reduce pair pays this twice.
+- Do not credit host-side savings (Python dispatch, plan caches, launch argument packing) under graph replay; they are 0 there. Only device-side changes and removed nodes count.
+- When timing with graph replay, amortise the ~15 us per-replay constant: replay N copies (inner >= 20) and fit measured(N) = work + c/N.
+- Prefer fusing adjacent nodes, but measure the fused form: a 'last CTA does the reduce' fusion moved 32 reduce tiles into one CTA and cost 21.5 us to save 2.3 us.
+**Why:** Graph replay removes host launch cost but not the per-node dispatch on the GPU.
+**Limits:** Floor measured on gfx950 with the sglang-rocm 0.5.19 / ROCm 7.2 image; re-measure on other stacks.
+**Reported:**
+- gain reported: GEAK, GLM-5.2 decode: 4.6 of 10.04 us of a split-K + reduce attention seam was launch floor.
+- gain reported: GEAK, GLM-5.3-Flash with graph on: a GEMM wrapper rewrite with 1.617x isolated speedup (host 13.4 -> 7.0 us) gave -0.02% end to end; a device-side CK table change gave +1.73%.
+**Read more:** [graph_captured_benchmarking.md](expert_recipes/tuning/tuning-core/graph_captured_benchmarking.md)
 
 <a id="method-causal-resource-model"></a>
 ### How should roofline and counter observations guide a concrete experiment?

@@ -206,3 +206,4 @@ cards:
           backend: flydsl
 shared_cards:
 - attention-paged-kv-addressing
+- two-wave-group-lds-reuse-race

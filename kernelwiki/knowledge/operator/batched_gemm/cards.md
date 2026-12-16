@@ -51,6 +51,7 @@ How to read a card:
 
 ## Also relevant: cards owned by other operators
 
+- [`decode-gemm-latency-levers`](../scaled_quant_gemm/cards.md#decode-gemm-latency-levers) — A decode-size block-scaled GEMM is latency-bound: which levers remove fixed cost rather than FLOPs?
 - [`flydsl-async-copy-by-family`](../dense_gemm/cards.md#flydsl-async-copy-by-family) — Is global-to-LDS async copy a knob, a fixed fact, or unavailable — per FlyDSL kernel family and architecture?
 - [`flydsl-gfx942-path-gates`](../dense_gemm/cards.md#flydsl-gfx942-path-gates) — Which FlyDSL GEMM paths does gfx942 (MI300X) actually give you, and which does it silently switch or refuse?
 - [`flydsl-half-mfma-call-forms`](../dense_gemm/cards.md#flydsl-half-mfma-call-forms) — Which legal MFMA call forms can seed a FlyDSL f16/bf16 GEMM?

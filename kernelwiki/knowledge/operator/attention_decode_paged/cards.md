@@ -147,3 +147,4 @@ Design traits that some cards require (`requires`):
 - [`attention-mla-reduce-abi`](../mla_attention/cards.md#attention-mla-reduce-abi) — Which tensor and mapping invariants does the FlyDSL MLA reducer require?
 - [`attention-query-kv-tile-pipeline`](../attention_prefill_fmha/cards.md#attention-query-kv-tile-pipeline) — Which coupled decisions should be explored when changing attention tile sizes?
 - [`attention-split-kv-merge`](../mla_attention/cards.md#attention-split-kv-merge) — When splitting KV work, what information must the merge preserve?
+- [`two-wave-group-lds-reuse-race`](../dense_gemm/cards.md#two-wave-group-lds-reuse-race) — When wave groups share LDS buffers, what makes a kernel occasionally wrong under load?

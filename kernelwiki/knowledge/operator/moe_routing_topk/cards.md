@@ -15,10 +15,43 @@ Design traits that some cards require (`requires`):
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`topk-routing-degenerate-rows`](#topk-routing-degenerate-rows) | constraint | reported | all | Which router inputs break top-k kernels that pass random-input tests? |
+| [`moe-routing-preamble-one-kernel`](#moe-routing-preamble-one-kernel) | performance | reported | hip/flydsl/triton | Should the MoE routing preamble (top-k, sort, activation quant + scatter) be one kernel at decode? |
 | [`moe-sigmoid-dpp-selection`](#moe-sigmoid-dpp-selection) | performance | reported | hip | Can DPP-based selection improve sigmoid top-k for a fixed expert count? |
 | [`router-launch-and-selection-cost`](#router-launch-and-selection-cost) | performance | reported | all | Is router top-k limited by launch preparation or by the selection network? |
 | [`moe-herd-routing-profile`](#moe-herd-routing-profile) | constraint | source-only | flydsl | When is the specialized HERD routing path a valid candidate? |
 | [`moe-sort-padding-sentinels`](#moe-sort-padding-sentinels) | constraint | source-only | flydsl | Which outputs of expert sorting are part of the downstream GEMM ABI? |
+
+<a id="topk-routing-degenerate-rows"></a>
+### Which router inputs break top-k kernels that pass random-input tests?
+
+`topk-routing-degenerate-rows` · constraint · evidence: **reported** · applies: lang all
+
+**When:** any top-k / grouped top-k routing kernel, authored or baseline
+**Try:**
+- Add test rows that are all-NaN, rows with fewer valid experts than top-k, and tiny groups (2 experts per group). Require top-k distinct ids and finite weights on every row.
+- Do not use the same sentinel for 'invalid score' and 'already taken': once valid experts run out the argmax tie picks a taken or fake index.
+**Why:** Repeated ids are not inert at weight 0: fused MoE queues every (token, expert) pair, and persistent kernels that size queues for one entry per token fault the GPU.
+**Limits:** Production routers (e.g. 256/8/4/8) take other kernels and were unaffected; the bug shows in reduced routers and warmup NaNs.
+**Reported:**
+- constraint: topk_gating/topk_softmax repeated expert 0 on all-NaN warmup rows and faulted an emsort fMoE kernel (https://github.com/ROCm/aiter/pull/8385).
+- constraint: grouped_topk with 2 experts per group returned NaN weights for 12-16% of tokens (https://github.com/ROCm/aiter/pull/8855).
+**Read more:** [hip_aiter.md](backend/hip_aiter.md)
+
+<a id="moe-routing-preamble-one-kernel"></a>
+### Should the MoE routing preamble (top-k, sort, activation quant + scatter) be one kernel at decode?
+
+`moe-routing-preamble-one-kernel` · performance · evidence: **reported** · applies: lang hip/flydsl/triton; gfx gfx950
+
+**When:** decode-sized M (up to ~100 tokens) where each preamble kernel runs only 5-7 us
+**Try:**
+- Fuse grouped top-k, both moe_sorting phases and the MXFP4 quant-sort into one launch (two above ~104 tokens); fold the moe_buf zero-fill into it.
+- Time the whole preamble chain, not one kernel: `moe_sorting` is one Python call but two kernels.
+**Why:** Each boundary is a launch plus an HBM round trip; at decode those gaps cost more than the work.
+**Limits:** Upstream's first version is constrained to gfx950, bf16 in, hidden 4096, <= 512 experts, one expert group, biased grouped top-k.
+**Reported:**
+- gain reported: 4 kernels -> 1: 1.57-1.99x on the preamble at M 1-128 (E=320, top-8); up to 9% end to end at low concurrency (https://github.com/ROCm/aiter/pull/5150).
+**Read more:** [hip_aiter.md](backend/hip_aiter.md)
 
 <a id="moe-sigmoid-dpp-selection"></a>
 ### Can DPP-based selection improve sigmoid top-k for a fixed expert count?

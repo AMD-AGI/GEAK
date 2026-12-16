@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: attention_indexer
 backend: hip
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Attention index scoring and selection — AITER hip
@@ -16,65 +15,38 @@ These kernels compute or select scores used to choose sparse-attention tokens/pa
 
 HIP implementations are reached through JIT bindings or native wrappers. Track compile-time templates and dispatch conditions as well as launch dimensions; changing a source file requires confirming that the rebuilt module is loaded.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files:
 
-### `csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode.cu`
+- 2026-12-01 — [HIP] [Perf] topk sampled: a stable mode for topk_select's tie='low' and deterministic (gfx950) ([#7137](https://github.com/ROCm/aiter/pull/7137))
+- 2026-11-24 — [HIP] [JIT] Reland gfx950 prefill FP8 MQA logits with gfx950 arch guard ([#8507](https://github.com/ROCm/aiter/pull/8507))
+- 2026-11-23 — [HIP] [JIT] Add gfx950 prefill FP8 MQA logits ([#7183](https://github.com/ROCm/aiter/pull/7183))
+- 2026-11-13 — [HIP] Fix MSA nvfp4 prefill multi-arch build ([#7903](https://github.com/ROCm/aiter/pull/7903))
+- 2026-11-12 — [MSA] nvfp4 index key cache for the MSA indexer: decode and prefill scores ([#6958](https://github.com/ROCm/aiter/pull/6958))
+- 2026-10-28 — [HIP] [FlyDSL] [JIT] Reland topk per row gfx950 ([#5686](https://github.com/ROCm/aiter/pull/5686)) without building topk_plain on gfx1250 ([#7014](https://github.com/ROCm/aiter/pull/7014))
+- 2026-10-27 — [HIP] [FlyDSL] [JIT] Feat/topk per row gfx950 ([#5686](https://github.com/ROCm/aiter/pull/5686))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode.cu) · **Recent**
+## Files and entry points
 
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill.cu) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/sparse_attn/msa/pa_sparse_block_select.hpp`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/sparse_attn/msa/pa_sparse_block_select.hpp) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
-
-### `csrc/kernels/sparse_attn/msa/pa_sparse_block_select_entry.cu`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/csrc/kernels/sparse_attn/msa/pa_sparse_block_select_entry.cu) · **Recent**
-
-Native implementation or support code; inspect its callers and bindings to identify the selected specialization.
+- [`csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode.cu) · *changed*
+- [`csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill.cu)
+- [`csrc/kernels/sparse_attn/msa/pa_sparse_block_select.hpp`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sparse_attn/msa/pa_sparse_block_select.hpp) · *changed*
+  `launch_score_decode`, `launch_score_prefill`, `launch_topk`, `launch_topk_cp`
+- [`csrc/kernels/sparse_attn/msa/pa_sparse_block_select_entry.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sparse_attn/msa/pa_sparse_block_select_entry.cu) · *changed*
+  `sparse_arch_supported`
+- [`csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode_q2.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sparse_attn/msa/pa_sparse_block_score_decode_q2.cu) · **new**
+- [`csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill_nvfp4.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/sparse_attn/msa/pa_sparse_block_score_prefill_nvfp4.cu) · **new**
+  `pa_sparse_block_score_prefill_nvfp4_kernel`
+- [`csrc/kernels/fp8_mqa_logits.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/fp8_mqa_logits.cu) · **new**
+  `kernel`
+- [`csrc/kernels/topk_per_row_sampled_kernels.cu`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/topk_per_row_sampled_kernels.cu) · **new**
+  `__launch_bounds__`, `small_n_block`, `topk_small_n`, `plan_launch`, `launch_phase_b`, `topk_fused_impl`, `ws_layout`, `params_for` +8
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
-
-- [op_tests/multigpu_tests/test_msa_block_select_cp.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/multigpu_tests/test_msa_block_select_cp.py)
-- [op_tests/op_benchmarks/triton/bench_fp8_mqa_logits.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_fp8_mqa_logits.py)
-- [op_tests/op_benchmarks/triton/bench_pa_mqa_logits_mxfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/op_benchmarks/triton/bench_pa_mqa_logits_mxfp4.py)
-- [op_tests/test_flydsl_dcp_topk_merge.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_dcp_topk_merge.py)
-- [op_tests/test_flydsl_fp8_mqa_logits.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_fp8_mqa_logits.py)
-- [op_tests/test_flydsl_fp8_paged_mqa_logits.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_fp8_paged_mqa_logits.py)
-- [op_tests/test_flydsl_minimax_m3_index_score.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_minimax_m3_index_score.py)
-- [op_tests/test_flydsl_pa_mqa_logits_fp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_pa_mqa_logits_fp4.py)
-- [op_tests/test_flydsl_pa_mqa_logits_fp4_prefill.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_flydsl_pa_mqa_logits_fp4_prefill.py)
-- [op_tests/test_msa_block_select.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_msa_block_select.py)
-- [op_tests/test_pa_mqa_logits_mxfp4_opus.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_pa_mqa_logits_mxfp4_opus.py)
-- [op_tests/test_pa_mqa_logits_offset.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/test_pa_mqa_logits_offset.py)
-- [op_tests/triton_tests/attention/test_fp8_mqa_logits.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_fp8_mqa_logits.py)
-- [op_tests/triton_tests/attention/test_pa_mqa_logits_2d_context_lens.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_pa_mqa_logits_2d_context_lens.py)
-- [op_tests/triton_tests/attention/test_pa_mqa_logits_mxfp4.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/attention/test_pa_mqa_logits_mxfp4.py)
-- [op_tests/triton_tests/utils/pa_mqa_logits_mxfp4_ref.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/triton_tests/utils/pa_mqa_logits_mxfp4_ref.py)
-
-## Performance and validation
-
-Check selected indices as well as logits, including ties and masked pages. Keep scoring and top-k costs visible when evaluating sparse attention.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+- [`op_tests/multigpu_tests/test_msa_block_select_cp.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/multigpu_tests/test_msa_block_select_cp.py)
+- [`op_tests/test_flydsl_minimax_m3_index_score.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_flydsl_minimax_m3_index_score.py)
+- [`op_tests/test_msa_block_select.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_msa_block_select.py)

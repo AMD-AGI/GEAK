@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: moe_dispatch_combine
 backend: flydsl
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # MoE dispatch and combine — AITER flydsl
@@ -16,96 +15,58 @@ Dispatch moves tokens into expert-local order; combine reverses that mapping and
 
 FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define the implementation. Separate first-use compilation from steady-state timing.
 
-## Scope and evidence
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
 
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
+## Upstream changes since `e9995854a` (2026-10-21)
 
-## Implementation files and entry points
+Most relevant commits touching these files (10 more in `git log e9995854a..3d4c106a1` on these files):
 
-### `aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_kernel.py`
+- 2026-12-07 — [FlyDSL] MegaMoEInternode.required_vmm_bytes: size a caller's CCO communicator before construction ([#9294](https://github.com/ROCm/aiter/pull/9294))
+- 2026-12-02 — [FlyDSL] MegaMoEInternode.prepare_weights: lay raw MXFP4 expert weights out for the op ([#8583](https://github.com/ROCm/aiter/pull/8583))
+- 2026-12-01 — [FlyDSL] [AOT] Port the remaining AOT-replayed launchers to export_to_c ([#8911](https://github.com/ROCm/aiter/pull/8911))
+- 2026-11-26 — [FlyDSL] Launch the planner, GDN, conv3d, FP8 attention and MegaMoE launchers through the AOT cache ([#8600](https://github.com/ROCm/aiter/pull/8600))
+- 2026-11-25 — [FlyDSL] [Perf] Extend MegaMoE internode to EP32 A8W4 and tune the single-kernel pipeline ([#8082](https://github.com/ROCm/aiter/pull/8082))
+- 2026-11-21 — [FlyDSL] EP intranode dispatch: skip negative / out-of-range expert ids ([#7496](https://github.com/ROCm/aiter/pull/7496))
+- 2026-11-20 — [FlyDSL] [Feature] Add quantized attention-output intranode all-to-all for Ulysses sequence-parallel attention ([#7648](https://github.com/ROCm/aiter/pull/7648))
+- 2026-11-16 — [FlyDSL] MoE stage2: MXFP4 route-output reduction next to the FP8 one ([#7706](https://github.com/ROCm/aiter/pull/7706))
+- 2026-11-14 — [FlyDSL] [MoE] fused_moe: add a deterministic mode for MXFP4 MoE ([#6583](https://github.com/ROCm/aiter/pull/6583))
+- 2026-11-11 — [FlyDSL] Fix attention A2A MX Q-scale backing for mha_v4 query-tile gather ([#7804](https://github.com/ROCm/aiter/pull/7804))
+- 2026-11-06 — [FlyDSL] moe_reduce: guard against -1 topk_ids padding sentinel ([#7104](https://github.com/ROCm/aiter/pull/7104))
+- 2026-11-03 — [FlyDSL] Tune DSv4.1 EP8 A8W4 MegaMoE ([#7127](https://github.com/ROCm/aiter/pull/7127))
 
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_kernel.py) · **Recent**
+## Files and entry points
 
-Source documentation: FlyDSL intranode dispatch/combine kernels for EP MoE.
-
-Symbols: `_wave_uniform_i64`, `_pack_f32x4_to_fp8`, `make_dispatch_kernel`, `make_combine_kernel`, `make_dispatch_jit`, `make_combine_jit`.
-
-### `aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_op.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_op.py) · **Recent**
-
-Source documentation: Resolved tuned CSV path (kernel_type / ep_size kept for API compat).
-
-Symbols: `_device_cu_count`, `_check_block_num_resident`, `_resolve_launch_geometry`, `dtype_to_tuning_name`, `_detect_gpu_model`, `resolve_tuning_config_path`, `build_geometry_tuning_table_for_config`, `_dtype_elem_size`, `_is_fp4_dtype`, `_token_bytes_for`, `_token_view_dim_for`, `FlyDSLDispatchCombineConfig`, `build_p2p_table`, `FlyDSLDispatchGroupMajorOp`, `FlyDSLDispatchCombineIntraNodeOp`.
-
-### `aiter/ops/flydsl/kernels/moe_g2l_lut.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/moe_g2l_lut.py) · **Recent**
-
-Source documentation: EP global->local expert LUT build (FlyDSL), single-block parallel scan. Collapses the host ne + cumsum + sub + where chain (6 elementwise/scan launches) into one kernel: read the (E_global,) 0/1 expert_mask, scan first within each wave and then across wave totals, and write g2l_lut[i] = mask[i] ? prefix_incl[i]-1 : E (sentinel E = dropped route).
-
-Symbols: `build_moe_g2l_lut_module`.
-
-### `aiter/ops/flydsl/kernels/moe_gather_reduce.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/moe_gather_reduce.py) · **Recent**
-
-Source documentation: One-pass MoE gather-reduce (weighted) epilogue kernel (FlyDSL). Background ---------- After the per-expert stage2 GEMM, MoE output lives in a grouped layout grouped_out (E, max_m, model_dim): expert e holds its routed tokens in rows [0, counts[e]).
-
-Symbols: `_GatherRouteLds`, `_lds_li32`, `_lds_si32`, `_unpack_pair_to_f32`, `_pack_pair_from_f32`, `build_moe_gather_reduce_module`.
-
-Parameters referenced in this file: `BLOCK_THREADS`, `split_k`.
-
-### `aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/moe_reduce.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/moe_reduce.py) · **Recent**
-
-Source documentation: Routing reductions with cached JIT launchers.
-
-Symbols: `sorted_sum`, `invert_sorted_ids`.
-
-### `aiter/ops/flydsl/kernels/moe_reduce.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/moe_reduce.py) · **Recent**
-
-Source documentation: MoE topk-reduction kernel (FlyDSL, layout API). Y[t, d] = sum_k X[t, k, d], optionally gated by the EP validity mask (valid[t,k] = expert_mask[topk_ids[t,k]] != 0). Epilogue of stage2 mode="reduce", shared by every dtype's reduce path. Build a per-shape launcher with compile_moe_reduction (cached); the kernel's compile-time params are Constexpr so flyc specializes per shape/dtype.
-
-Symbols: `_moe_reduction_body`, `_pick_reduce_block`, `compile_moe_reduction`.
-
-### `aiter/ops/flydsl/kernels/moe_scatter_copy_preshuffle_scale.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/moe_scatter_copy_preshuffle_scale.py) · **Recent**
-
-Source documentation: Fused MoE route-gather + e8m0-scale preshuffle kernel (FlyDSL). Background ---------- The grouped a8w4 stage1 path needs the per-token MXFP8 e8m0 scale both *route-gathered* into the grouped per-expert layout and *preshuffled* into the WMMA layout the masked grouped GEMM consumes. Previously this was two passes: 1. scatter-copy a1_scale_token_u8[tok] -> a1_scale_raw[e, m] (row-major) 2.
-
-Symbols: `_emit_preshuffle_dword`, `build_moe_scatter_copy_preshuffle_scale_module`.
-
-Parameters referenced in this file: `BLOCK_THREADS`, `tile_k`.
-
-### `aiter/ops/flydsl/kernels/moe_scatter_copy_token.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/moe_scatter_copy_token.py) · **Recent**
-
-Source documentation: One-pass MoE route-gather (scatter-copy) kernel (FlyDSL). Background ---------- Before the stage1 GEMM, each token's quantized payload (and per-token scale) must be copied from the flat per-token layout into the grouped per-expert layout the masked grouped kernel consumes:: for e in range(E): toks = tokens routed to expert e # n = counts[e] of them grouped[e, :n] = a_payload[toks] # copy each token's row This kernel does that copy in one pass.
-
-Symbols: `build_moe_scatter_copy_token_module`.
-
-Parameters referenced in this file: `BLOCK_THREADS`.
+- [`aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_kernel.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_kernel.py) · *changed* — FlyDSL intranode dispatch/combine kernels for EP MoE.
+  `make_dispatch_kernel`, `make_combine_kernel`, `make_dispatch_jit`, `make_combine_jit`, `_pack_f32x4_to_fp8`
+- [`aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_op.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/flydsl_dispatch_combine_intranode_op.py) · *changed* — Resolved tuned CSV path (``kernel_type`` / ``ep_size`` kept for API compat).
+  `dtype_to_tuning_name`, `resolve_tuning_config_path`, `build_geometry_tuning_table_for_config`, `FlyDSLDispatchCombineConfig`, `group_major_capacity`, `GroupMajorPayloadArena`, `FlyDSLDispatchGroupMajorOp`, `FlyDSLDispatchCombineIntraNodeOp` +11
+- [`aiter/ops/flydsl/kernels/moe_g2l_lut.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_g2l_lut.py) — EP global->local expert LUT build (FlyDSL), single-block parallel scan.
+  `build_moe_g2l_lut_module`
+- [`aiter/ops/flydsl/kernels/moe_gather_reduce.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_gather_reduce.py) · *changed* — One-pass MoE gather-reduce (weighted) epilogue kernel (FlyDSL).
+  `build_moe_gather_reduce_module`, `_GatherRouteLds`, `_lds_li32`, `_lds_si32`, `_unpack_pair_to_f32`, `_pack_pair_from_f32`
+- [`aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/moe_reduce.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/moe_reduce.py) · *changed* — Routing reductions with cached JIT launchers.
+  `sorted_sum`
+- [`aiter/ops/flydsl/kernels/moe_reduce.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_reduce.py) · *changed* — MoE topk-reduction kernel (FlyDSL, layout API).
+  `compile_moe_reduction`, `_moe_reduction_body`, `_pick_reduce_block`
+- [`aiter/ops/flydsl/kernels/moe_scatter_copy_preshuffle_scale.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_scatter_copy_preshuffle_scale.py) · *changed* — Fused MoE route-gather + e8m0-scale preshuffle kernel (FlyDSL).
+  `build_moe_scatter_copy_preshuffle_scale_module`, `_emit_preshuffle_dword`
+- [`aiter/ops/flydsl/kernels/moe_scatter_copy_token.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_scatter_copy_token.py) · *changed* — One-pass MoE route-gather (scatter-copy) kernel (FlyDSL).
+  `build_moe_scatter_copy_token_module`, `build_moe_scatter_copy_compact_module`, `build_moe_scatter_copy_compact_pair_module`
+- [`aiter/ops/flydsl/kernels/mega_moe_internode/mega_moe_internode.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_internode/mega_moe_internode.py) · **new** — MegaMoE across two MI355 nodes (EP16, A4W4 or A8W4).
+  `build_window_layout`, `MegaMoEInternode`, `_CudaArrayView`, `_window_view`, `_CcoRuntime`, `_close_cco_resources`, `_as_bytes`
+- [`aiter/ops/flydsl/kernels/mega_moe_internode/single_kernel.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_internode/single_kernel.py) · **new** — Single fused MegaMoEInternode kernel: Stage1 and the fused Stage2 in one launch.
+  `compile_single_kernel`
+- [`aiter/ops/flydsl/kernels/mega_moe_internode/communication.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_internode/communication.py) · **new** — Device-side communication of MegaMoEInternode.
+  `load_i32_global_system`, `load_i64_global_system`, `publish_uncached`, `load_i32_global_system_relaxed`, `load_i64_global_agent_relaxed`, `load_i64_global_system_relaxed`, `store_i64_global_relaxed`, `store_i64_global_system_relaxed` +19
+- [`aiter/ops/flydsl/kernels/mega_moe_internode/stage2_pipeline.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_internode/stage2_pipeline.py) · **new** — Shared GEMM2/reduce/RAIL pipeline for one- and two-kernel launches.
+  `compile_stage2_pipeline`
+- [`aiter/ops/flydsl/kernels/mega_moe/dispatch.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/dispatch.py) · *changed* — Compact dispatch path for MegaMoE v2 stage1.
+  `DispatchSlot`, `emit_direct_fixed_slot_payload`, `emit_direct_fixed_slot_finalize`, `emit_dispatch_plan`, `emit_dispatch_group`, `emit_dispatch_payload`, `_load_fanout_pair`, `_wave_inclusive_scan_i32` +9
+- [`aiter/ops/flydsl/attention_a2a_intranode.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/attention_a2a_intranode.py) · **new** — Host wrapper for the FlyDSL single-tensor intranode push all-to-all.
+  `PackedRoleResult`, `AttentionA2AIntraNodeOp`, `_resolve_n_xcd`, `_payload_size`, `_scale_size`, `_scale_padding_size`, `_role_format`, `_require_raw_buffer_extent`
+- [`aiter/ops/flydsl/kernels/attention_output_a2a_intranode_kernel.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/attention_output_a2a_intranode_kernel.py) · **new** — Quantized inverse-Ulysses output all-to-all over MoRI peer writes.
+  `mxfp6_pack_extents`, `make_attention_output_a2a_kernel`, `make_attention_output_packed_copy_kernel`, `make_attention_output_packed_copy_jit`, `make_attention_output_a2a_jit`, `_ceil`, `_check_compile_target`, `_a4w4_scale_index`
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
-
-- [op_tests/multigpu_tests/test_dispatch_combine.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/multigpu_tests/test_dispatch_combine.py)
-
-## Performance and validation
-
-Validate duplicate routes, empty experts and output initialization. Include communication where the selected implementation uses it.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+- [`op_tests/multigpu_tests/test_dispatch_combine.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/multigpu_tests/test_dispatch_combine.py)

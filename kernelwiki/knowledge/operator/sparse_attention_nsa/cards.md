@@ -50,3 +50,7 @@ Design traits that some cards require (`requires`):
 **Limits:** This card does not establish indexer ranking correctness or a policy for duplicate selections.
 **Existing implementations:** gluon: The sparse MLA path isolates slot loading and cache gather helpers before its compute path.
 **Read more:** [README.md](README.md)
+
+## Also relevant: cards owned by other operators
+
+- [`stable-decode-topk-form-by-width`](../attention_indexer/cards.md#stable-decode-topk-form-by-width) — For a stable (deterministic) decode top-k, which launch form should a (rows, width, k) cell take?

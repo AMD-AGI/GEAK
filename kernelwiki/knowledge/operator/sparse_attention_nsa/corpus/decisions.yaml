@@ -114,4 +114,5 @@ cards:
       - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/sparse-attn-triton2triton-opt-gfx942-gfx950.md
       artifacts: not_published
       verification: not_reproduced
-shared_cards: []
+shared_cards:
+- stable-decode-topk-form-by-width

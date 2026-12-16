@@ -17,6 +17,8 @@ Design traits that some cards require (`requires`):
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`flydsl-toolchain-bump-check-k-loop-waits`](#flydsl-toolchain-bump-check-k-loop-waits) | constraint | reported | flydsl | After a FlyDSL/LLVM upgrade, why can an async-copy GEMM lose 13-27% with identical source? |
+| [`two-wave-group-lds-reuse-race`](#two-wave-group-lds-reuse-race) | constraint | reported | flydsl/hip/asm/gluon/triton | When wave groups share LDS buffers, what makes a kernel occasionally wrong under load? |
 | [`gemm-compiler-schedule-and-register-budget`](#gemm-compiler-schedule-and-register-budget) | performance | reported | all | When is an explicit GEMM pipeline worth replacing the compiler-selected loop? |
 | [`gemm-host-plan-cache`](#gemm-host-plan-cache) | performance | reported | all | When should a GEMM wrapper cache launch plans or temporary storage? |
 | [`triton-dot-accumulator-form`](#triton-dot-accumulator-form) | performance | reported | triton | Should the dot product receive the existing accumulator directly? |
@@ -36,6 +38,38 @@ Design traits that some cards require (`requires`):
 | [`gemm-shape-regime-routing`](#gemm-shape-regime-routing) | performance | source-only | flydsl | For each shape bucket, which backend did AITER's own tuner ship, and what does that imply for a FlyDSL kernel? |
 | [`gemm-streamed-operand-cache-policy`](#gemm-streamed-operand-cache-policy) | performance | source-only | flydsl | Which operand loads and output stores should carry a streaming (non-temporal) cache policy, and which should keep the default? |
 | [`gemm-workgroup-xcd-mapping`](#gemm-workgroup-xcd-mapping) | performance | source-only | flydsl | How should a FlyDSL GEMM map workgroup IDs onto output tiles and XCDs, and where does AITER already do it? |
+
+<a id="flydsl-toolchain-bump-check-k-loop-waits"></a>
+### After a FlyDSL/LLVM upgrade, why can an async-copy GEMM lose 13-27% with identical source?
+
+`flydsl-toolchain-bump-check-k-loop-waits` · constraint · evidence: **reported** · applies: lang flydsl; gfx gfx950
+
+**When:** FlyDSL GEMM with async global->LDS DMA for A and buffer loads for B in the K loop
+**Try:**
+- After any compiler bump, diff the K-loop ISA: look for `s_waitcnt vmcnt(0)` before each K-loop barrier where the design expects vmcnt(num_b_loads).
+- Fence the DMA (`rocdl.sched_barrier(0)` after the A DMA) and make the hot-loop scheduler budget only the B loads left in its region.
+**Why:** vmcnt retires in issue order; FlyDSL 0.5.5's LLVM hoists B loads above the A DMA, so every wait drains all loads and the next stage no longer overlaps the MFMAs.
+**Limits:** Measured on gfx950; gfx942 shipped rows use use_async_copy=0.
+**Reported:**
+- constraint: use_async_copy=1 rows went from 13-27% slower under 0.5.5 to within 1.4% of 0.5.3, bitwise identical (https://github.com/ROCm/aiter/pull/9316).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md)
+
+<a id="two-wave-group-lds-reuse-race"></a>
+### When wave groups share LDS buffers, what makes a kernel occasionally wrong under load?
+
+`two-wave-group-lds-reuse-race` · constraint · evidence: **reported** · applies: lang flydsl/hip/asm/gluon/triton
+
+**When:** two or more wave groups run the same loop offset by a barrier and reuse LDS tiles (B tile, exchange tile, C staging)
+**Try:**
+- `s_barrier` does not wait for other waves' outstanding LDS reads: issue `s_waitcnt lgkmcnt(0)` before the barrier that lets another group overwrite a tile, and retire `vmcnt` for global->LDS loads before reusing their destination.
+- In the C store, let each group read back only the LDS rows its own waves wrote.
+- Stress-test: thousands of launches with a 256 MiB-1 GiB copy running on a second stream, comparing every launch bit for bit to a reference launch. Identical-input launches that differ are a race, not numerics.
+**Why:** Issue timing alone orders the read before the overwrite; contention breaks it.
+**Limits:** Barriers cost little in the fixed kernels (+0.2-1% on 128x128 tiles).
+**Reported:**
+- constraint: FlyDSL half-tile HGEMM: 376/3000 (MiniMax-M3 Eagle row) and 1544/3000 launches wrong before, 0 after (https://github.com/ROCm/aiter/pull/9543).
+- constraint: ASM MLA decode objects on gfx950/gfx942 had the same class of LDS races (https://github.com/ROCm/aiter/pull/9518, https://github.com/ROCm/aiter/pull/9487, https://github.com/ROCm/aiter/pull/9329).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md), [asm_aiter.md](../mla_attention/backend/asm_aiter.md)
 
 <a id="gemm-compiler-schedule-and-register-budget"></a>
 ### When is an explicit GEMM pipeline worth replacing the compiler-selected loop?
@@ -483,6 +517,7 @@ Design traits that some cards require (`requires`):
 
 ## Also relevant: cards owned by other operators
 
+- [`decode-gemm-latency-levers`](../scaled_quant_gemm/cards.md#decode-gemm-latency-levers) — A decode-size block-scaled GEMM is latency-bound: which levers remove fixed cost rather than FLOPs?
 - [`flydsl-a8-data-movement-helpers`](../scaled_quant_gemm/cards.md#flydsl-a8-data-movement-helpers) — Which global-to-LDS and LDS-to-register helpers do the FlyDSL A8 and MoE GEMMs share, and which access widths do they fix?
 - [`flydsl-a8-interleaved-schedule`](../scaled_quant_gemm/cards.md#flydsl-a8-interleaved-schedule) — How does the FlyDSL A8 kernel interleave LDS reads, global loads and MFMAs, and how does that differ between gfx942 and gfx950?
 - [`flydsl-a8-legality`](../scaled_quant_gemm/cards.md#flydsl-a8-legality) — Which FlyDSL A8 / FP4 preshuffle-GEMM configurations are rejected before they can be slow?

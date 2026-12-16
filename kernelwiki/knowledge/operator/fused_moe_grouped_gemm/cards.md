@@ -12,7 +12,41 @@ How to read a card:
 
 | card | type | evidence | languages | question |
 | --- | --- | --- | --- | --- |
+| [`asm-mxfp4-fmoe-wrong-output-columns`](#asm-mxfp4-fmoe-wrong-output-columns) | constraint | reported | asm/flydsl/hip/triton | Can an AITER fused-MoE baseline on gfx950 be trusted element by element? |
+| [`mxmoe-decode-drop-sort-and-split-k`](#mxmoe-decode-drop-sort-and-split-k) | performance | reported | flydsl/hip/triton | At 1-8 decode tokens, where does a low-bit fused MoE lose time besides the GEMMs? |
 | [`fused-moe-prepare-partition-contract`](#fused-moe-prepare-partition-contract) | constraint | source-only | flydsl | What work partition and initialization are required before the fused MoE kernel? |
+
+<a id="asm-mxfp4-fmoe-wrong-output-columns"></a>
+### Can an AITER fused-MoE baseline on gfx950 be trusted element by element?
+
+`asm-mxfp4-fmoe-wrong-output-columns` · constraint · evidence: **reported** · applies: lang asm/flydsl/hip/triton; gfx gfx950
+
+**When:** gfx950 MXFP4 fused MoE whose tuned row selects an asm 1-stage kernel
+**Try:**
+- Check the whole output element-wise against an fp64/fp32 reference, including the last columns of model_dim; a mean or Frobenius error hides a few bad columns.
+- If the baseline selects `flat_novs_silu_16x128E` or `emsort_vs_silu_16xstkE`, it is wrong at fixed columns (model_dim-17 and model_dim-1; 8174/8175/8190/8191 at model_dim 8192). Do not count beating it as a win, and do not tolerance-match a candidate to it.
+**Why:** Fast-but-wrong rows were selected by the tuner; images older than the retune still ship them.
+**Limits:** Only the tuned rows were moved (12 rows: Qwen3.8-2.4T, Qwen3.5-397B, Muse Spark MXFP4 at 4-64 tokens); the kernels are unchanged, so any table naming them still breaks.
+**Reported:**
+- constraint: Per-element check reached 1.58-5.81x the bound with 5-183 elements over; correct replacements are 0.8-26.9% slower on 9 of 12 rows (https://github.com/ROCm/aiter/pull/9541).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md)
+
+<a id="mxmoe-decode-drop-sort-and-split-k"></a>
+### At 1-8 decode tokens, where does a low-bit fused MoE lose time besides the GEMMs?
+
+`mxmoe-decode-drop-sort-and-split-k` · performance · evidence: **reported** · applies: lang flydsl/hip/triton; gfx gfx950
+
+**When:** decode MoE with 1-8 tokens per rank, BM16 inline-quant GEMM1, few workgroups (24-96)
+**Try:**
+- Count launches first: at these sizes the route sort is a whole ~4-6 us launch. Let GEMM1 consume unsorted routes (each route already gets its own 16-row block) and drop the sort launch.
+- GEMM1 with only tens of workgroups is latency-bound on its serial K walk: split K across wave groups inside the workgroup (k_wave 2-4, partial sums reduced in LDS) and halve BN to double the workgroups.
+- Re-check the per-token-count winners: a pair tuned for 16 tokens can be 3x faster than the 8-token row.
+**Why:** With so few routes, sorting buys almost no reuse, and every boundary is a launch plus an HBM round trip.
+**Limits:** At 4-8 tokens the unsorted GEMMs slow by up to 2-2.6 us, so the gain shrinks; upstream marks rows that opt in (`_unsorted` / `_kw4` suffix in kernelName1) instead of changing the default.
+**Reported:**
+- gain reported: Skipping the BM16 sort: 1.03-1.36x on 47 gfx950 rows at 1-8 tokens (https://github.com/ROCm/aiter/pull/9360).
+- gain reported: GEMM1 K split kw4 + BN64 on DeepSeek-V4-Flash TP8: whole MoE call 1.20-1.29x at 1-4 tokens; Kimi-K3 EP8 8 tokens 183.3 -> 60.1 us by reusing the 16-token pair (https://github.com/ROCm/aiter/pull/9123).
+**Read more:** [flydsl_aiter.md](backend/flydsl_aiter.md)
 
 <a id="fused-moe-prepare-partition-contract"></a>
 ### What work partition and initialization are required before the fused MoE kernel?
@@ -36,7 +70,9 @@ How to read a card:
 - [`moe-communication-arena-lifetime`](../moe_dispatch_combine/cards.md#moe-communication-arena-lifetime) — Which host and synchronization invariants accompany device-side MoE communication?
 - [`moe-route-map-capacity`](../moe_dispatch_combine/cards.md#moe-route-map-capacity) — What is the mapping between token routes and grouped expert rows?
 - [`moe-route-quant-scatter-fusion`](../moe_dispatch_combine/cards.md#moe-route-quant-scatter-fusion) — What does fusing route mapping, MX quantization and scatter commit the consumer to?
+- [`moe-routing-preamble-one-kernel`](../moe_routing_topk/cards.md#moe-routing-preamble-one-kernel) — Should the MoE routing preamble (top-k, sort, activation quant + scatter) be one kernel at decode?
 - [`moe-shared-expert-readiness`](../shared_expert_fusion/cards.md#moe-shared-expert-readiness) — When may a fused collective consume the shared-expert partial?
 - [`moe-sort-padding-sentinels`](../moe_routing_topk/cards.md#moe-sort-padding-sentinels) — Which outputs of expert sorting are part of the downstream GEMM ABI?
 - [`moe-two-stage-intermediate`](../grouped_gemm_moe/cards.md#moe-two-stage-intermediate) — What must match at the gate/up to down-projection boundary?
 - [`moe-weighted-gather-dropped-routes`](../moe_dispatch_combine/cards.md#moe-weighted-gather-dropped-routes) — Where are route weights applied, and how are dropped routes excluded?
+- [`topk-routing-degenerate-rows`](../moe_routing_topk/cards.md#topk-routing-degenerate-rows) — Which router inputs break top-k kernels that pass random-input tests?

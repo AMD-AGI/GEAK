@@ -4,15 +4,15 @@ kind: implementation_knowledge
 operator: skinny_gemv_decode
 backend: hip
 provider: aiter
-source_commit: b3ad6c461703110dc36286265c16e453ef0e2dd2
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
 performance_status: not_measured_in_kernelwiki
 ---
 
 # Small-M decode GEMM: three HIP dispatch paths
 
-[AITER tuned GEMM](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/aiter/tuned_gemm.py) implements `skinny_gemm` for decode-sized projections. It selects three distinct native routes through [the custom-op bindings](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/aiter/ops/custom.py):
+[AITER tuned GEMM](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/tuned_gemm.py) implements `skinny_gemm` for decode-sized projections. It selects three distinct native routes through [the custom-op bindings](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/custom.py):
 
 | Solution index | Native entry | Wrapper behavior |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ performance_status: not_measured_in_kernelwiki
 | `1` | `LLMM1` | Uses `rows_per_block=4`. |
 | `2` | `wv_splitk_small_fp16_bf16` | Uses the specialized small FP16/BF16 route. |
 
-The [native kernel bodies](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/csrc/kernels/custom_kernels.cu) contain small/medium/large wave Split-K specializations. These were previously hidden in the generic custom-kernel category.
+The [native kernel bodies](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/csrc/kernels/custom_kernels.cu) contain small/medium/large wave Split-K specializations. These were previously hidden in the generic custom-kernel category.
 
 ## Selection and applicability
 
@@ -30,6 +30,6 @@ The default skinny-shape predicate requires FP16/BF16 and `K % 8 == 0`. Its regi
 
 ## Evidence and validation
 
-- [op_tests/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/b3ad6c461703110dc36286265c16e453ef0e2dd2/op_tests/test_gemm_a16w16.py)
+- [op_tests/test_gemm_a16w16.py](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/test_gemm_a16w16.py)
 
-Inspected at AITER `b3ad6c461703`. The variants above describe source implementations and dispatch contracts, not independently measured winners. Shared headers and generated instances are implementation components, not additional operators. No GPU tests or benchmarks were run for this page. Record the selected implementation, GPU, source/toolchain revisions, shapes, layouts, timing scope and correctness evidence before comparing performance.
+Re-checked against AITER `3d4c106a1` (2026-12-16): paths and named symbols still exist. Source contracts, not measured winners.

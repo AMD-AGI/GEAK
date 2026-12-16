@@ -40,8 +40,6 @@ expert_skills/
 ├── tuning/                    # locally maintained copy of imported tuning methods
 │   ├── tuning-<backend>/SKILL.md   #   one skill per backend, retaining source attribution
 │   └── validate/claims.py     #   its own executable validator (drives validation_status)
-├── _template/                 # SKILL_TEMPLATE.md + validation_manifest.yaml
-└── _contribute/               # the "add a skill to GEAK" skill: scaffold / validate / make_pr / SKILL.md
 ```
 
 Each skill lives in its own directory `skills/<id>/` so a skill that needs more than prose — a reference
@@ -101,13 +99,7 @@ Only `validated` skills are auto-applied; `stale` is demoted to a plain referenc
 
 ## Contributing
 
-See [`_contribute/SKILL.md`](_contribute/SKILL.md). Short version:
-
-```
-python _contribute/scaffold.py --id <slug> --operator <op> --scope <kernel|e2e>   # make skeleton + register
-$EDITOR skills/<slug>/skill.md                                                           # fill Procedure/Mechanism/Do-no-harm
-bash   _contribute/make_pr.sh <slug>                                               # validate (by scope) → set status → open PR
-```
+New skills are added on KernelWiki `main` (its `_contribute/` scaffold and validator are not carried on this branch).
 
 ## Canonical copy
 

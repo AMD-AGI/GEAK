@@ -94,4 +94,5 @@ cards:
   - No new speedup is established by the fused source.
   references:
   - knowledge/operator/qk_norm_rope_cache/README.md
-shared_cards: []
+shared_cards:
+- allreduce-residual-rmsnorm-lamport

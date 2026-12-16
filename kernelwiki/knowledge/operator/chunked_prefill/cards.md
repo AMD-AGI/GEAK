@@ -35,3 +35,4 @@ How to read a card:
 
 - [`attention-paged-kv-addressing`](../attention_decode_paged/cards.md#attention-paged-kv-addressing) — What must remain consistent when loading a paged KV cache?
 - [`attention-window-prefix-boundaries`](../sliding_window_attention/cards.md#attention-window-prefix-boundaries) — How do cached prefixes and sliding windows change the causal boundary?
+- [`fmha-gfx950-flydsl-took-ck-fallbacks`](../attention_prefill_fmha/cards.md#fmha-gfx950-flydsl-took-ck-fallbacks) — On gfx950, what made FlyDSL prefill attention beat the CK fallback, and which calls still belong to CK?

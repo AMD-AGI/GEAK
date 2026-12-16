@@ -110,6 +110,7 @@ Design traits that some cards require (`requires`):
 
 ## Also relevant: cards owned by other operators
 
+- [`decode-gemm-latency-levers`](../scaled_quant_gemm/cards.md#decode-gemm-latency-levers) — A decode-size block-scaled GEMM is latency-bound: which levers remove fixed cost rather than FLOPs?
 - [`flydsl-async-copy-by-family`](../dense_gemm/cards.md#flydsl-async-copy-by-family) — Is global-to-LDS async copy a knob, a fixed fact, or unavailable — per FlyDSL kernel family and architecture?
 - [`flydsl-gfx942-path-gates`](../dense_gemm/cards.md#flydsl-gfx942-path-gates) — Which FlyDSL GEMM paths does gfx942 (MI300X) actually give you, and which does it silently switch or refuse?
 - [`flydsl-half-mfma-call-forms`](../dense_gemm/cards.md#flydsl-half-mfma-call-forms) — Which legal MFMA call forms can seed a FlyDSL f16/bf16 GEMM?
@@ -125,3 +126,4 @@ Design traits that some cards require (`requires`):
 - [`gemm-shape-regime-routing`](../dense_gemm/cards.md#gemm-shape-regime-routing) — For each shape bucket, which backend did AITER's own tuner ship, and what does that imply for a FlyDSL kernel?
 - [`gemm-streamed-operand-cache-policy`](../dense_gemm/cards.md#gemm-streamed-operand-cache-policy) — Which operand loads and output stores should carry a streaming (non-temporal) cache policy, and which should keep the default?
 - [`gemm-workgroup-xcd-mapping`](../dense_gemm/cards.md#gemm-workgroup-xcd-mapping) — How should a FlyDSL GEMM map workgroup IDs onto output tiles and XCDs, and where does AITER already do it?
+- [`two-wave-group-lds-reuse-race`](../dense_gemm/cards.md#two-wave-group-lds-reuse-race) — When wave groups share LDS buffers, what makes a kernel occasionally wrong under load?

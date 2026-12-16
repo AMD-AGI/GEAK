@@ -4,10 +4,9 @@ kind: implementation_knowledge
 operator: fused_moe_grouped_gemm
 backend: flydsl
 provider: aiter
-source_commit: e9995854abbd935f0190b19abebe9938b6b90cca
-updated: 2026-10-21
+source_commit: 3d4c106a1424d50104477415def6f7f6feaea4c3
+updated: 2026-12-16
 evidence: source_reference
-performance_status: not_measured_in_kernelwiki
 ---
 
 # Fused MoE compute and communication — AITER flydsl
@@ -16,360 +15,136 @@ These paths fuse several stages of MoE, sometimes including inter-GPU communicat
 
 FlyDSL wrappers compile and cache specialized builders. The builder, layout helpers and wrapper arguments jointly define the implementation. Separate first-use compilation from steady-state timing.
 
-## Scope and evidence
-
-The source links below are pinned to AITER `e9995854abbd`. **Recent** means the file changed between 2026-07-21 and this snapshot. The symbol lists and parameter names are extracted from source; they include helpers as well as entry points. They do not certify runtime dispatch, hardware support or a measured speedup.
-
-## Implementation files and entry points
-
-### `aiter/ops/flydsl/comm_fused_moe_host.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/comm_fused_moe_host.py) · **Recent**
-
-Source documentation: Production host runtime for communication-fused FlyDSL MoE. Set AITER_COMM_FUSED_WINDOW_MXFP8_FALLBACK=1 before runner creation to temporarily replay Window AR with dynamic MXFP8 partial and reduced payloads.
-
-Symbols: `ShapeKey`, `_gpu_model_from_pci`, `get_gpu_model`, `_window_mxfp8_fallback_enabled`, `_mori_communicator`, `is_flydsl_comm_fused_moe_available`, `_int_value`, `_mega_defaults`, `config_name`, `config_record`, `_config`, `_check_block_m`, `_optional_float`, `_select_candidate`, `_comm_configs`, `_winner_table`, `winners_for`, `_align_bytes`, `_symmetric_allocation_bytes`, `_symmetric`, `_packed_offsets`, `_packed_symmetric`, `_window_workspace_sizes`, `_runner_workspace_bytes`, `_WindowWorkspaceLayout`, `_optional_ptr`, `_WindowPhaseView`, `_create_communicator`, `_register`, `_barrier`, `_barrier_pair`, `_bind_inter_layout`, `_stage2_args`, `_clear_missing_routes`, `_RuntimeLayoutRunner`, `_MegakernelRunner`, `_WindowRunner`, `_DirectRunner`, `create_runner`, `_LazyRunners`, `create_flydsl_comm_fused_runners`.
-
-Parameters referenced in this file: `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/mega_moe_tp.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/mega_moe_tp.py) · **Recent**
-
-Source documentation: Tensor-parallel MoE layer as one kernel (MegaMoE TP), gfx950. Experts are replicated over the TP group and inter_dim is sharded; one launch runs the collectives around GEMM1 + activation + GEMM2 of this rank's inter slice. comm_mode: "ag_rs" (sequence-parallel in/out) or "ar" (replicated in, all-reduced out). Weights are MXFP4 (shuffle_weight(16, 16) + e8m0_shuffle).
-
-Symbols: `mega_moe_tp_supported`, `MegaMoeTPConfig`, `MegaMoeTP`.
-
-### `aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/collectives.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/collectives.py) · **Recent**
-
-Source documentation: Communication and synchronization primitives for comm-fused MoE.
-
-Symbols: `peer_base`, `spin_until_epoch_i32_system`, `spin_until_epoch_i32_agent`, `buffer_tensor_from_addr`, `load_buffer`, `store_buffer`, `load_bf16`, `store_bf16`, `compile_epoch_barrier`, `compile_epoch_barrier_pair`, `e8m0_scale`, `pack_fp8_words`, `mxfp4_e8m0_scale`, `pack_mxfp4_8`, `_pack_mxfp4_32`, `_unpack_mxfp4_32`, `quantize_group32`, `decode_scaled_fp8_f32`, `decode_fp8_words`, `load_fp8_words`, `load_e8m0_scale`, `store_fp8_words`, `_reduce_tp_partial_group`, `emit_tp_reduce_scatter`, `emit_tp_all_gather`.
-
-### `aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/config.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/config.py) · **Recent**
-
-Source documentation: Configuration and workspace layouts for gfx950 A8W4 comm-fused MoE.
-
-Symbols: `Shape`, `_align_up`, `_mxfp8_scale_bytes`, `MegakernelConfig`, `WindowConfig`, `DirectConfig`.
-
-Parameters referenced in this file: `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/direct.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/direct.py) · **Recent**
-
-Source documentation: Direct BF16 reduce-scatter and shared-expert addition.
-
-Symbols: `_reduce`, `compile_reduce_scatter_add`.
-
-### `aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/megakernel.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/megakernel.py) · **Recent**
-
-Source documentation: Single-launch Stage2 producer/consumer kernel. Producer workgroups run the natural-grid route GEMM. Completion is tracked per N tile; the final service_groups producers become communication consumers and execute the selected direct, reduce-broadcast, or reduce-scatter/all-gather path. This keeps the native GEMM tiling and avoids an artificial window.
-
-Symbols: `_decode_scaled_fp8_bf16`, `_mxfp8_scale`, `_store_mxfp8_scale`, `_load_mxfp8_scale`, `emit_service_tile`, `compile_megakernel`.
-
-Parameters referenced in this file: `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/producer.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/producer.py) · **Recent**
-
-Source documentation: Prepare route storage and adapt its ABI to the MXMoE GEMM2 producer.
-
-Symbols: `compile_mark_written_routes`, `compile_clear_missing_routes`, `resolve_route_input_row`, `_input_row_resolver_for`, `compile_megakernel_producer`, `compile_window_producer`.
-
-Parameters referenced in this file: `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/window.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/window.py) · **Recent**
-
-Source documentation: Windowed GEMM2 and TP communication family.
-
-Symbols: `_producer_spatial_tag`, `_payload_tags`, `_producer_tile_index`, `_compose_compute`, `_compile_compute`, `compile_compute`, `_emit_local`, `_compose_cycle`, `compile_cycle`, `compile_drain`.
-
-Parameters referenced in this file: `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/dispatch.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/dispatch.py) · **Recent**
-
-Source documentation: Compact dispatch path for MegaMoE v2 stage1.
-
-Symbols: `DispatchSlot`, `_load_fanout_pair`, `_wave_inclusive_scan_i32`, `_wave_reduce_max_i32`, `_increment_i32`, `_classify_fanout_wave_route`, `_configure_payload_geometry`, `_store_expert_metadata`, `_initialize_section_ready`, `_copy_token_row`, `_publish_tile_range`, `emit_direct_fixed_slot_payload`, `emit_direct_fixed_slot_finalize`, `_derive_allgather_offsets`, `_derive_next_fanout_pairs`, `emit_dispatch_plan`, `emit_dispatch_group`, `emit_dispatch_payload`.
-
-Parameters referenced in this file: `BLOCK_HIST`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/envs.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/envs.py) · **Recent**
-
-Source documentation: Every environment variable MegaMoEV2 reads, in one place. Read through this module (envs.AITER_MEGA_...) rather than os.environ. A value is read when it is accessed, so the caller decides when it takes effect: at import, when a kernel is compiled, or when an instance is built.
-
-Symbols: `_flag`, `__getattr__`, `__dir__`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/gemm1.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/gemm1.py) · **Recent**
-
-Source documentation: GEMM1 compute shared by fused MegaMoE v2 stage1 and its standalone interface.
-
-Symbols: `_LdsF32View`, `do_tile`, `build_fused_gemm1`, `compile_gemm1`, `gemm1_kernel`.
-
-Parameters referenced in this file: `tile_k`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/gemm2.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/gemm2.py) · **Recent**
-
-Source documentation: GEMM2 compute for fused MegaMoE v2 stage2.
-
-Symbols: `scale_view`, `scale_mma_atoms`, `mma_one_j`, `issue_a_load_lds_dt`, `gemm2_compute_v2`, `_spart_output_tile_index`, `_resolve_g2_knobs`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/gemm_util.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/gemm_util.py) · **Recent**
-
-Source documentation: A8W4/A4W4 GEMM utilities for MegaMoE v2 Stage1.
-
-Symbols: `_load_row_map_subgroup`, `wait_lds_barrier`, `TileScheduler`, `ATileLoader`, `AS2RLoader`, `BWeightLoader`, `BScaleLoader`, `AScaleLoader`, `MfmaScaleGU`, `_group_absmax`, `_e8m0_scale`, `SiluQuantEpilogue`.
-
-Parameters referenced in this file: `tile_n`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/mega_moe_config.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/mega_moe_config.py) · **Recent**
-
-Source documentation: Static MegaMoEV2 configuration rules for MI355X.
-
-Symbols: `fixed_stage1_epoch_slot`, `fixed_stage1_epoch_slot_count`, `Stage1Config`, `stage1_bundle_identity`, `Stage2Config`, `MegaMoEConfig`, `Stage2BundleKey`, `MegaMoEBundleEntry`, `MegaMoEBundlePlan`, `nearest_token_bucket`, `mtpr_config_class`, `_fixed_dispatch_cu`, `_select_fixed_stage1`, `_select_bounded_stage1`, `_select_large_stage1`, `_select_bounded_stage2`, `_select_large_stage2`, `_select_bucket_config`, `_replace_config`, `_TuningContext`, `_fp4_common_prelude`, `_tune_r1`, `_tune_v4_pro`, `_tune_kimi_k3`, `NetworkProfile`, `_match_network`, `select_mega_moe_config`, `build_mega_moe_bundle_plan`.
-
-Parameters referenced in this file: `tile_k`, `tile_m`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/mega_moe_prepare.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/mega_moe_prepare.py) · **Recent**
-
-Source documentation: Low-resource compact-dispatch prepare kernel for MegaMoE Stage1.
-
-Symbols: `compile_mega_moe_prepare`, `run_mega_moe_prepare`, `preload_mega_moe_prepare`.
-
-Parameters referenced in this file: `tile_m`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py) · **Recent**
-
-Source documentation: Fused Stage1 dispatch with FP8/FP4 activation and FP4-weight GEMM1.
-
-Symbols: `_Stage1KernelSpec`, `_validate_fixed_slot_geometry`, `_validate_dispatch_capacity`, `compile_mega_moe_stage1`, `compile_mega_moe_stage1_bundle`, `run_mega_moe_stage1`, `run_mega_moe_stage1_bundle`, `preload_mega_moe_stage1_bundle`.
-
-Parameters referenced in this file: `tile_k`, `tile_m`, `tile_n`, `waves_per_eu`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2.py) · **Recent**
-
-Source documentation: Fused GEMM2 and weighted cross-rank P2P scatter.
-
-Symbols: `_fp8_scale_for_leader`, `p2p_scatter_epilog`, `_stage2_lds_bytes`, `compile_mega_moe_stage2`, `_get_g2_launch`, `run_mega_moe_stage2`, `preload_mega_moe_stage2`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2_aligned_pair.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2_aligned_pair.py) · **Recent**
-
-Source documentation: Aligned common-row fusion for MegaMoE Stage2. The Stage1 fanout planner lays the selected experts' common routes out in the same order. This kernel consumes those two contiguous sections, evaluates the two experts sequentially with one accumulator set, and scatters their weighted sum once. The ordinary Stage2 kernel concurrently handles all residual rows.
-
-Symbols: `_store_accumulator_tile`, `_pair_routewise_half_scatter`, `compile_mega_moe_stage2_aligned_pair`, `run_mega_moe_stage2_aligned_pair`, `preload_mega_moe_stage2_aligned_pair`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/mega_moe_v2.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/mega_moe_v2.py) · **Recent**
-
-Source documentation: MegaMoE v2 fused dispatch, GEMM1, GEMM2, and combine implementation.
-
-Symbols: `MegaMoEV2`.
-
-Parameters referenced in this file: `BLOCK_HIST`, `tile_k`, `tile_n`.
-
-### `aiter/ops/flydsl/kernels/mega_moe/quant.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe/quant.py) · **Recent**
-
-Source documentation: FlyDSL 1x32 MXFP4/MXFP8 quantization with E8M0 scales.
-
-Symbols: `_load_i32x4`, `_store_i32x4`, `emit_per_1x32_mx_fp8_group`, `emit_per_1x32_mx_fp4_group`, `build_per_1x32_mx_quant_module`, `_get_launcher`, `per_1x32_mx_quant`, `build_mxfp4_moe_scale_sort_module`, `mxfp4_moe_scale_sort`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/combine.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/combine.py) · **Recent**
-
-Source documentation: Barrier-wait and top-k reduce kernel for gfx1250 Stage2-fused MegaMoE.
-
-Symbols: `_make_combine_fused_sync`, `combine_reduce_lds_bytes`, `_make_combine_fused_reduce`.
-
-Parameters referenced in this file: `num_warps`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/compact_plan.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/compact_plan.py) · **Recent**
-
-Source documentation: Send-side compact route plan for gfx1250 TDM dispatch. A low-LDS persistent-enough grid counts every local route into (dest_rank, local_expert) buckets, allgathers the histogram, then writes the destination compact row into tok_map. Dispatch copies payload straight onto that row, so the receiver never runs moe_route_g2l_lds.
-
-Symbols: `compact_plan_waves`, `_align32`, `compact_hist_layout`, `compact_hist_stride`, `compact_done_nbytes`, `_wave32_inclusive_scan_i32`, `compact_row_capacity`, `compile_tdm_compact_plan`.
-
-Parameters referenced in this file: `tile_m`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/config.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/config.py) · **Recent**
-
-Source documentation: gfx1250-only launch geometry for Stage2-fused MegaMoE.
-
-Symbols: `_select_dispatch_config`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/dispatch_tdm.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/dispatch_tdm.py) · **Recent**
-
-Source documentation: FlyDSL intranode EP dispatch driven by the gfx1250 Tensor Data Mover. A TDM moves a whole payload row on one descriptor. Routes are one lane each (WAVE / topk tokens per wave); a wave dedups a token's same-peer routes with a ballot + mbcnt_lo match-any. Recv slots are reserved one remote atomic per (block, peer) off an LDS histogram.
-
-Symbols: `_align`, `tdm_tokens_per_wave`, `tdm_stage_capacity`, `tdm_lds_bytes`, `_tile_bytes`, `tdm_max_warps`, `_make_dispatch_tdm`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/mega_moe.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/mega_moe.py) · **Recent**
-
-Source documentation: gfx1250 Stage2-fused MegaMoE host pipeline.
-
-Symbols: `_combine_tile`, `read_dispatch_wire_env`, `_DispatchWire`, `_align_up`, `_compact_gemm_align_m`, `_mori_dispatch_schedule`, `SymmetricArena`, `MegaMoEConfig`, `Routing`, `MegaMoEGfx1250`.
-
-Parameters referenced in this file: `tile_m`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_gather_shim.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_gather_shim.py) · **Recent**
-
-Source documentation: Vendored TDM gather-mode API for gfx1250 (self-contained, no FlyDSL patch). Lets aiter kernels issue indexed TDM stores against a *stock* FlyDSL wheel -- i.e. without the FlyDSL-side change that taught make_tensor_gather_descriptor to accept a fly lds_view / pointer-based LDS index. Adapted from FlyDSL's expr/rocdl/tdm_ops.py (MI400 ISA S4.10.3.2 gather mode); it bottoms out on the low-level rocdl.tensor_store_from_lds 5-group intrinsic, which the wheel exposes.
-
-Symbols: `compute_padding_encoding`, `TDMGatherDescriptor`, `_byte_offset_to_i64`, `_zero_dgroup_v8i32`, `make_tensor_gather_descriptor`, `make_tensor_gather_dgroup0`, `tensor_store_gather`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_prims.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_prims.py) · **Recent**
-
-Source documentation: gfx1250 TDM (Tensor Data Mover) descriptors over RAW 64-bit addresses. tdm_ops.make_tensor_descriptor_2d derives the global base from a fly memref/tensor, which the EP dispatch cannot supply: a payload's destination is a *peer's* copy of a symmetric region, i.e. the integer lsa_ptr(pe, off), a runtime value rather than a kernel tensor argument. So GROUP0 is packed by hand from an i64 address plus an LDS byte address, and GROUP1 from the compile-time tile geometry.
-
-Symbols: `_i32`, `tdm_group1`, `tdm_group1_rows_4b`, `tdm_plan_xfer_4b`, `tdm_group0`, `tdm_load`, `tdm_store`, `tdm_wait`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_gfx1250/types.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_gfx1250/types.py) · **Recent**
-
-Source documentation: Private host-side types for the gfx1250 MegaMoE pipeline.
-
-Symbols: `GpuPointerView`, `_from_gpu_ptr`, `Stage2ScatterContext`.
-
-Parameters referenced in this file: `tile_m`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/bigm_compute.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/bigm_compute.py) · **Recent**
-
-Source documentation: Host side of the big-M path of MegaMoeTP.forward (the kernel: compile_bigm_kernel in mega_moe_tp_kernel.py): MegaMoeTPBigM (the SDMA queues and hipIpc arena, buffers, per-batch plans, launches), the disk cache of the compiled kernels, the bf16 row gather of the fused tail.
-
-Symbols: `_kernel_sources`, `_bigm_digest`, `_bigm_cache_dir`, `_warn_once`, `_private`, `_bigm_cached`, `_warn_spills`, `_hip`, `_hip_check`, `_kcopy`, `_CudaBuf`, `MegaMoeTPBigM`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/common.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/common.py) · **Recent**
-
-Source documentation: Device helpers shared by the MegaMoE TP and SpRsNorm kernels.
-
-Symbols: `_attr`, `_u`, `i32`, `_LazyTy`, `_ty`, `lds_ptr`, `lds_ld`, `lds_ld_i32`, `lds_st`, `lds_p`, `gptr`, `lds_atomic_add`, `lds_atomic_or`, `lds_ld_acq`, `lds_st_rel`, `lds_cas`, `_ctpop`, `g_ld_rel`, `g_ld_sys`, `g_st_sys`, `g_add_agent`, `g_or_agent`, `g_ld_i32`, `uni`, `uni64`, `rsrc`, `bld`, `bst`, `_dma`, `dma16`, `dma4`, `wait_vm`, `wait_lgkm0`, `amax`, `fp4_pack`, `fp8x4_pack`, `fp8x4_unpack`, `e8_scale`, `fp8x8_decode`, `mxfp8x8`, `scales4`, `bf16_bits`, `pack_bf16x2`, `bf16x8_to_f32`, `pack_bf16x8`, `sum_live`, `wave_red`, `wave_rank`, `_swap`, `swap16`, `swap32`, `widen`, `mfma`, `cat8`, `now`, `before`, `alive`, `spin_lds_ge`, `spin0`, `poll_sys_ge`, `i8x4_pack`, `i8x4_unpack`, `f32_bits_add`, `f32_bits_max`, `i4x8_pack`, `i4x8_unpack`, `_read`, `tuned_rows`, `nearest`, `device_key`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/communication.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/communication.py) · **Recent**
-
-Source documentation: Per-instance device helpers (ctrl / peer addressing, LL packets, barriers, error reports, route gather) and the communication: the input all-gather, and the ReduceScatter of the GEMM2 partials (ar: plus the all-gather of the sums) with its final sums, LL packets, comm wave roles and the per-launch init / finish.
-
-Symbols: `build_communication`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/gemm.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/gemm.py) · **Recent**
-
-Source documentation: GEMM1 (gate / up + activation + quant of the intermediate into LDS) with its A loader wave, and GEMM2 (down projection) of a unit into the route regions.
-
-Symbols: `build_gemm`, `bigm_lds`, `build_bigm_unit`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp.py) · **Recent**
-
-Source documentation: Host side of the single-kernel TP MegaMoE (launch configs, buffers, launches).
-
-Symbols: `LaunchCfg`, `_allocation_base`, `_ipc_open`, `_ipc_close`, `_no_expandable_segments`, `_Slice`, `SymmetricArena`, `MegaMoeTPLDSError`, `_mt_table`, `MegaMoeTPEngine`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_config.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_config.py) · **Recent**
-
-Source documentation: Compile-time layout (flag / ctrl / LDS slots), shape limits and the per-instance KernelCtx shared by the parts of the fused TP MegaMoE kernel.
-
-Symbols: `mega_moe_tp_shape_supported`, `_nsk2_for`, `gemm2_group_step`, `gemm2_chunk_groups`, `mega_moe_tp_consts`, `KernelCtx`, `kernel_config`, `i8_row_bytes`, `unit_cap`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_kernel.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_kernel.py) · **Recent**
-
-Source documentation: Fused TP MegaMoE kernel (a4w4, gfx950): the fused tail norm, the wave roles, the kernel entry and its launcher. The device code is built per instance by the build_* parts (communication, gemm, schedule) over one shared KernelCtx.
-
-Symbols: `compile_mega_moe_tp`, `compile_bigm_kernel`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/schedule.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/schedule.py) · **Recent**
-
-Source documentation: Unit scheduling: dynamic (active-expert row-chunk plan) and LB (two-phase GEMM1 / GEMM2 units claimed by whichever CTA is free).
-
-Symbols: `build_schedule`.
-
-### `aiter/ops/flydsl/kernels/mega_moe_tp/sp_rs_norm.py`
-
-[Source](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/aiter/ops/flydsl/kernels/mega_moe_tp/sp_rs_norm.py) · **Recent**
-
-Source documentation: Sequence-parallel int8 reduce-scatter + residual add + RMSNorm (+ MoE router), one kernel.
-
-Symbols: `compile_sp_rs_norm`, `SpRsNorm`.
+Pinned to AITER [`3d4c106a1`](https://github.com/ROCm/aiter/tree/3d4c106a1424d50104477415def6f7f6feaea4c3/) (2026-12-16). Entry points and summaries are extracted from that source; they say what exists, not what dispatch picks on your GPU or what is fastest. Open the file for parameters and the launch path.
+
+## Upstream changes since `e9995854a` (2026-10-21)
+
+Most relevant commits touching these files (33 more in `git log e9995854a..3d4c106a1` on these files):
+
+- 2026-12-15 — [FlyDSL] [Perf] MegaMoEV2 DeepSeek-V4.1-Flash EP8 A4W4 MTPR 1024: earlier GEMM2 hand-over (early_p 4, early_p_base 4) ([#9640](https://github.com/ROCm/aiter/pull/9640))
+- 2026-12-15 — [FlyDSL] [Perf] MegaMoEV2 DeepSeek-V4.1-Flash EP8 draft MoE: opt-in large-input route (combine_wire="fp8") with the EP8 target tune ([#9639](https://github.com/ROCm/aiter/pull/9639))
+- 2026-12-06 — [FlyDSL] [Perf] MegaMoeTP small-M entry: MiniMax-M3.1 TP4 decode-size MoE chain (8-128 rows) ([#9250](https://github.com/ROCm/aiter/pull/9250))
+- 2026-11-25 — [FlyDSL] MegaMoE: fix the large-input launch cache on weight rebinding and the MegaMoEV2 op test import ([#8547](https://github.com/ROCm/aiter/pull/8547))
+- 2026-11-17 — [FlyDSL] [Perf] MegaMoE: shorten EP8 prepare chain, coalesce MXFP8 quant (gfx950) ([#6900](https://github.com/ROCm/aiter/pull/6900))
+- 2026-11-11 — [FlyDSL] [MoE] comm-fused MoE: launch clear_missing_routes over the whole route scratch ([#7572](https://github.com/ROCm/aiter/pull/7572))
+- 2026-11-11 — [FlyDSL] QuickAllReduce INT5/INT6 and all-reduce cleanup ([#5555](https://github.com/ROCm/aiter/pull/5555))
+- 2026-11-03 — [FlyDSL] Tdm new interface refactor: make_tdm_atom -> make_tiled_tdm_atom ([#7213](https://github.com/ROCm/aiter/pull/7213))
+- 2026-11-03 — [FlyDSL] Tune DSv4.1 EP8 A8W4 MegaMoE ([#7127](https://github.com/ROCm/aiter/pull/7127))
+- 2026-10-27 — [FlyDSL] Tdm new interface refactor: make_tdm_atom -> make_tile_tdm_atom ([#6718](https://github.com/ROCm/aiter/pull/6718))
+- 2026-10-27 — [FlyDSL] Cache compiled FlyDSL launchers on host paths ([#6946](https://github.com/ROCm/aiter/pull/6946))
+- 2026-10-27 — [FlyDSL] Skip redundant MORI counter reset- #6966
+
+Removed upstream (no longer listed): `aiter/ops/flydsl/kernels/mega_moe/envs.py`
+
+## Files and entry points
+
+- [`aiter/ops/flydsl/comm_fused_moe_host.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/comm_fused_moe_host.py) · *changed* — Production host runtime for communication-fused FlyDSL MoE.
+  `ShapeKey`, `get_gpu_model`, `is_flydsl_comm_fused_moe_available`, `config_name`, `config_record`, `winners_for`, `create_runner`, `runner_arena_bytes` +36
+- [`aiter/ops/flydsl/mega_moe_tp.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/mega_moe_tp.py) · *changed* — Tensor-parallel MoE layer as one kernel (MegaMoE TP), gfx950.
+  `shuffle_weight_mega_fp8`, `mega_moe_tp_supported`, `MegaMoeTPConfig`, `MegaMoeTP`, `_shared`
+- [`aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/collectives.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/collectives.py) — Communication and synchronization primitives for comm-fused MoE.
+  `peer_base`, `spin_until_epoch_i32_system`, `spin_until_epoch_i32_agent`, `buffer_tensor_from_addr`, `load_buffer`, `store_buffer`, `load_bf16`, `store_bf16` +17
+- [`aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/config.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/config.py) — Configuration and workspace layouts for gfx950 A8W4 comm-fused MoE.
+  `Shape`, `MegakernelConfig`, `WindowConfig`, `DirectConfig`, `_align_up`, `_mxfp8_scale_bytes`
+- [`aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/direct.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/direct.py) — Direct BF16 reduce-scatter and shared-expert addition.
+  `compile_reduce_scatter_add`, `_reduce`
+- [`aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/megakernel.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/megakernel.py) — Single-launch Stage2 producer/consumer kernel.
+  `emit_service_tile`, `compile_megakernel`, `_decode_scaled_fp8_bf16`, `_mxfp8_scale`, `_store_mxfp8_scale`, `_load_mxfp8_scale`
+- [`aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/producer.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/producer.py) · *changed* — Prepare route storage and adapt its ABI to the MXMoE GEMM2 producer.
+  `compile_mark_written_routes`, `compile_clear_missing_routes`, `resolve_route_input_row`, `compile_megakernel_producer`, `compile_window_producer`, `_input_row_resolver_for`
+- [`aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/window.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/comm_fused_moe/gfx950/a8w4/window.py) — Windowed GEMM2 and TP communication family.
+  `compile_compute`, `compile_cycle`, `compile_drain`, `_producer_spatial_tag`, `_payload_tags`, `_producer_tile_index`, `_compose_compute`, `_compile_compute` +2
+- [`aiter/ops/flydsl/kernels/mega_moe/dispatch.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/dispatch.py) · *changed* — Compact dispatch path for MegaMoE v2 stage1.
+  `DispatchSlot`, `emit_direct_fixed_slot_payload`, `emit_direct_fixed_slot_finalize`, `emit_dispatch_plan`, `emit_dispatch_group`, `emit_dispatch_payload`, `_load_fanout_pair`, `_wave_inclusive_scan_i32` +9
+- [`aiter/ops/flydsl/kernels/mega_moe/gemm1.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/gemm1.py) · *changed* — GEMM1 compute shared by fused MegaMoE v2 stage1 and its standalone interface.
+  `do_tile`, `build_fused_gemm1`, `compile_gemm1`, `gemm1_kernel`, `_LdsF32View`, `_FoldEpilogue`
+- [`aiter/ops/flydsl/kernels/mega_moe/gemm2.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/gemm2.py) · *changed* — GEMM2 compute for fused MegaMoE v2 stage2.
+  `scale_view`, `scale_mma_atoms`, `mma_one_j`, `issue_a_load_lds_dt`, `a_scale_lds_rounds`, `issue_a_fold_rows_dt`, `issue_a_scale_lds_dt`, `gemm2_compute_v2` +11
+- [`aiter/ops/flydsl/kernels/mega_moe/gemm_util.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/gemm_util.py) · *changed* — A8W4/A4W4 GEMM utilities for MegaMoE v2 Stage1.
+  `wait_lds_barrier`, `TileScheduler`, `ATileLoader`, `AS2RLoader`, `BWeightLoader`, `BScaleLoader`, `AScaleLoader`, `MfmaScaleGU` +8
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_config.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_config.py) · *changed* — Static MegaMoEV2 configuration rules for MI355X.
+  `small_m_max_mtpr`, `default_small_m_mtprs`, `instance_small_m_mtprs`, `fused_quant`, `fixed_stage1_epoch_slot`, `fixed_stage1_epoch_slot_count`, `Stage1Config`, `stage1_bundle_identity` +73
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_prepare.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_prepare.py) · *changed* — Low-resource compact-dispatch prepare kernel for MegaMoE Stage1.
+  `compile_mega_moe_prepare`, `run_mega_moe_prepare`, `preload_mega_moe_prepare`, `_emit_mx_fp8_quad_chunk`, `_mx_fp8_quad_convert`, `_row_scale_word`, `_idx_bytes`, `_sload_table_i64` +70
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py) · *changed* — Fused Stage1 dispatch with FP8/FP4 activation and FP4-weight GEMM1.
+  `stage1_output_nbytes`, `stage1_output_buffers`, `compile_mega_moe_stage1`, `compile_mega_moe_stage1_bundle`, `run_mega_moe_stage1`, `run_mega_moe_stage1_bundle`, `preload_mega_moe_stage1_bundle`, `_Stage1KernelSpec` +6
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2.py) · *changed* — Fused GEMM2 and weighted cross-rank P2P scatter.
+  `Stage2Meta`, `p2p_scatter_epilog`, `stage2_p2p_row_nbytes`, `compile_mega_moe_stage2`, `run_mega_moe_stage2`, `preload_mega_moe_stage2`, `_fp8_scale_for_leader`, `_inv_e8m0_scale` +11
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2_aligned_pair.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage2_aligned_pair.py) · *changed* — Aligned common-row fusion for MegaMoE Stage2.
+  `compile_mega_moe_stage2_aligned_pair`, `run_mega_moe_stage2_aligned_pair`, `preload_mega_moe_stage2_aligned_pair`, `_store_accumulator_tile`, `_pair_routewise_half_scatter`
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_v2.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_v2.py) · *changed* — MegaMoE v2 fused dispatch, GEMM1, GEMM2, and combine implementation.
+  `MegaMoEV2`
+- [`aiter/ops/flydsl/kernels/mega_moe/quant.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/quant.py) · *changed* — FlyDSL 1x32 MXFP4/MXFP8 quantization with E8M0 scales.
+  `pack_mx_fp4_words`, `emit_per_1x32_mx_fp8_group`, `emit_per_1x32_mx_fp4_group`, `build_per_1x32_mx_quant_module`, `per_1x32_mx_quant`, `build_mxfp4_moe_scale_sort_module`, `mxfp4_moe_scale_sort`, `_load_i32x4` +3
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/combine.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/combine.py) · *changed* — Barrier-wait and top-k reduce kernel for gfx1250 Stage2-fused MegaMoE.
+  `combine_direct_reduce_blocks`, `combine_reduce_lds_bytes`, `_make_combine_fused_sync`, `_make_combine_direct_reduce`, `_chunk_bytes`, `_make_combine_fused_reduce`
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/compact_plan.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/compact_plan.py) · *changed* — Send-side compact route plan for gfx1250 TDM dispatch.
+  `compact_plan_blocks`, `compact_plan_lds_limit`, `compact_plan_lds_bytes`, `compact_plan_waves`, `compact_hist_layout`, `compact_hist_stride`, `compact_done_nbytes`, `compact_row_capacity` +11
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/config.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/config.py) · *changed* — gfx1250-only launch geometry for Stage2-fused MegaMoE.
+  `_compact_dispatch_schedule`, `_select_dispatch_config`
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/dispatch_tdm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/dispatch_tdm.py) · *changed* — FlyDSL intranode EP dispatch driven by the gfx1250 Tensor Data Mover.
+  `tdm_tokens_per_wave`, `tdm_stage_capacity`, `tdm_lds_bytes`, `tdm_max_warps`, `_align`, `_tile_bytes`, `_make_dispatch_tdm`
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/mega_moe.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/mega_moe.py) · *changed* — gfx1250 MegaMoE: dispatch, the grouped expert GEMM, and combine, built from a recipe by ``MegaMoEGfx1250.from_recipe``.
+  `MegaMoEGfx1250`, `_require_gfx1250`, `_alias`
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_gather_shim.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_gather_shim.py) — Vendored TDM gather-mode API for gfx1250 (self-contained, no FlyDSL patch).
+  `compute_padding_encoding`, `TDMGatherDescriptor`, `make_tensor_gather_descriptor`, `make_tensor_gather_dgroup0`, `tensor_store_gather`, `_byte_offset_to_i64`, `_zero_dgroup_v8i32`
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_prims.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/tdm_prims.py) — gfx1250 TDM (Tensor Data Mover) descriptors over RAW 64-bit addresses.
+  `tdm_group1`, `tdm_group1_rows_4b`, `tdm_plan_xfer_4b`, `tdm_group0`, `tdm_load`, `tdm_store`, `tdm_wait`, `_i32`
+- [`aiter/ops/flydsl/kernels/mega_moe_gfx1250/types.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_gfx1250/types.py) · *changed* — Private host-side types for the gfx1250 MegaMoE pipeline.
+  `combine_chunk_bytes`, `GpuPointerView`, `Stage2ScatterContext`, `_from_gpu_ptr`
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/bigm_compute.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/bigm_compute.py) · *changed* — Host side of the big-M path of MegaMoeTP.forward (the kernel: compile_bigm_kernel in mega_moe_tp_kernel.py): MegaMoeTPBigM (the SDMA queues and hipIpc arena, buffers, per-batch plans, launches), the bf16 row gather of t…
+  `MegaMoeTPBigM`, `_bigm_cached`, `_hip`, `_hip_check`, `_kcopy`, `_CudaBuf`
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/common.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/common.py) · *changed* — Device helpers shared by the MegaMoE TP and SpRsNorm kernels.
+  `i32`, `lds_ptr`, `lds_ld`, `lds_ld_i32`, `lds_st`, `lds_p`, `gptr`, `lds_atomic_add` +63
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/communication.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/communication.py) · *changed* — Per-instance device helpers (ctrl / peer addressing, LL packets, barriers, error reports, route gather) and the communication: the input all-gather, and the ReduceScatter of the GEMM2 partials (ar: plus the all-gather o…
+  `build_communication`
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/gemm.py) · *changed* — GEMM1 (gate / up + activation + quant of the intermediate into LDS) with its A loader wave, and GEMM2 (down projection) of a unit into the route regions.
+  `build_gemm`, `bigm_lds`, `build_bigm_unit`, `_i8x4_fast`
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp.py) · *changed* — Host side of the single-kernel TP MegaMoE (launch configs, buffers, launches).
+  `LaunchCfg`, `SymmetricArena`, `MegaMoeTPLDSError`, `MegaMoeTPEngine`, `_allocation_base`, `_ipc_open`, `_ipc_close`, `_no_expandable_segments` +2
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_config.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_config.py) · *changed* — Compile-time layout (flag / ctrl / LDS slots), shape limits and the per-instance KernelCtx shared by the parts of the fused TP MegaMoE kernel.
+  `mega_moe_tp_shape_supported`, `gemm2_group_step`, `gemm2_chunk_groups`, `mega_moe_tp_consts`, `KernelCtx`, `kernel_config`, `i8_row_bytes`, `unit_cap` +2
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_kernel.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/mega_moe_tp_kernel.py) · *changed* — Fused TP MegaMoE kernel (a4w4, gfx950): the fused tail norm, the wave roles, the kernel entry and its launcher.
+  `compile_mega_moe_tp`, `compile_bigm_kernel`
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/schedule.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/schedule.py) · *changed* — Unit scheduling: dynamic (active-expert row-chunk plan) and LB (two-phase GEMM1 / GEMM2 units claimed by whichever CTA is free).
+  `build_schedule`
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/sp_rs_norm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/sp_rs_norm.py) — Sequence-parallel int8 reduce-scatter + residual add + RMSNorm (+ MoE router), one kernel.
+  `compile_sp_rs_norm`, `SpRsNorm`
+- [`aiter/ops/flydsl/comm_collectives_host_shared.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/comm_collectives_host_shared.py) · **new** — Shared assets for the FlyDSL communication host wrappers.
+  `resolve_inbox_flags`, `check_fused_aliasing`, `require_arch`, `check_world_size`, `check_payload`, `eligible_payload_bytes`, `probe_xgmi_peer_links`, `kernel_symbol` +9
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_fused_gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_fused_gemm.py) · **new** — Buffer helpers of the MegaMoEV2 small- and large-input kernels' dispatch and combine code.
+  `AddrBuffer`, `load_at`, `store_at`, `_addr_view`
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_large_m.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_large_m.py) · **new** — MegaMoEV2 large-input path: dispatch, GEMM1, GEMM2 and combine fused into one persistent kernel.
+  `DispatchSlot`, `emit_early_counts`, `emit_dispatch_plan`, `emit_dispatch_hist`, `emit_lds_counts`, `emit_dispatch_group`, `emit_presend`, `emit_presend_ordered` +29
+- [`aiter/ops/flydsl/kernels/mega_moe/mega_moe_small_m.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/mega_moe_small_m.py) · **new** — MegaMoEV2 small-input path: quant, dispatch, GEMM1, GEMM2 and combine fused into one kernel.
+  `DispatchSlot`, `prefetch_direct_fixed_slot_token`, `emit_direct_fixed_slot_payload`, `emit_direct_fixed_slot_finalize`, `make_fused_combine_tail`, `g2_lds_layout`, `compile_mega_moe_stage1`, `SmallMRuntime` +12
+- [`aiter/ops/flydsl/kernels/mega_moe/v41_shared_expert.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/v41_shared_expert.py) · **new** — DeepSeek-V4.1-Flash shared expert on the ring GEMM cores (``shared_in``).
+  `v41_shared_enabled`, `v41_shared_plan_enabled`, `v41_shared_in_layout`, `v41_shared_units`, `v41_shared_tile`, `v41_shared_variants`, `kernel_name_ksplit`, `dense_kernel_ksplit` +17
+- [`aiter/ops/flydsl/kernels/mega_moe/gemm_ring.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe/gemm_ring.py) · **new** — Ring-core GEMM1 / GEMM2 tiles of the fused small-input MegaMoE kernel.
+  `load_all`, `gemm1_ring_lds_bytes`, `gemm2_ring_lds_bytes`, `make_ring_gemm1`, `make_ring_gemm2`, `_load_w`, `_dma_view`, `_dma` +6
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/chain.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/chain.py) · **new** — MegaMoeTP's chain of launches for decode-size steps (host side): 8-128 rows of the E128 top-4, H6144 / I768 MoE with MXFP4 routed experts and an MXFP8 shared expert (MiniMax-M3.1 at TP4), gfx950.
+  `ExpertCfg`, `RouterCfg`, `small_cfg`, `small_ok`, `on_supported_device`, `router_line_layout`, `routed_w13_scale_layout`, `small_weights` +19
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/chain_gemm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/chain_gemm.py) · **new** — Expert GEMM kernels of MegaMoeTP's chain of launches (``chain.py``; E128 top-4, H6144 / I768, MXFP4 routed experts + MXFP8 shared expert, gfx950), FlyDSL.
+  `wave_expert`, `wave_block_rows`, `id_pairs_for`, `compile_shared_gemm1`, `compile_shared_gemm2`, `compile_routed_gemm1_id_rows`, `compile_routed_gemm2_id_rows`, `compile_gemm1_shared_first` +9
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/chain_router.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/chain_router.py) · **new** — Router kernels of MegaMoeTP's chain of launches (``chain.py``; E128 top-4, H6144, gfx950), FlyDSL.
+  `load_valid_rows`, `compile_router_direct`, `compile_router_nblocks`, `compile_topk`, `_buf`, `_masked`, `_buf_load`, `_buf_store` +13
+- [`aiter/ops/flydsl/kernels/mega_moe_tp/smallm.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/mega_moe_tp/smallm.py) · **new** — Small-M schedule of the fused TP MegaMoE kernel (sm, up to DYN_MAX global tokens).
+  `build_smallm`
+- [`aiter/ops/flydsl/kernels/moe_apreshuffled_quant_scatter.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_apreshuffled_quant_scatter.py) · **new** — Separate MXFP4 quantization and A-preshuffle scatter kernels for gfx1250.
+  `validate_apre_k`, `build_moe_apre_quant_module`, `build_moe_apre_scatter_module`
+- [`aiter/ops/flydsl/kernels/moe_slots_shared_reduce.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/kernels/moe_slots_shared_reduce.py) · **new** — MoE routed-slot reduction plus the shared expert, in one pass (FlyDSL).
+  `compile_moe_slots_shared_reduce`, `moe_slots_shared_reduce`
+- [`aiter/ops/flydsl/moe_a16w4_policy.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/moe_a16w4_policy.py) · **new** — Validated paired tiles for the explicit clamped A16W4 MoE path.
+  `A16W4Tiles`, `get_a16w4_tuned_tiles`, `_load_tuned_tiles`
+- [`aiter/ops/flydsl/fused_moe_fp8_blockscale_gfx942.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/aiter/ops/flydsl/fused_moe_fp8_blockscale_gfx942.py) · **new** — gfx942 FP8 block-scale whole-MoE backend: FlyDSL GateUp + Down.
+  `Config`, `default_config`, `get_tune_space`, `max_sorted_blocks`, `shape_unsupported_reason`, `dispatch_unsupported_reason`, `call_unsupported_reason`, `fused_moe_a8w8_blockscale_gfx942` +2
 
 ## Tests and benchmarks
 
-Related tests for this operator family are listed below. Select the entry point and backend that match the implementation; the presence of a test does not mean KernelWiki ran it or that every backend is covered.
+- [`op_tests/multigpu_tests/test_comm_fused_moe.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/multigpu_tests/test_comm_fused_moe.py)
+- [`op_tests/multigpu_tests/test_mega_moe_tp.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/multigpu_tests/test_mega_moe_tp.py)
+- [`op_tests/tuners/tune_comm_fused_moe.py`](https://github.com/ROCm/aiter/blob/3d4c106a1424d50104477415def6f7f6feaea4c3/op_tests/tuners/tune_comm_fused_moe.py)
 
-- [op_tests/multigpu_tests/test_comm_fused_moe.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/multigpu_tests/test_comm_fused_moe.py)
-- [op_tests/multigpu_tests/test_mega_moe_tp.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/multigpu_tests/test_mega_moe_tp.py)
-- [op_tests/tuners/tune_comm_fused_moe.py](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/op_tests/tuners/tune_comm_fused_moe.py)
+## Older notes
 
-## Performance and validation
-
-Record TP/EP topology, expert placement, token counts and collective completion. A local GEMM speedup alone does not establish a fused-MoE gain.
-
-No new GPU timings were collected for this page. Record GPU model, ROCm/compiler/library versions, full shape and strides, input/output dtypes, warmup and timing method, baseline implementation, latency and correctness tolerance before claiming a win. Compare speedups only within the same benchmark protocol and baseline.
-
-## Historical knowledge
-
-[GEAK implementation notes](flydsl.md) retain older implementation explanations and dated performance evidence. Check their source revision before transferring a claim to this snapshot.
-
-## Sources
-
-- [AITER source snapshot](https://github.com/ROCm/aiter/tree/e9995854abbd935f0190b19abebe9938b6b90cca/)
-- [AITER contribution and benchmark conventions](https://github.com/ROCm/aiter/blob/e9995854abbd935f0190b19abebe9938b6b90cca/CONTRIBUTE.md)
-- File-level source, configuration and test links appear beside the corresponding material above.
+[GEAK implementation notes](flydsl.md) — dated; check their source revision before reusing a claim.
