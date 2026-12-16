@@ -1,7 +1,7 @@
 # GLM-5.2 0927 kernels — baseline vs candidate roofline, both engines
 
 Scope: the nine seams under
-`/shared_nfs/chuschen/agent-kernel-arena/agentx-glm52/exp_ut0922/0927`, each run through
+`/path/to/shared/agent-kernel-arena/agentx-glm52/exp_ut0922/0927`, each run through
 **both** roofline engines and **both** implementation arms.
 
 | | engine | what it answers | GPU touched |

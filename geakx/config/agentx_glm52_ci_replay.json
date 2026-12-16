@@ -13,7 +13,7 @@
     "enforce": true
   },
   "runner_env": {
-    "env_file": "/shared_nfs/zihao/kernel_agent/ax/.secrets/claude.env"
+    "env_file": "/path/to/credentials.env"
   },
   "stages": {
     "baseline": {
@@ -58,13 +58,13 @@
           "container_name": "wl_ci_replay",
           "cache_dirs": {
             "TRITON_CACHE_DIR": {
-              "container": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916/cache/triton"
+              "container": "/path/to/shared/inferencex_agentx_34783501425_268_20260916/cache/triton"
             },
             "XDG_CACHE_HOME": {
-              "container": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916/cache/user"
+              "container": "/path/to/shared/inferencex_agentx_34783501425_268_20260916/cache/user"
             },
             "TORCH_EXTENSIONS_DIR": {
-              "container": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916/cache/torch_extensions"
+              "container": "/path/to/shared/inferencex_agentx_34783501425_268_20260916/cache/torch_extensions"
             }
           },
           "cache_root": null,
@@ -77,12 +77,12 @@
         "docker": {
           "volumes": [
             "/shared_nfs:/shared_nfs",
-            "/mnt/m2m_nobackup:/mnt/m2m_nobackup"
+            "/path/to/local:/path/to/local"
           ],
           "extra_args": []
         },
         "harness": {
-          "dir": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916",
+          "dir": "/path/to/shared/inferencex_agentx_34783501425_268_20260916",
           "cmd": "tools/run_tp8_c10.sh",
           "args": [
             "CASE",
@@ -140,7 +140,7 @@
       "skill": "overlay-ab",
       "params": {
         "exclusive_node": true,
-        "harness_dir": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916",
+        "harness_dir": "/path/to/shared/inferencex_agentx_34783501425_268_20260916",
         "harness_cmd": "tools/run_tp8_c10.sh",
         "case_file": "tools/cases_tp8_c10.json",
         "case_name": "geakx_applyback",

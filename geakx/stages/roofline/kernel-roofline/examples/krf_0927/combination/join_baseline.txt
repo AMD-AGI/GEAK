@@ -33,4 +33,4 @@ sparse_mla_prefill/prefill               | 235.3%  0.43x |    32.7% 3.06x |   28
 [unmatched TL kernels -> no rocprof block]
   dsa_indexer_prefill_score_topk_pre_ch_r1383_ctx387k: ['Memcpy DtoD (Device -> Device)']
 
-per-case -> /shared_nfs/yueliu14/krf_0927/results/combination/per_case_baseline.json  (8 cases)
+per-case -> /path/to/shared/krf_0927/results/combination/per_case_baseline.json  (8 cases)

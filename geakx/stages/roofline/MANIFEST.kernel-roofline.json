@@ -12,11 +12,11 @@
     "assets/arch_variants/MI355X.bw8000_bf1686.json": "467f6027ea45064fa0eb4341aeb3bbb825f8ed3ea5eac1c2b38a5f29a9c5c87a",
     "assets/example_arch.json": "1adb3c14cb12aabd0e6a7c6e1c8b309e155a5dcf14c27978cb1bee846300add9",
     "assets/example_cases.json": "eee3020a4aacb03828a714fcfa50bde41ee02b7a0f098484b211e6692f053ee7",
-    "examples/krf_0927/combination/REPORT.md": "d648bd2f62a2f22a49b9a2b33155f5b710cf4b04d31b5747c1b348691ca39059",
+    "examples/krf_0927/combination/REPORT.md": "a969a489034274a21017bb73b2b9a0c878db20201b4ef205d7564fade7ba76b9",
     "examples/krf_0927/combination/compare_baseline.txt": "1ec8299e3a4e3cbb40100f255bb440cb6725976ff58c3fc3cf70851e4325119b",
     "examples/krf_0927/combination/compare_candidate.txt": "2be4793d26ca589f93c3df03e0bb24c2f48ca866b74b7ee29d10e33dba6a7834",
-    "examples/krf_0927/combination/join_baseline.txt": "0806fbbda65e1d99117cb6571ca335c2d95fcf41132e9316d6ce21f666f13c3d",
-    "examples/krf_0927/combination/join_candidate.txt": "f432222788aaa7ea70f41aacdaa668cf8bf937e735bb8b8c2f31779bb03355c0",
+    "examples/krf_0927/combination/join_baseline.txt": "a884affd2c8f929f779cfb775cbde2224b70314561095912602bcb36fdb05e44",
+    "examples/krf_0927/combination/join_candidate.txt": "774dff34634d634b8d45abf5b2915422ce4a1cc3df2b29836235fd97aaa7f314",
     "examples/krf_0927/combination/per_case_baseline.json": "da0455dc3f21526a52d692ee2c7363955a8ea38c6bc293cd05859c74ed83fadb",
     "examples/krf_0927/combination/per_case_candidate.json": "40a333c5c9fc1e475aa5a64f9033eb9bf1ae867140bbe5cf2b943f92875c3881",
     "examples/krf_0927/rocprof/leg/add_rmsnorm_quant_dec_bs3_m18_res_baseline_roofline.txt": "5a98d75007290e30d606df723b6d7e4b194583cc046c57dc8696dca57674b615",
@@ -38,8 +38,8 @@
     "examples/krf_0927/rocprof/leg/sparse_mla_prefill_pre_seq32768_baseline_roofline.txt": "76f315f8fdce98b5c9e4c09819ce60717920139c78da8163768a04faa8046100",
     "examples/krf_0927/rocprof/leg/sparse_mla_prefill_pre_seq32768_candidate_roofline.txt": "bfe5ef0c968ba8cac0cce3b7e9921b7c991c47e8cb120a160477e99bf1c78ab2",
     "examples/krf_0927/tl-only/COMPARE.md": "534d5288541f840962319190bd7894693efee813883a13e433c8e7a55e0ed960",
-    "examples/krf_0927/tl-only/rows_baseline.json": "a364b271e71468d85fe040b8440269dc5a25de01c6b5ccbf5c0076b5adb6d0ad",
-    "examples/krf_0927/tl-only/rows_candidate.json": "9df0b055b06b4c61db17c751a75537a51a1f49ce6c132c09db58d2db53128ce6",
+    "examples/krf_0927/tl-only/rows_baseline.json": "3cc2f2be7ca664b7ec783a8c8e622a4ab9a190b1371f678348fbcdc00199f0a3",
+    "examples/krf_0927/tl-only/rows_candidate.json": "5b1011ba17cb2bee06171c0d5d85e06f39b74353b933957cd9ece5fda17ca762",
     "references/combination.md": "a006ca2102080749c515d400f8d701229a76eceb3b95ab69145259b57486e2d0",
     "references/corrections.md": "83ed7dacb3aca8d3b2e2195f80db7a90b5a117dfe049796a7e5502bbe881f971",
     "references/folding.md": "9d6fb575943b97aee066fba8276f5ee999f90d24ac7ad0078259bc2d0115b936",
@@ -63,9 +63,9 @@
     "scripts/run_roofline.py": "f13d88597ed323c9b2d0e09998e8817a3f9c2a04b126faec02f3b4f78d2561d9"
   },
   "modified_from_origin": false,
-  "note": "\u539f\u6837\u88c5\u5165\uff0c\u672a\u6539\u52a8\uff1b\u5f52\u6863\u65e0 SHA256SUMS\uff0c\u672c MANIFEST \u5373\u9996\u6b21\u56fa\u5316\u3002",
-  "origin": "/shared_nfs/zihao/kernel_agent/ax/kernel-roofline.tar.gz",
+  "note": "Example outputs under examples/krf_0927 had local NFS paths replaced with /path/to/shared placeholders for the public release; no code or numbers changed.",
+  "origin": "kernel-roofline.tar.gz (internal archive)",
   "skill": "kernel-roofline",
   "stage": "roofline",
-  "tree_sha256": "6ffee10ac0da7ffe15fc699f767a3396d276a29aaacf6578b5acd133b7d28e41"
+  "tree_sha256": "2bff34e9d1789fc7af0ee59db94562ee62c6b2707618c81c96d476629255ae87"
 }

@@ -30,4 +30,4 @@ sparse_mla_prefill/prefill               | 346.1%  0.29x |    37.0% 2.70x |   31
   missing dsa_indexer_prefill_pre_m3480_kv113k_candidate_roofline.txt
   missing dsa_indexer_prefill_pre_m2457_kv201k_candidate_roofline.txt
 
-per-case -> /shared_nfs/yueliu14/krf_0927/results/combination/per_case_candidate.json  (8 cases)
+per-case -> /path/to/shared/krf_0927/results/combination/per_case_candidate.json  (8 cases)

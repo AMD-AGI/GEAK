@@ -15,13 +15,13 @@
   },
   "runner_env": {
     "_comment": "env_file points at a credential file **outside the repo** (mode 600); only the path appears here, never the key. This cluster authenticates through the AMD gateway rather than ~/.claude credentials. If the file is missing the runner returns 78 and the worker stops immediately instead of burning budget on retries that cannot succeed. See runners/claude.env.example for the template.",
-    "env_file": "/shared_nfs/zihao/kernel_agent/ax/.secrets/claude.env"
+    "env_file": "/path/to/credentials.env"
   },
   "stages": {
     "baseline": {
       "skill": "adopt",
       "params": {
-        "receipt": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916/baseline/tp8_conc10/measured_baseline.json",
+        "receipt": "/path/to/shared/inferencex_agentx_34783501425_268_20260916/baseline/tp8_conc10/measured_baseline.json",
         "metric": "output_token_throughput",
         "unit": "tok/s",
         "noise_band": 1.045,
@@ -78,13 +78,13 @@
       "skill": "overlay-ab",
       "params": {
         "exclusive_node": true,
-        "harness_dir": "/shared_nfs/zihao/inferencex_agentx_34783501425_268_20260916",
+        "harness_dir": "/path/to/shared/inferencex_agentx_34783501425_268_20260916",
         "harness_cmd": "tools/run_tp8_c10.sh",
         "case_file": "tools/cases_tp8_c10.json",
         "case_name": "geakx_applyback",
         "base_case": "baseline",
         "overlay_subdir": "overlays/geakx_applyback",
-        "reference_run": "/shared_nfs/zihao/kernel_agent/ax/GEAK/workload/runs/agentx_glm52/profile/out/pristine_baseline.json",
+        "reference_run": "/path/to/shared/kernel_agent/ax/GEAK/workload/runs/agentx_glm52/profile/out/pristine_baseline.json",
         "reference_key": "output_tok_per_s",
         "run_tag_prefix": "wl_geakx_ab",
         "repeats": 2,
