@@ -652,7 +652,8 @@ async function throws(a, stubs) {
         && trace.labels.filter(l => l.startsWith('resume_tree:')).length === 1,
       'direct_resume: git status of the workspace is read once, before the first gate', trace.labels);
       const sp = unq(trace.prompts['resume_tree:direct:moe_swa']);
-      ok(sp.includes('"status","--porcelain"') && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/resume_tree_run')
+      ok(sp.includes('"status","--porcelain"') && sp.includes('["git","--no-optional-locks","-C",ws]') && !sp.includes('["git","-C"')
+        && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/resume_tree_run')
         && !/git[", ]+(stash|checkout|reset|clean|add|commit)/.test(sp) && !sp.includes('GPU_LOCK=') && !/fuse_gate\.py/.test(sp),
       'the read is git status only (nothing reverted, stashed or committed; no gate, no GPU lock)', sp.slice(sp.indexOf('python3'), sp.indexOf('python3') + 300));
       const fp = trace.prompts[FIX] || '';
@@ -725,7 +726,8 @@ async function throws(a, stubs) {
       ok(trace.logs.some(l => l.includes('timed out') && l.includes('3 commit(s)') && l.includes('direct_resume: true'))
         && trace.logs.some(l => l.includes('[hung-agent guard] ' + AUTHOR)), 'the log says so', trace.logs.slice(-3));
       const sp = unq(trace.prompts['timeout_tree:direct:moe_swa']);
-      ok(sp.includes('"rev-list","--count","HEAD"') && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/timeout_tree_run')
+      ok(sp.includes('"rev-list","--count","HEAD"') && sp.includes('["git","--no-optional-locks","-C",ws]') && !sp.includes('["git","-C"')
+        && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/timeout_tree_run')
         && !/"(stash|checkout|reset|clean|add|commit|archive|clone)"/.test(sp) && !sp.includes('GPU_LOCK=') && !/fuse_gate\.py/.test(sp),
       'the read is git rev-list / log / diff / status only (nothing changed; no gate, no GPU lock)', sp.slice(sp.indexOf('python3'), sp.indexOf('python3') + 300));
     }

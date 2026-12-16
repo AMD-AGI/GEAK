@@ -1269,11 +1269,16 @@ const KERNEL_SHA_SCHEMA = obj({ ok: { type: 'boolean' }, kernel_src_sha: { type:
 // direct_resume: the uncommitted changes of the resumed workspace (a git repo fuse_gate prepare made; kernel_src/ is
 // inside it), read only: `git status --porcelain` of FUSE_WORKSPACE, as ["<XY> <path>", ...]. ok false when the
 // workspace is not the top of its own git repo or git fails; then nothing is reported and the run is as before.
+// Every git call of this script and of TIMEOUT_TREE_PY is `git --no-optional-locks` (git >= 2.15): a plain
+// `git status` refreshes .git/index when it can (it takes .git/index.lock and rewrites the file), which is a write
+// to the workspace and can make a `git add` / `git commit` running there at that moment fail on the lock.
+// rev-parse, rev-list, log and a diff of two commits never touch the index; they take the option all the same.
+// tests/test_layer_author_git_read_only.py runs both scripts on a real repo.
 const RESUME_DIRTY_PY = [
   'import json,os,subprocess,sys',
   'ws=os.path.abspath(sys.argv[1])',
   'def git(*a):',
-  '    return subprocess.run(["git","-C",ws]+list(a),capture_output=True,text=True)',
+  '    return subprocess.run(["git","--no-optional-locks","-C",ws]+list(a),capture_output=True,text=True)',
   'out={"ok":False,"dirty":[],"problems":[]}',
   'try:',
   '    top=git("rev-parse","--show-toplevel")',
@@ -1299,7 +1304,7 @@ const TIMEOUT_TREE_PY = [
   'import json,os,subprocess,sys',
   'ws=os.path.abspath(sys.argv[1])',
   'def git(*a):',
-  '    return subprocess.run(["git","-C",ws]+list(a),capture_output=True,text=True)',
+  '    return subprocess.run(["git","--no-optional-locks","-C",ws]+list(a),capture_output=True,text=True)',
   'out={"ok":False,"commits":0,"kernel_changed":False,"head":"","subject":"","dirty":[],"problems":[]}',
   'try:',
   '    top=git("rev-parse","--show-toplevel")',
