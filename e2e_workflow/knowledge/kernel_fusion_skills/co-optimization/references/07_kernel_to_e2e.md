@@ -14,6 +14,10 @@ kernel speedup on a block        (UT: attn 1.07-1.34x, MoE 1.07-1.14x)
   -> throughput only if the server is the bottleneck, else interactivity / latency
 ```
 Each factor can be zero alone; measure all before promising an e2e number.
+The UT speedups on the first line are Muse mega kernels against already-tuned blocks. A single kernel far above
+its roofline floor (generic path, fallback config, redundant reads) is priced from that gap instead
+(`fusion-analysis` Step 5); on GLM-5.2 MI355X authored rewrites measured 1.9× (sparse MLA) and 3.7× (paged MQA
+logits) where a 1.1–1.3× tuning prior had been assumed.
 
 ## 2. Predict, then confirm with a probe
 

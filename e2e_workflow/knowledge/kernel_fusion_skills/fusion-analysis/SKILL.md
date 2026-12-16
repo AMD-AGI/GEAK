@@ -138,8 +138,21 @@ keep the fusion only if expected to win. Method: `../co-optimization/fusion_kern
 `../co-optimization/references/01_decide_and_order.md` §1–§3, `07_kernel_to_e2e.md` §1–§3; read them first.
 
 - **Single-kernel gain** = heaviest member's weighted time × (1 − 1 / plausible speedup alone), plus any other member
-  worth it. A library kernel tuned for these shapes has little left; a generic/untuned small-M path often much more.
-  State the source.
+  worth it. Derive the plausible speedup from the kernel's distance to its floor at the served shapes, not from a
+  fixed tuning prior; the stage after this analysis rewrites kernels (authored Triton/HIP), it does not only tune them:
+  - `t_floor` = max(bytes it must move ÷ HBM bandwidth, FLOPs ÷ peak for its dtype) from
+    `../../analysis_skills/roofline/peaks.md`, plus ~2 µs launch in graph steps; count the bytes the op needs, not
+    what the current kernel reads (rows or heads that share pages, a re-read of the same KV, an unused split).
+  - `upper` = t_measured ÷ t_floor (capped at what the floor allows); `expected` closes half the gap:
+    t_measured ÷ (t_floor + (t_measured − t_floor) / 2); `lower` = the tuning-only gain (config/tile/split sweep of
+    the current kernel, typically 1.0–1.2×).
+  - Use the tuning-only number as `expected` only with evidence the kernel is already near its floor (≥ ~70% of the
+    roofline at the served shapes) or is a vendor library tuned for exactly these shapes. A heuristic/fallback
+    config in the server log, a generic path, redundant reads across rows, or a kernel far from its roofline means
+    the gap is the opportunity.
+  - The 1.07–1.34× in `07` §1 are mega kernels replacing tuned blocks on another model; they are not a prior for a
+    single kernel far above its floor.
+  State `t_measured`, `t_floor` with its byte/FLOP count, and the evidence class in the basis.
 - **Floor first:** `t_floor = min(chain as served, members optimized alone)`; fusion counts only below `t_floor`.
 - **Fusion-only upper bound** per occurrence, each term with basis:
   ```
@@ -190,7 +203,7 @@ Record shared and fusion-only gains, route per M and `gain_basis` (nodes, bytes,
 coverage) per candidate.
 
 **Every single-kernel hotspot too.** For each TopK hotspot (in a region or not), estimate its single-kernel gain
-the same way, with basis. The workflow orders heads and regions by these and `est_gain_pct_expected`, so both are
+the same way (floor-derived speedup, lower / expected / upper), with basis. The workflow orders heads and regions by these and `est_gain_pct_expected`, so both are
 e2e % of the target metric.
 
 ### Step 6 — Ranking and recommendation
