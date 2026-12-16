@@ -1,5 +1,10 @@
 # GEAK Omni
 
-The [Kernel Wiki](kernelwiki/) is the directory for shared kernel optimization references. Each custom skill lives in its own directory and documents its inputs, method and outputs in `SKILL.md`. Invoke a skill directly or select it from a GEAK V5 plan.
+GEAK Omni holds standalone components, one directory each. Use them on their own or from a GEAK V5 plan.
 
-- [Kernel Workflow](kernel-workflow/SKILL.md) runs the upstream GEAK V4 optimizer for a kernel task.
+| Component | Description |
+| --- | --- |
+| [Kernel Wiki](kernelwiki/README.md) | Kernel optimization references, organized by operator and backend. The content lives on the [`geak-v5-kernelwiki`](https://github.com/AMD-AGI/GEAK/tree/geak-v5-kernelwiki) branch. |
+| [Kernel Workflow](kernel-workflow/SKILL.md) | The GEAK V4 kernel optimizer, run on one kernel task. GEAK V5 can also select it as an Optimize implementation. |
+
+To add a component, follow [Contributing](../CONTRIBUTING.md) and add a row to this table.
