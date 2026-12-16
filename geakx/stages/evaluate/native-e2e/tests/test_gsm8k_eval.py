@@ -111,41 +111,6 @@ class TestIsCorrect(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# admission -- InferenceX Check 2(b) materially-weaker rule plus the score floor
-# --------------------------------------------------------------------------- #
-def _run(p, n=1319):
-    return {"em_strict": p, "se_strict": g.binomial_se(p, n)}
-
-
-class TestAdmission(unittest.TestCase):
-    def test_equal_scores_pass(self):
-        self.assertTrue(g.admission(_run(0.95), _run(0.95), 0.90)["pass"])
-
-    def test_small_drop_within_two_se_passes(self):
-        # 2*sqrt(2)*SE at p~0.95, n=1319 is ~0.017.
-        verdict = g.admission(_run(0.94), _run(0.95), 0.90)
-        self.assertFalse(verdict["materially_weaker"])
-        self.assertTrue(verdict["pass"])
-
-    def test_drop_beyond_two_se_fails(self):
-        verdict = g.admission(_run(0.92), _run(0.95), 0.90)
-        self.assertTrue(verdict["materially_weaker"])
-        self.assertFalse(verdict["pass"])
-
-    def test_below_floor_fails_even_when_reference_is_low(self):
-        self.assertFalse(g.admission(_run(0.85), _run(0.85), 0.90)["pass"])
-
-    def test_flexible_below_floor_fails(self):
-        cand = dict(_run(0.95), em_flexible=0.88)
-        verdict = g.admission(cand, _run(0.95), 0.90)
-        self.assertFalse(verdict["above_floor"])
-        self.assertFalse(verdict["pass"])
-
-    def test_better_candidate_is_never_weaker(self):
-        self.assertFalse(g.admission(_run(0.97), _run(0.92), 0.90)["materially_weaker"])
-
-
-# --------------------------------------------------------------------------- #
 # build_fewshot
 # --------------------------------------------------------------------------- #
 TRAIN = [
@@ -358,21 +323,13 @@ class TestMainScoring(_MainHarness):
 
     def test_strict_and_flexible_are_scored_separately(self):
         summary, _, _ = self.run_main(n_test=4, limit=4, answer=lambda i: f"The answer is {i}")
-        self.assertEqual(summary["em_strict"], 0.0)
-        self.assertEqual(summary["em_flexible"], 1.0)
-        self.assertEqual(summary["exact_match"], summary["em_strict"])
+        self.assertEqual(summary["exact_match"], 0.0)
+        self.assertEqual(summary["exact_match_flexible"], 1.0)
 
     def test_default_grades_the_full_test_set(self):
         summary, _, seen = self.run_main(n_test=12)
-        self.assertEqual(summary["n_eff"], 12)
+        self.assertEqual(summary["n"], 12)
         self.assertEqual(sorted(seen), list(range(12)))
-
-    def test_reference_adds_the_admission_verdict(self):
-        ref = os.path.join(self._tmp.name, "ref.json")
-        self.run_main(n_test=10, out=ref)
-        summary, _, _ = self.run_main(n_test=10, answer=lambda i: "#### 999", reference=ref, floor=0.5)
-        self.assertTrue(summary["admission"]["materially_weaker"])
-        self.assertFalse(summary["admission"]["pass"])
 
     def test_unparseable_generation_scores_wrong_not_crash(self):
         summary, _, _ = self.run_main(n_test=3, limit=3, answer=lambda i: "no digits at all")

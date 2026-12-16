@@ -8,17 +8,11 @@ The full test set is graded by default, as InferenceX does; --limit samples a su
 seed so both servers see the IDENTICAL problems (a screen only).
 Differences from lm-eval: the first k train items are the shots (lm-eval samples them).
 
-With --reference <other run's --out file> and --floor, it also applies the InferenceX admission
-rule: both filters >= floor (validate_scores.py checks every exact_match metric) and strict-match
-not materially weaker than the reference, reference - candidate > 2*sqrt(se_c^2 + se_r^2) with
-binomial SE (reviewer Check 2(b)).
-
 Self-contained (requests + datasets only) so there is no lm-eval dependency to install/break.
 
 Usage:
   python3 gsm8k_eval.py --base-url http://127.0.0.1:30000/v1 --model <path> \
-      --out <dir>/gsm8k.json [--fewshot 5] [--max-tokens N] [--concurrency 32] \
-      [--reference <stock>/gsm8k.json --floor 0.90]
+      --out <dir>/gsm8k.json [--fewshot 5] [--max-tokens N] [--concurrency 32]
 Prints a final line:  GSM8K_EXACT_MATCH=<0..1>   (strict-match)
 """
 import argparse, json, math, os, re, sys, random, time
@@ -57,19 +51,6 @@ def flexible_pred(text):
 def is_correct(pred, gold):
     return pred != INVALID and _clean(pred) == gold
 
-def binomial_se(p, n):
-    return math.sqrt(p * (1 - p) / n) if n else 0.0
-
-def admission(cand, ref, floor):
-    """InferenceX gate: every exact_match filter meets the floor (validate_scores.py), and
-    strict-match is not materially weaker than the reference (reviewer Check 2(b))."""
-    c, r = cand["em_strict"], ref["em_strict"]
-    margin = 2 * math.sqrt(cand["se_strict"] ** 2 + ref["se_strict"] ** 2)
-    weaker = (r - c) > margin
-    above = min(c, cand.get("em_flexible", c)) >= floor
-    return {"reference_em_strict": r, "floor": floor, "above_floor": above, "margin": margin,
-            "materially_weaker": weaker, "pass": above and not weaker}
-
 def build_fewshot(train, k):
     shots = []
     for i in range(k):
@@ -103,8 +84,6 @@ def main():
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="")
-    ap.add_argument("--reference", default="")              # another run's --out file
-    ap.add_argument("--floor", type=float, default=0.90)     # InferenceX thresholds.yaml gsm8k default
     a = ap.parse_args()
 
     ds = load_dataset("openai/gsm8k", "main")
@@ -139,15 +118,11 @@ def main():
                 print(f"  [gsm8k] {n}/{len(idx)} running acc={correct/n:.4f}", file=sys.stderr)
     n = len(idx)
     score = correct / n if n else 0.0
-    em_flex = flexible / n if n else 0.0
     summary = {"task": "gsm8k", "exact_match": score, "n": n, "correct": correct,
-               "em_strict": score, "em_flexible": em_flex, "n_eff": n,
-               "se_strict": binomial_se(score, n), "se_flexible": binomial_se(em_flex, n),
+               "exact_match_flexible": flexible / n if n else 0.0,
+               "se": math.sqrt(score * (1 - score) / n) if n else 0.0,   # binomial, strict-match
                "fewshot": a.fewshot, "greedy": True, "seed": a.seed, "limit": a.limit,
                "base_url": a.base_url, "elapsed_s": round(time.time() - t0, 1)}
-    if a.reference:
-        with open(a.reference) as f:
-            summary["admission"] = admission(summary, json.load(f)["summary"], a.floor)
     if a.out:
         os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
         with open(a.out, "w") as f:
