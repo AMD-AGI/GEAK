@@ -1,5 +1,5 @@
 {
-  "_comment": "Default knobs for geakx/. A scenario config (e.g. smoke_stub.json) layers on top of this, and command-line --set layers on top of that. Every path is either absolute or resolved relative to the GEAK repository root.",
+  "_comment": "Default knobs for geakx/. A scenario config (e.g. agentx_ergo.json) layers on top of this, and command-line --set layers on top of that. Every path is either absolute or resolved relative to the GEAK repository root.",
   "run_root": "geakx/runs/default",
   "runner": "claude",
   "target": {
