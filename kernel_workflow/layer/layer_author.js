@@ -1299,7 +1299,9 @@ const RESUME_DIRTY_SCHEMA = obj({ ok: { type: 'boolean' }, dirty: arrStr, proble
 // only (git rev-list / log / diff --quiet / status of FUSE_WORKSPACE; no gate, no GPU lock). commits = the commits
 // after the first one (fuse_gate prepare's); kernel_changed = kernel_src/ of HEAD differs from prepare's. The author
 // may still be running and editing that workspace (the guard only stops waiting), so nothing here gates it: the
-// numbers go into the failure reason, which names direct_resume as the way to have that kernel gated.
+// numbers go into the failure reason, which names direct_resume as the way to have that kernel gated. In a fix
+// turn the commits may all be from turns a gate already judged: there the reason goes by kernel_src's hash now
+// against the last gate's kernel_src_sha (changed / unchanged / not known), not by the number of commits.
 const TIMEOUT_TREE_PY = [
   'import json,os,subprocess,sys',
   'ws=os.path.abspath(sys.argv[1])',
@@ -1622,15 +1624,47 @@ async function directInCopy(layer, contract, rq) {
           kernel_changed: read ? tt.kernel_changed === true : null, head: read ? String(tt.head || '') : '', dirty, resumable: has };
         const resume = `a new run with direct_resume: true gates that workspace as it is (docs/direct_layer.md), ` +
           `once this run and the author it stopped waiting for have ended`;
-        timeoutNote = ` (the author did not return within ${mins} min (agent_timeout_ms) and the run stopped waiting; ` +
-          `nothing it wrote was gated. ` + (has
-          ? `FUSE_WORKSPACE ${prep.workspace} holds ${commits} commit(s) after prepare (last: ${tt.head} ` +
-            `${String(tt.subject || '').slice(0, 120)})${dirty.length ? ` and ${dirty.length} uncommitted change(s)` : ''}: ${resume})`
-          : read
-          ? `FUSE_WORKSPACE ${prep.workspace} has ${commits ? 'no kernel_src change' : 'no commit'} after prepare` +
-            `${dirty.length ? `, only ${dirty.length} uncommitted change(s)` : ''}: no committed kernel to gate)`
-          : `what FUSE_WORKSPACE ${prep.workspace} holds could not be read (git -C <it> log shows the author's commits); ` +
-            `if it has any, ${resume})`);
+        const holds = read
+          ? `${commits} commit(s) after prepare${commits ? ` (last: ${tt.head} ${String(tt.subject || '').slice(0, 120)})` : ''}` +
+            `${dirty.length ? ` and ${dirty.length} uncommitted change(s)` : ''}`
+          : '';
+        if (i === 0) {
+          timeoutNote = ` (the author did not return within ${mins} min (agent_timeout_ms) and the run stopped waiting; ` +
+            `nothing it wrote was gated. ` + (has
+            ? `FUSE_WORKSPACE ${prep.workspace} holds ${holds}: ${resume})`
+            : read
+            ? `FUSE_WORKSPACE ${prep.workspace} has ${commits ? 'no kernel_src change' : 'no commit'} after prepare` +
+              `${dirty.length ? `, only ${dirty.length} uncommitted change(s)` : ''}: no committed kernel to gate)`
+            : `what FUSE_WORKSPACE ${prep.workspace} holds could not be read (git -C <it> log shows the author's commits); ` +
+              `if it has any, ${resume})`);
+        } else {
+          // A fix turn: the commits in the workspace may all be ones earlier gates judged and failed, so their
+          // number says nothing about this turn. What a direct_resume run would gate is kernel_src as it stands
+          // (committed or not); the last gate recorded the tree it judged (kernel_src_sha), so the same hash of
+          // the tree now (KERNEL_SHA_PY, as for a contract-category gate) says whether there is anything it has
+          // not judged. No hash on either side: not known, and the reason does not say either way.
+          const gated = gate && gate.kernel_src_sha ? String(gate.kernel_src_sha) : '';
+          const now = gated ? await runScript(`kernel_src hash reader for ${kind} (timed-out fix turn)`,
+            `fuse_tree:direct:${kind}${sfx}:timeout`, 'Direct',
+            `python3 -c ${shq(KERNEL_SHA_PY)} ${shq(prep.workspace)} ${shq(MK_SCRIPTS)}`,
+            `${FUSE_DIR}/timeout_sha_r${i}_run`, KERNEL_SHA_SCHEMA) : null;
+          const sha = now && now.ok === true && now.kernel_src_sha ? String(now.kernel_src_sha) : '';
+          const changed = gated && sha ? sha !== gated : null;
+          Object.assign(summary.author_timeout, { last_gate: gatePath, changed_since_gate: changed, resumable: changed });
+          const cat = gate && gate.category ? `, category ${gate.category}` : '';
+          timeoutNote = ` (the author did not return within ${mins} min (agent_timeout_ms) in fix turn ${i} and the run stopped ` +
+            `waiting; the last gate (${gatePath}${cat}) judged the kernel as it was before this turn and failed, and nothing was ` +
+            `gated after it. ` + (changed === true
+            ? `kernel_src in FUSE_WORKSPACE ${prep.workspace} is no longer the tree that gate judged (kernel_src_sha ` +
+              `${sha.slice(0, 12)}, gated ${gated.slice(0, 12)}${holds ? `; the workspace holds ${holds}` : ''}): ${resume})`
+            : changed === false
+            ? `kernel_src in FUSE_WORKSPACE ${prep.workspace} is still the tree that gate judged (kernel_src_sha ` +
+              `${gated.slice(0, 12)}${holds ? `; the workspace holds ${holds}, none of which changes it` : ''}): this turn left ` +
+              `no kernel that has not been gated, and a direct_resume run would gate the same kernel again)`
+            : `whether kernel_src in FUSE_WORKSPACE ${prep.workspace} changed after that gate could not be read` +
+              `${holds ? ` (the workspace holds ${holds}; they may all be from turns whose kernel a gate already judged)` : ''}: ` +
+              `if it did, ${resume})`);
+        }
         log(`[${kind}] direct: fusion_engineer${sfx} timed out${timeoutNote}`);
       }
       // no gate this round; a fallback (direct_fallback=stages) uses the stages the previous round's gate named

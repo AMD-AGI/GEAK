@@ -746,16 +746,56 @@ async function throws(a, stubs) {
         && r.direct.author_timeout.resumable === resumable && !trace.labels.some(l => l.startsWith('fuse_gate:') || l.startsWith('fuse_extract:')),
       `timed out, ${what}: direct_failed, no gate, no fallback; the reason says so`, r.reason);
     }
-    // a fix turn that times out: the earlier gate stays the last gate, the reason names the workspace
+    // a fix turn that times out: the earlier gate stays the last gate. The commits in the workspace may all be ones
+    // that gate (or an earlier one) judged, so the reason goes by kernel_src's hash now against the gate's, and says
+    // "nothing it wrote was gated" in no case
     {
-      const FAILG = { ok: false, category: 'compile', feedback: ['category: compile'], problems: ['x'] };
-      const { run, trace } = dRun({ direct_fixes: 2 }, { 'fusion_engineer:direct': hangOn(AUTHOR + ':fix1'), 'fuse_gate:': FAILG, 'timeout_tree:': TREE });
+      const GATED = 'aaaaaaaaaaaa1111';
+      const FAILG = { ok: false, category: 'compile', feedback: ['category: compile'], problems: ['x'], kernel_src_sha: GATED };
+      const SHA_LABEL = 'fuse_tree:direct:moe_swa:fix1:timeout';
+      const WS = '/eval/direct/moe_swa/workspace';
+      for (const [what, gateRes, shaRes, says, not, changed, shaRead] of [
+        ['kernel_src changed after the last gate', FAILG, { ok: true, kernel_src_sha: 'bbbbbbbbbbbb2222', problems: [] },
+          [`kernel_src in FUSE_WORKSPACE ${WS} is no longer the tree that gate judged (kernel_src_sha bbbbbbbbbbbb, gated aaaaaaaaaaaa; ` +
+            'the workspace holds 3 commit(s) after prepare (last: abc1234 D2 resources) and 1 uncommitted change(s))', 'direct_resume: true'],
+          ['gate the same kernel again', 'could not be read'], true, true],
+        ['kernel_src as the last gate judged it', FAILG, { ok: true, kernel_src_sha: GATED, problems: [] },
+          [`kernel_src in FUSE_WORKSPACE ${WS} is still the tree that gate judged (kernel_src_sha aaaaaaaaaaaa`,
+            'none of which changes it', 'this turn left no kernel that has not been gated', 'a direct_resume run would gate the same kernel again'],
+          ['direct_resume: true', 'could not be read'], false, true],
+        ['a hash that cannot be read', FAILG, null,
+          [`whether kernel_src in FUSE_WORKSPACE ${WS} changed after that gate could not be read`,
+            'they may all be from turns whose kernel a gate already judged', 'if it did, a new run with direct_resume: true'],
+          ['no longer the tree', 'still the tree'], null, true],
+        ['a reader that fails', FAILG, { ok: false, problems: ['import failed'] },
+          ['changed after that gate could not be read', 'if it did, a new run with direct_resume: true'], ['no longer the tree', 'still the tree'], null, true],
+        ['a last gate without kernel_src_sha', { ...FAILG, kernel_src_sha: undefined }, { ok: true, kernel_src_sha: 'bbbbbbbbbbbb2222', problems: [] },
+          ['changed after that gate could not be read', 'if it did, a new run with direct_resume: true'], ['no longer the tree', 'still the tree'], null, false]]) {
+        const { run, trace } = dRun({ direct_fixes: 2 }, { 'fusion_engineer:direct': hangOn(AUTHOR + ':fix1'), 'fuse_gate:': gateRes,
+          'timeout_tree:': TREE, 'fuse_tree:': shaRes });
+        const r = await fastGuard(run);
+        const t = r.direct.author_timeout || {};
+        ok(r.status === 'direct_failed' && r.reason.startsWith(OLD + ' (') && r.reason.includes('did not return within 240 min (agent_timeout_ms) in fix turn 1')
+          && r.reason.includes('the last gate (/eval/direct/moe_swa/gate.json, category compile) judged the kernel as it was before this turn and failed')
+          && !r.reason.includes('nothing it wrote was gated')
+          && says.every(x => r.reason.includes(x)) && !not.some(x => r.reason.includes(x)),
+        `a fix turn that times out, ${what}: the reason says what the last gate judged and what is known since`, r.reason);
+        ok(t.round === 1 && t.commits === 3 && t.last_gate === '/eval/direct/moe_swa/gate.json' && t.changed_since_gate === changed && t.resumable === changed,
+          `a fix turn that times out, ${what}: author_timeout.changed_since_gate / resumable = ${changed}`, t);
+        ok(trace.labels.includes('timeout_tree:direct:moe_swa:fix1') && trace.labels.includes(SHA_LABEL) === shaRead
+          && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 1
+          && unq(trace.prompts['timeout_tree:direct:moe_swa:fix1']).includes('/eval/direct/moe_swa/timeout_tree_r1_run')
+          && (!shaRead || (unq(trace.prompts[SHA_LABEL]).includes('fuse_gate.tree_sha') && unq(trace.prompts[SHA_LABEL]).includes('/eval/direct/moe_swa/timeout_sha_r1_run')
+            && !unq(trace.prompts[SHA_LABEL]).includes('GPU_LOCK=') && !/fuse_gate\.py/.test(unq(trace.prompts[SHA_LABEL])))),
+        `a fix turn that times out, ${what}: no second gate; kernel_src's hash is read ${shaRead ? 'once (no gate, no GPU lock)' : 'not at all'}`, trace.labels);
+      }
+      // the workspace itself unreadable: the hash still decides
+      const { run } = dRun({ direct_fixes: 2 }, { 'fusion_engineer:direct': hangOn(AUTHOR + ':fix1'), 'fuse_gate:': FAILG,
+        'timeout_tree:': null, 'fuse_tree:': { ok: true, kernel_src_sha: 'bbbbbbbbbbbb2222', problems: [] } });
       const r = await fastGuard(run);
-      ok(r.status === 'direct_failed' && r.reason.startsWith(OLD + ' (') && r.reason.includes('holds 3 commit(s)')
-        && r.direct.author_timeout.round === 1 && trace.labels.includes('timeout_tree:direct:moe_swa:fix1')
-        && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 1
-        && unq(trace.prompts['timeout_tree:direct:moe_swa:fix1']).includes('/eval/direct/moe_swa/timeout_tree_r1_run'),
-      'a fix turn that times out: no second gate, the reason names the workspace', [r.reason, trace.labels]);
+      ok(r.reason.includes('is no longer the tree that gate judged (kernel_src_sha bbbbbbbbbbbb, gated aaaaaaaaaaaa)') && !r.reason.includes('commit(s)')
+        && r.direct.author_timeout.resumable === true && r.direct.author_timeout.commits === null,
+      'a fix turn that times out, git unreadable: the hash decides, no commit count is given', r.reason);
     }
     // not a timeout: an author that returns nothing (API fault), fused:false, or a normal return -> exactly as before
     {

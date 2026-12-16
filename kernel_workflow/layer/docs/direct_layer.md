@@ -187,6 +187,11 @@ a gate of files that change under it would prove nothing. The workspace is read 
 `git rev-list / log / diff --quiet / status`, label `timeout_tree:`): the failure `reason` and
 `direct.author_timeout` (`commits` after prepare, `kernel_changed`, `head`, `dirty`, `resumable`) say whether it holds
 a committed kernel, and when it does, that a new run with `direct_resume: true` gates it. Not in `mode=requalify`.
+When it is a fix turn that timed out, the commits may all be ones an earlier gate judged and failed, so the reason
+does not go by their number: `kernel_src`'s hash now is compared with the last gate's `kernel_src_sha` (an agent-run
+read, label `fuse_tree:...:timeout`) and `direct.author_timeout` also has `last_gate` and `changed_since_gate`.
+`resumable` is then `true` (the tree differs from the gated one: `direct_resume` gates it), `false` (it is the tree
+that gate judged: a resume would gate the same kernel again) or `null` (one of the two hashes is missing: not known).
 
 Lesson from task C: handed-back code must pass resource and static checks first, which is why D2 comes before D3.
 
