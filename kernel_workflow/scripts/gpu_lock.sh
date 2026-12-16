@@ -181,6 +181,19 @@ fi
 # process holds the GPU, i.e. it fails exactly when we need it. Set GEAK_GPU_REQUIRE_IDLE=0 to skip
 # (e.g. deliberately co-tenanted screening runs). The default is 1 on BOTH paths: pool mode steps to
 # another GPU when one is busy, single-GPU mode has nowhere to step and so fails loudly instead.
+#
+# Environment of the idle check and of the wait for a GPU (all optional):
+#   GEAK_GPU_MAX_BUSY_PCT    a GPU is idle when gpu_busy_percent is at most this (default 5).
+#   GEAK_GPU_MAX_VRAM_MB     ... and mem_info_vram_used is at most this many MB (default 1024).
+#   GEAK_GPU_SETTLE_S        seconds a GPU whose lock was just taken may need to show idle (default 5 in pool
+#                            mode, 30 for a single id).
+#   GEAK_GPU_POOL_WAIT       seconds a pool or a multi-GPU lease waits for a free and idle GPU (default 1200).
+#   GEAK_GPU_WAIT_REPORT_S   seconds between the reports of such a wait on stderr (default 300): which GPUs are
+#                            locked by another command and which are free but not idle, with what the idle check
+#                            read for those against the two limits above (_gpu_idle_report; gpu_lease.py prints
+#                            the same for a group / pool:<n> lease, where the value is at least 1). The report is
+#                            also printed once when the wait runs out, whatever this is set to. It only reports;
+#                            it changes neither the wait nor the decision.
 _gpu_is_idle() {
     local id="$1" dev busy vram
     dev="$(readlink -f "/sys/class/drm/renderD$((128 + 8 * id))/device" 2>/dev/null)" || return 0
