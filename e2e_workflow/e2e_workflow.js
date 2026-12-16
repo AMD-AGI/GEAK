@@ -2794,9 +2794,10 @@ async function extractWithBaseline(role, phase, intro, inputs, opts) {
   const disqualifiedTargets = [];
   const DISQUALIFYING_CHECKS = new Set([
     'deeper_live_candidate_exists',
-    'kernel_not_under_target',
-    'target_not_called',
-    'target_is_compiled_wrapper',
+    'device_kernel_not_under_target',
+    'target_not_observed',
+    'capture_compiled_unobservable',
+    'invalid_target_callable',
     'joint_member_missing_in_call',
   ]);
   const selectionDisqualifiesTarget = (selection, verdict) => {
