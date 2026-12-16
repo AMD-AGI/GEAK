@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atlassian-mcp"
+version = "0.1.0"
+description = "MCP server for AMD Jira and Confluence instances"
+requires-python = ">=3.9"
+dependencies = ["fastmcp>=2.0.0", "httpx>=0.27.0"]
+
+[project.scripts]
+atlassian-mcp = "server:main"

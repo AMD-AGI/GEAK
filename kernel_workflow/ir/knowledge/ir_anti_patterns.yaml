@@ -1,0 +1,33 @@
+# AVO-IR anti-patterns distilled from failed TTGIR runs.
+# These are evidence for agents and static feedback. The initial gate only rejects
+# lowering no-ops; most rules are advisory until they have broader coverage.
+
+- id: lowering_noop
+  action: reject
+  symptom: kernel.ir changes but candidate.s is byte-identical
+  rationale: The edit was canonicalized away by lowering; GPU timing is wasted.
+
+- id: kwidth_change_without_isa_delta
+  action: warn
+  pattern: dot_op kWidth change with unchanged ds_read/v_mfma counts
+  rationale: Triton may canonicalize kWidth back to the effective operand read shape.
+
+- id: gpu_barrier_removed_risky
+  action: warn
+  pattern: deletion or weakening of gpu.barrier / rocdl.s.barrier
+  rationale: Persistent kernels often use load-bearing LDS producer/consumer barriers.
+
+- id: contiguity_hint_without_memory_isa_delta
+  action: warn
+  pattern: contiguity/stride hint that does not change buffer_load/buffer_store ISA
+  rationale: The backend may already infer the same addressing facts.
+
+- id: store_widen_layout_false_promise
+  action: warn
+  pattern: buffer_store contiguity widening
+  rationale: Widening stores requires a proof that the layout actually has adjacent elements.
+
+- id: resource_regression
+  action: warn
+  pattern: VGPR/spill/LDS increase
+  rationale: IR micro-gains are often erased by occupancy loss or scratch traffic.
