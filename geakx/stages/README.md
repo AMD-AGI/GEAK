@@ -13,6 +13,6 @@
 | [Apply back](applyback/README.md) | Integrate a candidate and prove it took effect | [kernel overlay](applyback/overlay-ab/SKILL.md), [system runtime](applyback/system-runtime/SKILL.md) |
 | [Evaluate](evaluate/README.md) | Judge a serving comparison | [native-e2e](evaluate/native-e2e/SKILL.md) |
 | [Report](report/README.md) | Explain decisions, calls and parallel work | [HTML timeline](report/html-timeline/SKILL.md) and [example](report/html-timeline/assets/example.html) |
-| Publish | Upload the admitted best result; follow the publication target's upstream rules | [KB upload](publish/kb-upload/SKILL.md), [InferenceX upstream reference](publish/inferencex-upstream.md) |
+| Ship | Send the admitted best result where it goes, under that place's rules | [KB upload](ship/kb-upload/SKILL.md), [InferenceX upstream reference](ship/inferencex-upstream.md) |
 
 See [profile capture](profile/kernel-profile/references/capture.md), [UT authoring](ut/kernel-ut/references/task-authoring.md), [joint indexer validation](ut/kernel-ut/references/joint-indexer-ut.md) and [roofline folding](roofline/kernel-roofline/references/folding.md).

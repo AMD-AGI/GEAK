@@ -24,7 +24,7 @@ metrics, workload, measurement window and quality criteria. Have Evaluate report
 gain over the deployed baseline and the gap to each target, using one candidate and the
 same run for metrics that the native protocol measures together.
 When the result is meant for publication to InferenceX, record that in `BRIEF.md` and follow the
-[InferenceX upstream reference](../stages/publish/inferencex-upstream.md) from the first plan onward.
+[InferenceX upstream reference](../stages/ship/inferencex-upstream.md) from the first plan onward.
 For a holdout, start with fresh controller and worker contexts if earlier work exposed
 excluded evidence. Filter code, examples and derived notes by origin before retrieval or handoff.
 Keep `STATE.md` as a compact index of open work, decisions, versions, invocation paths,
@@ -271,4 +271,4 @@ with actual limits and remaining work, not a rejected candidate, an empty ready 
 or a planner's decision to stop proposing.
 Preserve continuations for unfinished work. At handoff or a requested route review,
 invoke [Report](../stages/report/README.md) to explain the actual route and parallel work.
-When the campaign ends, publish the admitted best result with [KB upload](../stages/publish/kb-upload/SKILL.md).
+When the campaign ends, publish the admitted best result with [KB upload](../stages/ship/kb-upload/SKILL.md).

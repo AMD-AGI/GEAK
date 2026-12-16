@@ -31,7 +31,7 @@ No weights, traces, captures, caches or credentials.
 ## Upload
 
 ```bash
-S=geakx/stages/publish/kb-upload/kb_upload.py
+S=geakx/stages/ship/kb-upload/kb_upload.py
 python3 $S upload --bundle $BUNDLE            # dry run
 python3 $S upload --bundle $BUNDLE --apply
 python3 $S fetch --key <key> --out <fresh dir> # then diff against $BUNDLE
