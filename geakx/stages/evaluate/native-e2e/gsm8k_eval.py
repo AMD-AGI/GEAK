@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Lightweight gsm8k accuracy eval against an OpenAI-compatible /v1 server (greedy, exact_match).
 
-Mirrors the SemiAnalysis InferenceX gsm8k method (lm-eval gsm8k.yaml): 5-shot, do_sample=false /
-temperature=0, answer on the last line as "#### <number>", scored by exact_match on the extracted
-number (strict "#### N" + flexible "last number" fallback). Samples a SUBSET (--limit) with a FIXED
+Quick screen in the style of lm-eval gsm8k.yaml: 5-shot, do_sample=false / temperature=0, answer
+on the last line as "#### <number>", scored by exact_match on the extracted number (strict "#### N"
++ flexible "last number" fallback). That combined score is not lm-eval's strict-match; for a
+publication target's eval, run the owner's command. Samples a SUBSET (--limit) with a FIXED
 seed so the baseline and candidate servers see the IDENTICAL problems (apples-to-apples).
 
 Self-contained (requests + datasets only) so there is no lm-eval dependency to install/break.
