@@ -54,6 +54,15 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
   prose cards are not passed: across four cases on two GPUs they showed no measured gain. At the end both
   deliverables are written back labelled by launch count (`mega-<n>-launch`, so the store keeps one best entry per
   rung), and update_experience curates a card from the ladder and the board.
+- **Offline knowledge** (`mega_kb`, `scripts/mega_kb.py`), addressed by the case's signature (op, shape, split, gfx
+  from `meta.json`). `on` (default): a stored version of the exact signature seeds a lane (verified like any head);
+  authors, not the lead, get two things to look up while building a design they chose: the device parts index
+  (`knowledge/mega/device_parts/<gfx>/INDEX.md`, ~240 KB of parts with GPU tests) and one page of verified facts about
+  the GPU and its libraries (`knowledge/mega/facts/<gfx>.md`). In round 1 new lanes start from the baseline, not a
+  stored version, and do not see it; one new lane gets no knowledge at all (against anchoring; a built-in control). `related` also lists, when nothing is exact, the same shape's versions at another split to the
+  lead; `parts` gives the parts only; `off` nothing. Full versions live outside the repo (`${kb_artifacts_dir}/mega`);
+  each run promotes its deliverables (best per launch count, dead knobs pruned and checked by preprocessed equality);
+  the repo ships the parts and an index (`knowledge/mega/kb_index.json`).
 - **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
   procedure. `knowledge/mega/measure.md` states the facts a number must
   survive.
@@ -68,17 +77,20 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
 | v7 | **1.52x** | **1** | first one-launch head at 2.4 h (0.59x), 1.24x at 3.1 h |
 | v7 repeat / v8 | 1.42x / 1.39x | 1 | same structure, different first designs |
 | bare Claude Code | 1.45-1.50x | 1 | stopped by itself at 9 h |
+| baac367a, seeded from the store (v7 1L, v2.4 3L) | **1.81x** | **1** | t32 1.68x, t128 1.93x; fp8 GEMM2 intermediate, max rel err 0.0437 (stock 0.0453) |
 
-One-launch MoE beat the bare session once in three runs; the spread comes from the first one-launch design,
-which is why round 1 can now try several whole designs and keep the strongest verified evidence.
+Without memory one-launch MoE beat the bare session once in three runs (the spread comes from the first one-launch
+design). Seeded with this operator's stored versions, the one-launch lane went 1.51x -> 1.81x and is now the fastest.
 
-## Evidence (attn TP2 decode block, 13 stock launches, m64, 8 h, same-time rescore, 8 samples each)
+## Evidence (attn TP2 decode block: hidden 4096, 32 q / 4 kv heads, a synthetic shape of no released model; 13 stock launches, m64, 8 h, same-time rescore)
 
 | | m64 | launches/rank |
 |---|---|---|
 | #649 (old mode=mega) | 1.31x | 4-5 (no one-launch candidate in 10 rounds) |
 | v4 fastest | **1.41x** | 5-6 |
 | one-launch deliveries (v5b, v6a, v6b, v6d) | 1.12x, 1.19x, 1.10x, 1.17x | **1** |
+| seeded from the store (12-10) | 1.42x / 1L 1.41x | 5 / **1** |
+| no memory (12-10, two runs) | 1.29x, 1.24x / 1L 1.12x, 1.09x | 5-6 / **1** |
 | bare Claude Code | 1.01x | 1 (stopped by itself at 2.7 h) |
 
 At one launch mode=mega beat the bare session in every delivered run. All runs passed an isolation audit (no read
@@ -103,6 +115,42 @@ format (MoE), and the install used a git flag this box's git lacks. All three ar
 
 Splitting the task into part lanes was the framework deciding the decomposition; a component that only pays once
 overlapped with its neighbours cannot win alone. Lanes are now whole and independent.
+
+## Evidence (other models and splits, 8x MI300X, m64, 8 h, same-time rescore)
+
+| case | mode=mega fastest | mode=mega one launch | bare Claude Code |
+|---|---|---|---|
+| Qwen3-30B-A3B attn TP2 | 1.37-1.43x | 1.27x -> 1.36x over three runs, each seeded by the last | 1.15x (1L) |
+| Qwen3-32B attn TP4 | 1.32-1.45x | 1.23x (run 1: 0.94x, not shipped) | 1.33x (1L) |
+
+The fastest version matches or beats the bare session everywhere; at one launch it wins on three of four cases.
+
+## Evidence: offline knowledge (MI300X, 8 h each, same-time rescore of every deliverable)
+
+| case | knowledge | fastest | one launch |
+|---|---|---|---|
+| Qwen3-235B MoE EP4 (t64) | none | 1.21x | 1.21x |
+| | parts | 1.41x | 1.41x |
+| | EP8 full kernel (other split) | 1.43x | 1.43x |
+| | exact seed (from that one) + parts | **1.46x** | **1.46x** |
+| Qwen3-30B-A3B MoE EP4 (t64; new model) | none (two runs) | 1.55x, 1.49x | 1.55x, 1.49x |
+| | parts (two runs) | **2.12x, 1.98x** | **2.12x, 1.98x** |
+| | bare Claude Code | 1.41x | 1.41x |
+| Qwen3-32B attn TP2 (m64) | none, no parts reachable (two runs) | 1.32x, 1.23x | 1.21x, none |
+| | parts given (two runs) | 1.41x, 1.36x | **1.41x**, 1.22x |
+| | parts found by the lead itself | **1.49x** | 1.28x |
+| | TP4 full kernel + parts (two runs) | 1.41x, 1.42x | 1.23x, 1.28x |
+| Qwen3-30B-A3B attn TP2 (m64) | none (two runs) | 1.51x, 1.49x | 1.51x, 1.49x |
+| | parts (two runs) | 1.41x, 1.39x (m8 1.88x, 1.75x) | same |
+| | Qwen3-32B TP4 full kernel (other model) | 1.36x (one run) | 1.34x, 1.32x |
+| | exact seed | 1.52x (its seed: 1.51x) | 1.52x |
+
+The parts carry the gain: +0.5 on a MoE model they were not taken from (Qwen3-30B, both runs above both runs
+without), +0.2 on Qwen3-235B EP4, +0.1 on Qwen3-32B attn TP2; a full kernel of another
+split adds nothing beyond them, one of another model costs 0.12-0.15, so neither is a default. On Qwen3-30B the parts
+moved the run to a decode-latency kernel (m8 +0.6, m64 -0.1, geomean over the three M +0.2). An exact seed never
+went back. Note: a run with `mega_kb=off` can still read `device_parts` from the workflow directory; a clean control
+removes it.
 
 ## Proving it
 

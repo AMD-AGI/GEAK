@@ -20,13 +20,13 @@ function sandbox(opts = {}) {
   const agentT = async (prompt, o) => {
     calls.push({ label: o.label, prompt });
     const key = Object.keys(replies).find((k) => o.label.startsWith(k));
-    const r = key ? replies[key] : null;
+    const r = key ? replies[key] : o.label.startsWith('mega:stage') ? { ok: true, out: 'staged' } : null;
     return typeof r === 'function' ? r(prompt, o) : r;
   };
   const env = new Function('A', 'agentT', 'opts', `
     const MEGA = true, BUDGET = 12, WORKFLOW_DIR = '/wf', EVAL_DIR = '/e', CANONICAL = '/e/workspace', KERNEL_NAME_HINT = 'case';
     const COMMANDMENT = '/e/COMMANDMENT.md', TASK = 'task', BASELINE_PER_CASE = opts.base || [], STATE_DIR = '';
-    const DEADLINE_EPOCH = opts.deadline || 0;
+    const DEADLINE_EPOCH = opts.deadline || 0; const KERNEL_PATH_ORIG = opts.kpath || '';
     const USE_LEARNED_READ = !!A.learned, LEARNED_DIR = '/wf/knowledge/learned', KERNEL_KNOWLEDGE_DIR = A.pk || '';
     const EXPERIENCE_STORE = '/wf/scripts/experience_store.py', warm_start = {}, GFX = 'gfx942';
     const WARM_START_ON = !!A.ws, KB_ARTIFACTS_DIR = '/kb', KERNEL_NAME = 'case';
@@ -40,12 +40,12 @@ function sandbox(opts = {}) {
     const secondsLeft = async () => (opts.clock && opts.clock.length ? opts.clock.shift() : Infinity);
     const bench = opts.bench || null, analysis = opts.analysis || null;
     ${block}
-    return { MEGA_STRATEGY, warm_start, deadline: () => megaDeadline, setSeeds: (x) => { megaKbSeeds = x; }, megaGate, megaEditable, megaDelivDiff, megaCalibrated, megaFloorPct, setFloor: (x) => { megaFloor = x; }, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
+    return { MEGA_STRATEGY, warm_start, deadline: () => megaDeadline, setSeeds: (x) => { megaKbSeeds = x; }, megaGate, megaEditable, megaDelivDiff, megaShip, megaCalibrated, megaFloorPct, setFloor: (x) => { megaFloor = x; }, roleAgent, lanes: () => megaLanes, ladder: () => megaLadder, setLadder: (x) => { megaLadder = x; },
       setBase: (b) => { megaBaseLaunches = b; }, state: () => ({ cumulative, finalWinner }) };
   `);
   const logs = [];
   return { ...env(opts.args || { target_guards: 't64', regression_floor_by_guard: { t32: 0.98 } }, agentT,
-    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench, analysis: opts.analysis, base: opts.base }),
+    { logs, deadline: opts.deadline, clock: opts.clock, bench: opts.bench, analysis: opts.analysis, base: opts.base, kpath: opts.kpath }),
     calls, logs };
 }
 const pairs = (c, base, cand, n = 4) => Array.from({ length: n }, () => ({ case: c, base_ms: base, cand_ms: cand }));
@@ -158,6 +158,15 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const cpr2 = await cp.MEGA_STRATEGY.beforeRound(2);
   ok(calN === 2 && !(cpr2 && cpr2.stop), 'a calibration that one lease cannot separate is pooled with a second lease and passes (MoE v7, 12-05)');
 
+  let calM = 0;
+  const cm = sandbox({ replies: { 'mega:calibrate': () => ([
+    { positive_control: { control_pairs_pct: [7.67, -12.44, 3.44, 4.69], null_pairs_pct: [-16.4, 1.94, -2.6, -9.19] } },
+    { positive_control: { control_pairs_pct: [0.66, -6.97, -8.28, -5.88], null_pairs_pct: [0.35, 0.04, -0.5, 0.23] } },
+    { positive_control: { control_pairs_pct: [-5.82, -6.75, -5.61, -6.22], null_pairs_pct: [0.31, -0.42, -0.34, -0.53] } }][calM++]) } });
+  await cm.MEGA_STRATEGY.beforeRound(1);
+  const cm2 = await cm.MEGA_STRATEGY.beforeRound(2);
+  ok(calM === 2 && !(cm2 && cm2.stop), 'a clean later lease passes although a noisy first lease sinks the pool (MoE EP4 12-11: lease 2 alone)');
+
   console.log('# calibration beside round 1; verify inside the window, only above the best');
   const CAL = { positive_control: pc };
   const auth = (scores) => () => { const x = scores.shift(); return { lane_id: 'a', tree: '/e/lanes/a', head: x[0], correctness: 'pass', author_score: x[1] }; };
@@ -171,6 +180,16 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const vc = v.calls.filter((c) => c.label.startsWith('mega:verify'));
   ok(vc.length === 1 && lane.score > 1.15 && lane.verified_head === 'h2', 'only the head above the best is verified, once, and recorded');
   ok(v.ladder()[3] && v.ladder()[3].head === 'h2' && v.ladder()[3].beats, 'a verified head takes its rung of the fusion ladder');
+  ok(v.calls.some((c) => c.label === 'mega:stage a' && /git clone -q \/e\/workspace \/e\/staged\/a_h2 && H=.*rev-parse --verify h2/.test(c.prompt)),
+    'a passing head is staged at once with the final install command');
+  const st = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
+    replies: { 'mega:calibrate': CAL, 'mega:verify': good(), 'mega:stage': { ok: false, out: 'error: patch does not apply' },
+      'mega:author': auth([['h1', 1.003], ['h2', 1.2], ['h2', 1.2]]) } });
+  await st.MEGA_STRATEGY.beforeRound(1);
+  const sl = { id: 'a', tree: '/e/lanes/a', head: 'h0', attempts: 0 };
+  await st.MEGA_STRATEGY.author(1, { lane: sl, goal: 'g' });
+  ok(!sl.score && !Object.keys(st.ladder()).length && st.logs.some((m) => /deliverable does not install/.test(m)),
+    'a head whose deliverable does not install is no result, found at its first verify');
   const fz = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
     replies: { 'mega:calibrate': CAL, 'mega:verify': (prompt) => (/"CAND_HEAD":"f1"/.test(prompt)
       ? { ...good(), pairs: [...pairs('t64', 208, 219), ...pairs('t32', 170, 180)], launches: [{ case: 't64', base: 8, cand: 1 }] } : good()),
@@ -262,7 +281,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   await ab.MEGA_STRATEGY.beforeRound(1);
   await ab.MEGA_STRATEGY.afterLoop();
   const fc = ab.calls.find((c) => c.label === 'mega:final a');
-  ok(/scripts\/mega_ab\.py --cand-tree \/t --cand-head h1abcdef --perf 'python3 scripts\/task_runner\.py performance'/.test(fc.prompt) &&
+  ok(/scripts\/mega_ab\.py --cand-tree \/t --cand-head h1abcdef .*--perf 'python3 scripts\/task_runner\.py performance'/.test(fc.prompt) &&
     !ab.calls.some((c) => c.label.startsWith('mega:verify')) && ab.state().finalWinner && Math.abs(ab.state().cumulative - 208 / 150) < 1e-9,
     'the finalist is measured by the fixed script, not an agent report');
   const abv = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
@@ -277,6 +296,42 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     abv.calls.some((c) => c.label.startsWith('mega:ab') && /mega_ab\.py .*--pairs 4 /.test(c.prompt)),
     'with the fixed script, verify is timed by it on the deliverable; the agent adds launches, replay and rules');
   await abv.MEGA_STRATEGY.afterLoop();
+  ok(abv.calls.some((c) => c.label.startsWith('mega:author') && /"AB_CMD":"[^"]*mega_ab\.py --cand-tree \/e\/lanes\/a --cand-head HEAD [^"]*--pairs 2 --nulls 0 --brief/.test(c.prompt)),
+    'with the fixed script the author measures with it too (HEAD, 2 pairs, a short summary)');
+  const lj = JSON.stringify({ ...JSON.parse(abj), launches: [{ case: '64', base: 13, cand: 2 }] });
+  const ljs = [...lj].reduce((x, c) => (x + c.charCodeAt(0)) % 1000000007, 0);
+  const lb = sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000], args: { target_guards: 't64', mega_turn_s: 7000 },
+    bench: { ab_perf_cmd: 'p', ab_correct_cmd: 'c', ab_launch_cmd: 'bash scripts/count_kernels.sh' },
+    replies: { 'mega:calibrate': CAL, 'mega:ab': { ok: true, out: `${lj}\nSUM ${ljs}` },
+      'mega:verify': { ...good(), pairs: [], launches: [{ case: 't64', base: 13, cand: 1 }] },
+      'mega:author': auth([['h1', 1.003], ['h2', 1.3], ['h2', 1.3], ['h2', 1.3]]) } });
+  await lb.MEGA_STRATEGY.beforeRound(1);
+  const ll = { id: 'a', tree: '/t', head: 'h0', attempts: 0 };
+  lb.lanes().push(ll);
+  await lb.MEGA_STRATEGY.author(1, { lane: ll, goal: 'g' });
+  ok(lb.ladder()[2] && !lb.ladder()[1] && lb.calls.some((c) => c.label.startsWith('mega:ab') && /--launch 'bash scripts\/count_kernels\.sh'/.test(c.prompt)) &&
+    /launches counted/.test(lb.calls.find((c) => c.label.startsWith('mega:verify')).prompt),
+    'launches come from the script\'s count, not the verifier\'s report');
+  const tool = (strictOut, devOut, verdict) => sandbox({ deadline: 1, clock: [99999, 20000, 18000, 16000, 14000, 13000],
+    args: { target_guards: 't64', mega_turn_s: 7000 }, base: [{ name: 't64', latency_ms: 0.2 }],
+    bench: { ab_perf_cmd: 'p', ab_correct_cmd: 'c', ab_strict_cmd: 'python3 h/strict.py', strict_mutant_tree: '/e/mut', dev_cmd: 'h/dev' },
+    replies: { 'mega:calibrate': CAL, 'mega:tools strict': { ok: true, out: strictOut }, 'mega:tools dev': { ok: true, out: devOut },
+      'mega:ab': { ok: true, out: `${verdict}\nSUM ${[...verdict].reduce((x, c) => (x + c.charCodeAt(0)) % 1000000007, 0)}` },
+      'mega:verify': { ...good(), pairs: [] }, 'mega:author': auth([['h1', 1.003], ['h2', 1.3], ['h2', 1.3], ['h2', 1.3]]) } });
+  const run1 = async (t) => { await t.MEGA_STRATEGY.beforeRound(1); const x = { id: 'a', tree: '/t', head: 'h0', attempts: 0 };
+    t.lanes().push(x); await t.MEGA_STRATEGY.author(1, { lane: x, goal: 'g' }); return x; };
+  const tok = tool('BASE_PASS\nMUTANT_FAIL', 'Perf: 0.201 ms (t64) /e/baseline\nPerf: 0.198 ms (t64) /e/baseline', abj);
+  await run1(tok);
+  const au = tok.calls.find((c) => c.label.startsWith('mega:author')).prompt;
+  ok(tok.calls.some((c) => c.label.startsWith('mega:ab') && /--strict 'python3 h\/strict\.py'/.test(c.prompt)) && /"DEV_CMD":"h\/dev"/.test(au),
+    'a strict check that passes the baseline and fails the planted mutant is used; a dev harness within 5% of the UT is handed out');
+  const tno = tool('BASE_PASS', 'Perf: 0.25 ms (t64) /e/baseline\nPerf: 0.25 ms (t64) /e/baseline', abj);
+  await run1(tno);
+  ok(!tno.calls.some((c) => /--strict/.test(c.prompt)) && !/DEV_CMD/.test(tno.calls.find((c) => c.label.startsWith('mega:author')).prompt),
+    'a strict check that misses the mutant, or a dev harness off the UT by 25%, is not used');
+  const sj = JSON.stringify({ ...JSON.parse(abj), correctness: 'fail', strict: 'fail' });
+  const sx = await run1(tool('BASE_PASS\nMUTANT_FAIL', '', sj));
+  ok(!sx.score, 'a head that fails the strict check is no result');
   const afc = abv.calls.filter((c) => c.label.startsWith('mega:final'));
   ok(afc.length === 1 && /--pairs 4 /.test(afc[0].prompt) && abv.state().finalWinner && abv.state().finalWinner.id === 'a',
     'a head the script timed at verify gets only its pairs again at the final, pooled with them (MoE 12-10: 2x took 1 h)');
@@ -367,32 +422,71 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   ok(JSON.stringify(kb.ladder()).includes(`"head":"${head}"`) && kb.state().finalWinner && kb.state().finalWinner.id === 'kb_1' && kb.warm_start.exp_dir === '/kb/e1',
     'the seed is verified, can be delivered (a repeated task does not go back), and is the write-back parent');
 
-  console.log('# the fusion target keeps two close structures (attn TP4 12-10)');
+  console.log('# the plan decides which structures continue; code adds no slot of its own');
   const rv = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:plan r2': { lanes: [{ lane_id: 'fast', goal: 'g' }] } } });
   await rv.MEGA_STRATEGY.beforeRound(1);
-  rv.lanes().push({ id: 'flags', tree: '/t1', head: 'h1', attempts: 9, valid: 0.498, valid_n: 1, next: 'n1' },
-    { id: 'barrier', tree: '/t2', head: 'h2', attempts: 9, valid: 0.490, valid_n: 1, next: 'n2' },
+  rv.lanes().push({ id: 'flags', tree: '/t1', head: 'h1', attempts: 9, valid: 0.498, valid_n: 1 },
+    { id: 'barrier', tree: '/t2', head: 'h2', attempts: 9, valid: 0.490, valid_n: 1 },
     { id: 'fast', tree: '/t3', head: 'h3', attempts: 9, valid: 1.1, valid_n: 7, score: 1.1 });
-  rv.setLadder({ 1: { lane: 'flags', head: 'h1', score: 0.498, beats: false }, 7: { lane: 'fast', head: 'h3', score: 1.1, beats: true } });
   const rp = await rv.MEGA_STRATEGY.plan(2, 99, { left: 40000 });
-  ok(rp.directions.map((d) => d.lane.id).sort().join() === 'barrier,fast,flags' && /"SLOTS":3/.test(rv.calls.find((c) => c.label === 'mega:plan r2').prompt),
-    'two one-launch lanes within 15% both keep a slot (one extra), beside the lane the lead planned');
-  const rv2 = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:plan r': { lanes: [{ lane_id: 'fast', goal: 'g' }, { lane_id: 'flags', goal: 'g' }] } } });
-  await rv2.MEGA_STRATEGY.beforeRound(1);
-  rv2.lanes().push({ id: 'flags', tree: '/t1', head: 'h1', attempts: 9, valid: 0.9, valid_n: 1 },
-    { id: 'barrier', tree: '/t2', head: 'h2', attempts: 9, valid: 0.49, valid_n: 1 },
-    { id: 'fast', tree: '/t3', head: 'h3', attempts: 9, valid: 1.1, valid_n: 7, score: 1.1 });
-  rv2.setLadder({ 1: { lane: 'flags', head: 'h1', score: 0.9, beats: false } });
-  const rp2 = await rv2.MEGA_STRATEGY.plan(2, 99, { left: 40000 });
-  ok(rp2.directions.map((d) => d.lane.id).sort().join() === 'fast,flags', 'a rival far behind (0.49 vs 0.9) is not held');
-  rv2.lanes().find((l) => l.id === 'flags').valid = 0.91;   // the leader gained ~1% in a round, still below 1
-  const rp3 = await rv2.MEGA_STRATEGY.plan(3, 99, { left: 30000 });
-  ok(rp3.directions.map((d) => d.lane.id).includes('barrier'), 'a stalled leader below the baseline gives the parked rival its slot back');
+  const rprompt = rv.calls.find((c) => c.label === 'mega:plan r2').prompt;
+  ok(rp.directions.map((d) => d.lane.id).join() === 'fast' && /"best_valid":\{"score":0.49,"launches":1\}/.test(rprompt),
+    'the lead sees every lane\'s best verified head and its plan is followed');
 
   const df = sandbox({ args: { target_guards: 't64', learned: true, pk: '/pk', ws: true }, replies: { 'mega:calibrate': CAL, 'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
   await df.MEGA_STRATEGY.beforeRound(1); await df.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
   ok(!df.calls.some((c) => c.label === 'mega:cards') && !/KNOWLEDGE|CARDS/.test(df.calls.find((c) => c.label === 'mega:plan r1').prompt),
     'only this operator\'s stored versions are used (seed lanes); no prose knowledge is passed');
+
+  console.log('# delivery: the ship command on real git trees');
+  {
+    const { execSync } = require('child_process'), os = require('os');
+    const T = fs.mkdtempSync(path.join(os.tmpdir(), 'mega-ship-')), sh = (c) => execSync(c, { cwd: T, shell: '/bin/bash' }).toString();
+    const id = '-c user.name=t -c user.email=t@t';
+    sh(`mkdir -p c/k && echo base > c/k/a.py && echo x > c/dev.txt && cd c && git init -q && git add -A && git ${id} commit -qm base`);
+    sh(`git clone -q c lane && cd lane && echo fast > k/a.py && echo new > k/b.hip && echo dev > dev.txt && git add -A && git ${id} commit -qm lane`);
+    const sp = sandbox({ analysis: { modifiable_files: ['k/a.py'] } });
+    sh(`git clone -q c s && ${sp.megaShip(`${T}/s`, { id: 'a', tree: `${T}/lane` }, 'HEAD')}`);
+    ok(sh('cat s/k/a.py s/k/b.hip s/dev.txt') === 'fast\nnew\nx\n', 'staging ships the editable file and a file added beside it, not dev files');
+    fs.rmSync(T, { recursive: true, force: true });
+  }
+
+  console.log('# offline knowledge by signature (knowledge/mega/kb)');
+  const kbj = (o) => ({ ok: true, out: JSON.stringify(o) });
+  const ex = sandbox({ kpath: '/case', replies: { 'mega:calibrate': CAL, 'mega:kb': kbj({ reason: 'ok', exact: [
+    { rung: 1, speedup: 1.81, patch: '/wf/knowledge/mega/kb/x/1L/patch.diff' }], related: [{ id: 'r1', dir: '/e/kb_mega/related/r1_1L' }],
+    parts: '/wf/knowledge/mega/device_parts/gfx942', facts: '/wf/knowledge/mega/facts/gfx942.md' }),
+    'mega:seed': { ok: true, out: 'a'.repeat(40) },
+    'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }, { lane_id: 'y', parent: 'kb_1l', goal: 'g' }] },
+    'mega:author': { lane_id: 'x', tree: '/t', head: 'h1', correctness: 'pass', author_score: 0.9 } } });
+  await ex.MEGA_STRATEGY.beforeRound(1);
+  const kbc = ex.calls.find((c) => c.label === 'mega:kb');
+  ok(kbc && /mega_kb\.py resolve --root '\/kb\/mega' --case '\/case' --gfx gfx942 .*--parts '\/wf\/knowledge\/mega\/device_parts\/gfx942' --facts '\/wf\/knowledge\/mega\/facts\/gfx942\.md' --no-related/.test(kbc.prompt) &&
+    ex.lanes().some((l) => l.id === 'kb_1l'), 'an exact signature match becomes a seed lane, verified like any head');
+  await ex.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
+  const exPlan = ex.calls.find((c) => c.label === 'mega:plan r1').prompt;
+  ok(!/RELATED/.test(exPlan), 'with an exact match, related versions are not listed');
+  ok(!/PARTS|FACTS/.test(exPlan), 'the lead plans without the parts and facts');
+  const lx = ex.lanes().find((l) => l.id === 'x'), ly = ex.lanes().find((l) => l.id === 'y');
+  ok(lx.clean && !ly.clean && ly.parent === 'baseline', 'round 1: the first new lane gets no knowledge, new lanes start from the baseline, not a stored version');
+  await ex.MEGA_STRATEGY.author(1, { lane: lx, goal: 'g' });
+  const ax = ex.calls.filter((c) => c.label === 'mega:author r1 x').pop().prompt;
+  ok(!/PARTS|FACTS/.test(ax) && /"PEERS":\[\]/.test(ax), 'the no-knowledge lane sees no parts, facts or peers in round 1');
+  await ex.MEGA_STRATEGY.author(1, { lane: ly, goal: 'g' });
+  const ay = ex.calls.filter((c) => c.label === 'mega:author r1 y').pop().prompt;
+  ok(/"PARTS":"\/wf\/knowledge\/mega\/device_parts\/gfx942\/INDEX\.md"/.test(ay) && /"FACTS":"\/wf\/knowledge\/mega\/facts\/gfx942\.md"/.test(ay) &&
+    !/"lane_id":"kb_1l"/.test(ay) && /"lane_id":"x"/.test(ay), 'other authors get the parts index and facts to look up, and in round 1 do not see the stored version');
+  const rl = sandbox({ kpath: '/case', args: { target_guards: 't64', mega_kb: 'related' }, replies: { 'mega:calibrate': CAL, 'mega:kb': kbj({ reason: 'ok', exact: [],
+    related: [{ id: 'r1', dir: '/e/kb_mega/related/r1_1L', model: 'm', launches: 1, speedup: 1.8 }] }),
+    'mega:plan r1': { lanes: [{ lane_id: 'x', goal: 'g' }] }, 'mega:plan r2': { lanes: [{ lane_id: 'x', goal: 'g' }] } } });
+  await rl.MEGA_STRATEGY.beforeRound(1); await rl.MEGA_STRATEGY.plan(1, 99, { left: 40000 });
+  rl.lanes().find((l) => l.id === 'x').attempts = 9; await rl.MEGA_STRATEGY.plan(2, 99, { left: 30000 });
+  ok(/"RELATED":\[\{"id":"r1","dir":"\/e\/kb_mega\/related\/r1_1L"/.test(rl.calls.find((c) => c.label === 'mega:plan r1').prompt) &&
+    !rl.lanes().some((l) => /^kb_/.test(l.id)) && !/RELATED/.test(rl.calls.find((c) => c.label === 'mega:plan r2').prompt),
+    'a related version is listed to the lead in round 1 only, never applied');
+  const off = sandbox({ kpath: '/case', args: { target_guards: 't64', mega_kb: 'off' }, replies: { 'mega:calibrate': CAL } });
+  await off.MEGA_STRATEGY.beforeRound(1);
+  ok(!off.calls.some((c) => c.label === 'mega:kb'), 'mega_kb=off reads nothing');
 
   console.log('# headroom: share of the floor');
   const hr = sandbox({ base: [{ name: 'm64', latency_ms: 0.16 }] });
@@ -451,7 +545,7 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
   const lines = frags.concat(path.join(WF, 'knowledge', 'mega', 'measure.md'))
     .reduce((n, f) => n + fs.readFileSync(f, 'utf8').split('\n').length, 0);
   ok(lines < 150, `role fragments + measure skill stay small (${lines} lines)`);
-  ok(block.split('\n').length < 545, `the mega block stays small (${block.split('\n').length} lines)`);
+  ok(block.split('\n').length < 600, `the mega block stays small (${block.split('\n').length} lines)`);
   ok(block.split('\n').every((l) => l.length <= 120), 'the mega block keeps lines within 120 characters');
 
   console.log(failed ? `\nFAIL: ${failed}` : '\nall passed');
