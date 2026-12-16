@@ -34,8 +34,10 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
                     r"(?:/(?:files|changes|commits|checks))?/?(?:[?#][^\s]*)?", re.I)
-# Members listed in geak-mention-required.json count a PR only when its description or an author's comment names GEAK.
+# PRs submitted from this UTC time on, and PRs by members listed in geak-mention-required.json, count only when
+# the description or an author's comment names GEAK.
 GEAK_MENTION = re.compile(r"(?<![a-z])geak(?![a-z])", re.I)
+GEAK_MENTION_REQUIRED_FROM = "2026-12-16T00:00:00Z"
 
 
 def read_members(path):
@@ -203,10 +205,12 @@ def submission_issues(issues):
                          issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()))
 
 
-def geak_credited(author, coauthors, registered, sources, mention_required):
-    """A PR whose registered credits are all mention-required members counts only if its text names GEAK."""
+def geak_credited(author, coauthors, registered, sources, mention_required, created_at):
+    """A PR submitted from GEAK_MENTION_REQUIRED_FROM on, or whose registered credits are all mention-required
+    members, counts only if its text names GEAK."""
     credited = {author.casefold()} & registered | {c["login"].casefold() for c in coauthors}
-    return not credited <= mention_required or any(GEAK_MENTION.search(text) for _, text in sources)
+    required = created_at >= GEAK_MENTION_REQUIRED_FROM or credited <= mention_required
+    return not required or any(GEAK_MENTION.search(text) for _, text in sources)
 
 
 def collect(members, cache, links=(), *, read=True, mention_required=frozenset()):
@@ -262,7 +266,7 @@ def collect(members, cache, links=(), *, read=True, mention_required=frozenset()
         for comment in discussion:
             if (comment.get("user") or {}).get("login", "").casefold() in authors:
                 sources.append((comment["html_url"], comment.get("body") or ""))
-        if not geak_credited(author, coauthors, registered, sources, mention_required):
+        if not geak_credited(author, coauthors, registered, sources, mention_required, pr["created_at"]):
             continue
         reviewers = {r["login"].casefold() for r in pr.get("requested_reviewers", [])}
         row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
@@ -415,7 +419,7 @@ def collect_private(entries, members, cache, *, read=True, mention_required=froz
             print(f"Skipping {entry['repo']}#{entry['number']}: no registered author or co-author.")
             continue
         if not geak_credited(entry["author"], coauthors, set(registered), [(entry["url"], entry["description"])],
-                             mention_required):
+                             mention_required, entry["created_at"]):
             print(f"Skipping {entry['repo']}#{entry['number']}: the description does not name GEAK.")
             continue
         row = {**entry, "author": registered.get(entry["author"].casefold(), entry["author"]), "co_authors": coauthors,
