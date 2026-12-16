@@ -112,7 +112,8 @@ candidate has a smaller-scope fallback.
 
 Per candidate: level, kernels/operators, why fusion is valid; bottleneck, gain, risks; VGPR/LDS/occupancy and tile
 compromises; overlap opportunities; why not smaller, why not larger; occurrences; M range and **every phase the live
-server calls the seam in** (the fused kernel serves them or is guarded off them); launches before/after; seam
+server calls the seam in** (the fused kernel serves them or is guarded off them; a guarded-off phase is priced, not
+dropped — Step 5 Coverage); launches before/after; seam
 (`module.function`, precise enough for a monkeypatch overlay); gain interval (Estimation); difficulty 1–5;
 bit-identical or not; exclusive/stackable relations; `step_deltas` (time saved per step kind and M bucket);
 `shared_gain` and `fusion_only_gain`; `per_m_route` with basis; `composes_with` (single-kernel candidates it stacks
@@ -162,6 +163,24 @@ keep the fusion only if expected to win. Method: `../co-optimization/fusion_kern
   keep it eager (dynamic shapes, chunked prefill outside the graph runner); if it stays eager, price the gaps and
   route on them.
 - **Coverage:** weight by the region's GPU-time share per phase and the served batch/width distribution (`07` §3).
+  Measure the share **per step kind** from that kind's own sequence (chain time ÷ step span) and weight by the
+  kind's share of serving time; never quote one global device share that silently covers only some kinds.
+  A step kind the first design guards off (buffer or slot cap, graph-only path, M above a tuned range) keeps its
+  share: price what covering it would add, at the same per-occurrence saving scaled to its sizes, put it in
+  `upper`, and state it in `gain_basis`. Before guarding a kind off, name the variant that would serve it (chunking
+  over the cap, a second kernel per M range, a fallback that still drops the staging pass) and its difficulty;
+  leave the kind out of `expected` only with evidence that no such variant is implementable here. When the
+  guarded-off kinds carry more of the region's time than the covered ones, the scope is the wrong way round:
+  redesign for them or report both designs.
+- **Communication regions** (a collective with its pack/unpack/combine neighbours; L3 MegaKernel): price from the
+  measured chain per step kind — summed durations of pack + collective kernel(s) + combine in that kind's sequence,
+  the collective's spin on the slowest rank included — not from the global device share. Collectives often weigh
+  several times more in eager prefill/extend steps (bandwidth-bound, large M) than in graph-replayed decode steps
+  (latency-bound), so price each kind separately. Kernel-layer saving = chain time − t_fused, with t_fused = the
+  point-to-point transfer floor (bytes per peer link ÷ link bandwidth, plus the flag round trip) + the combine
+  arithmetic. Link bandwidth: `upper` from the link spec; `expected` from the bandwidth an existing custom
+  collective achieves in this run's trace (its bytes ÷ its time), not an arbitrary discount; `lower` 0. An unknown
+  `η` makes the route `measure`; it does not by itself push `expected` toward `lower`.
 - **Route per M:** `fusion` if fusion-only gain over the best split chain ≥ max(5%, noise) of region time;
   `single_kernel` if below with complete evidence; `measure` if it depends on achievable implementation speed. One
   dominant member with small neighbours is usually `single_kernel`. If `shared_gain` dwarfs `fusion_only_gain`,

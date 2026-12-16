@@ -15,5 +15,6 @@ Gain estimation is in SKILL.md (Step 5, Estimation).
 | A stage already near its hardware floor | Keep it outside | Fuse the fixed costs around it (co-optimization `01` §4.5). |
 | Tail-latency target under mixed scheduling (chunked prefill, speculative steps) | The longest step kind | Compute `s_k` (SKILL Step 1); never use the device share. |
 | A collective between two compute stages (TP / EP / DP / CP) | Overlap | Gain is mostly `overlap_hideable`; pipeline large shapes, keep small ones serial. |
+| A small-group collective wrapped by pack/combine kernels (CP/DCP all-to-all + LSE combine, EP combine) | L3 MegaKernel (point-to-point push + combine) | Gain is the chain minus the push floor (SKILL Step 5, Communication regions), per step kind; the eager large-M kinds usually carry most of it, so a design that only fits decode buffers leaves the bulk uncovered. |
 | Heavy member already has its own optimization candidate | Stacking | Build the fusion on that member's best implementation. |
 | Change on a quantization / numeric path | Accuracy-test power | The verdict needs a sample size that separates the true difference from noise. |
