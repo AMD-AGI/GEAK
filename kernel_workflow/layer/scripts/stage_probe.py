@@ -1480,8 +1480,11 @@ def _probe_call_multi(cases, probe, case, kv, rec):
             mask[sorted({x // bs for x in sl} | set(cols or ()))] = False
             outside = int(changed[mask].sum())
         c = next((c for c in C.env.caches if c.name == n), None) if C else None
-        lc = getattr(getattr(C, "env", None), "lc", None)
-        if checked and c is not None and lc is not None and lc.bound_cache_layout(getattr(c, "module", None), bound) is not None:
+        # env.lc is the layer_capture.py pinned in the task dir (cases_vllm / cases_sglang load it from there): a
+        # task frozen before bound_cache_layout existed has none, and none of its caches is a bound-layout one
+        # (that harness refused them at freeze), so the per-block count above stands, as it did for that task
+        layout_of = getattr(getattr(getattr(C, "env", None), "lc", None), "bound_cache_layout", None)
+        if checked and c is not None and layout_of is not None and layout_of(getattr(c, "module", None), bound) is not None:
             ratio = tpe[n]
             entry = _entry_slots(sl, bs, dict(tokens_per_entry=ratio, entries_per_block=bs // ratio,
                                               slot_unit="entry"))

@@ -277,6 +277,84 @@ class LegacyFlatPerCacheTest(unittest.TestCase):
         self.assertTrue(torch.equal(ex["kv_window"][0]["pages"], rec["kv"]["caches"]["swa"]["pre"][0]))
 
 
+class _QsaCmp:
+    """Stands for vLLM's QSACompressedKeyCache: ``layer_capture.bound_cache_layout`` goes by the class's module and
+    name and the module's ``head_size``."""
+    head_size = 5
+
+
+_QsaCmp.__module__, _QsaCmp.__name__ = "vllm.models.qwen4_exp.common.qsa_indexer", "QSACompressedKeyCache"
+
+
+def _lc_without(*names):
+    """A layer_capture module as a task dir frozen before ``names`` existed pins it: this tree's, without them."""
+    old = types.ModuleType("_t_layer_capture_pinned_before")
+    old.__dict__.update({k: v for k, v in vars(LC).items() if k not in names and not k.startswith("__")})
+    return old
+
+
+class PinnedLayerCaptureTest(unittest.TestCase):
+    """``C.env.lc`` is the layer_capture.py pinned in the task dir (``cases_vllm.LayerEnv.build``:
+    ``_load(task_dir, "layer_capture")``), not this tree's. The probe asked it for ``bound_cache_layout``
+    unconditionally, so the direct gate's probe of a per-cache task frozen before that function existed stopped
+    with "AttributeError: module ... has no attribute 'bound_cache_layout'"."""
+
+    def _records(self, lc=None, stray=True):
+        C = _decoder()
+        C.env = Env()
+        if lc is not None:
+            C.env.lc = lc
+        cases = types.SimpleNamespace(_C=C, call=_writer(stray=stray))
+        seqs = SP.build_sequences(cases, None, {}, 3, 1)
+        out = []
+        for case in (seqs["fresh"][0], seqs["cached"][1]):
+            rec = SP.probe_call(cases, PR, case, None, None)
+            self.assertIsNone(rec["exception"])
+            out.append({n: {k: v for k, v in c.items() if k != "pre"} for n, c in rec["kv"]["caches"].items()})
+        return out
+
+    def test_a_task_pinned_before_bound_cache_layout_is_probed_as_before(self):
+        old = _lc_without("bound_cache_layout", "is_qsa_ring")
+        self.assertFalse(hasattr(old, "bound_cache_layout"))
+        for stray in (False, True):
+            got = self._records(old, stray)                     # raised AttributeError
+            self.assertEqual(got, self._records(None, stray))   # the per-block count, as with no lc at all
+            self.assertEqual(got, self._records(LC, stray))     # and as today's lc on a cache that is not a QSA one
+        self.assertGreater(self._records(old)[0]["swa"]["outside_changed"], 0)
+        self.assertEqual(self._records(old, stray=False)[0]["swa"]["outside_changed"], 0)
+
+    def _qsa_outside(self, lc):
+        """One compressed QSA index cache bound as [blocks, entries, 1, head]: 8 tokens per block, 2 per entry. The
+        call writes the token's entry (block 1, row 1) and one more row of the same block (row 3)."""
+        bs, tpe = 8, 2
+        c = types.SimpleNamespace(name="cmp", block_size=bs, uses_slot_mapping=True, tokens_per_entry=tpe,
+                                  module=_QsaCmp(), geom={})
+        env = types.SimpleNamespace(caches=[c], fresh_kv=None)
+        if lc is not None:
+            env.lc = lc
+        C = types.SimpleNamespace(env=env, sigs=None)
+        bound = torch.zeros(3, bs // tpe, 1, _QsaCmp.head_size, dtype=torch.uint8)
+        kv = types.SimpleNamespace(bufs={"cmp": (bound, bound)}, tables={"cmp": torch.tensor([[1]])},
+                                   slots={"cmp": torch.tensor([1 * bs + 3])}, seq_lens=torch.tensor([4]))
+
+        def call(args):
+            bound[1, 1, 0, 0] = 0xAB
+            bound[1, 3, 0, 0] = 0xCD
+
+        rec = SP._probe_call_multi(types.SimpleNamespace(_C=C, call=call), PR, {"args": None, "mwin": {}}, kv,
+                                   {"exception": None})
+        self.assertIsNone(rec["exception"])
+        self.assertTrue(rec["kv"]["caches"]["cmp"]["checked"])
+        return rec["kv"]["caches"]["cmp"]["outside_changed"]
+
+    def test_with_bound_cache_layout_a_qsa_cache_is_checked_per_entry_row(self):
+        self.assertIsNotNone(LC.bound_cache_layout(_QsaCmp(), torch.zeros(3, 4, 1, _QsaCmp.head_size)))
+        self.assertEqual(self._qsa_outside(LC), 1)              # row 3 is not the token's entry
+        # without the function (and without any lc): per block, the count before the function existed
+        self.assertEqual(self._qsa_outside(_lc_without("bound_cache_layout", "is_qsa_ring")), 0)
+        self.assertEqual(self._qsa_outside(None), 0)
+
+
 class EntrySlotsTest(unittest.TestCase):
     def test_a_compressed_record_gets_entry_slots(self):
         rec = {"slot_unit": "entry", "tokens_per_entry": 4, "entries_per_block": 64}
