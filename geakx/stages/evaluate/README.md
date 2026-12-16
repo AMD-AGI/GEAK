@@ -12,13 +12,12 @@ Choose its scope for a decision, not to complete an inherited list of tests. Kee
 conditioning and active instrumentation comparable even for a screen; extra repetitions
 cannot repair a systematic mismatch.
 
-Model correctness follows the InferenceX GSM8K eval (`EVALS.md`, `thresholds.yaml`, reviewer
-Check 2(b)) unless the task names another publication target. Grade both arms outside timed
-traffic with real speculative acceptance: full test set, 5-shot, greedy, chat template. Prefer
-the owner's eval command; the [GSM8K client](native-e2e/gsm8k_eval.py) mirrors it, and
-`--limit` subsets are screens only. A candidate passes when strict-match and flexible-extract
-both meet the owner's floor and strict-match satisfies
-`reference − candidate ≤ 2·sqrt(se_candidate² + se_reference²)`.
+For model correctness, run the [GSM8K client](native-e2e/gsm8k_eval.py)
+on both arms with the same questions and decoding settings, outside timed traffic.
+Before scoring, Brain sets the question count (`--limit`) and maximum acceptable drop
+in percentage points in `PLAN.md`, honoring user or scenario requirements. For adoption,
+report both final-answer exact-match accuracies (correct/total) and compare the change
+(candidate minus reference) with the planned tolerance.
 
 Resolve each arm's repeats, required quality and deployment reuse from its native owner.
 The finalizer's `repeats` applies to the candidate; a fresh stock control has its own

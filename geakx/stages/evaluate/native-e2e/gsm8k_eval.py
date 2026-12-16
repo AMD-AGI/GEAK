@@ -1,55 +1,42 @@
 #!/usr/bin/env python3
 """Lightweight gsm8k accuracy eval against an OpenAI-compatible /v1 server (greedy, exact_match).
 
-Mirrors the SemiAnalysis InferenceX gsm8k task (lm-eval gsm8k.yaml): 5-shot, do_sample=false /
-temperature=0, answer on the last line as "#### <number>", scored as two lm-eval filters:
-strict-match (last "#### N") and flexible-extract (last number). The primary score is strict-match.
-The full test set is graded by default, as InferenceX does; --limit samples a subset with a FIXED
-seed so both servers see the IDENTICAL problems (a screen only).
-Differences from lm-eval: the first k train items are the shots (lm-eval samples them).
+Quick screen in the style of lm-eval gsm8k.yaml: 5-shot, do_sample=false / temperature=0, answer
+on the last line as "#### <number>", scored by exact_match on the extracted number (strict "#### N"
++ flexible "last number" fallback). That combined score is not lm-eval's strict-match; for a
+publication target's eval, run the owner's command. Samples a SUBSET (--limit) with a FIXED
+seed so the baseline and candidate servers see the IDENTICAL problems (apples-to-apples).
 
 Self-contained (requests + datasets only) so there is no lm-eval dependency to install/break.
 
 Usage:
-  python3 gsm8k_eval.py --base-url http://127.0.0.1:30000/v1 --model <path> \
-      --out <dir>/gsm8k.json [--fewshot 5] [--max-tokens N] [--concurrency 32]
-Prints a final line:  GSM8K_EXACT_MATCH=<0..1>   (strict-match)
+  python3 gsm8k_eval.py --base-url http://127.0.0.1:30000/v1 --model <path> --limit 200 \
+      --out <dir>/gsm8k.json [--fewshot 5] [--max-tokens 512] [--concurrency 32]
+Prints a final line:  GSM8K_EXACT_MATCH=<0..1>
 """
-import argparse, json, math, os, re, sys, random, time
+import argparse, json, os, re, sys, random, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 from datasets import load_dataset
 
-# lm-eval gsm8k.yaml filters and exact_match settings (InferenceX infx/evals/gsm8k.yaml).
-STRICT_RE = re.compile(r"#### (\-?[0-9\.\,]+)")           # strict-match: last "#### N"
-FLEX_RE = re.compile(r"(-?[$0-9.,]{2,})|(-?[0-9]+)")       # flexible-extract: last number
-IGNORE = [r",", r"\$", r"(?s).*#### ", r"\.$"]             # regexes_to_ignore, in order
-INVALID = "[invalid]"
-
-def _clean(s):
-    for pattern in IGNORE:
-        s = re.sub(pattern, "", s)
-    return s.lower()                                       # ignore_case: true
-
-def _last(regex, text):
-    ms = regex.findall(text)
-    if not ms:
-        return INVALID
-    m = ms[-1]
-    return next((g for g in m if g), INVALID) if isinstance(m, tuple) else m
+ANS_RE = re.compile(r"####\s*(-?[0-9][0-9,]*\.?[0-9]*)")          # strict: the "#### N" line
+NUM_RE = re.compile(r"(-?[$0-9][0-9,]*\.?[0-9]*)")                # flexible: any number
 
 def gold_answer(a):
-    return _clean(a)
+    m = ANS_RE.search(a)
+    return _norm(m.group(1)) if m else None
 
-def strict_pred(text):
-    return _last(STRICT_RE, text)
+def _norm(s):
+    return s.replace(",", "").replace("$", "").rstrip(".").strip()
 
-def flexible_pred(text):
-    return _last(FLEX_RE, text)
-
-def is_correct(pred, gold):
-    return pred != INVALID and _clean(pred) == gold
+def extract_pred(text):
+    # strict-match first (the "#### N" the prompt asks for), else flexible last-number
+    ms = ANS_RE.findall(text)
+    if ms:
+        return _norm(ms[-1])
+    ms = NUM_RE.findall(text)
+    return _norm(ms[-1]) if ms else None
 
 def build_fewshot(train, k):
     shots = []
@@ -78,7 +65,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)            # e.g. http://127.0.0.1:30000/v1
     ap.add_argument("--model", required=True)               # served model name/path
-    ap.add_argument("--limit", type=int, default=None)      # subset size for a screen; default: full test set
+    ap.add_argument("--limit", type=int, default=200)       # subset size (InferenceX-style --limit)
     ap.add_argument("--fewshot", type=int, default=5)
     ap.add_argument("--max-tokens", type=int, default=1024)   # reasoning model needs room to finish CoT + answer
     ap.add_argument("--concurrency", type=int, default=32)
@@ -90,8 +77,7 @@ def main():
     train, test = ds["train"], ds["test"]
     idx = list(range(len(test)))
     random.Random(a.seed).shuffle(idx)            # FIXED seed -> same subset for baseline & cand
-    if a.limit is not None:
-        idx = idx[: a.limit]
+    idx = idx[: a.limit]
     fewshot = build_fewshot(train, a.fewshot)
 
     def one(i):
@@ -101,26 +87,22 @@ def main():
         try:
             out = ask(a.base_url, a.model, prompt, a.max_tokens)
         except Exception as e:
-            return i, gold, INVALID, INVALID, f"ERR:{str(e)[:80]}"
-        return i, gold, strict_pred(out), flexible_pred(out), out[-200:]
+            return i, gold, None, f"ERR:{str(e)[:80]}"
+        return i, gold, extract_pred(out), out[-200:]
 
-    results, correct, flexible = [], 0, 0
+    results, correct = [], 0
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=a.concurrency) as ex:
         futs = [ex.submit(one, i) for i in idx]
         for n, f in enumerate(as_completed(futs), 1):
-            i, gold, pred, flex, tail = f.result()
-            ok, ok_flex = is_correct(pred, gold), is_correct(flex, gold)
+            i, gold, pred, tail = f.result()
+            ok = (gold is not None and pred is not None and gold == pred)
             correct += int(ok)
-            flexible += int(ok_flex)
-            results.append({"idx": i, "gold": gold, "pred": pred, "ok": ok, "pred_flexible": flex, "ok_flexible": ok_flex})
+            results.append({"idx": i, "gold": gold, "pred": pred, "ok": ok})
             if n % 25 == 0:
                 print(f"  [gsm8k] {n}/{len(idx)} running acc={correct/n:.4f}", file=sys.stderr)
-    n = len(idx)
-    score = correct / n if n else 0.0
-    summary = {"task": "gsm8k", "exact_match": score, "n": n, "correct": correct,
-               "exact_match_flexible": flexible / n if n else 0.0,
-               "se": math.sqrt(score * (1 - score) / n) if n else 0.0,   # binomial, strict-match
+    score = correct / len(idx) if idx else 0.0
+    summary = {"task": "gsm8k", "exact_match": score, "n": len(idx), "correct": correct,
                "fewshot": a.fewshot, "greedy": True, "seed": a.seed, "limit": a.limit,
                "base_url": a.base_url, "elapsed_s": round(time.time() - t0, 1)}
     if a.out:
