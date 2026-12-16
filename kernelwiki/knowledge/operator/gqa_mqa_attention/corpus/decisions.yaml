@@ -1,0 +1,174 @@
+provenance:
+  schema_version: 6
+  operator_family: gqa_mqa_attention
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits:
+  paged_kv: The design reads a paged KV cache.
+cards:
+- id: attention-gqa-head-mapping
+  type: semantic
+  axes:
+  - attention_semantics
+  - cache_layout
+  match:
+    operator_families:
+    - gqa_mqa_attention
+    - attention_decode_paged
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+  question: How should query heads share KV heads without changing GQA/MQA semantics?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: blocked
+    checked_at: '2026-11-05T02:26:25.564445+00:00'
+    summary: 'Examined the pinned source-file history; candidate PRs #1148 remain to be checked against the
+      exact construct and their reported results. Complete PR metadata/body/discussion captures are unavailable
+      in this pass after GitHub API rate limiting. A file origin or title is only a candidate, not an accepted
+      association; PR effect confidence remains unknown.'
+  conditions:
+  - The workload has more query heads than KV heads.
+  actions:
+  - Preserve the query-head-to-KV-head mapping and the required divisibility when grouping query heads into
+    a workgroup.
+  - Treat query-head grouping as a reuse opportunity; tune the group and tile sizes while retaining each query
+    head's separate normalization state.
+  - Check unequal query/KV head counts and nontrivial strides, not only ordinary equal-head MHA.
+  alternatives:
+  - One independent query head per program is a simple baseline for the same shared KV cache.
+  why:
+  - The unified kernel separates query head indexing from KV-head indexing while carrying per-query softmax
+    state.
+  source_evidence:
+  - aiter_b3ad6c46:src_49cb5bdc816cb102
+  measurement_evidence: []
+  limitations:
+  - MQA/GQA reuse does not imply the same best workgroup geometry for every head ratio.
+  references:
+  - knowledge/operator/gqa_mqa_attention/README.md
+  - knowledge/operator/attention_decode_paged/README.md
+- id: gqa-storage-precision-contract
+  type: performance_candidate
+  axes:
+  - cache_layout
+  - attention_semantics
+  match:
+    operator_families:
+    - gqa_mqa_attention
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Can KV storage be narrowed while retaining the attention compute contract?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.753207+00:00'
+    summary: Read all 2 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - KV traffic is limiting and the accepted accuracy contract permits a storage-precision experiment.
+  actions:
+  - Separate storage, conversion and dot/accumulation dtypes; derive packed K addressing from element size
+    and validate scale/layout compatibility.
+  - Gate QK, softmax probabilities and PV precision changes independently, including near-cancellation outputs
+    and model accuracy.
+  - Re-measure cache residency and occupancy after the byte footprint changes.
+  why:
+  - Some historical attention cases benefited from FP8 KV storage with wider in-register computation, while
+    narrowing a different dot or intermediate failed its accuracy gate.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - A successful KV-storage change does not validate quantizing softmax probabilities or QK arithmetic. Quantizer
+    distributions and extreme inputs matter.
+  references:
+  - knowledge/operator/gqa_mqa_attention/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - KV traffic is limiting and the accepted accuracy contract permits a storage-precision experiment.
+    summary: Some historical attention cases benefited from FP8 KV storage with wider in-register computation,
+      while narrowing a different dot or intermediate failed its accuracy gate.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/fp8-kv-storage-with-bf16-in-register-dequant-on-scatter-boun-attention-gfx950-memory-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/traffic-is-the-only-live-axis-once-attention-is-scatter-boun-attention-gfx950-memory-bound.md
+      artifacts: not_published
+      verification: not_reproduced
+- id: gqa-head-tile-gather-reuse
+  type: performance_candidate
+  axes:
+  - execution_geometry
+  - attention_semantics
+  match:
+    operator_families:
+    - gqa_mqa_attention
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: When can one program share gathered KV across more query heads?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.753270+00:00'
+    summary: Read all 2 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - Grouped heads attend to compatible gathered KV, and output ownership remains separate for every query/head.
+  actions:
+  - Widen the head tile to reduce repeated KV gathers, measuring accumulator pressure and occupancy together.
+  - Inspect QK and PV warp layouts and remove only provably redundant rendezvous or indexing work.
+  - Preserve online-softmax maxima/denominators, per-query masks and ragged-tail handling; validate the supported
+    logit domain.
+  why:
+  - Historical sparse/GQA reports benefited from head-group tiling, but instruction-count reductions and occupancy
+    changes did not translate uniformly to latency.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - Do not freeze a softmax maximum, drop normalization updates or clamp logits merely because sampled cases
+    pass. Such changes require an explicit semantic bound or accepted approximation contract.
+  references:
+  - knowledge/operator/gqa_mqa_attention/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - Grouped heads attend to compatible gathered KV, and output ownership remains separate for every query/head.
+    summary: Historical sparse/GQA reports benefited from head-group tiling, but instruction-count reductions
+      and occupancy changes did not translate uniformly to latency.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/pack-heads-per-workgroup-then-strip-the-inner-loop-attention-gfx950-prefill.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/retile-to-one-program-per-query-then-delete-every-per-trip-r-attention-gfx950-prefill.md
+      artifacts: not_published
+      verification: not_reproduced
+shared_cards:
+- attention-online-softmax-mask

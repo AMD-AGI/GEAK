@@ -1,0 +1,1200 @@
+provenance:
+  schema_version: 6
+  operator_family: scaled_quant_gemm
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits:
+  lds_staging: 'The design stages at least one operand tile through LDS: it is stored to LDS and the MFMA fragments
+    are read back from it.'
+  reused_weight: B, the weight, is reused across calls, so a one-time host-side layout transform such as a
+    preshuffle is paid once per weight rather than per call.
+  split_k_hot_loop: The K loop is hand-scheduled with ROCm scheduling directives over LDS-staged operands,
+    as the FlyDSL split-K HGEMM hot loop is.
+cards:
+- id: flydsl-a8-legality
+  type: constraint
+  axes:
+  - configuration_constraints
+  - architecture_capability
+  - workgroup_tile
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz
+    - fp8_e4m3fn
+    - int8
+    - int4
+    - fp4_e2m1
+    - mxfp4
+  question: Which FlyDSL A8 / FP4 preshuffle-GEMM configurations are rejected before they can be slow?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-05T02:11:46.064634+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation and conditions.
+      Historical source incorporation is distinguished from measured effects; other backends and later versions
+      are outside this scoped association.
+  conditions:
+  - target_language=flydsl
+  - quantized GEMM built on the A8 preshuffle family (fp8, int8/int4, or fp4 on gfx950)
+  - candidate configurations are being generated or swept
+  actions:
+  - 'Filter before compiling: tile_k*elem_bytes must be a multiple of 64; tile_m*tile_k*elem_bytes (halved
+    for fp4) must divide evenly over the fixed 256-thread block; and each thread''s share of the A tile must
+    be a multiple of the 16-byte load.'
+  - Accept only in_dtype in {fp8, int8, int4, fp16, bf16, fp4} and out_dtype in {fp16, bf16}; there is no fp32
+    output.
+  - On the scaled-MFMA path (gfx95x with non-integer, non-half inputs) require tile_k to be a multiple of 128
+    — see flydsl-a8-mfma-selection.
+  - 'Treat FP4 as gfx950-only: it raises on other architectures, fp8 activations with fp4 weights are not supported,
+    and FP4 with tile_k=128 supports only lds_stage=2.'
+  - For int8, confirm the installed FlyDSL exposes `mfma_i32_16x16x32i8` (or the `_i8` spelling); its absence
+    raises instead of falling back.
+  alternatives:
+  - Let the compiler reject configurations only when the search is small; each rejection still costs a compile.
+  why:
+  - Every item is a check and a raise in the compile entry point, so it is the stated contract rather than
+    an inference from a crash.
+  - The fixed 256-thread block and the 16-byte A load make several tile shapes that look plausible from the
+    HGEMM space illegal here.
+  source_evidence:
+  - aiter_a6bb4993:src_e1aea77c2c7f9600
+  - aiter_a6bb4993:src_6a9c3bef7e7f1bd0
+  - aiter_a6bb4993:src_d2906b5ee9f2c4b6
+  - aiter_a6bb4993:src_3479ce3bb9436d9d
+  - aiter_a6bb4993:src_65bcb0094b2ef2f3
+  - aiter_a6bb4993:src_bc08df5300de01f3
+  - aiter_a6bb4993:src_7e2a5d7fc5c13904
+  - aiter_a6bb4993:src_68781327203b224d
+  - aiter_a6bb4993:src_f5c5e87d02b8a8e5
+  - aiter_a6bb4993:src_c9b3df8a49dab9d2
+  - aiter_a6bb4993:src_f9f2544162138ea2
+  references:
+  - knowledge/general/backend/flydsl/knobs.md:82-87
+  - knowledge/operator/scaled_quant_gemm/backend/flydsl.md:60-78
+  measurement_evidence: []
+  limitations:
+  - These are the checks in AITER's vendored kernel at the pinned commit; an authored kernel with its own staging
+    has its own contract.
+  - Passing every check means the configuration builds, not that it is fast.
+  experience:
+  - outcome: not_reported
+    conditions:
+    - Check packed bytes, input format, LDS stages and thread divisibility together; passing a legality gate
+      is not evidence of speed.
+    summary: 'PR #2546 incorporates these early legality checks in the A8/FP4 preshuffle family without a per-check
+      performance claim.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_2546
+      change_refs:
+      - tile_k_legality
+      - tile_thread_divisibility
+      result_refs:
+      - unquantified_knobs
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and historical version.
+          missing_evidence: []
+        attribution:
+          scope: unclear
+          confidence:
+            level: unknown
+            reasons:
+            - No measured effect is available to attribute.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - configuration_constraints
+          - architecture_capability
+          - workgroup_tile
+          backend: flydsl
+- id: flydsl-a8-mfma-selection
+  type: semantic
+  axes:
+  - compute_instruction
+  - architecture_capability
+  - workgroup_tile
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz
+    - fp8_e4m3fn
+    - fp8_e4m3fnuz_blockscale
+    - fp8_e4m3fn_blockscale
+    - int8
+    - int4
+    - fp4_e2m1
+    - mxfp4
+  question: Which MFMA does a FlyDSL quantized GEMM issue per dtype and architecture, and what does that fix
+    about tile_k?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - target_language=flydsl
+  - quantized GEMM (fp8, int8/int4, fp4)
+  actions:
+  - 'fp8: issue `mfma_f32_16x16x32_fp8_fp8` (K=32 per instruction); on gfx95x the A8 kernel switches fp8 to
+    the block-scaled `mfma_scale_f32_16x16x128_f8f6f4` (K=128 per instruction).'
+  - 'int8, and int4 widened to int8: issue `mfma_i32_16x16x32i8` and keep i32 accumulation until the scale
+    is applied.'
+  - 'f16 / bf16 inside the same kernel: `mfma_f32_16x16x16f16` / `mfma_f32_16x16x16bf16_1k`.'
+  - 'fp4 (gfx950 only): the same x128 scaled MFMA with its operand-format codes set for FP4 and M/N/K packed
+    by two.'
+  - 'Derive tile_k from the instruction K: a tile_k that is not a multiple of 128 cannot take the gfx950 scaled
+    path, which is why the gfx950 A8 catalog has no tile_k=64 tiles.'
+  - 'When porting between architectures, keep the fp8 format per arch in view: gfx942 is FNUZ e4m3 (bias 8,
+    max 240) and gfx950 is OCP e4m3 (bias 7, max 448), so FNUZ bytes bit-copied onto gfx950 are off by a factor
+    of two (background).'
+  alternatives:
+  - In an authored kernel, keep the unscaled K=32 fp8 MFMA as a control arm on gfx950 when the math contract
+    does not need the hardware scale operand.
+  why:
+  - The dtype branches and the gfx95 switch are explicit in one function, and the instruction K is what sets
+    the catalog's tile_k granularity.
+  - The instruction choice changes the loop trip count, the scale plumbing and the legal tiles together, so
+    it is the first decision rather than a late tuning knob.
+  source_evidence:
+  - aiter_a6bb4993:src_113ea8d0f42a693d
+  - aiter_a6bb4993:src_1255666f8d08f366
+  - aiter_a6bb4993:src_84fa26c5447f28f7
+  - aiter_a6bb4993:src_bc08df5300de01f3
+  - aiter_a6bb4993:src_f9f2544162138ea2
+  - aiter_a6bb4993:src_a5d9e08624d3f251
+  - aiter_a6bb4993:src_722ebc17457eec5c
+  - aiter_a6bb4993:src_d9a92f8642e73d56
+  - aiter_a6bb4993:src_011cf8d1222b7906
+  - aiter_a6bb4993:src_273e37ba3a8cefa8
+  solutions:
+  - backend: triton
+    mechanism: '`tl.dot` over fp8 tiles inside the block-scale K loop; the compiler selects the fp8 MFMA'
+    source_evidence:
+    - aiter_a6bb4993:src_f4a3d14442cafc0c
+  - backend: gluon
+    mechanism: an explicit `instr_shape=[16, 16, 32]` MFMA layout in the fp8 block-scale kernel
+    source_evidence:
+    - aiter_a6bb4993:src_cf70b9a5bae73954
+  references:
+  - knowledge/general/hardware/shared/dtype_numerics.md:40-49
+  - knowledge/general/hardware/cdna4_mi350/matrix_core_blockscale.md
+  - knowledge/general/quantization/fnuz_vs_ocp.md
+  - knowledge/operator/scaled_quant_gemm/backend/flydsl.md:30-58
+  measurement_evidence: []
+  limitations:
+  - This is instruction selection in AITER's vendored kernel; it says nothing about which instruction is faster
+    for a shape.
+  - The FNUZ/OCP statement comes from the background hardware docs, not from this source.
+  experience:
+  - outcome: not_reported
+    conditions:
+    - 'FlyDSL A8 preshuffle implementation at PR #2546 and the retained a6bb4993 snapshot; this does not update
+      other families or later configurations.'
+    summary: 'PR #2546 incorporates this choice into the A8 preshuffle path; no quantitative benefit for the
+      individual mechanism is reported.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_2546
+      change_refs:
+      - mfma_selection
+      result_refs:
+      - unquantified_knobs
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: unclear
+          confidence:
+            level: unknown
+            reasons:
+            - No measured effect is available to attribute.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - compute_instruction
+          - architecture_capability
+          backend: flydsl
+- id: flydsl-a8-scale-granularity-contract
+  type: constraint
+  axes:
+  - compute_instruction
+  - epilogue
+  - runtime_contract
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz
+    - fp8_e4m3fn
+    - fp8_e4m3fnuz_blockscale
+    - fp8_e4m3fn_blockscale
+    - int8
+  question: Which scale granularity does the FlyDSL A8 kernel implement, and what changes for a 128x128 block-scale
+    contract?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - target_language=flydsl
+  - fp8/int8 GEMM whose math contract names its scale granularity (per-tensor, per-token/per-channel, or [128,128]
+    blocks)
+  actions:
+  - 'Read the A8 family as per-token x per-channel: for fp8/int8 it loads one fp32 scale per output row of
+    A and one per output column of B at the last tile and applies them in the epilogue. FP4 is its only block-scaled
+    path (per-32 MX scales on gfx950).'
+  - 'Do not reuse it unmodified for a [128,128] block-scale contract: those scales change every 128 elements
+    of K, so they have to be applied per K block inside the loop (promote the partial to fp32 per block, multiply,
+    accumulate), not once at the end — the loop body is gemm-blockscale-k-loop-scale-application.'
+  - 'Do not fold arbitrary fp32 block scales into the gfx950 scaled MFMA: its scale operand is E8M0 (a power
+    of two), so a general fp32 scale is rounded and parity fails (background).'
+  - 'Settle the math contract against the task''s oracle before timing anything: a per-token kernel measured
+    against a block-scale oracle fails parity, it does not lose on speed.'
+  alternatives:
+  - For block scales, keep the A8 kernel's MFMA, staging and schedule as the precedent and change only where
+    the scale is applied.
+  why:
+  - The A8 compile entry point decides `_needs_per_token_scale` from the dtype and loads the row and column
+    scales only for the last tile, which is the per-token contract written down.
+  - AITER's block-scale databases contain no FlyDSL row at all — every block-scale selection went to CK, CK-Tile
+    or ASM — so there is no shipped FlyDSL block-scale kernel to copy.
+  source_evidence:
+  - aiter_a6bb4993:src_f854f40de1f28585
+  - aiter_a6bb4993:src_1255666f8d08f366
+  solutions:
+  - backend: triton
+    mechanism: 'one kernel per granularity, and the difference is where the multiply sits: the per-token kernel
+      scales the finished accumulator once after the K loop (`accumulator *= a_scale[:, None] * b_scale[None,
+      :]`), the block-scale kernel and its preshuffled variant scale every K block''s `tl.dot` partial inside
+      the loop'
+    source_evidence:
+    - aiter_a6bb4993:src_7a0ec7ada35d7647
+    - aiter_a6bb4993:src_426b43e7e6389512
+    - aiter_a6bb4993:src_359d07953d540490
+  - backend: gluon
+    mechanism: the fp8 block-scale kernel stages the A and B scales through LDS with their own shared layouts,
+      next to the operands, and multiplies each MFMA partial by them inside the loop
+    source_evidence:
+    - aiter_a6bb4993:src_1ba1837b9ca062ee
+    - aiter_a6bb4993:src_927f1e26846a58fd
+    - aiter_a6bb4993:src_db2ae65ef56818a7
+  shipped_evidence:
+  - aiter_a6bb4993:sel_b7d6386940696a48
+  - aiter_a6bb4993:sel_8b543c4558078855
+  - aiter_a6bb4993:sel_f1384cc1069c9823
+  references:
+  - knowledge/operator/dense_gemm/numerics.md:36-52
+  - knowledge/general/quantization/block_scaling_mxfp.md:40-49
+  - knowledge/operator/scaled_quant_gemm/backend/flydsl.md:96-103
+  measurement_evidence: []
+  limitations:
+  - The per-K-block promote is the arithmetic a block-scale contract requires; its cost on a given shape is
+    a measurement, and measured recipes live behind the expert-skill switch.
+  - The E8M0 limitation is a hardware fact from the background docs, not from this source.
+  experience:
+  - outcome: not_reported
+    conditions:
+    - 'FlyDSL A8 preshuffle implementation at PR #2546 and the retained a6bb4993 snapshot; this does not update
+      other families or later configurations.'
+    summary: 'PR #2546 incorporates this choice into the A8 preshuffle path; no quantitative benefit for the
+      individual mechanism is reported.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_2546
+      change_refs:
+      - scale_operands
+      result_refs:
+      - unquantified_knobs
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: unclear
+          confidence:
+            level: unknown
+            reasons:
+            - No measured effect is available to attribute.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - runtime_contract
+          - epilogue
+          backend: flydsl
+- id: gemm-blockscale-k-loop-scale-application
+  type: semantic
+  axes:
+  - compute_instruction
+  - workgroup_tile
+  - runtime_contract
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz_blockscale
+    - fp8_e4m3fn_blockscale
+  question: How does a 128x128 block-scale GEMM apply its scales inside the K loop, and what does that fix
+    about tile_k and the scale indexing?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: blocked
+    checked_at: '2026-11-05T02:26:25.564445+00:00'
+    summary: 'Examined the pinned source-file history; candidate PRs #709 remain to be checked against the
+      exact construct and their reported results. Complete PR metadata/body/discussion captures are unavailable
+      in this pass after GitHub API rate limiting. A file origin or title is only a candidate, not an accepted
+      association; PR effect confidence remains unknown.'
+  conditions:
+  - target_language=flydsl
+  - the math contract is Y = (X*x_scale) @ (W*w_scale)^T with one fp32 scale per row of X per 128 elements
+    of K and one per 128x128 block of W
+  actions:
+  - 'Scale every K block''s partial before it joins the accumulator: for each 128-wide K block, take the tile''s
+    fp32 MFMA partial, multiply it by the outer product of that block''s per-row X scales and per-column-group
+    W scales, and add it into a separate fp32 accumulator. Triton writes the loop body as `accumulator += tl.dot(a,
+    b) * a_scale[:, None] * b_scale[None, :]`; Gluon as `acc += mfma_out * cur_a_scale[:, None] * cur_b_scale[None,
+    :]`.'
+  - Make one K tile exactly one scale block. The Triton kernel takes GROUP_K and BLOCK_SIZE_K as separate parameters,
+    its docstring requires them equal. For this 128x128 scale contract, resolve BLOCK_SIZE_K = GROUP_K = GROUP_N
+    = 128 at the selected caller — on gfx942 that is four 16x16x32 fp8 MFMA K-steps between scale multiplies.
+    Some shipped configs omit GROUP_K or GROUP_N; their effective values must be checked in the wrapper rather
+    than inferred from the configuration-group summary.
+  - 'Index the scales per K block: X''s scale is [M, ceil(K/128)] and advances one column per K tile; W''s
+    holds one value per 128x128 block, so each output column reads the scale of its 128-wide group for the
+    current K block (Triton gathers it as `offs_bn // GROUP_N`).'
+  - 'Keep the MFMA unscaled and the scale in software: on gfx942 issue the plain fp8 MFMA (flydsl-a8-mfma-selection);
+    on gfx950 do not fold arbitrary fp32 block scales into the scaled MFMA, whose scale operand is E8M0 (flydsl-a8-scale-granularity-contract,
+    background).'
+  - 'If K is split across workgroups, start every split on a scale-block boundary: Triton offsets the scale
+    column by the split start divided by GROUP_K, and every SPLITK_BLOCK_SIZE it ships for gfx942 (512 to 2048)
+    is a multiple of 128.'
+  alternatives:
+  - Stage the scales through LDS with their own layouts, next to the operands, as the Gluon kernel does; the
+    background pitfall is feeding the global scale layout straight to the MFMA.
+  - The same arithmetic sits inside CK's A/B-scale device operation and ASM's block-scale kernels, as template
+    or binary configuration rather than a loop you write.
+  why:
+  - 'Every block-scale kernel AITER ships multiplies per K block inside the loop, and its per-token kernel
+    multiplies once after it: the placement is the math contract, not an optimisation.'
+  - AITER has no FlyDSL block-scale kernel (flydsl-a8-scale-granularity-contract), so a FlyDSL author writes
+    this loop body from these precedents.
+  source_evidence:
+  - aiter_a6bb4993:src_426b43e7e6389512
+  - aiter_a6bb4993:src_359d07953d540490
+  - aiter_a6bb4993:src_7a0ec7ada35d7647
+  - aiter_a6bb4993:src_4991e94450b3832a
+  - aiter_a6bb4993:src_4f4e8313f9775c89
+  solutions:
+  - backend: gluon
+    mechanism: scales staged through LDS with their own shared layouts; each MFMA partial multiplied by the
+      current block's scales inside the loop
+    source_evidence:
+    - aiter_a6bb4993:src_db2ae65ef56818a7
+    - aiter_a6bb4993:src_1ba1837b9ca062ee
+    - aiter_a6bb4993:src_927f1e26846a58fd
+  - backend: ck
+    mechanism: an A/B-scale device operation (`DeviceGemmMultiD_ABScale_Xdl_CShuffle_V3`), plus a block-scale
+      B-preshuffle variant
+    source_evidence:
+    - aiter_a6bb4993:src_73c6170a2792b675
+    - aiter_a6bb4993:src_6352032268991afb
+  - backend: asm
+    mechanism: precompiled block-scale kernels with B preshuffled — the same six on gfx942 and gfx950, every
+      one tile_n = 128 (one W scale group per tile) with tile_m 32 to 128 and split-capable; the launcher picks
+      tile_m and a split per shape and multiplies the grid by the split
+    source_evidence:
+    - aiter_a6bb4993:src_381f987b35a586b7
+    - aiter_a6bb4993:src_b07a8dc43c913b9d
+    - aiter_a6bb4993:src_3865c44e30f36de9
+    - aiter_a6bb4993:src_fcf5d73d12271d55
+    - aiter_a6bb4993:src_8866d3dbeb612f3a
+  shipped_evidence:
+  - aiter_a6bb4993:cfg_d2642e1347a53ea1
+  - aiter_a6bb4993:cfg_3eff28954f18b5fe
+  - aiter_a6bb4993:sel_f7e394faa23e37e6
+  - aiter_a6bb4993:sel_f1384cc1069c9823
+  references:
+  - knowledge/operator/dense_gemm/numerics.md:36-52
+  - knowledge/operator/scaled_quant_gemm/tuning.md:50-57
+  - knowledge/operator/dense_gemm/numerics.md:59-63
+  measurement_evidence: []
+  limitations:
+  - The per-block multiply is VALU work on every K block; whether it hides behind the MFMAs is a measurement.
+  - These are Triton and Gluon spellings; FlyDSL expresses the same loop with its own MFMA, vector and conversion
+    ops.
+  - Triton's scale strides are its wrapper's layout choice; take the x_scale / w_scale shapes from the task's
+    math contract rather than from Triton.
+- id: flydsl-a8-preshuffle-config-space
+  type: performance_candidate
+  axes:
+  - workgroup_tile
+  - tunable_surface
+  - pipeline_schedule
+  - epilogue
+  - execution_geometry
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz
+    - fp8_e4m3fn
+    - int8
+  question: Which tile, LDS-stage, epilogue, async and occupancy combinations will the FlyDSL A8 (fp8/int8)
+    preshuffle GEMM build, and how do they differ by architecture?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - target_language=flydsl
+  - fp8 or int8 GEMM with a preshuffled B (the A8 preshuffle family, or an authored kernel modelled on it)
+  - a configuration is being chosen or searched
+  actions:
+  - 'Search tiles from the family''s own catalogs, not from the HGEMM tuples: a shared lds_stage=2 catalog
+    spanning tile_m 16-256 (tile_k up to 512 for small M), a smaller separate catalog for lds_stage=1, the
+    tile_k=64 tiles 64x256x64 and 128x128x64 only on gfx942, and 256x256x128 only on gfx950.'
+  - 'Treat lds_stage, use_cshuffle_epilog, use_async_copy and waves_per_eu as a four-way sweep: the tuner crosses
+    lds_stage in {1,2}, cshuffle in {0,1}, async in {0,1} and waves_per_eu in {0..4}.'
+  - 'Drop waves_per_eu values above the register estimate before compiling, as the tuner does with `_estimate_max_wpe`:
+    tile_m*tile_n/256 accumulator VGPRs per thread for the 256-thread block, times 1.5 for pipeline buffers,
+    against the 512-VGPR file.'
+  - 'Estimate LDS with the family''s own formula: only the A tile is staged (tile_m*tile_k*elem_bytes, halved
+    for fp4); a CShuffle epilogue adds a 2*tile_m*tile_n staging buffer that shares the ping/pong space; lds_stage=2
+    keeps two buffers. Compare with `max_lds_bytes_for_tune()`, the per-arch budget.'
+  - Start from the defaults the tuner falls back to — gfx942 128x128x128, gfx950 128x256x256, both lds_stage=2
+    and waves_per_eu=2 — plus the small-M defaults 16x64x512 and 32x64x512.
+  - 'Then seed from what AITER shipped for your bucket (FlyDSL tuned-DB table below): on gfx950 fp8 the M<=16
+    selections are mostly 16x64x512 and the M>1024 selections mostly 128x256x128 or 256x128x128, while lds_stage,
+    CShuffle, async copy and waves_per_eu each take both values inside the same bucket — those four stay search
+    axes.'
+  alternatives:
+  - Keep the family's per-arch default kernel as the control arm.
+  - Use the HGEMM family when the operands are not quantized; the two families share neither knobs nor catalogs.
+  why:
+  - AITER states the A8 space as module-level catalogs, a combo sweep and two estimators in its tune module,
+    so the space is readable rather than guessed.
+  - 'The catalogs differ by architecture in ways a copied config will not reveal: a gfx942 tile_k=64 tile does
+    not exist on gfx950.'
+  source_evidence:
+  - aiter_a6bb4993:src_f6f28f20adae28cd
+  - aiter_a6bb4993:src_af9ebdf13bdc947e
+  - aiter_a6bb4993:src_273e37ba3a8cefa8
+  - aiter_a6bb4993:src_6bd4c9e3168467b4
+  - aiter_a6bb4993:src_055d381c0e94f538
+  - aiter_a6bb4993:src_84d3653b2aaf49f3
+  - aiter_a6bb4993:src_623470961bcb8c24
+  - aiter_a6bb4993:src_32599cca99565a9f
+  - aiter_a6bb4993:src_ff07751a8278d3bb
+  - aiter_a6bb4993:src_c701f7377a04c988
+  - aiter_a6bb4993:src_771ddc6685eb37b6
+  - aiter_a6bb4993:src_bdc2de724bf3f124
+  - aiter_a6bb4993:src_89bc3925dd87e7aa
+  - aiter_a6bb4993:src_865f0e9972c72d26
+  - aiter_a6bb4993:src_63fcc4e0eff52ae1
+  shipped_evidence:
+  - aiter_a6bb4993:cfg_909edfc582fce0bd
+  - aiter_a6bb4993:cfg_2f03fe974e5d2b5c
+  - aiter_a6bb4993:cfg_496162f129968cb9
+  - aiter_a6bb4993:cfg_9636311ea3a3ce0d
+  references:
+  - knowledge/general/backend/flydsl/knobs.md:82-87
+  - knowledge/operator/scaled_quant_gemm/backend/flydsl.md:60-78
+  measurement_evidence: []
+  limitations:
+  - These are the configurations the tuner will build and the ones it shipped, not a ranking; every candidate
+    still needs the target box.
+  - The catalogs belong to AITER's vendored FlyDSL at the pinned commit; an authored kernel with a different
+    staging scheme needs its own estimate.
+  - Shipped FlyDSL selections exist only for gfx950 per-token fp8; there is none for gfx942 and none for block-scaled
+    fp8.
+  experience:
+  - outcome: not_reported
+    conditions:
+    - 'FlyDSL A8 preshuffle implementation at PR #2546 and the retained a6bb4993 snapshot; this does not update
+      other families or later configurations.'
+    summary: 'PR #2546 incorporates this choice into the A8 preshuffle path; no quantitative benefit for the
+      individual mechanism is reported.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_2546
+      change_refs:
+      - tuning_sweep
+      result_refs:
+      - unquantified_knobs
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: unclear
+          confidence:
+            level: unknown
+            reasons:
+            - No measured effect is available to attribute.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - tunable_surface
+          - pipeline_schedule
+          - epilogue
+          - execution_geometry
+          backend: flydsl
+- id: gemm-blockscale-shipped-bucket-structure
+  type: performance_candidate
+  axes:
+  - workgroup_tile
+  - work_partition
+  - execution_geometry
+  - implementation_variant
+  - tunable_surface
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz_blockscale
+    - fp8_e4m3fn_blockscale
+  question: Which configuration does the Triton block-scale baseline run for each case, and what does AITER
+    ship instead where it tuned small and large M separately?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: blocked
+    checked_at: '2026-11-05T02:26:25.564445+00:00'
+    summary: 'Examined the pinned source-file history; candidate PRs #2661 remain to be checked against the
+      exact construct and their reported results. Complete PR metadata/body/discussion captures are unavailable
+      in this pass after GitHub API rate limiting. A file origin or title is only a candidate, not an accepted
+      association; PR effect confidence remains unknown.'
+  conditions:
+  - target_language=flydsl
+  - an fp8 128x128 block-scale workload measured against AITER's Triton kernel, especially one whose cases
+    span decode and prefill (for example M=8 and M=32768 in one kernel)
+  actions:
+  - 'Find the baseline''s configuration for every case before planning, in the task''s frozen baseline or through
+    the lookup: a per-(N, K) file if AITER tuned that shape, else the generic file, then M_LEQ / M_GEQ buckets,
+    then `any`. gfx942 ships block-scale files for nine (N, K) shapes; the generic file''s only entry is `any`
+    — a 128x128x128 tile, NUM_KSPLIT = 1, 4 warps — so an untuned shape runs that one configuration at every
+    M.'
+  - 'Price the fallback per case: at decode M=8 with N=4096 that tile launches 32 workgroups on a 304-CU MI300X,
+    a grid-fill gap a FlyDSL decode kernel can close (gemm-split-k-when-grid-underfills); at large M the same
+    tile sits inside the range AITER ships for the shapes it did tune.'
+  - 'Where AITER did tune a shape, small and large M are different structures: on gfx942 the M<=32 buckets
+    ship BLOCK_SIZE_M mostly 4 to 16, BLOCK_SIZE_N mostly 16 and mostly one or two warps, and vary NUM_KSPLIT
+    from 1 to 16; from M<=1024 on NUM_KSPLIT is 1, with BLOCK_SIZE_M 64 to 256, BLOCK_SIZE_N mostly 128 and
+    mostly four to eight warps.'
+  - 'Hold the scale block fixed across regimes: BLOCK_SIZE_K = 128 and the 16x16 MFMA (matrix_instr_nonkdim
+    = 16) are shared by every gfx942 bucket, so decode and prefill differ in tile, split and warps, not in
+    how K is blocked (gemm-blockscale-k-loop-scale-application).'
+  - 'Mirror the tuned shapes rather than the fallback: one entry point that dispatches on M to a kernel specialised
+    for each regime, since the tuned tiles differ by more than an order of magnitude in BLOCK_SIZE_M.'
+  - 'Know the production competitors per regime too: AITER''s tuned block-scale B-preshuffle database on gfx942
+    selects CK in 16 of 18 rows at M<=16 and ASM in 32 of 38 above M=4096.'
+  alternatives:
+  - One configuration for every case — simpler, and the control arm; expect it to trail on the regime it was
+    not chosen for.
+  why:
+  - In a Triton-to-FlyDSL block-scale task the frozen baseline is this Triton kernel with whatever the lookup
+    returned, so the per-case target is readable before any kernel is written.
+  - The shipped tables are the only record of which tile and split AITER chose per regime once it did tune
+    a shape.
+  source_evidence:
+  - aiter_a6bb4993:src_2a228a58ade64092
+  - aiter_a6bb4993:src_318b927528cb6cda
+  - aiter_a6bb4993:src_caaad70b7145147d
+  - aiter_a6bb4993:src_4fbd4a0e0992c880
+  - aiter_a6bb4993:src_a6edf5790cd2f1f1
+  shipped_evidence:
+  - aiter_a6bb4993:cfg_d6c5b6bf7798a092
+  - aiter_a6bb4993:cfg_d2642e1347a53ea1
+  - aiter_a6bb4993:cfg_c23460f537b313ac
+  - aiter_a6bb4993:cfg_89a57b3ca5ee84c7
+  - aiter_a6bb4993:cfg_658519ce57ddcf17
+  - aiter_a6bb4993:cfg_da4a49e152c50056
+  - aiter_a6bb4993:cfg_1311810498769365
+  - aiter_a6bb4993:cfg_3eff28954f18b5fe
+  - aiter_a6bb4993:sel_f7e394faa23e37e6
+  - aiter_a6bb4993:sel_f1384cc1069c9823
+  references:
+  - knowledge/general/optimization/wave_and_grid_sizing.md:49-61
+  measurement_evidence: []
+  limitations:
+  - Shipped configurations are selections without timings; the tuner's box and competing set are not recorded.
+  - 'These are Triton knob names (every group is on gemm_triton_seeds.md): carry over tile shape, split and
+    warp count as intent, not as spellings.'
+  - The bucket groups pool AITER's nine tuned (N, K) files; a task shape outside them has no shipped small-M
+    configuration at all.
+- id: flydsl-a8-interleaved-schedule
+  type: performance_candidate
+  axes:
+  - pipeline_schedule
+  - memory_access
+  - workgroup_tile
+  - compute_instruction
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - grouped_gemm_moe
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    dtypes:
+    - fp8_e4m3fnuz
+    - fp8_e4m3fn
+    - int8
+  question: How does the FlyDSL A8 kernel interleave LDS reads, global loads and MFMAs, and how does that differ
+    between gfx942 and gfx950?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - target_language=flydsl
+  - a K loop whose A tile goes through LDS and whose B is read straight from global memory
+  - instruction order is being pinned by hand
+  actions:
+  - 'On gfx950 for fp8/int8, seed the preload depth from the family''s per-tile table: `dsrd_preload` / `dvmem_preload`
+    default to -1, which looks (tile_m, tile_n, tile_k) up in `_TILE_PRELOAD_TABLE` (values 2-8); every other
+    architecture and dtype falls back to (0, 0).'
+  - After the preload, issue one MFMA at a time and spread the remaining ds-reads and global loads evenly over
+    the MFMA sequence (the kernel computes the per-MFMA counts with a ceiling-division distribution), then
+    close with a sched barrier.
+  - Place the next tile's A ds-writes after the last ds-read of the current tile, and skip the ds-write group
+    entirely when async copy writes A straight into LDS.
+  - On gfx942 the kernel uses a separate fixed pattern — vmem, a group of MFMAs, one ds-read, another group
+    of MFMAs, with ds-writes near the tail — derived from num_acc_n and k_unroll; do not carry the gfx950 preload
+    table over.
+  - Recompute the counts from your own geometry (LDS loads, global loads, MFMA total) whenever the tile, stage
+    count or access width changes, instead of copying the table.
+  alternatives:
+  - The split-K HGEMM's grouped order — see flydsl-splitk-hot-loop-schedule-bundle.
+  - 'No hand schedule: leave ordering to the compiler as the control arm.'
+  why:
+  - This is the scheduler of the FlyDSL family AITER selects most often in its gfx950 fp8 database, and both
+    of its architecture branches are written out in one function.
+  - The preload table is keyed by tile, so it is a per-geometry fact rather than a constant that transfers.
+  source_evidence:
+  - aiter_a6bb4993:src_62445650dbe2e65e
+  - aiter_a6bb4993:src_d4d6210e665ad849
+  - aiter_a6bb4993:src_d645d4f951f04c13
+  - aiter_a6bb4993:src_43e09b045b1cc853
+  - aiter_a6bb4993:src_a76d2aba228be108
+  - aiter_a6bb4993:src_69bc44a707a4ec5b
+  - aiter_a6bb4993:src_5732b53b2a42edb6
+  - aiter_a6bb4993:src_47d88e0587130c78
+  - aiter_a6bb4993:src_6dd333649bf42b12
+  - aiter_a6bb4993:src_fc0ce347afaa09c3
+  - aiter_a6bb4993:src_81f135c38346b8a5
+  - aiter_a6bb4993:src_be54e3472c40f00f
+  - aiter_a6bb4993:src_5793d6410b67084b
+  shipped_evidence:
+  - aiter_a6bb4993:sel_7c8d8e410633ad1e
+  - aiter_a6bb4993:sel_1b5489e6d41507a3
+  references:
+  - knowledge/general/optimization/mfma_scheduling.md
+  - knowledge/general/optimization/memory_pipelining.md
+  - knowledge/general/backend/flydsl/authoring_gemm_levers.md:150-165
+  measurement_evidence: []
+  limitations:
+  - The table values are AITER's per-tile choices for gfx950 fp8/int8; they are seeds for that geometry only.
+  - Scheduling is the most build-specific knowledge here; settle the tile and staging first.
+  experience:
+  - outcome: not_reported
+    conditions:
+    - 'FlyDSL A8 preshuffle implementation at PR #2546 and the retained a6bb4993 snapshot; this does not update
+      other families or later configurations.'
+    summary: 'PR #2546 incorporates this choice into the A8 preshuffle path; no quantitative benefit for the
+      individual mechanism is reported.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_2546
+      change_refs:
+      - schedule_preload
+      result_refs:
+      - unquantified_knobs
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: unclear
+          confidence:
+            level: unknown
+            reasons:
+            - No measured effect is available to attribute.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - pipeline_schedule
+          - memory_access
+          backend: flydsl
+- id: flydsl-a8-data-movement-helpers
+  type: performance_candidate
+  axes:
+  - memory_access
+  - operand_layout
+  - pipeline_schedule
+  match:
+    operator_families:
+    - dense_gemm
+    - scaled_quant_gemm
+    - grouped_gemm_moe
+    - gemm_epilogue_fused
+    target_languages:
+    - flydsl
+    requires:
+    - lds_staging
+  question: Which global-to-LDS and LDS-to-register helpers do the FlyDSL A8 and MoE GEMMs share, and which
+    access widths do they fix?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - target_language=flydsl
+  - an operand is staged through LDS and the other is read preshuffled from global memory, as in the A8 and
+    MoE kernels
+  actions:
+  - 'Move A at one width end to end: the MoE kernels take the largest of 16, 8 or 4 bytes that divides each
+    thread''s share of the tile (fp16/bf16 must divide by 16), load that many bytes from global (`buffer_copy_gmem16_dwordx4`
+    for 16, raw dword loads for 8 and 4) and store them with the matching XOR16 helper — `lds_store_16b_xor16`,
+    `lds_store_8b_xor16` or `lds_store_4b_xor16`. The A8 GEMM uses the same 16-byte global copy and writes
+    LDS inline, or skips the register hop with async copy (flydsl-async-copy-by-family).'
+  - 'Read A back from LDS one 8-byte K-pack per K32 MFMA step through the same XOR16 swizzle the store used
+    (`lds_load_pack_k32`: an 8-byte load, or a 16-byte load split in halves); the GEMM and MoE kernels wrap
+    it in a local 64-K variant, `lds_load_packs_k64`.'
+  - 'Never stage B: read it preshuffled straight from global into MFMA packs (`load_b_pack_k32`, `load_b_packs_k64`,
+    `load_b_tile`) in the layout `make_preshuffle_b_layout` defines — K-packs of 8 or 16 bytes over 1- or 2-byte
+    elements; it raises on anything else. The scales have their own preshuffled layout (`make_preshuffle_scale_layout`).'
+  - 'Reuse the layer rather than rewriting it: the 2-stage MoE kernels import the same pipeline module and
+    write their B loads the same way.'
+  alternatives:
+  - Stage B through LDS as well (the HGEMM's `b_to_lds`), paying LDS capacity for an unshuffled weight.
+  why:
+  - These helpers are the data-movement half of the A8 family, named by the widths they fix; a FlyDSL fp8 kernel
+    built on them inherits a movement path AITER already ships.
+  source_evidence:
+  - aiter_a6bb4993:src_54e4ca3a8185528d
+  - aiter_a6bb4993:src_f419311ce8a02db3
+  - aiter_a6bb4993:src_c77d2ddf58185db3
+  - aiter_a6bb4993:src_f735e442dfbc314e
+  - aiter_a6bb4993:src_498bdd55bb2b600e
+  - aiter_a6bb4993:src_aa04a6d4ea345675
+  - aiter_a6bb4993:src_2a3468398e382ec9
+  - aiter_a6bb4993:src_53b921a28e9cd675
+  - aiter_a6bb4993:src_36c3ee38d337b470
+  - aiter_a6bb4993:src_11e30e2c665aafa7
+  - aiter_a6bb4993:src_1c0548a53c4cf22e
+  - aiter_a6bb4993:src_2bc956feedfd346d
+  - aiter_a6bb4993:src_14d7a32aaedf7288
+  - aiter_a6bb4993:src_6d43092520bc779c
+  - aiter_a6bb4993:src_0e09838af93de4ba
+  references:
+  - knowledge/general/backend/flydsl/authoring_gemm_levers.md:119-131
+  - knowledge/general/optimization/vectorization_and_coalescing.md:33-47
+  measurement_evidence: []
+  limitations:
+  - The helpers are the A8/MoE family's; the HGEMM stages its operands with its own code, and a block-scale
+    kernel adds scale loads these helpers do not cover.
+  - Which width is fastest for a tile is a measurement; the helpers state which widths are legal.
+  experience:
+  - outcome: not_reported
+    conditions:
+    - 'FlyDSL A8 preshuffle implementation at PR #2546 and the retained a6bb4993 snapshot; this does not update
+      other families or later configurations.'
+    summary: 'PR #2546 incorporates this choice into the A8 preshuffle path; no quantitative benefit for the
+      individual mechanism is reported.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_2546
+      change_refs:
+      - async_geometry
+      result_refs:
+      - unquantified_knobs
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: unclear
+          confidence:
+            level: unknown
+            reasons:
+            - No measured effect is available to attribute.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - memory_access
+          - pipeline_schedule
+          backend: flydsl
+- id: quant-gemm-format-reinterpretation
+  type: performance_candidate
+  axes:
+  - compute_instruction
+  - configuration_constraints
+  match:
+    operator_families:
+    - scaled_quant_gemm
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: When can a legacy FP8 representation use the native matrix instruction without a conversion pass?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754435+00:00'
+    summary: Read all 3 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - A specific pair of FP8 encodings differs by a proven scale relationship on the allowed input domain.
+  actions:
+  - Derive the operand-wise scale relationship, including sign, subnormal, zero, NaN and saturation encodings;
+    enumerate all byte codes for any claim of exact conversion.
+  - Use reinterpretation only behind a predicate proving that relationship for the actual quantizer outputs,
+    and compensate the product scale in the permitted arithmetic location.
+  - Confirm the intended native MFMA in the generated code, validate cancellation-sensitive outputs and re-tune
+    for its K depth.
+  why:
+  - Some historical FP8 GEMMs replaced emulated conversions with native instructions, while incorrect scale
+    direction or special-value encodings broke parity.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - There is no universal FNUZ-to-OCP bitcast or constant multiplier valid for every encoding. If the full
+    input domain cannot be proven, retain the explicit correct conversion.
+  references:
+  - knowledge/operator/scaled_quant_gemm/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - A specific pair of FP8 encodings differs by a proven scale relationship on the allowed input domain.
+    summary: Some historical FP8 GEMMs replaced emulated conversions with native instructions, while incorrect
+      scale direction or special-value encodings broke parity.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/bitcast-the-fp8-flavour-the-matrix-pipe-actually-has-dense-gemm-gfx950-both.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/bit-exact-integer-re-encode-of-the-fp8-fnuz-upcast-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/reinterpret-legacy-fp8-bits-to-the-arch-native-fp8-type-to-r-quantized-gemm-gfx950-compute-bound.md
+      artifacts: not_published
+      verification: not_reproduced
+- id: quant-gemm-engaged-tuning-surface
+  type: performance_candidate
+  axes:
+  - runtime_contract
+  - implementation_variant
+  match:
+    operator_families:
+    - scaled_quant_gemm
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Which configuration or source edit controls the live FP8 blockscale GEMM?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754554+00:00'
+    summary: Read all 3 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - A framework selects among CK, preshuffled CK or authored blockscale implementations.
+  actions:
+  - Identify the called symbol and exact scale/layout contract before choosing a configuration database or
+    source rewrite.
+  - Match preshuffle, scale granularity, output dtype and all lookup fields to the live path; inspect version-specific
+    environment override semantics.
+  - Measure the complete deployed path, including any conversion, startup, memory and communication effects.
+  why:
+  - Historical FP8 reports used different valid levers on different stacks; a configuration file for a sibling
+    path could be ignored despite a plausible isolated result.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - A deprecated overlay is not a current recommendation. An arbitrary-fp32 block scale must not be silently
+    rounded to E8M0.
+  references:
+  - knowledge/operator/scaled_quant_gemm/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - A framework selects among CK, preshuffled CK or authored blockscale implementations.
+    summary: Historical FP8 reports used different valid levers on different stacks; a configuration file for
+      a sibling path could be ignored despite a plausible isolated result.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/fp8-blockscale-dense-gemm-authored-triton-gfx950-vllm.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/fp8-a8w8-blockscale-bpreshuffle-ck-tune-gfx950-sglang.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/fp8-a8w8-blockscale-ck-tune-gfx950-vllm.md
+      artifacts: not_published
+      verification: not_reproduced
+- id: mxfp8-shape-specific-native-path
+  type: performance_candidate
+  axes:
+  - workgroup_tile
+  - work_partition
+  - runtime_contract
+  match:
+    operator_families:
+    - scaled_quant_gemm
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: How should a native per-32 E8M0 GEMM be tuned across prefill and decode?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754690+00:00'
+    summary: Read all 4 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - The live kernel consumes MXFP8 payloads and per-32 E8M0 scales, rather than a dense BF16 or arbitrary-fp32-scale
+    GEMM ABI.
+  actions:
+  - Tune the native path by the served shape regimes and validate decode buckets as well as prefill.
+  - Keep format/scale layout checks at the dispatch boundary; compare split-K including reduction and scratch
+    costs.
+  - Evaluate end-to-end behavior at the intended concurrency and phase mix rather than transferring a kernel-only
+    ratio.
+  why:
+  - Historical MXFP8 summaries reported shape-dependent tile and split-K gains, with substantially different
+    serving effects at different concurrency regimes.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - Specific BLOCK_K/BLOCK_N values are historical candidates, not defaults. A dense BF16 tuning database does
+    not control an unrelated native MXFP8 callable.
+  references:
+  - knowledge/operator/scaled_quant_gemm/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - The live kernel consumes MXFP8 payloads and per-32 E8M0 scales, rather than a dense BF16 or arbitrary-fp32-scale
+      GEMM ABI.
+    summary: Historical MXFP8 summaries reported shape-dependent tile and split-K gains, with substantially
+      different serving effects at different concurrency regimes.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/mxfp8-dense-linear-gemm-gfx950.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/mxfp8-microscale-gemm-gfx950.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/mxfp8-e8m0-dense-linear-gfx950.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/mxfp8-linear-decode-rewrite-gfx950.md
+      artifacts: not_published
+      verification: not_reproduced
+- id: quant-gemm-dequant-dependency-chain
+  type: performance_candidate
+  axes:
+  - compute_instruction
+  - pipeline_schedule
+  - operand_layout
+  match:
+    operator_families:
+    - scaled_quant_gemm
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Which dequantization work is on the GEMM critical path?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754913+00:00'
+    summary: Read all 7 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - Conversion, scale lookup or repacking lies on the operand-to-MFMA dependency chain.
+  actions:
+  - Separate scale gathering, conversion, repacking and arithmetic costs in the generated loop; target the
+    dependent chain rather than static instruction count alone.
+  - Fold exactly representable constants and collapse scale broadcasts only when the tensor indexing and scale
+    granularity prove equivalence.
+  - Sweep sub-K grouping and overlap jointly with register/LDS budgets while preserving required reduction
+    order; re-test after each conversion-path change.
+  why:
+  - Historical reports found useful conversion/packing and two-dot overlap changes, alongside occupancy, prefetch
+    and instruction-cut variants that were neutral or slower.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - Do not average distinct K-group scales or move them outside a contraction without an algebraic proof. A
+    scale-free diagnostic is an upper-bound probe, not a correct candidate.
+  references:
+  - knowledge/operator/scaled_quant_gemm/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - Conversion, scale lookup or repacking lies on the operand-to-MFMA dependency chain.
+    summary: Historical reports found useful conversion/packing and two-dot overlap changes, alongside occupancy,
+      prefetch and instruction-cut variants that were neutral or slower.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/axes-that-closed-on-a-parity-gated-fp8-gemm-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/collapse-the-dequant-chain-in-a-block-scaled-fp8-gemm-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/collapse-the-fp8-dequant-chain-into-one-scaled-convert-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/five-closed-axes-above-an-ilp-bound-block-scaled-fp8-gemm-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/sub-k-coarsening-regroup-the-same-reduction-order-into-fewer-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/the-residual-axes-on-a-decoded-fp8-gemm-are-already-closed-quantized-gemm-gfx950-compute-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/where-the-headroom-is-not-and-the-two-floors-that-tell-you-s-quantized-gemm-gfx950-compute-bound.md
+      artifacts: not_published
+      verification: not_reproduced
+shared_cards:
+- flydsl-async-copy-by-family
+- flydsl-cshuffle-epilogue
+- flydsl-gfx942-path-gates
+- flydsl-host-launch-contract
+- flydsl-lds-pipeline-depth
+- flydsl-mfma-fragment-lane-layout
+- flydsl-splitk-hot-loop-schedule-bundle
+- flydsl-xor16-lds-layout-consistency
+- gemm-asm-tile-inventory-and-selection
+- gemm-default-backend-routing
+- gemm-shape-regime-routing
+- gemm-skinny-decode-wave-split
+- gemm-split-k-when-grid-underfills
+- gemm-streamed-operand-cache-policy
+- gemm-workgroup-xcd-mapping

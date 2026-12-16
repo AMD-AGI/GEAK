@@ -1,0 +1,117 @@
+provenance:
+  schema_version: 6
+  operator_family: sparse_attention_nsa
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits:
+  paged_kv: The design reads a paged KV cache.
+cards:
+- id: attention-sparse-selected-slots
+  type: constraint
+  axes:
+  - sparse_selection
+  - cache_layout
+  match:
+    operator_families:
+    - sparse_attention_nsa
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+  question: What distinguishes sparse selected-slot attention from dense paged attention?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: blocked
+    checked_at: '2026-11-05T02:26:25.564445+00:00'
+    summary: 'Examined the pinned source-file history; candidate PRs #1296 remain to be checked against the
+      exact construct and their reported results. Complete PR metadata/body/discussion captures are unavailable
+      in this pass after GitHub API rate limiting. A file origin or title is only a candidate, not an accepted
+      association; PR effect confidence remains unknown.'
+  conditions:
+  - An upstream indexer supplies selected KV indices or slots for each query.
+  actions:
+  - Keep the selected-slot representation, valid count and sentinel convention aligned with the cache lookup.
+  - Mask invalid selected entries before loading cache data and before softmax; do not reinterpret sparse-list
+    positions as logical token IDs.
+  - Validate repeated, missing and boundary indices according to the producer contract before tuning gather
+    or LDS staging.
+  alternatives:
+  - Use a reference that gathers the same selected indices and computes attention over that set.
+  why:
+  - The sparse MLA implementations explicitly load selected slots and perform sparse gathers rather than iterating
+    a dense KV range.
+  source_evidence:
+  - aiter_b3ad6c46:src_ed78f2dc4c308f3e
+  measurement_evidence: []
+  limitations:
+  - This card does not establish indexer ranking correctness or a policy for duplicate selections.
+  references:
+  - knowledge/operator/sparse_attention_nsa/README.md
+  solutions:
+  - backend: gluon
+    mechanism: The sparse MLA path isolates slot loading and cache gather helpers before its compute path.
+    source_evidence:
+    - aiter_b3ad6c46:src_2bcb9480481ff798
+    - aiter_b3ad6c46:src_513194697c804a41
+- id: sparse-prefill-block-subtiling
+  type: performance_candidate
+  axes:
+  - execution_geometry
+  - sparse_selection
+  match:
+    operator_families:
+    - sparse_attention_nsa
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Which sparse-attention partition should be tuned without changing selected-slot semantics?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.755021+00:00'
+    summary: Read both pinned GEAK summaries. The block-sparse SUB_K account explicitly attributes the merged
+      optimization to vLLM and its gfx942/gfx950 path, without an identifying PR URL or implementation commit.
+      Neither summary establishes an AITER PR for the reported run. Preserve the external-upstream and historical
+      experiment contexts; AITER association and effect confidence remain unknown.
+  conditions:
+  - The implementation consumes selected KV blocks with explicit per-query masks and separate prefill/decode
+    entry points.
+  actions:
+  - Tune KV-block subtiles and MFMA launch parameters by architecture while preserving block indices, real-top-k
+    bounds and per-row causal masks.
+  - Treat query packing as a separate experiment rather than assuming it caused a reported sub-tiling gain.
+  - Validate partial prefill chunks and the full serving path independently of decode.
+  why:
+  - An earlier report proposed query packing; a later report attributed the useful prefill change to KV-block
+    sub-tiling instead.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - A backend unavailable in an old stack may exist in a newer one. Preserve the sparse math contract when
+    comparing candidates.
+  references:
+  - knowledge/operator/sparse_attention_nsa/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - The implementation consumes selected KV blocks with explicit per-query masks and separate prefill/decode
+      entry points.
+    summary: An earlier report proposed query packing; a later report attributed the useful prefill change
+      to KV-block sub-tiling instead.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/sparse-attn-nsa-triton-gfx950.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/sparse-attn-triton2triton-opt-gfx942-gfx950.md
+      artifacts: not_published
+      verification: not_reproduced
+shared_cards: []

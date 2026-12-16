@@ -1,0 +1,396 @@
+provenance:
+  schema_version: 6
+  operator_family: linear_attention_gated_delta
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits:
+  paged_kv: The design reads a paged KV cache.
+cards:
+- id: attention-gated-delta-state-contract
+  type: constraint
+  axes:
+  - recurrent_state
+  - implementation_contract
+  match:
+    operator_families:
+    - linear_attention_gated_delta
+    target_languages:
+    - flydsl
+    - gluon
+  question: What state and index contracts distinguish gated-delta decode from softmax attention?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-05T02:17:37.107586+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation and conditions.
+      Historical source incorporation is distinguished from measured effects; other backends and later versions
+      are outside this scoped association.
+  conditions:
+  - The workload executes the recurrent gated-delta decode path.
+  actions:
+  - Preserve the distinction between read_indices and write_indices; both default to indices but may designate
+    different state slots.
+  - Respect the state alignment, dtype and Q/K last-dimension stride checks; use need_shuffle_state only with
+    its corresponding layout conversion.
+  - Validate the updated recurrent state as well as the visible output, including multi-step execution and
+    state-slot reuse.
+  alternatives:
+  - Use the unfused recurrent state update as a correctness reference; evaluate prefill/chunk implementations
+    separately.
+  why:
+  - flydsl_gdr_decode explicitly validates index dtypes and state layout before selecting its tiling and launching
+    the recurrent update.
+  source_evidence:
+  - aiter_b3ad6c46:src_c67a55e3e97ebe90
+  measurement_evidence: []
+  limitations:
+  - Softmax KV-split reduction is not an implementation of this recurrence.
+  - A one-step output match does not verify the next token's state.
+  references:
+  - knowledge/operator/linear_attention_gated_delta/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - 'Scope is the MTP extension: preserve rollback, slot-zero conventions, parent snapshots, state dtype,
+      output layout and stream device; opt-in routing falls back to Triton during graph capture.'
+    summary: 'PR #4907 extends GDN state updates to MTP chains and draft trees. Kernel aggregates, the early
+      synchronization regression and the later public-entry improvement have separate evidence.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_4907
+      change_refs:
+      - mtp_api
+      - state_modes
+      result_refs:
+      - gfx950_mtp_aggregate
+      - gfx942_mtp_aggregate
+      - early_public_sync_regression
+      - public_metadata_fix
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and historical version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or correctness change as a whole; it does not isolate
+              the contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - recurrent_state
+          - implementation_contract
+          backend: flydsl
+- id: gated-delta-prefill-state-and-snapshots
+  type: constraint
+  axes:
+  - recurrent_state
+  - implementation_contract
+  match:
+    operator_families:
+    - linear_attention_gated_delta
+    target_languages:
+    - flydsl
+  question: How are persistent states and per-chunk snapshots distinguished in gated-delta prefill?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: blocked
+    checked_at: '2026-11-05T02:26:25.564445+00:00'
+    summary: 'Examined the pinned source-file history; candidate PRs #2854, #4732 remain to be checked against
+      the exact construct and their reported results. Complete PR metadata/body/discussion captures are unavailable
+      in this pass after GitHub API rate limiting. A file origin or title is only a candidate, not an accepted
+      association; PR effect confidence remains unknown.'
+  conditions:
+  - The selected implementation matches the cited path and its input contract.
+  actions:
+  - Keep persistent state_dtype separate from snapshot_dtype, which controls the per-chunk h snapshots.
+  - When initial_state_indices is provided, supply a state pool and enable in-place final-state write-back
+    with output_final_state=True.
+  - Preserve the public [...,V,K] state layout and contiguous K/W/U inputs; reuse valid host metadata for varlen
+    chunk scheduling.
+  alternatives:
+  - Keep a simpler implementation with the identical numerical and layout contract for comparison.
+  why:
+  - The cited source declares these operations and checks; the combination is part of its interface.
+  source_evidence:
+  - aiter_b3ad6c46:src_fa1931cd4a8e61ea
+  measurement_evidence: []
+  limitations:
+  - Changing snapshot precision can change resource use and numerical behavior independently of persistent-state
+    precision.
+  - Prefill state semantics cannot be inferred from the decode output shape alone.
+  references:
+  - knowledge/operator/linear_attention_gated_delta/README.md
+- id: gated-delta-mtp-parent-snapshots
+  type: constraint
+  axes:
+  - recurrent_state
+  - implementation_contract
+  match:
+    operator_families:
+    - linear_attention_gated_delta
+    target_languages:
+    - flydsl
+  question: What state semantics change for multi-token prediction over a draft tree?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-05T02:17:37.107586+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation and conditions.
+      Historical source incorporation is distinguished from measured effects; other backends and later versions
+      are outside this scoped association.
+  conditions:
+  - The selected implementation matches the cited path and its input contract.
+  actions:
+  - Keep the sequence pool slot separate from the per-token intermediate-state buffers.
+  - With retrieve_parent_token, restart each token from its parent snapshot; without it, the draft is a chain.
+  - Pass intermediate_states_buffer and intermediate_state_indices together, and honor disable_state_update
+    when verification must leave the pool unchanged.
+  alternatives:
+  - Keep a simpler implementation with the identical numerical and layout contract for comparison.
+  why:
+  - The cited source declares these operations and checks; the combination is part of its interface.
+  source_evidence:
+  - aiter_b3ad6c46:src_c90d6f1a5c4c63f3
+  measurement_evidence: []
+  limitations:
+  - This is an implementation precedent, not a measured performance preference on a new workload.
+  references:
+  - knowledge/operator/linear_attention_gated_delta/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - 'Scope is the MTP extension: preserve rollback, slot-zero conventions, parent snapshots, state dtype,
+      output layout and stream device; opt-in routing falls back to Triton during graph capture.'
+    summary: 'PR #4907 extends GDN state updates to MTP chains and draft trees. Kernel aggregates, the early
+      synchronization regression and the later public-entry improvement have separate evidence.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_4907
+      change_refs:
+      - mtp_api
+      - state_modes
+      result_refs:
+      - gfx950_mtp_aggregate
+      - gfx942_mtp_aggregate
+      - early_public_sync_regression
+      - public_metadata_fix
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and historical version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or correctness change as a whole; it does not isolate
+              the contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - recurrent_state
+          - implementation_contract
+          backend: flydsl
+- id: gated-delta-launch-ownership
+  type: performance_candidate
+  axes:
+  - execution_geometry
+  - recurrent_state
+  match:
+    operator_families:
+    - linear_attention_gated_delta
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Does the recurrent-attention launch assign each output tile exactly once?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754147+00:00'
+    summary: Read all 3 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - A wrapper-derived grid can duplicate work or disagree with the kernel indexing.
+  actions:
+  - Audit output/state ownership from launch dimensions through kernel indices, including tails and triangular
+    regions.
+  - Remove redundant grid work only after proving all required outputs remain written exactly as specified.
+  - Compare against an independently correct reference and distinguish repairing an inefficient baseline from
+    exceeding a well-tuned one.
+  why:
+  - Historical reports found redundant launch-grid work, while further one-node replay and occupancy probes
+    often failed to improve the corrected path.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - Do not infer ownership from plausible output shape or sampled parity alone. Persistent state and unwritten-output
+    contracts must remain explicit.
+  references:
+  - knowledge/operator/linear_attention_gated_delta/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - A wrapper-derived grid can duplicate work or disagree with the kernel indexing.
+    summary: Historical reports found redundant launch-grid work, while further one-node replay and occupancy
+      probes often failed to improve the corrected path.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/audit-the-baseline-launch-grid-before-believing-a-large-head-linear-attention-gfx950-prefill.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/collapse-a-redundant-launch-grid-instead-of-guarding-inside--linear-attention-gfx950-launch-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/host-and-knob-axes-that-measured-closed-on-a-one-node-launch-linear-attention-gfx950-prefill.md
+      artifacts: not_published
+      verification: not_reproduced
+- id: gated-delta-write-policy
+  type: performance_candidate
+  axes:
+  - data_movement
+  match:
+    operator_families:
+    - linear_attention_gated_delta
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: When is streaming output useful for a gated-delta preparation stage?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754206+00:00'
+    summary: Read all 2 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - Store traffic is limiting and actual downstream consumers do not require near-term cache residency.
+  actions:
+  - Verify store vector width first, then inspect whether the requested cache modifier lowers on the target
+    backend.
+  - Measure producer plus relevant consumers across the cache-capacity and workgroup-count regimes.
+  why:
+  - Historical store-bound cases benefited from selected streaming writes, whereas additional occupancy or
+    store-traffic probes did not always improve the bottleneck.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - 'Write-once within one kernel is not sufficient: a following stage can reuse the output immediately. Cache
+    modifiers are backend- and architecture-specific.'
+  references:
+  - knowledge/operator/linear_attention_gated_delta/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - Store traffic is limiting and actual downstream consumers do not require near-term cache residency.
+    summary: Historical store-bound cases benefited from selected streaming writes, whereas additional occupancy
+      or store-traffic probes did not always improve the bottleneck.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/axes-that-stay-closed-once-the-store-pipe-is-saturated-linear-attention-gfx950-memory-bound.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/streaming-non-temporal-store-for-write-once-output-linear-attention-gfx950-memory-bound.md
+      artifacts: not_published
+      verification: not_reproduced
+- id: gated-delta-factorable-scale-and-head-reuse
+  type: performance_candidate
+  axes:
+  - compute_schedule
+  - recurrent_state
+  match:
+    operator_families:
+    - linear_attention_gated_delta
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Can a gated-delta contraction share head work or hoist a scale?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: unresolved
+    checked_at: '2026-11-05T02:04:28.754238+00:00'
+    summary: Read all 1 pinned GEAK summaries already cited by this card. They attribute experiment-specific
+      implementation or tuning outcomes, but provide no uniquely identified AITER change commit or PR for those
+      outcomes. The GEAK documentation commit identifies the published summaries, not an AITER optimization
+      commit. Existing historical experience is retained; upstream PR association and effect confidence remain
+      unknown.
+  conditions:
+  - The scale is provably independent of the reduced axis and grouped heads share the same contracted operand.
+  actions:
+  - Derive the factorization and preserve gate/scale placement relative to casts and accumulation; compare
+    with an independent numerical reference.
+  - Share common contraction work across compatible heads while retaining their separate epilogues and outputs.
+  - Re-tune resource use and evaluate the combined chain after each hoist or head-packing change.
+  why:
+  - A historical contraction benefited from shorter load-to-dot chains and shared head work, but overlapping
+    changes did not add independently.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - Do not remove zero stores unless the public output-initialization contract guarantees them. A harness-prezeroed
+    buffer is not sufficient.
+  references:
+  - knowledge/operator/linear_attention_gated_delta/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - The scale is provably independent of the reduced axis and grouped heads share the same contracted operand.
+    summary: A historical contraction benefited from shorter load-to-dot chains and shared head work, but overlapping
+      changes did not add independently.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/kernel_workflow/knowledge/learned/shorten-the-load-to-dot-chain-before-chasing-bytes-linear-attention-gfx950-prefill.md
+      artifacts: not_published
+      verification: not_reproduced
+shared_cards: []

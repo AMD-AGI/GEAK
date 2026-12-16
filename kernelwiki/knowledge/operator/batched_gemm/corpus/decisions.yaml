@@ -1,0 +1,178 @@
+provenance:
+  schema_version: 6
+  operator_family: batched_gemm
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits: {}
+cards:
+- id: batched-mxfp8-scale-layout
+  type: constraint
+  axes:
+  - runtime_contract
+  - operand_layout
+  match:
+    operator_families:
+    - batched_gemm
+    target_languages:
+    - flydsl
+  question: Which batch and scale layouts does the MXFP8 BMM wrapper accept?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-05T02:10:32.112473+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation and conditions.
+      Historical source incorporation is distinguished from measured effects; other backends and later versions
+      are outside this scoped association.
+  conditions:
+  - The selected implementation matches the cited path and its input contract.
+  actions:
+  - Preserve XQ [M,B,K], preshuffled WQ [B,N,K] and Out [M,B,N]; batch is not a freely broadcast dimension
+    in this entry point.
+  - Select a runner using the architecture, weight-scale block and activation-scale orientation together.
+  - On the gfx950 path distinguish 32x32 from 128x128 weight-scale blocks and row-major from the supported
+    column-major activation scales.
+  alternatives:
+  - Keep a simpler implementation with the identical numerical and layout contract for comparison.
+  why:
+  - The cited source declares these operations and checks; the combination is part of its interface.
+  source_evidence:
+  - aiter_b3ad6c46:src_0c6d9aed9bf8a1da
+  - aiter_b3ad6c46:src_5fe68591fabd20e2
+  measurement_evidence: []
+  limitations:
+  - This is an implementation precedent, not a measured performance preference on a new workload.
+  references:
+  - knowledge/operator/batched_gemm/README.md
+  experience:
+  - outcome: beneficial
+    conditions:
+    - gfx950, e8m0 32x32 or 128x128 scales; keep the two tuned populations and their different baselines separate.
+    summary: The shared MXFP8 implementation has reported tuned linear-GEMM gains; the PR gives no separate
+      wo_a BMM speedup or ablation of this contract/heuristic.
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_5896
+      change_refs:
+      - arch_scale_dispatch
+      - operand_layout
+      result_refs:
+      - v4_block128
+      - v41_group32
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and historical version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or correctness change as a whole; it does not isolate
+              the contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - runtime_contract
+          - operand_layout
+          backend: flydsl
+- id: batched-mxfp8-fallback-configuration
+  type: performance_candidate
+  axes:
+  - workgroup_tile
+  - work_partition
+  - pipeline_schedule
+  match:
+    operator_families:
+    - batched_gemm
+    target_languages:
+    - flydsl
+  question: How can batched GEMM tile, buffering and split choices be seeded legally?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-05T02:10:32.112473+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation and conditions.
+      Historical source incorporation is distinguished from measured effects; other backends and later versions
+      are outside this scoped association.
+  conditions:
+  - The selected implementation matches the cited path and its input contract.
+  actions:
+  - 'Treat the parsed kernel name as a configuration bundle: tile M/N/K, warp grid, buffers, K splits, direct-B
+    mode and scale preloading.'
+  - Use the shape tier as a starting point and retain the fallback legality search over narrower tiles, fewer
+    stages and per-stage scales.
+  - Check the complete configuration before compiling; direct-B candidates and LDS-staged candidates have different
+    split policies.
+  alternatives:
+  - Keep a simpler implementation with the identical numerical and layout contract for comparison.
+  why:
+  - The cited source declares these operations and checks; the combination is part of its interface.
+  source_evidence:
+  - aiter_b3ad6c46:src_48ce71b95815ba5a
+  - aiter_b3ad6c46:src_4036c46474899d75
+  - aiter_b3ad6c46:src_0d0df7919d9edf67
+  measurement_evidence: []
+  limitations:
+  - This is an implementation precedent, not a measured performance preference on a new workload.
+  references:
+  - knowledge/operator/batched_gemm/README.md
+  experience:
+  - outcome: beneficial
+    conditions:
+    - gfx950, e8m0 32x32 or 128x128 scales; keep the two tuned populations and their different baselines separate.
+    summary: The shared MXFP8 implementation has reported tuned linear-GEMM gains; the PR gives no separate
+      wo_a BMM speedup or ablation of this contract/heuristic.
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_5896
+      change_refs:
+      - fallback_legality
+      - fallback_split
+      result_refs:
+      - v4_block128
+      - v41_group32
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and historical version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or correctness change as a whole; it does not isolate
+              the contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - workgroup_tile
+          - work_partition
+          - pipeline_schedule
+          backend: flydsl
+shared_cards:
+- flydsl-async-copy-by-family
+- flydsl-gfx942-path-gates
+- flydsl-half-mfma-call-forms
+- flydsl-xor16-lds-layout-consistency
+- gemm-shape-regime-routing
+- gemm-streamed-operand-cache-policy
+- gemm-workgroup-xcd-mapping

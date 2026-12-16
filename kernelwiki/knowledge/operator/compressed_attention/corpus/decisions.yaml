@@ -1,0 +1,92 @@
+provenance:
+  schema_version: 6
+  operator_family: compressed_attention
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits:
+  paged_kv: The design reads a paged KV cache.
+cards:
+- id: attention-compression-cache-contract
+  type: constraint
+  axes:
+  - compression
+  - cache_layout
+  - numerical_contract
+  match:
+    operator_families:
+    - compressed_attention
+    target_languages:
+    - flydsl
+  question: Which compression-window and quantized-cache contracts must travel together?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-05T02:10:32.112473+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation and conditions.
+      Historical source incorporation is distinguished from measured effects; other backends and later versions
+      are outside this scoped association.
+  conditions:
+  - The chosen source path is the fused compression/cache preparation kernel, not ordinary dense attention.
+  actions:
+  - 'Preserve the overlap setting: the builder uses K = 2*ratio for overlap and K = ratio without overlap,
+    with a state-size requirement.'
+  - 'Select the cache output format explicitly: per-row FP8, grouped FP8 and FP4 have different scales and
+    layouts.'
+  - Enforce the builder's vector-width, rotary-dimension, state-size and FP4 alignment checks before tuning
+    its pipeline.
+  alternatives:
+  - Keep compression and quantized cache packing separate until both intermediate outputs agree with the reference.
+  why:
+  - The builder couples compression geometry, online rescaling, quantization and cache scatter in one implementation.
+  source_evidence:
+  - aiter_b3ad6c46:src_24c98837f9940bb0
+  measurement_evidence: []
+  limitations:
+  - This source is a compression/preparation stage; it is not proof of a complete compressed-attention serving
+    path.
+  - FP4 and FP8 scale contracts are not interchangeable.
+  references:
+  - knowledge/operator/compressed_attention/README.md
+  experience:
+  - outcome: beneficial
+    conditions:
+    - HCA gain is BF16 ratio=128 without overlap; CSA Main and CSA Indexer retain their own ratio, quantization
+      and preshuffle contracts.
+    summary: 'PR #3357 introduces the compressor contracts and reports a range of HCA split-path gains; the
+      performance claim does not cover every CSA/FP8 variant.'
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_3357
+      change_refs:
+      - pool_state
+      - quant_cache
+      result_refs:
+      - hca_split_report
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and historical version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or correctness change as a whole; it does not isolate
+              the contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - compression
+          - cache_layout
+          - numerical_contract
+          backend: flydsl
+shared_cards: []

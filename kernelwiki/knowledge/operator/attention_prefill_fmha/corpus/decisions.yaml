@@ -1,0 +1,245 @@
+provenance:
+  schema_version: 6
+  operator_family: attention_prefill_fmha
+  curator_contract: Conditioned source precedents; target-workload validation decides correctness and performance.
+traits:
+  paged_kv: The design reads a paged KV cache.
+cards:
+- id: attention-online-softmax-mask
+  type: semantic
+  axes:
+  - attention_semantics
+  - numerical_contract
+  match:
+    operator_families:
+    - attention_prefill_fmha
+    - gqa_mqa_attention
+    target_languages:
+    - triton
+    - flydsl
+    - gluon
+  question: How must tiled forward attention preserve masking and online softmax normalization?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - The operation is scaled dot-product forward attention, with an explicit causal or noncausal contract.
+  actions:
+  - Carry the running maximum, exponential sum and output accumulator together across KV tiles; rescale prior
+    contributions when the maximum changes.
+  - Apply sequence-tail and causal masks to scores before exponentiation; a zero-filled invalid key is not
+    an excluded softmax position.
+  - Keep QK scale, exponential base and accumulator precision consistent through the update and any final normalization.
+  alternatives:
+  - Retain a straightforward unfused reference for the same mask and scale contract.
+  why:
+  - The Triton prefill kernel updates m_i, l_i and acc jointly, masks invalid scores with negative infinity,
+    and casts probabilities to the value dtype before the PV dot.
+  source_evidence:
+  - aiter_b3ad6c46:src_a3adfa0056dbdf43
+  measurement_evidence: []
+  limitations:
+  - This softmax recurrence does not describe gated-delta or other recurrent attention.
+  - An all-masked row needs an explicitly validated convention; the cited prefill body is not proof that every
+    empty-row input is supported.
+  references:
+  - knowledge/operator/attention_prefill_fmha/README.md
+  - knowledge/operator/gqa_mqa_attention/README.md
+  experience:
+  - outcome: beneficial
+    conditions:
+    - gfx950 FP8-Q/FP8-KV unified-attention prefill, head size 128, query length >=256, no sliding window or
+      shuffled cache; retain all remaining masks and online-softmax state.
+    summary: The final optimization elides masks only on fully visible prefill tiles; benchmark and revalidation
+      revisions are separately recorded.
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_4761
+      change_refs:
+      - visible_tile_loop
+      result_refs:
+      - tp1_long_original
+      - tp1_long_revalidation
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or validity change as a whole; it does not isolate the
+              contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - attention_semantics
+          - numerical_contract
+          backend: triton
+- id: attention-query-kv-tile-pipeline
+  type: performance_candidate
+  axes:
+  - kv_partition
+  - compute_schedule
+  - data_movement
+  match:
+    operator_families:
+    - attention_prefill_fmha
+    - attention_decode_paged
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+  question: Which coupled decisions should be explored when changing attention tile sizes?
+  evidence_level: source_observed
+  status: candidate_only
+  upstream_review:
+    status: blocked
+    checked_at: '2026-11-05T02:26:25.564445+00:00'
+    summary: 'Examined the pinned source-file history; candidate PRs #4614, #6336 remain to be checked against
+      the exact construct and their reported results. Complete PR metadata/body/discussion captures are unavailable
+      in this pass after GitHub API rate limiting. A file origin or title is only a candidate, not an accepted
+      association; PR effect confidence remains unknown.'
+  conditions:
+  - Correct forward attention already exists and the next candidate changes query/KV tile geometry or buffering.
+  actions:
+  - Consider query rows, KV tile width, head dimensions, waves and shared-memory buffering as a coupled resource
+    bundle.
+  - Compare the single-buffer and standard attention-loop precedents with the same mask and cache layout.
+  - Retain tail masking and per-query normalization state when changing the amount of work per program.
+  alternatives:
+  - Retain the simpler single-buffer or current tiling as a candidate.
+  why:
+  - The Gluon unified implementation exposes distinct attention-loop buffering structures; the Triton prefill
+    source exposes BLOCK_M/BLOCK_N.
+  source_evidence:
+  - aiter_b3ad6c46:src_a3adfa0056dbdf43
+  measurement_evidence: []
+  limitations:
+  - Source structure alone gives no preferred tile or pipeline depth.
+  - The gfx950 Gluon precedent is not a claim of support on another architecture.
+  references:
+  - knowledge/operator/attention_prefill_fmha/README.md
+  - knowledge/operator/attention_decode_paged/README.md
+  solutions:
+  - backend: gluon
+    mechanism: Separate single-buffer and standard loops make the buffering choice explicit.
+    source_evidence:
+    - aiter_b3ad6c46:src_df1d1897d6e20027
+    - aiter_b3ad6c46:src_c7b298210cc66981
+- id: prefill-live-path-and-phase
+  type: performance_candidate
+  axes:
+  - implementation_contract
+  - attention_semantics
+  match:
+    operator_families:
+    - attention_prefill_fmha
+    target_languages:
+    - triton
+    - gluon
+    - flydsl
+    - hip
+    - ck
+    - asm
+    - tilelang
+  question: Which prefill path and phase actually benefit from an attention change?
+  evidence_level: reported_experience
+  status: candidate_only
+  upstream_review:
+    status: reviewed
+    checked_at: '2026-11-04T16:56:44.784904+00:00'
+    summary: Reviewed the linked PR changes, body and discussion for the specified implementation/conditions.
+      This is a scoped historical association, not a complete review of every backend or version.
+  conditions:
+  - A framework routes full attention separately from decode or recurrent-attention layers.
+  actions:
+  - Identify the actual full-attention callable and importing call sites in every worker; compare eligible
+    backend flags without assuming the historical winner transfers.
+  - Specialize a zero-prefix path only behind its real prefix-length contract, preserving nonzero-prefix fallback
+    and per-row causal masking.
+  - Measure serving with its actual prefill/decode mix and unchanged numerical contract.
+  why:
+  - Historical reports found backend flags or short-chunk specialization useful on particular stacks, while
+    isolated prefill gains translated weakly to a decode-heavy workload.
+  alternatives:
+  - Keep the existing correct implementation as the baseline and fallback; compare changes on the same workload.
+  source_evidence: []
+  measurement_evidence: []
+  limitations:
+  - Do not infer a full-model speedup from an isolated prefill ratio. Small numerical changes can affect greedy
+    token selection even when a loose local tolerance passes.
+  references:
+  - knowledge/operator/attention_prefill_fmha/README.md
+  - knowledge/general/README.md
+  experience:
+  - outcome: mixed
+    conditions:
+    - A framework routes full attention separately from decode or recurrent-attention layers.
+    summary: Historical reports found backend flags or short-chunk specialization useful on particular stacks,
+      while isolated prefill gains translated weakly to a decode-heavy workload.
+    provenance:
+      kind: historical_summary
+      references:
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/attention-backend-triton-gfx942.md
+      - https://github.com/AMD-AGI/GEAK/blob/02bfbb0b72746941be3ab3ad48fb21a284ae2fde/e2e_workflow/knowledge/learned/prefill-attn-prefix-triton-gfx950-vllm.md
+      artifacts: not_published
+      verification: not_reproduced
+  - outcome: mixed
+    conditions:
+    - Use the exact frozen baseline/image and workload-specific crossover conditions; do not transfer the prefill
+      gain to decode-only traffic.
+    summary: Serving results are tied to the instrumented eligible prefill path; the final PR does not alter
+      decode routing, and one non-repeating negative trial is retained.
+    provenance:
+      kind: upstream_report
+      references: []
+      artifacts: not_published
+      verification: not_reproduced
+    upstream:
+      pr: aiter_pr_4761
+      change_refs:
+      - visible_tile_loop
+      result_refs:
+      - tp1_long_revalidation
+      - tp2_short_revalidation
+      - tp2_negative_trial
+      assessment:
+        association:
+          level: high
+          reasons:
+          - The reviewed commit incorporates or changes the named construct in the cited implementation; the
+            assessment is limited to this backend and version.
+          missing_evidence: []
+        attribution:
+          scope: bundle
+          confidence:
+            level: low
+            reasons:
+            - The report concerns the implementation or validity change as a whole; it does not isolate the
+              contribution of this individual direction.
+            missing_evidence:
+            - isolated_comparison
+          isolation_source_refs: []
+        applies_to:
+          axes:
+          - implementation_contract
+          - attention_semantics
+          backend: triton
+shared_cards:
+- triton-dot-accumulator-form
+- attention-window-prefix-boundaries
