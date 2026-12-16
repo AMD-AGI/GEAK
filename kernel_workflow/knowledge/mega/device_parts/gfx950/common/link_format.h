@@ -11,7 +11,7 @@
 // LOSSY (F = 1, 2): on the source operator (attention-output all-reduce, TP4, 64 tokens) the int7 link made the
 //   kernel 2.24x instead of 1.90x and raised the residual-stream error from 0.0006 to 0.0025 relL2 (baseline 0.0006),
 //   which a per-output precision gate rejects. Use F = 0 unless the task's precision rule allows the loss.
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 446-525.
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 446-525.
 // Verified in: that kernel (F = 2 at 64 / 256 tokens, F = 0 at 8 tokens; graph replay x256 correct; MI355X 12-10).
 //   hipcc note from the source: __builtin_bit_cast(float, v[1]) on an ext-vector element miscompiled to 0 (gfx950);
 //   u2f(v.y) is used instead.

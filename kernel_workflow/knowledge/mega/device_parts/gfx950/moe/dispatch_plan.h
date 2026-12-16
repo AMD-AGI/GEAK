@@ -21,7 +21,7 @@
 // Preconditions: 256 threads; EPR <= 64; TILE_M <= 32; NPES*MTPR*K <= 256 * 32 (decode sizes) and % 4 == 0;
 //   ceil(NPES*MTPR*K / 1024) * 4 <= 63; routes / flags / token rows in uncached memory (acquires are then
 //   workgroup-scope, as in the source; cached memory needs system acquires); outputs are local buffers.
-// Source: AITER FlyDSL MegaMoEV2 one-launch lane head 29f7c83 (kernels/mega_moe/dispatch.py emit_local_plan lines
+// Source: moe_ep4_1L (MegaMoE EP4 one-launch kernel, AITER FlyDSL, kernels/mega_moe/dispatch.py emit_local_plan lines
 //   517-735 with lds_base and det_order, emit_early_tile_plan lines 738-886; per-row wait mega_moe_stage1.py lines
 //   808-824), re-expressed in HIP. The FlyDSL kernel ran on card.
 // Verified in: that kernel, MegaMoE EP4 (top-6 of 256 experts, 64 local experts, 64 tokens/rank), 1 launch, 1.35x at 64

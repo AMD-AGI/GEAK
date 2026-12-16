@@ -13,11 +13,12 @@
 // Preconditions: 256 CTAs x 256 threads, all co-resident; logits zeroed before any CTA adds (the source zeroes them in
 //   its first phase, two grid-wide syncs earlier); slice flags sflag[b'] hold e once slice b' of rbuf is stored (plain
 //   stores + vm_wait + barrier + st_l2 by the producing CTA, on the same XCD); M <= MT * 16.
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 1000-1018 (router W tile
-//   loads, MUSE_RTL), 1625-1735 (16-slice x 16-expert path: flag wait, MFMA, atomics). HILO: the same kernel with the
-//   lo-weight MFMAs added (12-10 precision check on card: UT correctness x256 replays, logits relL2 0.0017, 64 tokens
-//   1.90x with the bf16 link).
-// Verified in: d124266 (bf16 weights: 2.24x at 64 tokens, TP4, MI355X 12-10) and the HILO variant above.
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 1625-1735
+//   (16-slice x 16-expert path: W loads from global memory, flag wait, MFMA, atomics), the form it runs at 8 and 256
+//   tokens; at 64 tokens it loads the W tile earlier, during the all-reduce flag wait, into LDS (lines 1000-1018), left
+//   out here. HILO: the same kernel with the lo-weight MFMAs added (12-10 precision check on card: UT correctness x256
+//   replays, logits relL2 0.0017, 64 tokens 1.90x with the bf16 link).
+// Verified in: attn_tp4_1L (bf16 weights, TP4, MI355X 12-10) and the HILO variant above.
 #pragma once
 #include "../common/sync.h"
 

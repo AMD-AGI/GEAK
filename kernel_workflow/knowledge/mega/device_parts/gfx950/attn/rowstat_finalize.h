@@ -19,10 +19,10 @@
 // Preconditions: 256 threads, c4 = t & 7, r0 = t >> 3, rows r0 + 32 i; all G CTAs of the grid co-resident (grid_arrive
 //   is a grid-wide wait); stats buffer [2 par][SR][MAXM][4] fp32 zeroed once at allocation, arrival words [G] zeroed
 //   once; the same e on every CTA (sync.h epoch).
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 568 + 581-588 (parity,
-//   zeroing), 729-734 (stat_add), 1019-1049 (lane-spread stats), 1433-1550 non-owner-stat branch (replica read,
-//   finalize, rbuf store); arrival words: MUSE_FLAGBAR. This replica form is the one of the run's round-1..3 heads
-//   (7b50c31 verified 1.457x at 64 tokens, TP4); the final d124266 default publishes per-XCD owner stats instead.
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 568 + 581-588
+//   (parity, zeroing), 729-734 (stat_add), 1019-1049 (lane-spread stats), 1433-1550 non-owner-stat branch (replica
+//   read, finalize, rbuf store); arrival-word barriers are its default. This replica form was the default of earlier
+//   versions of the kernel (verified 1.457x at 64 tokens, TP4); the final version publishes per-XCD owner stats.
 // Verified in: those kernels on MI355X, 12-09/10 (TP4, UT correctness with graph replay x256).
 #pragma once
 #include "../common/sync.h"

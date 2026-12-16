@@ -11,10 +11,10 @@
 // Preconditions: 256 threads; KD == 2048 (16 k-steps per wave; other KD change the register budget); LDS: red
 //   4*RG*16*32 floats + obuf MT*16*32 floats (MT=4: 40 KB); abuf holds MT*16 rows; W in global memory, read once per
 //   call with nontemporal loads.
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 617-633 (W slice
-//   loads), 870-919 (pipelined A batches + MFMA, MUSE_WSTREAM path), 945-959 (K-quarter reduction); KB 4 / PA 1 at
-//   RG <= 4, KB 2 at RG 8 as there. Here W batch u follows A batch u from the start (the source issues W batch 0 before
-//   its A prep, the rest the same way): same values, a slightly different issue order.
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 617-633
+//   (W slice loads), 870-919 (pipelined A batches + MFMA, W-streaming path), 945-959 (K-quarter reduction);
+//   KB 4 / PA 1 at RG <= 4, KB 2 at RG 8 as there. Here W batch u follows A batch u from the start (the source issues
+//   W batch 0 before its A prep, the rest the same way): same values, a slightly different issue order.
 // Verified in: that kernel (o_proj [M,2048] x W_o slice, TP4; 2.24x at 64 tokens), MI355X 12-10.
 #pragma once
 #include "../common/sync.h"

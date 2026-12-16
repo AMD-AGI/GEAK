@@ -17,9 +17,9 @@
 //   epoch, sync.h) and par = e & 1; the owner of slice b is the same on every rank; M <= MAXM; 256 threads; buffers
 //   from hipExtMallocWithFlags(..., hipDeviceMallocUncached) shared as fresh allocations (aiter's IPC exchange assumed
 //   offset 0: a sub-allocation made peers read the wrong memory silently). F = 1, 2 are lossy (link_format.h).
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 30-32 (layout),
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 30-32 (layout),
 //   962-967 (push), 1031-1048 (flag owner, wait AG), 1088-1116 (AG pull), 1137-1218 (owner pull + sum), 1238-1268 (AG
-//   store + flags). The owner choice there (XOWN: 2 XCDs per rank) and the row-stat work between are left out.
+//   store + flags). The owner choice there (2 XCDs per rank) and the row-stat work between are left out.
 // Verified in: that kernel, TP4 (graph replay x256, 2.51x / 2.24x / 1.79x at 8 / 64 / 256 tokens; F = 0 at 64 tokens
 //   gave 1.90x with the baseline's errors), MI355X 12-10.
 #pragma once

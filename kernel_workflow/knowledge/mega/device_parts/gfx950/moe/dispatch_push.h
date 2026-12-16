@@ -18,9 +18,9 @@
 //   from uncached symmetric memory (the source: mori heap, uncached); flags zeroed once; slot / epoch from
 //   entry_ticket.h. CM: cache policy of the row stores (19 = sc0 | nt | sc1 in the source: write-through, then only an
 //   agent-scope release before the flags; CM = 0 needs a system release, as the source does).
-// Source: AITER FlyDSL MegaMoEV2 one-launch lane head 29f7c83 (kernels/mega_moe/dispatch.py emit_route_push lines
-//   449-500, emit_dedup_push lines 370-446 with signal_rows and per_cta_flags; defaults MEGA_ROWCM=19, MEGA_ROUTECM=0),
-//   re-expressed in HIP. The FlyDSL kernel ran on card.
+// Source: moe_ep4_1L (MegaMoE EP4 one-launch kernel, AITER FlyDSL, kernels/mega_moe/dispatch.py
+//   emit_route_push lines 449-500, emit_dedup_push lines 370-446 with signal_rows and per_cta_flags; default cache
+//   policies: rows 19, routes 0), re-expressed in HIP. The FlyDSL kernel ran on card.
 // Verified in: that kernel, MegaMoE EP4 (top-6 of 256 experts, hidden 7168), 1 launch, 1.35x at 64 tokens/rank, MI355X
 //   12-10; these headers in test_dispatch_plan.hip (4 GPUs, bit-exact rows, flags, plans).
 #pragma once

@@ -19,7 +19,7 @@
 //     kernel (a poll saw the old epoch forever); use spin_l2 (sc1 loads) or agent-scope atomics.
 //   * flags and data another GPU writes live in uncached memory (hipExtMallocWithFlags(..., hipDeviceMallocUncached),
 //     shared over IPC as fresh allocations).
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 342-444 (clock, trap,
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 342-444 (clock, trap,
 //   spins, mkr, vm_wait), 543-552 + 1743 (epoch, XCC check), 307-308 (cache policies).
 // Verified in: that kernel, 1 launch per rank, graph replay x256 correct, 2.51x / 2.24x / 1.79x at 8 / 64 / 256 tokens
 //   vs the 9-kernel baseline (1.90x at 64 with a bf16 link), MI355X 12-10.

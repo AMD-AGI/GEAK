@@ -12,7 +12,7 @@
 // Preconditions: M <= rows of abuf; rows >= M of a tile read row M-1 (clamped), so abuf has rt*16+15 < 16*ceil(M/16)
 //   rows; head_dim 64 (2 k-steps); KD a multiple of 64; the barrier's n CTAs on ONE XCD (b & 7 == x, see sync.h);
 //   counters zeroed once.
-// Source: attention-output TP4 one-launch kernel (muse_attn/fused_kernel.hip @ d124266) lines 592-616 (task, loads),
+// Source: attn_tp4_1L (attention-output TP4 one-launch kernel, fused_kernel.hip) lines 592-616 (task, loads),
 //   659-687 (norm, gate, store), 698-722 (per-XCD barrier). In the source every XCD builds its own copy of A (32 CTAs
 //   x MT tasks) so the GEMM reads it from its own L2.
 // Verified in: that kernel (TP4, graph replay x256 correct; 2.51x / 2.24x / 1.79x at 8 / 64 / 256 tokens), MI355X.

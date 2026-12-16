@@ -1,7 +1,7 @@
 # gfx950 device parts: one line each (what | limits | test)
 
-Header-only HIP device code from the two one-launch kernels verified on 8x MI355X (attention-output TP4 d124266, HIP;
-MegaMoE EP4 29f7c83, FlyDSL re-expressed in HIP), shape constants as template parameters. Read the header's top comment
+Header-only HIP device code from the two one-launch kernels verified on 8x MI355X (attn_tp4_1L: attention-output TP4,
+HIP; moe_ep4_1L: MegaMoE EP4, FlyDSL re-expressed in HIP), shape constants as template parameters. Read the header's top comment
 (preconditions) before using a part. Tests build with `hipcc --offload-arch=gfx950 -O3 <test>.hip -o /tmp/<t>` and check
 against a host model; `tests/run_all.sh` runs them all. Facts about the GPU: `../../facts/gfx950.md`.
 

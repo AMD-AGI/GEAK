@@ -11,7 +11,7 @@
 //   peer, not kept in this XCD's L2).
 // Preconditions: HID % 1024 == 0 (7168 in the source); one full wave calls it; src 16-byte aligned; dst / sc_words
 //   may be peer (xGMI) memory, uncached.
-// Source: AITER FlyDSL MegaMoEV2 one-launch lane head 29f7c83 (kernels/mega_moe/dispatch.py
+// Source: moe_ep4_1L (MegaMoE EP4 one-launch kernel, AITER FlyDSL, kernels/mega_moe/dispatch.py
 //   _quant_copy_token_row, lines 318-367; _FP8_E4M3_INV_MAX_POS_BITS line 266), re-expressed in HIP: same lane
 //   mapping, math and packing. The FlyDSL kernel, not this header, ran on card.
 // Verified in: that kernel, MegaMoE EP4 (256 experts, top-6, hidden 7168, a8w4), 1 launch, 1.35x at 64 tokens/rank
