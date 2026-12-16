@@ -1,0 +1,38 @@
+{
+ "extra": {
+  "framework": "sglang",
+  "layer_id": 5,
+  "attn_module": "self_attn.attn",
+  "is_swa": false,
+  "window": null,
+  "page_size": 1,
+  "block_size": 1,
+  "kv_block_dim": 0,
+  "k_buffer_shape": [
+   533641,
+   1,
+   192
+  ],
+  "v_buffer_shape": [
+   533641,
+   1,
+   128
+  ],
+  "kv_cache_shape": [
+   533641,
+   1,
+   1,
+   320
+  ],
+  "kv_cache_dtype": "torch.float8_e4m3fnuz",
+  "kv_store_dtype": "torch.uint8",
+  "head_dim": 192,
+  "v_head_dim": 128,
+  "kv_heads": 1,
+  "req_to_token_stride": 140004,
+  "k_scale_float": 1.0,
+  "v_scale_float": 1.0,
+  "attn_backend": "TritonAttnBackend",
+  "max_kv_splits": 16
+ }
+}

@@ -1,0 +1,237 @@
+{
+  "template": "router_topk",
+  "version": 9,
+  "written": "2026-11-13",
+  "changes": [
+    {"version": 9, "date": "2026-11-29", "item": "K2", "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.", "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"},
+    {"version": 8, "date": "2026-11-20", "item": "merge v3 -> main: D4 (SGLang port, 2026-11-16; written on main as v6 in parallel with OT-A2 v6 / v7 on v3)", "what": "optional op_param tie_order ('' = TIE_BREAK as before; 'aiter_lane_rank' = aiter topk_reg_kernel's legacy_topk_tie_rank order, which SGLang's biased_grouped_topk_hip runs for an ungrouped router): TIE_ORDER rendered last in the parameter block (OFF_VALUES ''), the selection key's low word (0xFFFF - rank) << 16 | id under it (_lane_rank, _key, _key_id); refused with grouped top-k or experts not a multiple of 64. No instruction changes for TIE_ORDER '' (every pre-existing shape derives identically plus TIE_ORDER ''). One test-model shape sig_bias_e256_k8_lanerank_sglang (MiMo router as SGLang runs it: fp32 logits, fp32 bias, unbiased weight, no eps, pick order, named twins tying both ways); op_model: lane_rank / _order('aiter_lane_rank'), ref64 routes over the rank-ordered experts.", "tests": "tests/test_params.py LaneRankTest; template_gate check all shapes (d4/router_topk)"},
+    {"version": 7, "date": "2026-11-18", "item": "OT-A2 review fix", "what": "(1) the backend's zero-sum renormalisation guard modelled: op_params key renorm_guard ('' | 'nonpos_one'), required with the table selection (CONDITIONAL_REQUIRED) and with sqrtsoftplus scoring (required_for), absent on the older paths = ''; parameter RENORM_GUARD rendered only when on (off value above the block), device select(sum > 0, sum, 1) before the divide, native / ref64 likewise; refused with a nonzero renorm_eps (order not read). The foreign int64-table shape is now renormalised with the guard (renamed ..._guard_w3). (2) backend table rules: input gfx, out of scope off gfx942 and for a non-bf16 gate weight (GateLinear's gfx950 / fp32-weight tiers not read), renorm_guard 'nonpos_one', note on config.topk_method. (3) the real-op probe now calls op_model.native itself and covers renormalised zero-sum rows; template.md citations and the out-of-range table-entry wording corrected (the backend truncates an int64 entry to int first, as the template does, and leaves an out-of-range slot unwritten). Every pre-existing shape derives and renders identically (regress_params compare IDENTICAL).", "tests": "tests/test_params.py (107 tests; 8 fail + 1 error before the table / test-expectation fixes: <dev>/op_tpl_dev_v3/A2/logs/fix/tests_before_table_fix.log); L1 check_op_model.py --flips incl. zero_sum() PASS; GPU gate in verified_on.va2"},
+    {"version": 6, "date": "2026-11-18", "item": "OT-A2", "what": "Two variants, told apart by fact keys, never by a layer: (1) SCORING 'sqrtsoftplus' (a new value of an existing key): s = sqrt(l) above l = 20, else sqrt(log(1 + exp(l))) with the add in fp32, NaN -> 0, as vLLM's topk_softplus_sqrt; (2) the token-id table selection, optional key selection ('topk' absent / 'table') with table_fmt CONDITIONAL_REQUIRED: a second, integer [rows] input port (the token ids), the [vocab, k] table as the second op_spec.weights entry, ids = table[token] in column order (ID_ORDER 'table'), weights = the elementwise scores of those k experts, renormalised and scaled; only the k table experts' logits are computed (SLICES = ceil(k / 4)). New parameters SELECTION, TABLE_FMT, TID_FMT, TID_PORT, TID_HANDOFF, TABLE_PATH exist only with the table selection (render emits them only then; their off values stand above the parameter block), new stage arguments port_tid / table (defaulted; fill drops the token-id wait of a top-k stage). Refused: softmax / a bias / grouping / an id order other than 'table' with the table, id_order 'table' with the top-k, a missing or unknown table_fmt, wrong token-id port, k > 64. Five shapes (2 development-model, 3 foreign). Table knowledge/backends/vllm/triton_unfused_mxfp4_moe.json gains op router_topk. Every pre-existing shape derives and renders identically (regress_params compare IDENTICAL).", "tests": "tests/test_params.py VA2Test (26 tests; 15 fail and 16 error against the pre-change params.py / stage / mk_stage with the new bench: <dev>/op_tpl_dev_v3/A2/logs/tests_before_change_newbench.log); L1 <dev>/op_tpl_dev_v3/A2/check_op_model.py --flips PASS; GPU gate in verified_on.va2"},
+    {"version": 5, "date": "2026-11-15", "item": "template_speed T2", "what": "IDS_FIRST: run() returns the outputs in the stage's own order (params.derive reads it off op_spec.outputs). The moe_routed recipe lists the router's outputs [topk_ids, topk_weights] while the launcher always returned (weights, ids), and the stage harness pairs outputs by position, so a draft-ordered router stage failed (found on the real MiMo full_moe router stage: <dev>/tpl_speed_v1/t2/NOTES.md D2). Ports, tasks and the device function are unchanged; IDS_FIRST False is the old behaviour (OFF_VALUES).", "tests": "tests/test_params.py OutputOrderTest; real stage (t2): router gate PASS 1.318 / 1.304 / 1.306x vs aiter topk."},
+    {"version": 4, "date": "2026-11-14", "item": "U4",
+     "what": "decode parallelism: a row's gate GEMV is split over SLICES = ceil(experts / SLICE_EXPERTS) tasks (SLICE_EXPERTS 4, a template constant params.py reads from the source; tasks = width * SLICES); every wave of a task takes a share of the hidden dim, the wave partials are added in wave order (fp32 summation order only), the logit (LOGIT_MUL and LOGITS_FMT applied to the sum as before) goes to the stage workspace ws (agent-coherent), and the last of the row's tasks to arrive on an agent-scope counter routes the row and publishes it (no waiting: any block count progresses). Selection in wave 0 from registers (logits and bias loaded straight into the lane layout), packed 64-bit (score, TIE_BREAK id) keys, DPP-row + readlane wave collectives, kept groups by rank + ballot instead of TOPK_GROUP argmax rounds, 16-byte group-scan loads, the pick's weight fetched once after the race. New stage argument ws (mk_stage zeroes it once per device / width; slot_args hands it to the skeleton); fill drops bias's default when BIAS_FMT is set (a skeleton passes stage arguments only to parameters without a default). Parameter block unchanged for every shape (regress_params compare OK); estimate: tasks, lds_bytes, new slices / workspace_bytes. Gate speedup 1.41-3.49 -> 2.29-6.44 (every shape up); real-op comparison in verified_on.u4"},
+    {"version": 3, "date": "2026-11-14", "item": "V12",
+     "what": "logits_fmt 'bf16x3' (an fp32-exact split GEMM of an fp32 gate: same fp32 FMA GEMV as '', the fp32 dot term on both sides, requires weight_fmt fp32); optional logit_mul (fp32 logits x a constant before scoring, absent = 1.0, OFF_VALUES; rejected with bf16 logits); _round only rounds for 'bf16'; renorm_eps confirmed as '+ eps' (not max); two foreign shapes (bf16x3 sigmoid E256 H8192; softmax with an unfolded multiplier and a large eps E64 H2048); table post_norm_moe.json router_topk. Every pre-existing shape derives identically (regress_params compare OK)"},
+    {"version": 2, "date": "2026-11-14", "item": "V7",
+     "what": "no code change: two foreign shapes (a 256-expert grouped sigmoid router with a bf16 correction bias and routed scale 2.5 at hidden 7168, as vLLM's GroupedTopKRouter + aiter biased_grouped_topk runs DeepSeek-V3-style noaux_tc routing; a 128-expert softmax router with lower-id ties, picks in score order and fp32 weights at hidden 4096, as FusedTopKRouter + aiter topk_gating / vLLM topk_softmax run Qwen3-MoE-style routing), the routing_method -> op_params mapping of the new MoE backend tables, and a re-check of the near-tie rule (template.md)"}
+  ],
+  "arch": ["gfx942"],
+  "arch_untested": ["gfx950"],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in the development container. The upstream FlyDSL references below were read from third_party/FlyDSL @ 9b70d46 (0.5.0). The template only uses flydsl.compiler, flydsl.expr.{arith,rocdl}, fx.SharedAllocator / fx.to_llvm_ptr and flydsl._mlir.dialects.{llvm,scf,arith}, each checked importable and exercised on GPU in 0.4.0 (the LDS path by a standalone prototype first). An upgrade of either has to re-run template_gate.",
+    "recheck_on_upgrade": ["flydsl"]
+  },
+  "upstream": [
+    {
+      "source": "OT-A2 (2026-11-18): vLLM f09d5e30c (monokernel_dev/vllm, read-only), the deployed sqrtsoftplus / hash routing of FusedTopKBiasRouter on ROCm, read as the NATIVE numerics reference",
+      "files": ["csrc/moe/topk_softplus_sqrt_kernels.cu:40-51, 254-345, 355-414, 417-494, 495-626, 640-760, 800-842, 855-1019",
+                "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:74-103, 141-305, 356-444",
+                "vllm/model_executor/layers/fused_moe/router/router_factory.py:160-260",
+                "vllm/model_executor/layers/fused_moe/router/base_router.py:161-171",
+                "vllm/model_executor/layers/fused_moe/router/gate_linear.py:100-176, 279-370 (review fix: the gfx950 / fp32-weight tiers re-read)",
+                "vllm/model_executor/layers/fused_moe/router/bf16x3_router_gemm_rocm.py:66-75",
+                "vllm/model_executor/layers/fused_moe/layer.py:136, 316-325",
+                "vllm/models/deepseek_v4/amd/model.py:584-660, 755-800",
+                "vllm/_custom_ops.py:2429-2456", "vllm/_aiter_ops.py:2321-2322", "vllm/envs.py:1300-1302"],
+      "took": [
+        "the sqrtsoftplus score as a SCORING value: l > 20 -> l, else log(1 + exp(l)) with the add in fp32 (__logf(1.0f + __expf(l)), :412-414, :498-512), sqrt, a NaN score 0 (:431, :507)",
+        "the score path's numerics points, with the existing keys: selection by s + bias (fp32), ties to the lower id (:542, :563), picks in pick order, weight = fp32(s + b) - b (:582), renormalisation without an epsilon and the routed scale in the router (:616-621; layer.py:316-325)",
+        "the hash path as the table selection: ids = tid2eid[token * k + j] (:441, :476) written in column order, weights = the scores of those experts, a repeated expert counted twice (:439-456), int32 or int64 tables with the token ids cast to the table's dtype (:897-930, fused_topk_bias_router.py:160)",
+        "the fp32 router logits of a bf16 gate (GateLinear out_dtype fp32, deepseek_v4/amd/model.py:612-618, 771), on gfx942 only (tier 6's torch.mm; gate_linear.py:347-351)",
+        "review fix: the renormalisation denominator sum > 0 ? sum : 1 (:469, :616) as renorm_guard 'nonpos_one' / RENORM_GUARD",
+        "the int64 table entry truncated to int before it is matched to an expert (static_cast<int>, :440-441, :475-476): the template truncates first too"
+      ],
+      "did_not_take": [
+        "the kernel's structure (rows per warp, the lane-striped argmax, the per-thread hash lookup): the template keeps its v4 GEMV / selection and computes only the table experts' logits for the table form",
+        "w * (rsf / denom) instead of (w / denom) * rsf: at most two fp32 roundings (blind in L1)",
+        "an out-of-range table slot left unwritten (:444-452, :479-486): the template writes the id and a meaningless weight (tables assumed valid)",
+        "config.topk_method: not read by the routing path; it only decides whether the model creates e_score_correction_bias (deepseek_v4/amd/model.py:644-651), whose presence the table reads from the weight index",
+        "image-sentinel routing with bias_vl (vision layers), padding rows as id -1, fused shared-expert slots, the CUDA-only launchDsv4HashTopk, dsv4_topk (aiter MoE off): not modelled, out of scope in the table",
+        "anything model-specific: 256 experts, k 6, 1.5 and the vocabulary are op_model.SHAPES values, not template constants"
+      ]
+    },
+    {
+      "source": "OT-A2: the real op probe (<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.py -> probe_real_op.json; installed vLLM's torch.ops._moe_C.topk_softplus_sqrt on one gfx942 GPU of the pool)",
+      "files": ["<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.py", "<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.json"],
+      "took": ["the confirmation of the native's post-logit arithmetic: ids equal in 9 / 9 cases (score: renorm / no renorm, exact ties from duplicated columns -> lower id, logits over [-30, 30]; hash: int32 and int64 tables, a repeated expert, renorm on / off), weights 1.4e-7 - 7.6e-7 relative; all-NaN logits -> 0 weights"],
+      "did_not_take": ["its logits: the probe feeds both sides the same fp32 logits; the GEMM is GateLinear's torch.mm, modelled as an fp32 dot"]
+    },
+    {
+      "source": "OT-A2: the O2 gold contracts of DeepSeek-V4-Flash (<dev>/o2_dev_v3/gold/gate_og_dsv4/{t5b_csa_moe,t5b_swa_hashmoe,t5b_csa_hashmoe}/contract/stages.json, draft_report.json; read for the stage entries the template must match, not copied) and the frozen layer tasks' meta.json / layer_weights/rank0.json / config.json (via contract_draft.collect_facts, read-only)",
+      "files": ["stages.json (router stage entries)", "draft_report.json", "meta.json", "layer_weights/rank0.json"],
+      "took": ["the stage ports and weights (ln2_out [w,4096] bf16 (+ input_ids [w] int32) -> topk_ids [w,6] int32, topk_weights [w,6] fp32; ffn.gate.weight bf16 [256, 4096], ffn.gate.e_score_correction_bias fp32 [256] or ffn.gate.tid2eid int32 [129280, 6]) for the two development-model shapes and the match check (<dev>/op_tpl_dev_v3/A2/match_dsv4.py: all 8 DSv4 fixtures derive ok)"],
+      "did_not_take": ["their numerics derivation text and the architect ref (ref_stages.py): the bench's tolerance is derived here (op_model._sp_bound)"]
+    },
+    {
+      "source": "this workflow's moe_experts template (knowledge/op_templates/moe_experts/stage_moe_experts.py, mk_stage.py; U4 read only)",
+      "files": ["stage_moe_experts.py", "mk_stage.py"],
+      "took": [
+        "the cross-block pattern of v4: partial results stored agent-coherently to a stage workspace, d.drain(), one agent-scope atomic per task on a per-row counter, and the last arrival finishing the row, resetting its counter and publishing its tile with io.publish(..., enabled=last) -- nobody waits for another block",
+        "the host side: a workspace zeroed once per (device, width) by mk_stage, refused inside a graph capture, handed to the skeleton by slot_args"
+      ],
+      "did_not_take": [
+        "its fp32 atomic adds of partial rows: a router's slices write disjoint logits, so plain coherent stores suffice and the summation order stays fixed"
+      ]
+    },
+    {
+      "source": "FlyDSL in the development container (flydsl 0.4.0, flydsl/extension/coop/warp/rocdl.py)",
+      "files": ["extension/coop/warp/rocdl.py"],
+      "took": [
+        "the gfx9 DPP controls of an ascending butterfly within a 16-lane row: quad_perm [1,0,3,2] (0xB1) and [2,3,0,1] (0x4E) for XOR 1 / 2, row_half_mirror (0x141) standing for XOR 4 once each quad holds one value, row_ror:8 (0x128) for XOR 8; rocdl.update_dpp / readlane / ballot as exposed by 0.4.0"
+      ],
+      "did_not_take": [
+        "its warp_reduce wrappers (typed Numeric values) and its ds_swizzle XOR-16 step: the template folds the four row results with readlane instead, on raw IR values"
+      ]
+    },
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL @ 9b70d46, v0.5.0)",
+      "files": ["kernels/moe/topk_gating_softmax_kernel.py"],
+      "took": [
+        "the selection structure: scores held lane-striped in registers, k rounds of a wave-wide argmax over (score, expert id) with a ds_bpermute XOR butterfly, the winner masked to -inf between rounds",
+        "the tie rule inside the argmax: equal scores resolve to the lower expert id, so the result does not depend on lane order",
+        "softmax with a wave max then a wave sum in fp32, renormalisation over the k picked weights only"
+      ],
+      "did_not_take": [
+        "its input: it starts from gating logits already in memory. This template also computes the gate GEMV, because in a fused layer the logits are a stage-internal value and the gate weight is the dominant byte stream",
+        "its one-row-per-wave launch and its fixed expert-count specialisations; a stage takes threads and block count from the skeleton and must be correct for any n_blocks >= 1",
+        "the absence of grouped selection and of a correction bias: both are parameters here"
+      ]
+    },
+    {
+      "source": "aiter in the development container (aiter/ops/flydsl/topk/)",
+      "files": ["topk_per_row_argmax.py", "topk_per_row_small_k.py"],
+      "took": [
+        "argmax with ties to the smallest column (topk_per_row_argmax, the torch.argmax convention) as the per-round selector, repeated k times, instead of a sort or a radix select"
+      ],
+      "did_not_take": [
+        "a fixed tie rule: topk_per_row_small_k sends ties to the LARGER column, topk_per_row_argmax to the smaller, so the rule is the TIE_BREAK parameter (lower_id / higher_id) and not a property of the template",
+        "the radix / bitonic paths for large k: a router's k is small, and params.py caps it at 64",
+        "the MFMA GEMV used by aiter's FlyDSL decode GEMMs. It was tried for the gate GEMV (mfma_f32_16x16x16bf16_1k, 16 experts x 16 elements per issue) and was numerically right but about 2x slower at one row: the operand loads were 64 B per lane-row and the matrix core sat idle on 15 of 16 rows. The template uses a VALU FMA GEMV with one wave per expert stripe instead"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm, the deployed backend family)",
+      "files": ["vllm/model_executor/layers/fused_moe/router/grouped_topk_router.py",
+                "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py",
+                "vllm/model_executor/layers/fused_moe/router/fused_topk_router.py",
+                "vllm/model_executor/layers/fused_moe/router/gate_linear.py"],
+      "took": [
+        "the numerics switches the op signature does not show, as parameters: SCORING (softmax / sigmoid), the correction bias that is added for SELECTION only while the weights gather the unbiased scores, GROUP_SCORE (top2_sum with a bias, max without one, as grouped_topk does), TOPK_GROUP, RENORMALIZE and ROUTED_SCALE applied after renormalisation",
+        "LOGITS_FMT: whether the backend materialises the gate logits in the activation dtype (an F.linear in bf16) or in fp32 (the fp32 router GEMMs), which decides the near-tie behaviour of the selection",
+        "the output contract: fp32 weights and int32 ids of shape [rows, k]"
+      ],
+      "did_not_take": [
+        "anything model-specific: expert count, k, group counts, scale and hidden size are parameters, and params.py refuses to default any of the numerics switches",
+        "torch.topk's unsorted output order (sorted=VLLM_BATCH_INVARIANT): its order is an implementation accident, so the template offers the two deliberate orders (ID_ORDER score_desc / expert_asc) and not that one"
+      ]
+    },
+    {
+      "source": "the workflow's vLLM backend table knowledge/backends/vllm/aiter_w4a16_moe.json (main window, read off vLLM f09d5e30c and amd-aiter 0.1.26 ops/triton/_triton_kernels/moe/moe_routing/topk.py, routing.py)",
+      "files": ["knowledge/backends/vllm/aiter_w4a16_moe.json"],
+      "took": [
+        "the five switches of aiter's packed-key top-k as parameters, with the table's key names: tie_break higher_id (fact select_key), id_order expert_asc (select_key), unbias fp32_sub (unbias), renorm_eps 1e-20 in score mode (renorm), weight_out_fmt = the logits dtype (weight_dtype)",
+        "the development model's shape (sig_bias_e256_k8) uses the table's DeepSeekV3 routing values, and the bf16-logits shape its flat (Renormalize) routing values; scripts/tests/test_backend_table.py feeds the table's output to params.derive"
+      ],
+      "did_not_take": [
+        "the flat path's arithmetic order (top-k on the raw logits, then a softmax over the k picks): it equals softmax-then-renormalise up to fp32 rounding, which the weights' tolerance covers, and selecting on logits or on their softmax picks the same experts",
+        "aiter's grouped top-k, HERD and hash routing, which the table itself marks out of scope"
+      ]
+    },
+    {
+      "source": "V7 (2026-11-14): the routing kernels vLLM's modular ROCm MoE paths call (vLLM f09d5e30c; amd-aiter 0.1.26 python + aiter_meta csrc in the container), read for the routing_method -> op_params mapping of knowledge/backends/vllm/aiter_fp8_block_moe.json and unquantized_moe.json",
+      "files": ["vllm/model_executor/layers/fused_moe/router/router_factory.py:166-260",
+                "vllm/model_executor/layers/fused_moe/router/grouped_topk_router.py:328-349",
+                "vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py:166-236",
+                "vllm/_aiter_ops.py:530-601",
+                "vllm/model_executor/layers/fused_moe/router/fused_topk_router.py:93-173",
+                "vllm/_aiter_ops.py:2326-2334",
+                "csrc/moe/topk_softmax_kernels.cu:495-605",
+                "vllm/model_executor/models/deepseek_v2.py:321-332, 350-357, 403-409, 1335-1336",
+                "vllm/model_executor/layers/fused_moe/layer.py:317-323",
+                "vllm/model_executor/models/qwen3_moe.py:170-175, 203-211",
+                "vllm/model_executor/layers/fused_moe/router/gate_linear.py:355-372",
+                "aiter 0.1.26:ops/topk.py:318-396",
+                "aiter_meta 0.1.26:csrc/kernels/topk_softmax_kernels_group.cu:1031-1420, 1723-1774",
+                "aiter_meta 0.1.26:csrc/include/topk_gating_kernels.cuh:740-930, 1360-1500",
+                "aiter 0.1.26:ops/triton/_triton_kernels/moe/moe_routing/topk.py:516-702"],
+      "took": [
+        "the op_params of the 256-expert grouped shape: biased_grouped_topk's opt_sort kernel (taken for 256 experts / 8 groups / keep 4 / top-8, topk_softmax_kernels_group.cu:1752-1753) computes rcp(1 + exp2(-log2e x)) in fp32 on the logits and adds the bias in fp32 (:1104-1120; the bias tensor has the logits dtype: vLLM casts it, deepseek_v2.py:403-409), scores a group by its two largest biased scores (max1 + max2 via med3, :1167-1234), keeps the groups >= the 4th group score with lower group ids first on ties (:1272-1286), selects experts >= the 8th score with the strictly larger ones first, each in ascending id (:1396-1415), returns fp32(s + b) - b and renormalises as w * routed_scale * rcp(sum) without an epsilon (:1462-1475)",
+        "the op_params of the 128-expert softmax shape: aiter topk_gating's prefill_n kernel (the softmax path at any token count, topk_gating_kernels.cuh:1460-1468) takes a full softmax in fp32 (:801-871), selects by a lane-local strict > scan and a ballot whose lowest lane wins ties (:553-566, :873-911), writes picks in order and scales by routed_scale / max(sum, 1e-20) (:913-917); vLLM's own topk_softmax (no aiter) breaks ties to the lower id (csrc/moe/topk_softmax_kernels.cu:543) and scales by 1 / selected sum (:588-597)",
+        "routed_scaling_factor placement: with aiter's fused MoE enabled the DeepSeek-V2/V3 block passes apply_routed_scale_to_output=False (deepseek_v2.py:1335-1336), so the router multiplies by it; otherwise the runner scales the MoE output and the router gets 1.0 (layer.py:317-323)"
+      ],
+      "did_not_take": [
+        "aiter's other grouped kernels (grouped_topk_kernel / topk_reg_kernel for other expert / group counts, moe_fused_gate above cu_num * 212 tokens) and aiter's unbiased grouped_topk: not read, so the tables put them out of scope",
+        "the opt_sort kernel's k-th-score tie order (strictly larger picks first, then the tied ones): the template's expert_asc differs only on an exact tie at the k-th score; the grouped bench shape has no duplicated experts so it does not certify either order there (template.md, near ties)",
+        "aiter's grouped Triton top-k of the monolithic w4a16 path (topk.py:516-702): mapped in aiter_w4a16_moe.json but kept out of scope because its top-2 group score suppresses every expert equal to the group max (:616-629), which is not top2_sum on an exact tie"
+      ]
+    },
+    {
+      "source": "this workflow's ref_stage_lib.topk_route",
+      "files": ["monokernel_workflow/scripts/ref_stage_lib.py"],
+      "took": ["topk_route as op_model.ref64's routing, with every switch of the shape (group_score, unbias, renorm_eps, id_order and tie were added to it at this template's request, see <dev>/template_dev/REQUESTS.md; the main window checked it bit-equal to the local float64 implementation it replaced on every shape, width and context)"],
+      "did_not_take": [
+        "its logits: ref64 computes the float64 logits of the stored bf16 x and gate weight itself and rounds them to LOGITS_FMT before calling topk_route"
+      ]
+    },
+    {
+      "source": "V12 (2026-11-14): vLLM f09d5e30c's MuseSpark Python model code and the fused ops it calls, read as the NATIVE numerics reference (TEMPLATE_TODO section 3: native reference + provenance only)",
+      "files": ["vllm/models/muse_spark/common/moe.py:21-111", "vllm/models/muse_spark/common/ops/fused_routing.py:11-219", "vllm/models/muse_spark/amd/model.py:88-99, 152-320, 1185", "vllm/models/muse_spark/amd/ops/router_bf16x3.py:1-126", "vllm/models/muse_spark/common/layers.py:325-336", "vllm/model_executor/layers/fused_moe/router/gate_linear.py:279-508", "vllm/model_executor/layers/fused_moe/router/rocm_fp32_router_gemm.py:19-62", "triton 3.8.0 language/standard.py:147-199"],
+      "took": [
+        "the numerics points as parameters: the division eps ADDED to the sum (fused_routing.py:114-116; RENORM_EPS), selection with the fp32 bias / weights without it (fused_routing.py:35-43, 95-96; BIAS_FMT fp32, UNBIAS ''), argmax ties to the lower index and picks in slot order (TIE_BREAK lower_id, ID_ORDER score_desc), route_scale in the router (ROUTED_SCALE), fp32 weights",
+        "the router output multiplier on the fp32 logits before scoring (fused_routing.py:88-89) as the optional LOGIT_MUL, and the fact that the loaded model folds it into the fp32 router weight (amd/model.py:287-308), so the table states 1.0",
+        "the bf16x3 GEMM's exactness argument (hi + mid + lo == w, bf16 x bf16 exact in fp32, fp32 accumulation): logits_fmt 'bf16x3' is an fp32 dot on both sides"
+      ],
+      "did_not_take": [
+        "the kernels' structure (one program per token, the Triton split-K GEMM, the planes' MFMA loop): the template keeps its own GEMV and selection",
+        "s * (route_scale / (sum + eps)) instead of (s / (sum + eps)) * route_scale: at most two fp32 roundings, not a switch",
+        "the CPU fallback (torch.topk, divide then scale), the is_padding path and the PDL launch: not the deployed decode path"
+      ]
+    }
+  ],
+  "verified_on": {
+    "va2": {
+      "status": "one_model",
+      "gate": "v7 (review fix): TEMPLATE_GATE PASS on all 13 shapes (8 pre-existing + 5 OT-A2; 10 foreign): run, blocks 1 / 7 / 304, resources, io PASS, hollow FAIL and smoke 'wrong' FAIL on every shape (<dev>/op_tpl_dev_v3/A2/logs/tg_final.json, root A2/tg_final). OT-A2 shapes, speedup vs the bench's torch native (NOT the deployed backend): sqrtsoftplus score 3.70, hash table (DSv4-like) 3.21, foreign sqrtsoftplus bf16 logits 3.28, foreign int64 table with the zero-sum guard 2.14, foreign bf16-logit table 2.47. The 8 earlier shapes pass with 2.13 - 6.18. The zero-sum guard on the GPU (filled stage, constructed zero-sum rows; not a gate leg): guard on -> weights 0, guard off -> NaN on DS / DH / FD (<dev>/op_tpl_dev_v3/A2/logs/zero_sum_gpu.log). v6 run: <dev>/op_tpl_dev_v3/A2/logs/tg_final_prev_round.json.",
+      "l1": "<dev>/op_tpl_dev_v3/A2/check_op_model.py --flips: every shape / width / context <= tol/4 with ids equal; 24 counter-proofs detected, 7 expected blind on bench rows (log1p x2, the 20 switch, unbias on the score path, the scale order, renorm_guard x2; template.md V-A2 table); the renorm_guard flip is detected on constructed zero-sum rows (zero_sum(): DS, DH, FD, NaN weights without the guard)",
+      "real_op": "review fix: the installed vLLM's topk_softplus_sqrt (GPU) vs op_model.native itself (CPU; a probe shape whose logits are the probe's, via an identity x and the logits as an fp32 gate, checked exact) on the same fp32 logits: ids equal 9 / 9, weights 2.2e-7 - 7.6e-7 relative; renormalised zero-sum rows (all-NaN logits, logits -120; hash and score): real op weights 0 = guarded native, unguarded native NaN (<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.json, PROBE PASS). Caveat: the build that ran is vLLM 0.32.1rc1.dev602+g5d35ce393, the source read is f09d5e30c: the agreement shows the built kernel behaves as the read source on these cases, not that the files are equal",
+      "real_stage_match": "the router stage of the 8 DSv4 gold fixtures (O2 gold stages.json) with the proposed template entry and deploy_map rules: resolve ok, op_params as the development-model shapes, derive ok at every width (<dev>/op_tpl_dev_v3/A2/match_dsv4.json). Not run as a real stage on GPU in A2 (needs the integrator's shared changes first: A2/SHARED_REQUESTS.md).",
+      "caveat": "the baseline and the float64 reference of every shape are this bench's model of the backend arithmetic (checked against the real C++ op on the same logits, not on a captured golden); the gate GEMM is modelled as an fp32 dot (GateLinear's torch.mm out_dtype fp32 was not compared bit-wise)"
+    },
+    "u4": {
+      "status": "one_model",
+      "gate": "TEMPLATE_GATE PASS on all 8 shapes (run, blocks 1 / 7 / 304, resources, io PASS; hollow FAIL on every shape, smoke 'wrong' FAIL), speedup vs the bench native 1.74 / 2.30 / 3.49 / 2.26 / 1.64 / 1.47 / 1.41 / 2.42 (v3, gate/router_topk_v12final) -> 4.03 / 3.03 / 3.87 / 2.59 / 4.48 / 2.29 / 6.44 / 2.64 (v4, gate/router_topk_u4final; shape order of op_model.SHAPES)",
+      "diagnosis": "measured first (U4/base_quick.json, U4/prof_router_topk): v3's time was one CU streaming the row's gate -- 33.8 / 53.2 / 92.4 us (CUDA graph) and 32.1 / 51.9 / 88.1 us (rocprofv3 kernel) for 2 / 3.5 / 8 MiB per row, i.e. ~60-90 GB/s, proportional to bytes per row; confirmed",
+      "real_op": "the deployed backend's ops on the bench shapes, synthetic inputs, gfx942, CUDA graph of 10 launches, us per launch, gate GEMM + top-k (U4/backend_bench.py, final_backend.json): sig_bias_e256_k8 torch.mm(out fp32) + aiter biased_grouped_topk 11.58 vs v4 7.85; softmax_e128 bf16 w2 rocm_unquantized_gemm + aiter topk_gating 6.55 vs 7.09; grouped_top2 e64 fp32 gate F.linear + aiter biased_grouped_topk 16.11 vs 6.60; grouped_max e160 torch.mm + aiter grouped_topk 14.46 vs 7.48; noaux e256 h7168 rocm_unquantized_gemm + aiter biased_grouped_topk 7.78 vs 9.57; softmax_renorm e128 h4096 rocm_unquantized_gemm + aiter topk_gating 6.67 vs 6.83; fp32 gate bf16x3 F.linear fp32 (GateLinear's gfx942 fallback; bf16x3 GEMM is gfx950) + fused_musespark1x_routing 16.30 vs 8.96; logitmul e64 torch.mm + fused_musespark1x_routing 8.64 vs 5.69 (v3: 33.83 / 14.42 / 11.15 / 20.64 / 53.17 / 20.03 / 92.40 / 8.99)",
+      "caveat": "the development model's own router is inside aiter's monolithic w4a16 MoE (flat Triton top-k); its standalone stand-in here is vLLM's fused_topk_bias aiter path (biased_grouped_topk with the flat group count). Timings are back-to-back launches in one graph; inside a fused layer kernel the launch overhead is gone and the chain (x row, one GEMV step, drain, atomic, reload, selection) remains"
+    },
+    "shapes_v3":"V12 adds 2 foreign configurations: a 256-expert sigmoid router over an fp32 gate at hidden 8192 with bf16x3 (fp32-exact) logits, an fp32 selection-only bias, unbiased weights / (sum + 1e-15) x 2.5, lower-id ties on 2 duplicated gate rows, picks in score order, width 2; a 64-expert softmax router over a bf16 gate with fp32 logits x 0.5 (an unfolded multiplier), an fp32 selection-only bias, weights / (sum + 0.01) x 1.5, x a layer input, width 3. GPU gate: TEMPLATE_GATE PASS on all 8 shapes, hollow FAIL on every shape (<dev>/template_dev_v2/logs/tg_router_topk_v12.json)",
+    "real_op_v3": {"status": "one_model", "what": "vLLM f09d5e30c's own fused_musespark1x_routing (Triton, in the container, one gfx942 GPU) on random logits for (sigmoid, eps 1e-15, scale 2.5, 256 / 8), (softmax, x0.5, eps 0.01, scale 1.5, 64 / 4) and (sigmoid, x0.7, no eps, 256 / 8): ids equal to the bench native's arithmetic in all three, weights 1.0e-7 - 1.7e-7 relative to it; router_bf16x3_gemm (256 x 8192, 1 / 16 / 64 tokens): planes sum exactly to the fp32 weight, 6.2e-7 - 7.5e-7 relative to float64", "record": "<dev>/template_dev_v2/V13/probe_real_ops.json (probe_real_ops.py)", "caveat": "the probe runs the Triton ops on gfx942; the bf16x3 GEMM's deployed arch is gfx950 (only selected there), so its gfx950 MFMA path is read, not run"},
+    "shapes_v2": "V7 adds 2 foreign configurations: a 256-expert grouped (8 groups, keep 4) sigmoid router with a bf16 bias, bf16 logits, routed scale 2.5, lower-id ties and ids sorted by id at hidden 7168, width 2; a 128-expert softmax router with bf16 logits, lower-id ties on three duplicated gate rows, picks in score order and fp32 weights at hidden 4096, x a layer input",
+    "shapes": "op_model.SHAPES (4 configurations, 3 of them not the development model's:sigmoid+bias ungrouped with aiter's top-k semantics (the development model), softmax with bf16 logits, bf16 weights and higher-id ties on duplicated experts, grouped top2_sum with fp32 gate weight and a bf16 bias and lower-id ties on duplicated experts, grouped max without renormalisation; 64 to 256 experts, k 6 and 8, hidden 1536 to 4096)",
+    "caveat": "The baseline and the float64 reference of every shape are this bench's model of the backend arithmetic (an F.linear gate, torch scoring, a stable top-k with the shape's tie rule, id order, unbias and epsilon -- the aiter values as read into the backend table, not run). Passing shows the kernel matches that model at expert counts, groupings and formats the development model does not have; it does not show agreement with a real aiter or vLLM run. That needs a check-refs run against a captured golden from a model on each backend.",
+    "how": "scripts/template_gate.py check --template router_topk",
+    "record": "the run's template_gate.json"
+  },
+  "known_limits": [
+    "OT-A2: blind in L1 (not separable at the bench tolerance; resting on the source read and the real-op probe): log(1 + exp(l)) vs log1p(exp(l)) (differs only where the add cancels, i.e. picked logits far below 0, which the bench redraws below SP_FLOOR -4), the l > 20 switch (identical in fp32 below exp overflow), (s + b) - b vs s on the score path (a few fp32 ulps), and the backend's w * (rsf / sum) vs the template's (w / sum) * rsf (two fp32 roundings). Tolerances unchanged.",
+    "OT-A2 (review fix): the backend's denominator sum > 0 ? sum : 1 is modelled (renorm_guard 'nonpos_one'); it cannot be refuted on bench rows (their sums are > 0), only on constructed zero-sum rows (check_op_model.zero_sum on the CPU native, the real-op probe, and the filled stage on the GPU: <dev>/op_tpl_dev_v3/A2/logs/zero_sum_gpu.log). renorm_guard with a nonzero renorm_eps is refused (order not read).",
+    "OT-A2 (review fix): the triton_unfused_mxfp4_moe router_topk rules cover gfx942 with a bf16 gate weight only; GateLinear's gfx950 tiers (fp32_router_gemm_dispatch for a bf16 weight, rocm_bf16x3 / fp32 router GEMM for an fp32 weight) and an fp32 weight's F.linear on gfx942 were not read and are out of scope in the table.",
+    "OT-A2: sqrtsoftplus's log(1 + e^l) has an absolute fp32 error of u in softplus (relative u / softplus(l), unbounded as l falls). Backend and template share the form; against float64 a real hash-layer stage whose picked expert has a logit far below 0 sees up to ~sqrt(u)/2 absolute in that score (RMS-floored in the comparison). The bench redraws such rows (SP_FLOOR) and carries the error at the floor in its tolerance.",
+    "OT-A2: not modelled: image-sentinel rows routed with bias_vl (vision layers), fused shared-expert slots, padding rows written as id -1 (VLLM_MOE_SKIP_PADDING), a table selection with softmax scores. A table entry outside [0, experts) (after the int64 -> int truncation both sides do) is stored as read but weighed by expert 0's logit; the backend writes neither the id nor the weight of that slot (undefined output). Tables are assumed valid.",
+    "hidden must be a multiple of 64 x (16 bytes / gate element size): 512 for a bf16 gate, 256 for fp32. params.py rejects the rest.",
+    "at most 512 experts (8 per lane) and k <= min(experts, 64); n_group <= 64 and must divide the expert count. A router with more experts (e.g. a 1024-expert model) is rejected by MAX_EPL, deliberately not extended (V7).",
+    "aiter's biased_grouped_topk opt_sort kernel writes a pick tied with the k-th score after the strictly larger picks; ID_ORDER expert_asc writes it in id order. They differ only on an exact tie at the k-th biased score (source_read, not run).",
+    "the routing kernels behind the V7 shapes (aiter biased_grouped_topk, aiter topk_gating, vLLM topk_softmax) were read, not run: the bench's baseline is torch arithmetic with their tie / order / epsilon rules (status source_read in the backend tables).",
+    "U4 (v4): a row's GEMV is split over ceil(experts / 4) tasks (the old 'one block streams the whole gate' limit is gone). What remains at decode is a fixed chain of about 5.5-10 us per call on gfx942 (launch, the x row, one GEMV step, the logits' store and drain, the arrival atomic, the logits' reload, the selection at ~0.25 us per top-k round in one wave). Against the deployed backend's real ops the template is 1.5-2.4x faster on the five fp32-logit / fp32-gate bench shapes, 0.92x / 0.98x on the two 128-expert bf16-logit softmax shapes and 0.81x on the 256-expert grouped bf16-logit shape (wvSplitK + aiter opt_sort grouped top-k: 7.8 vs 9.6 us).",
+    "U4 (v4): the workspace ws (logits + per-row arrival counters) must be zero before the first call per (device, width) -- mk_stage zeroes it on an eager first call and refuses one inside a graph capture -- and is shared by the calls on one stream (they must not overlap). An aborted launch (a skeleton timeout) can leave a counter non-zero; that row then never routes until the workspace is zeroed again (as in moe_experts).",
+    "U4 (v4): the selection runs in wave 0 alone (the other waves wait at the publish barrier); its verdict 'last arrival' is passed as SSA values (scf.if result + readlane), because a wave-0-only LDS flag written by lane 0 and read by the wave was miscompiled (divergent if; seen on gfx942 with FlyDSL 0.4.0's LLVM).",
+    "U4 (v4): width * ceil(experts / 4) tasks; above the CU count a block takes several slices in sequence (correct, slower per row). VGPR estimate kept at v3's 240 + 4 * EPL: an upper bound on every bench shape at 512 threads (rocprofv3) and at 256 threads except the fp32-gate H 8192 shape (272 = 256 + 16 AGPRs, cap 512 there).",
+    "the gate weight must be [experts, hidden] row-major in bf16 or fp32; quantised gate weights are not supported.",
+    "ids are emitted in descending selection score or sorted by expert id (ID_ORDER); a backend with any other order (an unsorted top-k) does not fit.",
+    "tp > 1 is untested: a router is replicated per rank and does not reduce across ranks.",
+    "V12: LOGITS_FMT bf16x3 runs the same fp32 FMA GEMV as '' (no bf16x3 split-MFMA emulation): both are fp32 dots, measured 6.2e-7 - 7.5e-7 (backend bf16x3) vs 6.6e-7 - 1.3e-6 (fp32 F.linear) relative to float64 on the real op (probe); the gate cannot and need not tell '' from bf16x3.",
+    "V12: the deployed division eps (1e-15) is below the fp32 ulp of the sum of k scores, UNBIAS '' vs fp32_sub is a few fp32 ulps, and the backend's s * (route_scale / (sum + eps)) vs the template's (s / (sum + eps)) * route_scale is at most two fp32 roundings: none of the three is separable at the stage tolerance (they rest on the source read and the real-op probe).",
+    "V12: logit_mul on bf16 logits is rejected (whether a bf16 tensor times a float is rounded to bf16 again depends on the backend's path, not read)."
+  ]
+}

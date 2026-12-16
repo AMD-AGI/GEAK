@@ -139,7 +139,7 @@ GEMM/attention) needs a fresh implementation. Here `kernel_path` is an **op task
 IMMUTABLE oracle (`meta.json` + `unittest.py` + frozen `baseline_src/`, plus a `reference_io.pt` only if
 the dir came from e2e's `kernel_extractor` — that golden is ~1 GB and immutable, so every workspace
 shares the single original via a read-only symlink rather than copying it). The `author_engineer`
-writes the simplest correct implementation in `target_language` (correctness-judged against the
+writes a correct and efficient implementation in `target_language` (correctness-judged against the
 oracle), commits it as the baseline, and then the **same optimize loop** improves it. Returns
 `authored:false` / `validation_status:"author_failed"` if no correct baseline can be produced (the
 caller drops that language). `mode="optimize"` (default) is unchanged and fully backward compatible.
@@ -221,6 +221,11 @@ in the sibling **`kernel_lane.js` worker**:
 
 - `mode="optimize" | "author"` → the dispatcher **passes straight through** to one `kernel_lane` worker
   (byte-compatible with the old behavior; the worker is `kernel_lane.js`, unchanged).
+- `mode="layer"` → the dispatcher runs **one nested `layer/layer_author.js`** on a frozen layer task (`task_dir`, `gpu_ids`;
+  no `kernel_path`): `nested: true`, direct monokernel authoring with the direct speed refines (up to 3 rounds below 1.0x native),
+  no stages, **no Optimize** (KF runs it later with a top-level `layer_author.js start_from=optimize`). `layer_mode`
+  (`author` default / `requalify`) becomes layer_author's own `mode`; `optimizer`, `backends`, `gpus_per_job`, `job_gpu_ids`,
+  `kernel_lane_script` and `budget` > 0 are refused. See `layer/README.md` sections 2–3.
 - `mode="bakeoff"` → the dispatcher **is the bake-off orchestrator** (pass `backends`, or leave empty to auto-discover):
   1. **Freeze** (`roles/oracle_freezer.md`): freeze ONE immutable oracle — frozen `baseline_src/` +
      immutable `unittest.py` + a `meta.cases[]` shape/seed manifest — no server and **no recorded golden
@@ -378,6 +383,10 @@ advisory, never a hard fail. Cost ≈ N languages × one single-lane run.
 **Nesting:** the dispatcher runs each lane via `workflow(kernel_lane.js)` at exactly ONE level
 (dispatcher=0 → worker=1). `e2e_workflow` and `kernel_workflow_bmk` therefore call the **worker
 (`kernel_lane.js`) directly**, never the dispatcher, so they never exceed one level.
+`mode=layer` is the same shape: dispatcher=0 → `layer/layer_author.js` (`nested: true`) = 1, and a nested layer_author calls
+no `workflow()` at all (direct only, no Optimize). `e2e_workflow.js mode=layer` likewise calls `layer/layer_author.js`
+**directly** (e2e=0 → layer_author=1): through the dispatcher it would be e2e → kernel_workflow → layer_author, two levels.
+Both build the arguments with the same `layerModeArgs` (`layer/layer_mode_args.js`, inlined in both scripts).
 
 ```
 Workflow({ scriptPath: "<WF_DIR>/kernel_workflow.js", args: {
@@ -418,9 +427,10 @@ Director/TechLead/Engineer orchestration is identical.
 ## Files
 ```
 kernel_workflow.js     ENTRY POINT / dispatcher (mode=optimize|author -> kernel_lane; mode=bakeoff -> multi-language bake-off;
-                       config_aware=true -> one kernel_lane per operator-family config)
+                       mode=layer -> nested layer/layer_author.js; config_aware=true -> one kernel_lane per operator-family config)
 kernel_lane.js         single-language WORKER (the deterministic optimize/author pipeline; called per lane)
 kernel_workflow_bmk.js batch orchestrator (runs kernel_lane on a list of kernels, one batch per GPU)
+layer/               whole-decoder-layer (L4) monokernel: layer UT + layer_author.js (top level, or nested via mode=layer; see layer/README.md)
 roles/               director, tech_lead, engineer, deep_engineer (deep_explore),
                      author_engineer, benchmark_engineer, profile_engineer,
                      verify_engineer, integrator, oracle_freezer (bake-off freeze),

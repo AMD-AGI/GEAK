@@ -1,0 +1,15 @@
+{
+  "tp": 2,
+  "target_callable": "toyfw.layer:ToyLayer.forward",
+  "candidate_bind": {
+    "kind": "rebind",
+    "target": "toyfw.layer:ToyLayer",
+    "impl_module": "mk_adapter",
+    "impl_attr": "MkToyLayer",
+    "file": "kernel_src/mk_adapter.py"
+  },
+  "tol": 0.02,
+  "regime": {},
+  "random_draws": 2,
+  "weights_seed": 1234
+}

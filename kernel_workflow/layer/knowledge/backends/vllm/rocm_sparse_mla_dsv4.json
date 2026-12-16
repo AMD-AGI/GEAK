@@ -1,0 +1,1366 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "rocm_sparse_mla_dsv4",
+  "identify": {
+    "get_name": "ROCM_FLASHMLA_SPARSE_DSV4",
+    "layer": "vllm.models.deepseek_v4.amd.rocm.DeepseekV4ROCMAiterMLAAttention",
+    "note": "native_sources and facts for authoring a sparse-MLA (fp8_ds_mla, SWA + compressed caches, attention sink) decode stage. The backend prints no selection line, so no log lookup maps to it; recipes cite it by this literal id. Op sparse_latent_attn is the rule table of the sparse_latent_attn template (the whole attention call: projections, caches, compressor / indexer, decode, o projection); sparse_mla_decode stays the knowledge op the reference drafts read"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-16",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout)"
+  },
+  "ops": {
+    "sparse_mla_decode": {
+      "template": null,
+      "native_sources": [
+        {
+          "file": "vllm/models/deepseek_v4/amd/rocm.py",
+          "symbol": "DeepseekV4ROCMAiterMLAAttention.forward_mqa, _forward_decode, compute_global_topk_ragged_indices_and_indptr",
+          "role": "which decode kernel runs, which compressed entries a decode token attends (indexer top-k for ratio 4, every entry for ratio 128, none for SWA-only layers) and whether the inverse RoPE is folded into the decode reduce"
+        },
+        {
+          "file": "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+          "symbol": "rocm_sparse_attn_decode, _rocm_sparse_attn_decode_ragged_triton, _sparse_attn_decode_partial_kernel, _sparse_attn_decode_reduce_kernel, _decode_num_splits",
+          "role": "the fp8_ds_mla record decode, the split-K online softmax, the sink and the fused inverse RoPE in the reduce (gfx942 takes the _sparse_attn_decode_partial_kernel branch)"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/attention.py",
+          "symbol": "DeepseekV4Attention.__init__, _fused_qnorm_rope_kv_insert, _sparse_indexer_and_attn",
+          "role": "softmax scale head_dim**-0.5, the fp32 attn_sink parameter, the SWA cache insert (fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert) and the indexer -> attention call order"
+        },
+        {
+          "file": "vllm/v1/attention/backends/mla/sparse_swa.py",
+          "symbol": "_compute_swa_indices_and_lens_kernel",
+          "role": "the SWA slots a decode token attends: positions max(0, pos - window + 1) .. pos"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/sparse_mla.py",
+          "symbol": "build_c128a_topk_metadata, BuildC128ATopkMetadataKernel",
+          "role": "ratio-128 (HCA) decode: compressed entries 0 .. (pos + 1) // 128 - 1, all of them"
+        }
+      ],
+      "inputs": {},
+      "derived": {},
+      "op_params": {},
+      "ref": {
+        "note": "O2 (contract_ref_emit_attn): the float64 reference's parameters of the attention call (q / kv path, window record, split-K decode, output path), each from the facts it cites. Per-gfx values are keyed by gfx prefix; a gfx not listed has no reference parameters (the stage stays a stub).",
+        "record": {
+          "value": {
+            "nope": 448,
+            "rope": 64,
+            "quant_block": 64,
+            "row_bytes": 584
+          },
+          "facts": [
+            "record_layout"
+          ]
+        },
+        "swa_fmt": {
+          "value": {
+            "gfx942": "fp8_e4m3fnuz"
+          },
+          "facts": [
+            "fp8_flavours",
+            "swa_insert"
+          ]
+        },
+        "swa_fp8_max": {
+          "value": {
+            "gfx942": 224.0
+          },
+          "facts": [
+            "fp8_flavours",
+            "swa_insert"
+          ]
+        },
+        "record_amax_floor": {
+          "value": 0.0001,
+          "facts": [
+            "swa_insert"
+          ]
+        },
+        "extra_fmt": {
+          "value": "fp8_e4m3",
+          "facts": [
+            "fp8_flavours"
+          ]
+        },
+        "nan_keys_zero": {
+          "value": true,
+          "facts": [
+            "record_layout"
+          ]
+        },
+        "q_quant": {
+          "value": {
+            "group": 128,
+            "fmt": {
+              "gfx942": "fp8_e4m3fnuz"
+            },
+            "scale_op": "mul_recip",
+            "q_op": "mul_recip"
+          },
+          "facts": [
+            "q_quant"
+          ]
+        },
+        "q_b_out_fmt": {
+          "value": "bf16",
+          "facts": [
+            "q_quant"
+          ]
+        },
+        "p_fmt": {
+          "value": "bf16",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "o_fmt": {
+          "value": "bf16",
+          "facts": [
+            "numerics",
+            "fused_inverse_rope"
+          ]
+        },
+        "tile": {
+          "value": 32,
+          "facts": [
+            "splits",
+            "split_heuristic"
+          ]
+        },
+        "heads_per_block": {
+          "value": 16,
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "max_splits": {
+          "value": 16,
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "split_wave_cost": {
+          "value": 0.04,
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "main_width": {
+          "value": "window",
+          "facts": [
+            "split_heuristic",
+            "selection"
+          ]
+        },
+        "extra_width": {
+          "value": {
+            "indexer": {
+              "fact": "index_topk"
+            },
+            "every_entry": {
+              "fact": "max_model_len",
+              "div": "compress_ratio",
+              "align": 128
+            }
+          },
+          "facts": [
+            "split_heuristic",
+            "selection"
+          ]
+        },
+        "o_a": {
+          "value": {
+            "weight_fmt": "bf16",
+            "out_fmt": "bf16"
+          },
+          "facts": [
+            "o_path"
+          ]
+        }
+      },
+      "out_of_scope": [],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "On ROCm the DSv4 attention layer is DeepseekV4ROCMAiterMLAAttention, whose backend get_name() is ROCM_FLASHMLA_SPARSE_DSV4 and which logs no selection line. A decode step runs the Triton rocm_sparse_attn_decode unless _use_aiter_sparse_mla, which needs VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA (default False), VLLM_ROCM_USE_AITER, gfx950 and no KV connector",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:128-141",
+            "vllm/models/deepseek_v4/amd/rocm.py:816-823",
+            "vllm/models/deepseek_v4/amd/rocm.py:1543-1586",
+            "vllm/_aiter_ops.py:2616-2630",
+            "vllm/envs.py:1361-1364"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 DeepSeek-V4-Flash TP4 captures (gfx942, regime.env only VLLM_ROCM_USE_AITER=1) meet the Triton branch's conditions"
+        },
+        {
+          "id": "selection",
+          "claim": "Per decode token the attention reads the SWA window (slots of positions max(0, pos - sliding_window + 1) .. pos in the SWA cache) and, from the compressed cache: for compress_ratio 4 the indexer's top-k (topk_indices_buffer, local compressed positions mapped to global slots with block_size // 4 entries per page, -1 dropped); for compress_ratio 128 every compressed entry 0 .. (pos + 1) // 128 - 1; for compress_ratio <= 1 nothing (swa_only). Both segments enter one softmax",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:543-585",
+            "vllm/models/deepseek_v4/amd/rocm.py:1500-1542",
+            "vllm/v1/attention/backends/mla/sparse_swa.py:1052-1133",
+            "vllm/models/deepseek_v4/sparse_mla.py:383-450"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "record_layout",
+          "claim": "Both caches are uint8 pages in the fp8_ds_mla layout: a page of B tokens holds B x 576 bytes of token data (448 fp8 NoPE values, then 64 bf16 RoPE values = 128 bytes), followed by B x 8 UE8M0 scale bytes (7 real, one per 64 NoPE values, plus a 0 pad byte); the captured per-token view is 584 bytes but the scale bytes are not adjacent to their token's data. The decode dequantises k_nope = bf16(fp8) * bf16(2^(e - 127)) with the product rounded to bf16, reads the RoPE part as bf16, and replaces NaNs by 0",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:2792-2830",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:188-195"
+          ],
+          "status": "one_model",
+          "checked": "read; on the DeepSeek-V4-Flash csa_tp4 r3 capture (rank0, step 7, ctx 20480) the 'attn' and 'swa_cache' pages ([81|3, 64, 584] uint8) split as 64 x 576 data + 64 x 8 scales per page, scale bytes 119..121 and a 0 pad byte"
+        },
+        {
+          "id": "fp8_flavours",
+          "claim": "The SWA cache is written by the C++ fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert as e4m3fnuz with FP8_MAX 224 on gfx942 (OCP e4m3fn with 448 elsewhere); the compressed cache is written by the Triton compressor as OCP e4m3fn (tl.float8e4nv, FP8_MAX 448) on every arch. The decode reads the SWA (main) cache with IS_FNUZ_MAIN = current_platform.is_fp8_fnuz() and the compressed (extra) cache with IS_FNUZ_EXTRA = False, so each decodes as its writer encoded it",
+          "source": [
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:70-81",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:108-116",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:385-421",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:282-300",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4139",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4260-4296"
+          ],
+          "status": "one_model",
+          "checked": "read; verified on the csa_tp4 r3 capture (rank0, step 7): SWA 64-value groups decode NaN-free as e4m3fnuz with |max| in [112, 224]; compressed 'attn' groups decode as e4m3fn with |max| in [224, 448] and hold 0x80 bytes (NaN as e4m3fnuz)"
+        },
+        {
+          "id": "numerics",
+          "claim": "Per split, scores = q_nope . k_nope + q_rope . k_rope (bf16 tl.dot, fp32 accumulation) times scale = head_dim**-0.5 in fp32; online softmax in fp32 (tl.exp); p is cast to bf16 before p @ K; the value is the same 512-wide row (latent MQA: the output has 448 NoPE + 64 RoPE lanes). The reduce combines the fp32 split partials: m = max(max_s m_s, sink), l = sum_s exp(m_s - m) l_s + exp(sink - m), out = acc / max(l, 1e-30) (0 when l == 0), stored bf16. The sink adds only to the denominator",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:2705-2941",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3371-3530",
+            "vllm/models/deepseek_v4/attention.py:244-250"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "splits",
+          "claim": "On gfx942 the split count is _decode_num_splits(queries x ceil(heads / 16) workgroups, average SWA / compressed segment lengths, BLOCK_K 32) using the device CU count, up to 16; each split walks a contiguous slice of the SWA segment and of the compressed segment, so the fp32 summation order depends on the batch, the context and the GPU's CU count",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3703-3794",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4178-4200"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "sink_heads",
+          "claim": "attn_sink is a float32 parameter over padded_heads (= the local head count on ROCm: get_padded_num_q_heads returns num_heads); the decode passes attn_sink[: q.shape[1]]",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:244-250",
+            "vllm/models/deepseek_v4/amd/rocm.py:1064-1066",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4633-4652"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen tasks hold attn.attn_sink as float32 [16] per rank (64 heads / TP4)"
+        },
+        {
+          "id": "fused_inverse_rope",
+          "claim": "When wo_a runs the BF16 einsum (_wo_a_fp8_weight is None: always on gfx942, because _prepare_fp8_wo_a runs only on gfx950 with VLLM_ROCM_USE_AITER_FP8BMM, default False) and the arch is not gfx1250, the decode reduce applies the inverse GPT-J RoPE to the 64 RoPE lanes in fp32 before the bf16 store (even' = a cos + b sin, odd' = b cos - a sin at the token's position; NoPE lanes unchanged). The attention output handed to _o_proj is then already de-rotated and rocm_inv_rope_einsum runs with inverse_rope=False",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1106-1109",
+            "vllm/models/deepseek_v4/amd/rocm.py:1462-1498",
+            "vllm/models/deepseek_v4/amd/rocm.py:1379-1391",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3490-3510",
+            "vllm/envs.py:1373-1375"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "q_quant",
+          "claim": "On the aiter fp8 linear path (_wq_b_uses_aiter_block_scaled) _split_qkv_and_norm runs aiter fused_qk_rmsnorm_group_quant on the bf16 [qr | kv] GEMM output: q RMSNorm (q_norm weight, rms_norm_eps) in fp32 and the per-1x128 fp8 group quant straight from the fp32 normed value (no bf16 intermediate; scale = amax * (1 / dtype max), dtype max 240 for e4m3fnuz, the quotient x * v_rcp_f32(scale), e4m3fnuz on gfx942); kv RMSNorm (kv_norm weight) stored bf16. The attention wq_b and the indexer wq_b both consume that fp8 qr and its scales (no second quant): apply_pre_quantized_block_scaled_mm runs the linear's block-scaled fp8 GEMM on them (fp32 accumulation) and returns out.to(kernel.config.out_dtype), the Fp8LinearMethod's out_dtype = torch.get_default_dtype() at model build (the model dtype, bf16 for these deployments): both wq_b outputs are stored bf16",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1288-1350",
+            "vllm/models/deepseek_v4/amd/rocm.py:151-178",
+            "vllm/model_executor/layers/quantization/fp8.py:244",
+            "vllm/model_executor/layers/quantization/fp8.py:347-354",
+            "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py:107-140",
+            "vllm/_aiter_ops.py:1825-1855"
+          ],
+          "external": [
+            "aiter 0.1.26:csrc/kernels/fused_qk_rmsnorm_group_quant.cu"
+          ],
+          "status": "one_model",
+          "checked": "read (T6c fixer, c_work/FIXES.md #3: max * inverted_dtype_max, v_rcp_f32); the T5b / T6 DeepSeek-V4-Flash architect references reproduce the captured attention output with this quant (mul_recip both steps). The kernel's amax floor was not read: an RMS-normed row's amax is far above any floor"
+        },
+        {
+          "id": "swa_insert",
+          "claim": "fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert: q heads: RMSNorm without weight in fp32 (rsqrtf(sum(x^2) / head_dim + eps), eps = rms_norm_eps), GPT-J RoPE on dims [nope, head_dim) in fp32, stored bf16. KV (the bf16 kv_norm output): GPT-J RoPE on the RoPE lanes in fp32, every lane rounded to bf16, then per 64-lane block amax = max(|x|, 1e-4), exponent = ceil(log2(amax / FP8_MAX)) (FP8_MAX 224 for the e4m3fnuz gfx942 build, else 448), NoPE lanes x * 2^-exponent clamped to +-FP8_MAX and cast to fp8, scale byte exponent + 127 clamped to [0, 255], pad byte 0; the RoPE lanes are stored bf16. The record is written at slot_mapping in the fp8_ds_mla page layout",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:763-830",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:70-116",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:230-421"
+          ],
+          "status": "one_model",
+          "checked": "read; on the T6 r4 captures the current token's SWA row recomputed this way decodes equal to the captured row (validate_refs2 kv.swa_write_decoded_ref 0)"
+        },
+        {
+          "id": "split_heuristic",
+          "claim": "gfx942 decode: heads_blocks = ceil(num_heads / 16) (block_h 16), BLOCK_K 32; NUM_SPLITS = _decode_num_splits(num_queries, heads_blocks, avg_main_len, avg_extra_len): base = num_queries * heads_blocks, for s in 1..16 cost = ceil(base * s / CU) * (1 / s + 0.04), the first minimum wins (ties to the smaller s); if best > 1 and a length is > 0 it snaps down to the smallest s with the same wave count and the same per-split BLOCK_K iterations ceil(ceil(main / s) / 32) + ceil(ceil(extra / s) / 32). The lengths are the ragged index BUFFER numel per query, not the live counts: main = decode_swa_width (= sliding_window for causal decode); extra = num_tokens * index_topk for the indexer selection (compute_global_topk_ragged_indices_and_indptr allocates the full width), the persistent c128a graph buffer (cdiv(cdiv(max_model_len, compress_ratio), 128) * 128 per row: _copy_ragged_to_graph_buffers hands the kernel the whole row capacity on gfx942) for every-entry selection, 0 for window only",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3700-3794",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4178-4200",
+            "vllm/v1/attention/backends/mla/sparse_swa.py:628-634",
+            "vllm/models/deepseek_v4/amd/rocm.py:543-612",
+            "vllm/models/deepseek_v4/amd/rocm.py:640-700",
+            "vllm/models/deepseek_v4/sparse_mla.py:155-170"
+          ],
+          "status": "one_model",
+          "checked": "read; T6c2 validate_refs2 on the r4 captures: with these widths (16 splits with an extra segment, 4 window only) the swa / csa attention residual drops from 2-3% to 0.5-1%; the T5b hca architect reference passes with the c128a buffer width"
+        },
+        {
+          "id": "cu_count",
+          "claim": "_decode_cu_count() = torch.cuda.get_device_properties(0).multi_processor_count of the serving device (256 only when the query fails). It is a property of the device, not of the gfx arch (gfx942 parts differ in CU count), so the reference reads the deployment's recorded count (meta.cu_count, else the eval dir's plan_draft.json device.physical_cu_count) and has no per-arch default: without a recorded count the split count is unknown and the stage stays a stub",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3702-3707"
+          ],
+          "status": "source_read",
+          "checked": "read; the T5b and T6 c_gpu2 eval plan_draft.json record device gfx942, AMD Instinct MI300X, physical_cu_count 304 (scripts/gpu_identity.py), the value the gold drafts then read"
+        },
+        {
+          "id": "o_path",
+          "claim": "On gfx942 _o_proj runs rocm_inv_rope_einsum(inverse_rope=False): wo_a's fp8 weight is dequantised once (fp8 -> fp32, times the expanded 128x128 block scale in fp32, -> bf16, cached) and applied per local group (n_local_groups = o_groups / tp) as the bf16 einsum 'tgd,grd->tgr' (fp32 accumulation, bf16 out) on the de-rotated bf16 attention output; then wo_b via _bpre_attn_gemm(reduce_tp=True): the B-preshuffled fp8 GEMM (fp8_bpreshuffle_linear) with bf16 output and the tensor-parallel all-reduce of that bf16 partial",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1352-1394",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1707-1789",
+            "vllm/models/deepseek_v4/attention.py:220-226"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    },
+    "sparse_latent_attn": {
+      "template": "sparse_latent_attn",
+      "native_sources": [
+        {
+          "file": "vllm/models/deepseek_v4/attention.py",
+          "symbol": "DeepseekV4Attention.__init__, _fused_qnorm_rope_kv_insert, _sparse_indexer_and_attn",
+          "role": "the layer geometry, the module / cache attribute layout, the SWA cache insert and the indexer -> attention call order"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/rocm.py",
+          "symbol": "DeepseekV4ROCMAiterMLAAttention.forward_mqa, _forward_decode, compute_global_topk_ragged_indices_and_indptr",
+          "role": "which decode kernel runs, which compressed entries a decode token attends and the fused inverse RoPE"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/rocm.py",
+          "symbol": "DeepseekV4ROCMAiterMLAAttention.prepare_attn_preshuffle, _bpre_attn_gemm, _fused_wqa_wkv_gemm, _o_proj",
+          "role": "the B-preshuffled fused_wqa_wkv / wo_b GEMMs, the q-lora quant, the grouped wo_a and the wo_b all-reduce"
+        },
+        {
+          "file": "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+          "symbol": "rocm_sparse_attn_decode, _rocm_sparse_attn_decode_ragged_triton, _sparse_attn_decode_partial_kernel, _sparse_attn_decode_reduce_kernel, _decode_num_splits",
+          "role": "the fp8_ds_mla record decode, the split-K online softmax with the sink and the split heuristic"
+        },
+        {
+          "file": "vllm/v1/attention/backends/mla/sparse_swa.py",
+          "symbol": "DeepseekV4SWACache, _compute_swa_indices_and_lens_kernel",
+          "role": "the SWA cache (64 tokens per page) and the window slots a decode token attends"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/compressor.py",
+          "symbol": "CompressorStateCache, DeepseekCompressor.__init__, DeepseekCompressor.forward",
+          "role": "the fp32 state cache, overlap / coff and the compressor's tensors"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py",
+          "symbol": "compress_norm_rope_store_triton, _fused_kv_compress_norm_rope_insert_sparse_attn, _fused_kv_compress_norm_rope_insert_indexer_attn",
+          "role": "pooling, RMSNorm, RoPE and the compressed / index-key records"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py",
+          "symbol": "fused_indexer_q_rope_quant",
+          "role": "the index q RoPE + fp8 quant and the folded head weights"
+        },
+        {
+          "file": "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+          "symbol": "rocm_aiter_sparse_attn_indexer, rocm_fp8_paged_mqa_logits_triton, _fp8_paged_mqa_logits_decode_kernel",
+          "role": "the indexer's decode logits over the fp8 key cache and the top-k"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch (meta.gfx)"
+        },
+        "use_aiter": {
+          "how": "envs.VLLM_ROCM_USE_AITER of the process that produced the golden (meta.regime.env): with aiter enabled fused_wqa_wkv / wo_b are B-preshuffled after load and the q-lora quant is aiter's fused_qk_rmsnorm_group_quant (facts which_weights, q_quant)",
+          "default": "False"
+        },
+        "kv_cache_dtype": {
+          "how": "--kv-cache-dtype of the deployment (meta.regime.kv_cache_dtype; vLLM's default 'auto'): anything but 'fp8_e4m3' stores fp8_ds_mla records on ROCm (fact kv_layout)",
+          "default": "'auto'"
+        },
+        "select": {
+          "how": "the stage variant, decided by the layer's structure and stated by the recipe: 'window' (no compressor weights: window cache only), 'all' (compressor, no indexer: every compressed entry is attended), 'indexer' (compressor + indexer: the indexer's top-k compressed entries)"
+        },
+        "tp": {
+          "how": "the tensor-parallel size (meta.tp)"
+        },
+        "attn_module": {
+          "how": "the decoder layer's attribute holding the attention module (the prefix of every attention weight in the Freeze weight index, e.g. 'attn' for vLLM's DeepseekV4 decoder layer, amd/model.py:937); weight / cache paths are this prefix + the module layout's attribute names (fact module_layout)"
+        },
+        "num_attention_heads": {
+          "how": "config num_attention_heads (all ranks; attention.py:222-224)"
+        },
+        "head_dim": {
+          "how": "config head_dim (attention.py:227)"
+        },
+        "qk_rope_head_dim": {
+          "how": "config qk_rope_head_dim (attention.py:228)"
+        },
+        "q_lora_rank": {
+          "how": "config q_lora_rank (attention.py:225)"
+        },
+        "o_groups": {
+          "how": "config o_groups (all ranks; attention.py:230-231)"
+        },
+        "o_lora_rank": {
+          "how": "config o_lora_rank (attention.py:226)"
+        },
+        "sliding_window": {
+          "how": "config sliding_window (attention.py:232)"
+        },
+        "rms_norm_eps": {
+          "how": "config rms_norm_eps (attention.py:248)"
+        },
+        "compress_ratio": {
+          "how": "the layer's compress ratio: config compress_ratios[layer index] (0 = window only; deepseek_v4_utils.get_compress_ratios, attention.py:240-247 takes max(1, ratio))"
+        },
+        "index_n_heads": {
+          "how": "config index_n_heads (attention.py:927); None when the model has no indexer"
+        },
+        "index_head_dim": {
+          "how": "config index_head_dim (attention.py:928); None when the model has no indexer"
+        },
+        "index_topk": {
+          "how": "config index_topk (attention.py:926); None when the model has no indexer"
+        },
+        "max_model_len": {
+          "how": "model_config.max_model_len of the deployment (the every-entry selection's index buffer width, fact split_heuristic)"
+        },
+        "block_size": {
+          "how": "cache_config.block_size of the deployment (--block-size; meta.regime.deployed_engine / engine block_size): the compressed / indexer-key caches hold block_size // compress_ratio entries per page (fact cache_pages)"
+        },
+        "hidden_size": {
+          "how": "config hidden_size (the K of fused_wqa_wkv, attention.py:221, 257-264)"
+        },
+        "qkv_weight_stride": {
+          "how": "the Freeze weight index stride ([row, col] elements) of <attn>.fused_wqa_wkv.weight as loaded (B-preshuffled in place: a contiguous [rows, hidden_size], fact weight_strides)"
+        },
+        "q_b_weight_stride": {
+          "how": "the Freeze weight index stride of <attn>.wq_b.weight as loaded (rows padded by VLLM_ROCM_FP8_PADDING, fact weight_strides)"
+        },
+        "o_a_weight_stride": {
+          "how": "the Freeze weight index stride of <attn>.wo_a.weight as loaded (rows padded, fact weight_strides)"
+        },
+        "o_b_weight_stride": {
+          "how": "the Freeze weight index stride of <attn>.wo_b.weight as loaded (B-preshuffled: contiguous [hidden_size, o_groups * o_lora_rank / tp], fact weight_strides)"
+        },
+        "index_q_b_weight_stride": {
+          "how": "the Freeze weight index stride of <attn>.indexer.wq_b.weight as loaded (rows padded, fact weight_strides); None when the layer has no indexer",
+          "default": "None"
+        },
+        "cu_count": {
+          "how": "the serving device's CU count (meta.cu_count, else the eval dir's plan_draft.json device.physical_cu_count): a device fact, not per arch (fact cu_count)"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz'}.get(gfx, '')",
+        "ue8m0_max_arch": "{'gfx942': 224.0}.get(gfx, 0.0)",
+        "ratio": "max(1, compress_ratio)",
+        "has_cmp": "select in ['all', 'indexer']",
+        "has_idx": "select == 'indexer'",
+        "p": "attn_module + '.'",
+        "w_win": "{'qkv': p + 'fused_wqa_wkv.weight', 'qkv_scale': p + 'fused_wqa_wkv.weight_scale_inv', 'q_norm': p + 'q_norm.weight', 'kv_norm': p + 'kv_norm.weight', 'q_b': p + 'wq_b.weight', 'q_b_scale': p + 'wq_b.weight_scale_inv', 'o_a': p + 'wo_a.weight', 'o_a_scale': p + 'wo_a.weight_scale_inv', 'o_b': p + 'wo_b.weight', 'o_b_scale': p + 'wo_b.weight_scale_inv', 'sink': p + 'attn_sink', 'rotary': p + 'rotary_emb.cos_sin_cache'}",
+        "w_cmp": "{'qkv': p + 'fused_wqa_wkv.weight', 'qkv_scale': p + 'fused_wqa_wkv.weight_scale_inv', 'q_norm': p + 'q_norm.weight', 'kv_norm': p + 'kv_norm.weight', 'q_b': p + 'wq_b.weight', 'q_b_scale': p + 'wq_b.weight_scale_inv', 'o_a': p + 'wo_a.weight', 'o_a_scale': p + 'wo_a.weight_scale_inv', 'o_b': p + 'wo_b.weight', 'o_b_scale': p + 'wo_b.weight_scale_inv', 'sink': p + 'attn_sink', 'rotary': p + 'rotary_emb.cos_sin_cache', 'compressor': p + 'compressor.fused_wkv_wgate.weight', 'compressor_ape': p + 'compressor.ape', 'compressor_norm': p + 'compressor.norm.weight'}",
+        "w_idx": "{'qkv': p + 'fused_wqa_wkv.weight', 'qkv_scale': p + 'fused_wqa_wkv.weight_scale_inv', 'q_norm': p + 'q_norm.weight', 'kv_norm': p + 'kv_norm.weight', 'q_b': p + 'wq_b.weight', 'q_b_scale': p + 'wq_b.weight_scale_inv', 'o_a': p + 'wo_a.weight', 'o_a_scale': p + 'wo_a.weight_scale_inv', 'o_b': p + 'wo_b.weight', 'o_b_scale': p + 'wo_b.weight_scale_inv', 'sink': p + 'attn_sink', 'rotary': p + 'rotary_emb.cos_sin_cache', 'compressor': p + 'compressor.fused_wkv_wgate.weight', 'compressor_ape': p + 'compressor.ape', 'compressor_norm': p + 'compressor.norm.weight', 'index_compressor': p + 'indexer.compressor.fused_wkv_wgate.weight', 'index_compressor_ape': p + 'indexer.compressor.ape', 'index_compressor_norm': p + 'indexer.compressor.norm.weight', 'index_q_b': p + 'indexer.wq_b.weight', 'index_q_b_scale': p + 'indexer.wq_b.weight_scale_inv', 'index_weights': p + 'indexer.weights_proj.weight'}",
+        "c_win": "{'window': p + 'swa_cache_layer'}",
+        "c_cmp": "{'window': p + 'swa_cache_layer', 'compressed': attn_module, 'compressor_state': p + 'compressor.state_cache'}",
+        "c_idx": "{'window': p + 'swa_cache_layer', 'compressed': attn_module, 'compressor_state': p + 'compressor.state_cache', 'index_key': p + 'indexer.k_cache', 'index_state': p + 'indexer.compressor.state_cache'}"
+      },
+      "op_params": {
+        "select": {
+          "expr": "select",
+          "facts": [
+            "selection",
+            "layer_structure"
+          ]
+        },
+        "n_heads": {
+          "expr": "num_attention_heads // tp",
+          "facts": [
+            "geometry",
+            "sink_heads"
+          ]
+        },
+        "head_dim": {
+          "expr": "head_dim",
+          "facts": [
+            "geometry",
+            "numerics"
+          ]
+        },
+        "rope_dim": {
+          "expr": "qk_rope_head_dim",
+          "facts": [
+            "geometry",
+            "swa_insert"
+          ]
+        },
+        "q_lora_rank": {
+          "expr": "q_lora_rank",
+          "facts": [
+            "geometry",
+            "q_quant"
+          ]
+        },
+        "o_groups": {
+          "expr": "o_groups // tp",
+          "facts": [
+            "geometry",
+            "o_path"
+          ]
+        },
+        "o_lora_rank": {
+          "expr": "o_lora_rank",
+          "facts": [
+            "geometry",
+            "o_path"
+          ]
+        },
+        "rms_eps": {
+          "expr": "rms_norm_eps",
+          "facts": [
+            "geometry",
+            "swa_insert",
+            "q_quant"
+          ]
+        },
+        "window": {
+          "expr": "sliding_window",
+          "facts": [
+            "geometry",
+            "selection"
+          ]
+        },
+        "record": {
+          "expr": "{'nope': 448, 'rope': 64, 'quant_block': 64, 'row_bytes': 584}",
+          "facts": [
+            "record_layout"
+          ]
+        },
+        "swa_fmt": {
+          "expr": "arch_fp8",
+          "facts": [
+            "fp8_flavours",
+            "swa_insert"
+          ]
+        },
+        "swa_fp8_max": {
+          "expr": "ue8m0_max_arch",
+          "facts": [
+            "fp8_flavours",
+            "swa_insert"
+          ]
+        },
+        "record_amax_floor": {
+          "expr": "0.0001",
+          "facts": [
+            "swa_insert",
+            "record_head512"
+          ]
+        },
+        "swa_entries_per_page": {
+          "expr": "64",
+          "facts": [
+            "cache_pages"
+          ]
+        },
+        "w_fmt": {
+          "expr": "arch_fp8",
+          "facts": [
+            "fnuz_weights"
+          ]
+        },
+        "w_block": {
+          "expr": "[128, 128]",
+          "facts": [
+            "gemm"
+          ]
+        },
+        "qkv_layout": {
+          "expr": "'bpreshuffle_16x16'",
+          "facts": [
+            "which_weights",
+            "layout"
+          ]
+        },
+        "o_b_layout": {
+          "expr": "'bpreshuffle_16x16'",
+          "facts": [
+            "which_weights",
+            "layout",
+            "o_path"
+          ]
+        },
+        "act_quant": {
+          "expr": "{'group': 128, 'fmt': arch_fp8, 'scale_op': 'mul_recip', 'q_op': 'mul_recip', 'eps': 1e-10, 'fp8_max': 240.0}",
+          "facts": [
+            "act_quant"
+          ]
+        },
+        "q_quant": {
+          "expr": "{'group': 128, 'fmt': arch_fp8, 'scale_op': 'mul_recip', 'q_op': 'mul_recip', 'eps': 1e-10}",
+          "facts": [
+            "q_quant",
+            "q_quant_floor"
+          ]
+        },
+        "o_a_weight_fmt": {
+          "expr": "'bf16'",
+          "facts": [
+            "o_path"
+          ]
+        },
+        "p_fmt": {
+          "expr": "'bf16'",
+          "facts": [
+            "numerics"
+          ]
+        },
+        "tile": {
+          "expr": "32",
+          "facts": [
+            "splits",
+            "split_heuristic"
+          ]
+        },
+        "heads_per_block": {
+          "expr": "16",
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "max_splits": {
+          "expr": "16",
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "split_wave_cost": {
+          "expr": "0.04",
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "cu_count": {
+          "expr": "cu_count",
+          "facts": [
+            "cu_count",
+            "splits"
+          ]
+        },
+        "nan_keys_zero": {
+          "expr": "True",
+          "facts": [
+            "record_layout"
+          ]
+        },
+        "w_row_strides": {
+          "expr": "{'qkv': qkv_weight_stride[0], 'q_b': q_b_weight_stride[0], 'o_a': o_a_weight_stride[0], 'o_b': o_b_weight_stride[0], 'index_q_b': index_q_b_weight_stride[0]} if has_idx else {'qkv': qkv_weight_stride[0], 'q_b': q_b_weight_stride[0], 'o_a': o_a_weight_stride[0], 'o_b': o_b_weight_stride[0]}",
+          "facts": [
+            "weight_strides",
+            "which_weights",
+            "layout"
+          ]
+        },
+        "weights": {
+          "expr": "w_idx if has_idx else (w_cmp if has_cmp else w_win)",
+          "facts": [
+            "module_layout",
+            "layer_structure"
+          ]
+        },
+        "caches": {
+          "expr": "c_idx if has_idx else (c_cmp if has_cmp else c_win)",
+          "facts": [
+            "module_layout",
+            "layer_structure",
+            "cache_pages"
+          ]
+        },
+        "compress_ratio": {
+          "expr": "ratio",
+          "facts": [
+            "layer_structure",
+            "pooling"
+          ]
+        },
+        "overlap": {
+          "expr": "ratio == 4",
+          "facts": [
+            "projection",
+            "pooling"
+          ]
+        },
+        "cmp_fmt": {
+          "expr": "'fp8_e4m3'",
+          "facts": [
+            "fp8_flavours",
+            "record_head512"
+          ]
+        },
+        "cmp_fp8_max": {
+          "expr": "448.0",
+          "facts": [
+            "fp8_flavours",
+            "record_head512"
+          ]
+        },
+        "cmp_entries_per_page": {
+          "expr": "block_size // ratio",
+          "facts": [
+            "cache_pages",
+            "selection"
+          ]
+        },
+        "state_entries_per_page": {
+          "expr": "4 if ratio == 4 else (8 if ratio == 128 else 0)",
+          "facts": [
+            "cache_pages",
+            "state_write"
+          ]
+        },
+        "proj_fmt": {
+          "expr": "'fp32'",
+          "facts": [
+            "projection",
+            "state_write"
+          ]
+        },
+        "max_model_len": {
+          "expr": "max_model_len",
+          "facts": [
+            "split_heuristic"
+          ]
+        },
+        "index_heads": {
+          "expr": "index_n_heads",
+          "facts": [
+            "indexer_geometry",
+            "index_q"
+          ]
+        },
+        "index_dim": {
+          "expr": "index_head_dim",
+          "facts": [
+            "indexer_geometry",
+            "record_head128"
+          ]
+        },
+        "index_topk": {
+          "expr": "index_topk",
+          "facts": [
+            "indexer_geometry",
+            "logits_topk"
+          ]
+        },
+        "key_fmt": {
+          "expr": "'fp8_e4m3'",
+          "facts": [
+            "record_head128"
+          ]
+        },
+        "key_fp8_max": {
+          "expr": "448.0",
+          "facts": [
+            "record_head128"
+          ]
+        },
+        "key_read_fmt": {
+          "expr": "arch_fp8",
+          "facts": [
+            "k_fp8_flavour"
+          ]
+        },
+        "key_scale": {
+          "expr": "'fp32'",
+          "facts": [
+            "record_head128",
+            "logits_topk"
+          ]
+        },
+        "key_entries_per_page": {
+          "expr": "block_size // ratio",
+          "facts": [
+            "cache_pages",
+            "indexer_geometry"
+          ]
+        },
+        "iq_fmt": {
+          "expr": "arch_fp8",
+          "facts": [
+            "index_q"
+          ]
+        },
+        "iq_fp8_max": {
+          "expr": "ue8m0_max_arch",
+          "facts": [
+            "index_q"
+          ]
+        },
+        "iq_amax_floor": {
+          "expr": "0.0001",
+          "facts": [
+            "index_q"
+          ]
+        },
+        "index_softmax_scale": {
+          "expr": "index_head_dim ** -0.5 if index_head_dim else None",
+          "facts": [
+            "index_q",
+            "indexer_geometry"
+          ]
+        },
+        "index_head_scale": {
+          "expr": "index_n_heads ** -0.5 if index_n_heads else None",
+          "facts": [
+            "index_q"
+          ]
+        },
+        "relu_nan": {
+          "expr": "'maxnum'",
+          "facts": [
+            "logits_relu"
+          ]
+        },
+        "weights_fold_fmt": {
+          "expr": "'fp32'",
+          "facts": [
+            "index_q"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "arch_fp8 == ''",
+          "why": "the per-gfx values of this table (SWA record and index-q fp8 format / max, the fnuz weights and activation quant) were read for gfx942 only"
+        },
+        {
+          "when": "not use_aiter",
+          "why": "without VLLM_ROCM_USE_AITER the attention weights are not B-preshuffled and the q-lora quant is not aiter's fused_qk_rmsnorm_group_quant (facts which_weights, q_quant): another computation"
+        },
+        {
+          "when": "kv_cache_dtype == 'fp8_e4m3'",
+          "why": "an fp8_e4m3 kv-cache stores plain per-tensor fp8 rows on ROCm, not the fp8_ds_mla records the template decodes (fact kv_layout)"
+        },
+        {
+          "when": "select not in ['window', 'all', 'indexer']",
+          "why": "select must be 'window', 'all' or 'indexer' (the recipe's stage variant)"
+        },
+        {
+          "when": "(select == 'window') != (ratio == 1) or has_idx != (ratio == 4)",
+          "why": "the stage variant does not match the layer's compress_ratio: vLLM builds a compressor exactly when compress_ratio > 1 and an indexer exactly when it is 4 (fact layer_structure)"
+        },
+        {
+          "when": "has_cmp and ratio not in [4, 128]",
+          "why": "the compressor state cache accepts only compress ratios 4 and 128 (fact layer_structure)"
+        },
+        {
+          "when": "head_dim - qk_rope_head_dim != 448 or qk_rope_head_dim != 64",
+          "why": "the fp8_ds_mla record of this backend is 448 fp8 NoPE + 64 bf16 RoPE values + 8 scale bytes (fact record_layout)"
+        },
+        {
+          "when": "num_attention_heads % tp != 0 or o_groups % tp != 0",
+          "why": "heads and o groups are split evenly over the TP ranks (attention.py:223-231)"
+        },
+        {
+          "when": "has_cmp and block_size % ratio != 0",
+          "why": "a compressed-cache page holds block_size // compress_ratio whole entries (fact cache_pages)"
+        },
+        {
+          "when": "has_idx and index_q_b_weight_stride is None",
+          "why": "the indexer variant needs the stride of the loaded indexer wq_b weight"
+        },
+        {
+          "when": "qkv_weight_stride[1] != 1 or q_b_weight_stride[1] != 1 or o_a_weight_stride[1] != 1 or o_b_weight_stride[1] != 1 or (has_idx and index_q_b_weight_stride[1] != 1)",
+          "why": "the GEMV weights are read as rows of unit column stride (fact weight_strides)"
+        },
+        {
+          "when": "qkv_weight_stride[0] != hidden_size or o_b_weight_stride[0] != o_groups * o_lora_rank // tp",
+          "why": "a B-preshuffled weight (fused_wqa_wkv, wo_b) is a contiguous [rows, K] tensor (shuffle_weight keeps the shape; facts which_weights, layout): another row stride is not that layout"
+        },
+        {
+          "when": "has_idx and (index_n_heads is None or index_head_dim is None or index_topk is None)",
+          "why": "the indexer variant needs config index_n_heads, index_head_dim and index_topk"
+        }
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "On ROCm the DSv4 attention layer is DeepseekV4ROCMAiterMLAAttention, whose backend get_name() is ROCM_FLASHMLA_SPARSE_DSV4 and which logs no selection line. A decode step runs the Triton rocm_sparse_attn_decode unless _use_aiter_sparse_mla, which needs VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA (default False), VLLM_ROCM_USE_AITER, gfx950 and no KV connector",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:128-141",
+            "vllm/models/deepseek_v4/amd/rocm.py:816-823",
+            "vllm/models/deepseek_v4/amd/rocm.py:1543-1586",
+            "vllm/_aiter_ops.py:2616-2630",
+            "vllm/envs.py:1361-1364"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 DeepSeek-V4-Flash TP4 captures (gfx942, regime.env only VLLM_ROCM_USE_AITER=1) meet the Triton branch's conditions (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.dispatch)"
+        },
+        {
+          "id": "selection",
+          "claim": "Per decode token the attention reads the SWA window (slots of positions max(0, pos - sliding_window + 1) .. pos in the SWA cache) and, from the compressed cache: for compress_ratio 4 the indexer's top-k (topk_indices_buffer, local compressed positions mapped to global slots with block_size // 4 entries per page, -1 dropped); for compress_ratio 128 every compressed entry 0 .. (pos + 1) // 128 - 1; for compress_ratio <= 1 nothing (swa_only). Both segments enter one softmax",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:543-585",
+            "vllm/models/deepseek_v4/amd/rocm.py:1500-1542",
+            "vllm/v1/attention/backends/mla/sparse_swa.py:1052-1133",
+            "vllm/models/deepseek_v4/sparse_mla.py:383-450"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.selection)"
+        },
+        {
+          "id": "record_layout",
+          "claim": "Both caches are uint8 pages in the fp8_ds_mla layout: a page of B tokens holds B x 576 bytes of token data (448 fp8 NoPE values, then 64 bf16 RoPE values = 128 bytes), followed by B x 8 UE8M0 scale bytes (7 real, one per 64 NoPE values, plus a 0 pad byte); the captured per-token view is 584 bytes but the scale bytes are not adjacent to their token's data. The decode dequantises k_nope = bf16(fp8) * bf16(2^(e - 127)) with the product rounded to bf16, reads the RoPE part as bf16, and replaces NaNs by 0",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:2792-2830",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:188-195"
+          ],
+          "status": "one_model",
+          "checked": "read; on the DeepSeek-V4-Flash csa_tp4 r3 capture (rank0, step 7, ctx 20480) the 'attn' and 'swa_cache' pages ([81|3, 64, 584] uint8) split as 64 x 576 data + 64 x 8 scales per page, scale bytes 119..121 and a 0 pad byte (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.record_layout)"
+        },
+        {
+          "id": "fp8_flavours",
+          "claim": "The SWA cache is written by the C++ fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert as e4m3fnuz with FP8_MAX 224 on gfx942 (OCP e4m3fn with 448 elsewhere); the compressed cache is written by the Triton compressor as OCP e4m3fn (tl.float8e4nv, FP8_MAX 448) on every arch. The decode reads the SWA (main) cache with IS_FNUZ_MAIN = current_platform.is_fp8_fnuz() and the compressed (extra) cache with IS_FNUZ_EXTRA = False, so each decodes as its writer encoded it",
+          "source": [
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:70-81",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:108-116",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:385-421",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:282-300",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4139",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4260-4296"
+          ],
+          "status": "one_model",
+          "checked": "read; verified on the csa_tp4 r3 capture (rank0, step 7): SWA 64-value groups decode NaN-free as e4m3fnuz with |max| in [112, 224]; compressed 'attn' groups decode as e4m3fn with |max| in [224, 448] and hold 0x80 bytes (NaN as e4m3fnuz) (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.fp8_flavours)"
+        },
+        {
+          "id": "numerics",
+          "claim": "Per split, scores = q_nope . k_nope + q_rope . k_rope (bf16 tl.dot, fp32 accumulation) times scale = head_dim**-0.5 in fp32; online softmax in fp32 (tl.exp); p is cast to bf16 before p @ K; the value is the same 512-wide row (latent MQA: the output has 448 NoPE + 64 RoPE lanes). The reduce combines the fp32 split partials: m = max(max_s m_s, sink), l = sum_s exp(m_s - m) l_s + exp(sink - m), out = acc / max(l, 1e-30) (0 when l == 0), stored bf16. The sink adds only to the denominator",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:2705-2941",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3371-3530",
+            "vllm/models/deepseek_v4/attention.py:244-250"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.numerics)"
+        },
+        {
+          "id": "splits",
+          "claim": "On gfx942 the split count is _decode_num_splits(queries x ceil(heads / 16) workgroups, average SWA / compressed segment lengths, BLOCK_K 32) using the device CU count, up to 16; each split walks a contiguous slice of the SWA segment and of the compressed segment, so the fp32 summation order depends on the batch, the context and the GPU's CU count",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3703-3794",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4178-4200"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.splits)"
+        },
+        {
+          "id": "sink_heads",
+          "claim": "attn_sink is a float32 parameter over padded_heads (= the local head count on ROCm: get_padded_num_q_heads returns num_heads); the decode passes attn_sink[: q.shape[1]]",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:244-250",
+            "vllm/models/deepseek_v4/amd/rocm.py:1064-1066",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4633-4652"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen tasks hold attn.attn_sink as float32 [16] per rank (64 heads / TP4) (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.sink_heads)"
+        },
+        {
+          "id": "fused_inverse_rope",
+          "claim": "When wo_a runs the BF16 einsum (_wo_a_fp8_weight is None: always on gfx942, because _prepare_fp8_wo_a runs only on gfx950 with VLLM_ROCM_USE_AITER_FP8BMM, default False) and the arch is not gfx1250, the decode reduce applies the inverse GPT-J RoPE to the 64 RoPE lanes in fp32 before the bf16 store (even' = a cos + b sin, odd' = b cos - a sin at the token's position; NoPE lanes unchanged). The attention output handed to _o_proj is then already de-rotated and rocm_inv_rope_einsum runs with inverse_rope=False",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1106-1109",
+            "vllm/models/deepseek_v4/amd/rocm.py:1462-1498",
+            "vllm/models/deepseek_v4/amd/rocm.py:1379-1391",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3490-3510",
+            "vllm/envs.py:1373-1375"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.fused_inverse_rope)"
+        },
+        {
+          "id": "q_quant",
+          "claim": "On the aiter fp8 linear path (_wq_b_uses_aiter_block_scaled) _split_qkv_and_norm runs aiter fused_qk_rmsnorm_group_quant on the bf16 [qr | kv] GEMM output: q RMSNorm (q_norm weight, rms_norm_eps) in fp32 and the per-1x128 fp8 group quant straight from the fp32 normed value (no bf16 intermediate; scale = amax * (1 / dtype max), dtype max 240 for e4m3fnuz, the quotient x * v_rcp_f32(scale), e4m3fnuz on gfx942); kv RMSNorm (kv_norm weight) stored bf16. The attention wq_b and the indexer wq_b both consume that fp8 qr and its scales (no second quant): apply_pre_quantized_block_scaled_mm runs the linear's block-scaled fp8 GEMM on them (fp32 accumulation) and returns out.to(kernel.config.out_dtype), the Fp8LinearMethod's out_dtype = torch.get_default_dtype() at model build (the model dtype, bf16 for these deployments): both wq_b outputs are stored bf16",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1288-1350",
+            "vllm/models/deepseek_v4/amd/rocm.py:151-178",
+            "vllm/model_executor/layers/quantization/fp8.py:244",
+            "vllm/model_executor/layers/quantization/fp8.py:347-354",
+            "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py:107-140",
+            "vllm/_aiter_ops.py:1825-1855"
+          ],
+          "external": [
+            "aiter 0.1.26:csrc/kernels/fused_qk_rmsnorm_group_quant.cu"
+          ],
+          "status": "one_model",
+          "checked": "read (T6c fixer, c_work/FIXES.md #3: max * inverted_dtype_max, v_rcp_f32); the T5b / T6 DeepSeek-V4-Flash architect references reproduce the captured attention output with this quant (mul_recip both steps). The kernel's amax floor was not read: an RMS-normed row's amax is far above any floor (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.q_quant)"
+        },
+        {
+          "id": "swa_insert",
+          "claim": "fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert: q heads: RMSNorm without weight in fp32 (rsqrtf(sum(x^2) / head_dim + eps), eps = rms_norm_eps), GPT-J RoPE on dims [nope, head_dim) in fp32, stored bf16. KV (the bf16 kv_norm output): GPT-J RoPE on the RoPE lanes in fp32, every lane rounded to bf16, then per 64-lane block amax = max(|x|, 1e-4), exponent = ceil(log2(amax / FP8_MAX)) (FP8_MAX 224 for the e4m3fnuz gfx942 build, else 448), NoPE lanes x * 2^-exponent clamped to +-FP8_MAX and cast to fp8, scale byte exponent + 127 clamped to [0, 255], pad byte 0; the RoPE lanes are stored bf16. The record is written at slot_mapping in the fp8_ds_mla page layout",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:763-830",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:70-116",
+            "csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:230-421"
+          ],
+          "status": "one_model",
+          "checked": "read; on the T6 r4 captures the current token's SWA row recomputed this way decodes equal to the captured row (validate_refs2 kv.swa_write_decoded_ref 0) (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.swa_insert)"
+        },
+        {
+          "id": "split_heuristic",
+          "claim": "gfx942 decode: heads_blocks = ceil(num_heads / 16) (block_h 16), BLOCK_K 32; NUM_SPLITS = _decode_num_splits(num_queries, heads_blocks, avg_main_len, avg_extra_len): base = num_queries * heads_blocks, for s in 1..16 cost = ceil(base * s / CU) * (1 / s + 0.04), the first minimum wins (ties to the smaller s); if best > 1 and a length is > 0 it snaps down to the smallest s with the same wave count and the same per-split BLOCK_K iterations ceil(ceil(main / s) / 32) + ceil(ceil(extra / s) / 32). The lengths are the ragged index BUFFER numel per query, not the live counts: main = decode_swa_width (= sliding_window for causal decode); extra = num_tokens * index_topk for the indexer selection (compute_global_topk_ragged_indices_and_indptr allocates the full width), the persistent c128a graph buffer (cdiv(cdiv(max_model_len, compress_ratio), 128) * 128 per row: _copy_ragged_to_graph_buffers hands the kernel the whole row capacity on gfx942) for every-entry selection, 0 for window only",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3700-3794",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:4178-4200",
+            "vllm/v1/attention/backends/mla/sparse_swa.py:628-634",
+            "vllm/models/deepseek_v4/amd/rocm.py:543-612",
+            "vllm/models/deepseek_v4/amd/rocm.py:640-700",
+            "vllm/models/deepseek_v4/sparse_mla.py:155-170"
+          ],
+          "status": "one_model",
+          "checked": "read; T6c2 validate_refs2 on the r4 captures: with these widths (16 splits with an extra segment, 4 window only) the swa / csa attention residual drops from 2-3% to 0.5-1%; the T5b hca architect reference passes with the c128a buffer width (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.split_heuristic)"
+        },
+        {
+          "id": "cu_count",
+          "claim": "_decode_cu_count() = torch.cuda.get_device_properties(0).multi_processor_count of the serving device (256 only when the query fails). It is a property of the device, not of the gfx arch (gfx942 parts differ in CU count), so the reference reads the deployment's recorded count (meta.cu_count, else the eval dir's plan_draft.json device.physical_cu_count) and has no per-arch default: without a recorded count the split count is unknown and the stage stays a stub",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:3702-3707"
+          ],
+          "status": "source_read",
+          "checked": "read; the T5b and T6 c_gpu2 eval plan_draft.json record device gfx942, AMD Instinct MI300X, physical_cu_count 304 (scripts/gpu_identity.py), the value the gold drafts then read (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.cu_count)"
+        },
+        {
+          "id": "o_path",
+          "claim": "On gfx942 _o_proj runs rocm_inv_rope_einsum(inverse_rope=False): wo_a's fp8 weight is dequantised once (fp8 -> fp32, times the expanded 128x128 block scale in fp32, -> bf16, cached) and applied per local group (n_local_groups = o_groups / tp) as the bf16 einsum 'tgd,grd->tgr' (fp32 accumulation, bf16 out) on the de-rotated bf16 attention output; then wo_b via _bpre_attn_gemm(reduce_tp=True): the B-preshuffled fp8 GEMM (fp8_bpreshuffle_linear) with bf16 output and the tensor-parallel all-reduce of that bf16 partial",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1352-1394",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1707-1789",
+            "vllm/models/deepseek_v4/attention.py:220-226"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from rocm_sparse_mla_dsv4.sparse_mla_decode.o_path)"
+        },
+        {
+          "id": "kernels",
+          "claim": "With the FP8 indexer cache both compressors (attn.compressor, head_dim 512; attn.indexer.compressor, head_dim 128) are DeepseekCompressor on ROCm (DeepseekV4RocmMxfp4Compressor replaces the indexer's only for an MXFP4 indexer cache). The compress -> norm -> RoPE -> quant -> store step is compress_norm_rope_store_triton (head 512: _fused_kv_compress_norm_rope_insert_sparse_attn; head 128: the indexer kernel); a ratio-128 head-512 compressor uses compress_norm_rope_store_two_stage_triton on ROCm, which runs the same single-pass kernel on the decode tokens and a split gather only on prefill tokens",
+          "source": [
+            "vllm/models/deepseek_v4/compressor.py:39-42",
+            "vllm/models/deepseek_v4/compressor.py:246-249",
+            "vllm/models/deepseek_v4/compressor.py:429-524",
+            "vllm/models/deepseek_v4/attention.py:367-379",
+            "vllm/models/deepseek_v4/attention.py:938-939",
+            "vllm/models/deepseek_v4/amd/rocm.py:832-836",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:617-701"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 DeepSeek-V4-Flash server logs print 'Using FP8 indexer cache for Lightning Indexer.' (copied from dsv4_compressor_indexer.compress.kernels)"
+        },
+        {
+          "id": "projection",
+          "claim": "kv_score = hidden_states (bf16) @ fused_wkv_wgate.weight^T (bf16, unquantized: quant_config=None, replicated: disable_tp) with out_dtype float32; columns are [kv (coff * head_dim) | score (coff * head_dim)] with coff = 2 for compress_ratio 4 (overlap) and 1 otherwise. On CSA layers the main and indexer compressor weights may be one concatenated GEMM (prepare_compressor_gemm_fusion), split per compressor afterwards; the result per column is the same fp32 GEMM",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:676-736",
+            "vllm/models/deepseek_v4/amd/rocm.py:1196-1234",
+            "vllm/models/deepseek_v4/amd/rocm.py:1260-1285",
+            "vllm/models/deepseek_v4/compressor.py:239-240",
+            "vllm/models/deepseek_v4/compressor.py:271-279",
+            "vllm/models/deepseek_v4/compressor.py:354-367"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen csa task holds attn.compressor.fused_wkv_wgate.weight, attn.indexer.compressor.fused_wkv_wgate.weight and the buffer attn._fused_compressor_weight (copied from dsv4_compressor_indexer.compress.projection)"
+        },
+        {
+          "id": "state_write",
+          "claim": "Every token (slot_mapping >= 0) writes its fp32 kv row and its score row + ape[position % compress_ratio] (fp32 add) into the compressor state cache at slot_mapping; the state's last dim is [kv_state | score_state], each coff * head_dim wide (2048 / 512 floats for the ratio-4 main / indexer compressors, 1024 for ratio 128)",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/save_partial_states.py:37-89",
+            "vllm/models/deepseek_v4/compressor.py:262-269",
+            "vllm/models/deepseek_v4/compressor.py:282-287",
+            "vllm/models/deepseek_v4/compressor.py:396-407"
+          ],
+          "status": "one_model",
+          "checked": "read; the csa_tp4 r3 capture's compressor state caches are float32 [.., 4, 2048] (main) and [.., 4, 512] (indexer) (copied from dsv4_compressor_indexer.compress.state_write)"
+        },
+        {
+          "id": "pooling",
+          "claim": "A token emits a compressed entry only when (position + 1) % compress_ratio == 0. It pools the state rows of positions start .. position, start = position - (1 + overlap) * ratio + 1, rows with position < 0 masked; with overlap (ratio 4) the older ratio rows read state columns [0, head_dim) and the newer ratio rows columns [head_dim, 2 * head_dim). Per column: softmax over the rows of the score state, then sum(kv * softmax) in fp32",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:199-248",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:764-811"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from dsv4_compressor_indexer.compress.pooling)"
+        },
+        {
+          "id": "record_head512",
+          "claim": "Head 512 (attention K): RMSNorm in fp32 (variance over 512, norm.weight, rms_norm_eps). NoPE: the normed values are rounded to bf16, then per block of 64: scale = 2^ceil(log2(max(amax, 1e-4) / 448)), value / scale clamped to +-448 and cast to OCP e4m3fn (tl.float8e4nv) on every arch, scale byte = exponent + 127 clamped to [0, 255] ([0, 254] on gfx950), pad byte 0. RoPE: GPT-J (interleaved pairs) forward rotation of the fp32 (not bf16-rounded) normed values at position (pos // ratio) * ratio, stored bf16. Written at the compressed cache's own slot_mapping (k_cache_metadata.slot_mapping) in the fp8_ds_mla page layout",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:250-339",
+            "vllm/models/deepseek_v4/compressor.py:295-310"
+          ],
+          "status": "one_model",
+          "checked": "read; on the csa_tp4 r3 capture (rank0, step 7) the 5120 live compressed 'attn' entries decode as e4m3fn with every 64-value group's |max| in [224, 448] and a 0 pad scale byte (copied from dsv4_compressor_indexer.compress.record_head512)"
+        },
+        {
+          "id": "record_head128",
+          "claim": "Head 128 (indexer K, FP8 cache): RMSNorm in fp32; GPT-J forward RoPE on the last 64 of the 128 dims in fp32 at (pos // ratio) * ratio; then one quant block over the bf16-rounded rotated row: scale = 2^ceil(log2(max(amax, 1e-4) / 448)), OCP e4m3fn (tl.float8e4nv) bytes on every arch. Page of B entries: B x 128 fp8 bytes then B x 4-byte fp32 scale (the 4 packed UE8M0 bytes only when mqa_logits_use_mx_scales(), CUDA SM100)",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:812-887",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:1180-1195",
+            "vllm/utils/deep_gemm.py:630-639",
+            "vllm/models/deepseek_v4/attention.py:1019-1036"
+          ],
+          "status": "one_model",
+          "checked": "read; on the csa_tp4 r3 capture (rank0, step 7) the indexer k_cache pages are [81, 64, 132] uint8 = 64 x 128 data + 64 x 4 scale bytes; the 5120 live rows decode as e4m3fn with |max| in [224, 448] and power-of-two fp32 scales (copied from dsv4_compressor_indexer.compress.record_head128)"
+        },
+        {
+          "id": "short_context",
+          "claim": "When the indexer metadata's max_seq_len // compress_ratio <= index_topk and no CUDA-graph capture is in progress, the indexer computes no logits: after running the compressor it writes [0, 1, .., (pos + 1) // ratio - 1, -1, ..] (every compressed entry) into topk_indices_buffer. With ratio 4 and index_topk 512 that covers contexts up to 2048 tokens, so those steps' selection is exact",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:75-91",
+            "vllm/models/deepseek_v4/attention.py:1105-1143"
+          ],
+          "status": "source_read",
+          "checked": "read; consistent with the T6 r3 csa / csa_hash captures, whose ctx-1024 steps are exact while longer contexts vary (copied from dsv4_compressor_indexer.index_topk.short_context)"
+        },
+        {
+          "id": "index_q",
+          "claim": "index q = wq_b(qr) viewed [tokens, index_n_heads, 128] (on the aiter fp8 path qr arrives pre-quantised per 1x128 from fused_qk_rmsnorm_group_quant and wq_b runs apply_pre_quantized_block_scaled_mm). fused_indexer_q_rope_quant rotates the last 64 dims (GPT-J pairs) in fp32, rounds the rotated values to bf16, takes scale = 2^ceil(log2(max(amax, 1e-4) / fp8_max)) per (token, head) with fp8_max 224 for e4m3fnuz (gfx942) else 448, stores div_rn(value, scale) as e4m3fnuz on gfx942, and returns weights = float(weights_proj(x)) * scale * index_head_dim**-0.5 * index_n_heads**-0.5 (fp32)",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:1087-1103",
+            "vllm/models/deepseek_v4/attention.py:1145-1185",
+            "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py:94-207",
+            "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py:209-241"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from dsv4_compressor_indexer.index_topk.index_q)"
+        },
+        {
+          "id": "k_fp8_flavour",
+          "claim": "On gfx942 the decode logits for ratio 4 (page size % 64 == 0) run rocm_fp8_paged_mqa_logits_triton, which views the indexer K bytes as current_platform.fp8_dtype() = e4m3fnuz, while the compressor wrote them as OCP e4m3fn (record_head128). The same bits read as e4m3fnuz are half the e4m3fn value (vLLM's normalize_e4m3fn_to_e4m3fnuz doubles weight scales for this reason) and the byte 0x80 (OCP -0.0) reads as NaN. Every logit is therefore half of the encoded one (a uniform factor: the ranking is unchanged) except at entries holding a 0x80 byte, whose dot product is NaN; how the kernel's tl.maximum(NaN, 0) and the top-k then treat it was not read",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:543-622",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:624-692",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:789-806",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:868-882",
+            "vllm/model_executor/layers/quantization/utils/w8a8_utils.py:109-130"
+          ],
+          "status": "one_model",
+          "checked": "read; verified on the csa_tp4 r3 capture (rank0, step 7, pos 20480): the 5120 live indexer K rows decode as e4m3fn with |max| exactly in [224, 448], and 14 of their 655360 bytes are 0x80. The fnuz view was read in the kernel, not run (copied from dsv4_compressor_indexer.index_topk.k_fp8_flavour)"
+        },
+        {
+          "id": "logits_topk",
+          "claim": "Decode logit of compressed position j < the row's compressed length: sum over heads of max(q_h . k_j, 0) * w_h, times the entry's fp32 K scale (fp8 tl.dot with fp32 accumulation). The 512 positions per row come from torch.ops._C.top_k_per_row_decode on gfx942 (aiter's indexer top-k is enabled only on gfx950) into topk_indices_buffer as local compressed positions, -1 padded; the order of the selected positions is the kernel's, not sorted, and ties between equal logits are the kernel's choice, so compare the selected set",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:543-622",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1357-1473",
+            "vllm/_aiter_ops.py:2917-2962",
+            "csrc/sampler.cu:805-986"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from dsv4_compressor_indexer.index_topk.logits_topk)"
+        },
+        {
+          "id": "logits_relu",
+          "claim": "The decode logits kernel's relu is s = tl.maximum(s, 0.0) on the fp32 dot of the fp8 key rows with the fp8 query; Triton's tl.maximum with the default propagate_nan=NONE lowers to the IEEE maxNum, so a key whose bytes read as NaN (an e4m3fn 0x80 byte viewed as e4m3fnuz, k_fp8_flavour) contributes max(NaN, 0) = 0 for every head: its logit is a finite 0 (times its scale), not NaN",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:543-622"
+          ],
+          "status": "one_model",
+          "checked": "T6c2 validate_refs2 on the r4 DeepSeek-V4-Flash csa / csa_hash captures: scoring the reader-decoded keys with a maxNum relu, the reference's own top-512 equals the captured selection on every long-context step (c2_work/NOTES_A.md finding 1) (copied from dsv4_compressor_indexer.index_topk.logits_relu)"
+        },
+        {
+          "id": "indexer_dispatch",
+          "claim": "SparseAttnIndexer.forward_hip calls torch.ops.vllm.rocm_aiter_sparse_attn_indexer whenever aiter is enabled (or on gfx950 / gfx11); the DSv4 indexer passes skip_k_cache_insert=True because the compressor already wrote the K cache, and topk_indices_buffer is reset to -1 for the batch before the top-k",
+          "source": [
+            "vllm/model_executor/layers/sparse_attn_indexer.py:1163-1208",
+            "vllm/models/deepseek_v4/attention.py:1048-1060",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1244-1268"
+          ],
+          "status": "source_read",
+          "checked": "read (copied from dsv4_compressor_indexer.index_topk.dispatch)"
+        },
+        {
+          "id": "which_weights",
+          "claim": "When aiter is enabled and the arch is not gfx1250, after weight loading fused_wqa_wkv, wo_b and the shared expert's gate_up_proj (each 2-D fp8 with K % 128 == 0 and N % 16 == 0 and a block scale) are replaced in place by rocm_aiter_ops.shuffle_weight(w, layout=(16, 16)) and their block scales kept as fp32 (_wqa_wkv_scale, _wo_b_scale, _gateup_scale; e8m0 scales upcast). wq_b / indexer.wq_b / wo_a / shared down_proj stay unshuffled",
+          "source": [
+            "vllm/models/deepseek_v4/amd/rocm.py:1068-1109",
+            "vllm/models/deepseek_v4/amd/model.py:146-177",
+            "vllm/models/deepseek_v4/amd/model.py:1594-1601"
+          ],
+          "status": "one_model",
+          "checked": "read; the frozen DeepSeek-V4-Flash tasks hold attn._wqa_wkv_scale fp32 [12, 32], attn._wo_b_scale fp32 [32, 16], ffn.shared_experts._gateup_scale fp32 [8, 32] and no weight_scale_inv for those three weights (copied from fp8_bpreshuffle_linear.linear.which_weights)"
+        },
+        {
+          "id": "layout",
+          "claim": "shuffle_weight(layout=(16, 16)) on 1-byte elements views W [N, K] as [N/16, 16, K/32, 2, 16] and permutes to (0, 2, 3, 1, 4): out[n0, k0, kk, nn, k] = W[16 n0 + nn, 32 k0 + 16 kk + k]. The inverse is W = S.view(N/16, K/32, 2, 16, 16).permute(0, 3, 1, 2, 4).reshape(N, K). As element strides (OT A1): with kp = 16 / element size, W[n, k] sits at (n // 16) * 16 K + (k // kp) * 16 kp + (n % 16) * kp + k % kp (the K/32 and 2 levels collapse into one run index of stride 16 kp): the template's w_preshuffle {n: 16, k: kp, n_tile: 16 K, k_tile: 16 kp, n_in: kp, k_in: 1}",
+          "external": [
+            "aiter 0.1.26:ops/shuffle.py:193-211"
+          ],
+          "status": "one_model",
+          "checked": "verified on the csa_tp4 r3 frozen task (rank0, layer 4): the inverse applied to attn.fused_wqa_wkv.weight, ffn.shared_experts.gate_up_proj.weight and attn.wo_b.weight gives the checkpoint's wq_a | wkv, w1[:512] | w3[:512] and wo_b[:, :2048] bytes exactly (T6/c_work/c2_scripts/check_bpreshuffle.py); the stride form is checked against shuffle.py's view / permute index arithmetic (linear tests/test_params.py PreshuffleTest) and against ref_stage_lib.unshuffle_bpreshuffle on the template bench (op_model.native reads through the strides, ref64 through the inverse) (copied from fp8_bpreshuffle_linear.linear.layout)"
+        },
+        {
+          "id": "fnuz_weights",
+          "claim": "On gfx942 the fp8 checkpoint weights become e4m3fnuz by reusing the e4m3fn bits (0x80 set to 0) and the scales are doubled (the same bits are half the value in e4m3fnuz); the preshuffled weights and their fp32 scales carry this",
+          "source": [
+            "vllm/model_executor/layers/quantization/utils/w8a8_utils.py:109-130"
+          ],
+          "status": "one_model",
+          "checked": "verified on the csa_tp4 r3 frozen task: attn._wqa_wkv_scale == 2 x the checkpoint's wq_a / wkv UE8M0 scales; weight bytes equal the checkpoint's with 0x80 -> 0 (copied from fp8_bpreshuffle_linear.linear.fnuz_weights)"
+        },
+        {
+          "id": "act_quant",
+          "claim": "The activation is quantised per row and per 128 columns by aiter per_group_quant_hip (group_fp8_quant, transpose_scale=True: the scale tensor is written column-major): fp32 scale = amax * (1 / dtype max) with amax starting at 1e-10 and dtype max 240 for e4m3fnuz (finfo, not 224), values multiplied by 1 / scale and converted to e4m3fnuz",
+          "source": [
+            "vllm/_aiter_ops.py:1623-1634",
+            "vllm/_aiter_ops.py:4366-4374"
+          ],
+          "external": [
+            "aiter 0.1.26:ops/quant.py:447-510",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:222-236",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:355-404",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:288",
+            "aiter 0.1.26:csrc/kernels/quant_kernels.cu:406-416"
+          ],
+          "status": "source_read",
+          "checked": "read (OT A1 re-read: absMax = 1e-10f at :288, inverted_scale = absMax * (1 / finfo max) at :381, inverted_scale = 1.0f / inverted_scale before the multiply at :413-415; scale_type fp32 by default, quant.py:455) (copied from fp8_bpreshuffle_linear.linear.act_quant)"
+        },
+        {
+          "id": "gemm",
+          "claim": "gemm_a8w8_blockscale_bpreshuffle(x_fp8, W_shuffled, x_scale, w_scale, dtype=bf16) dispatches on the tuned CSV row for (M, N, K) (ck / cktile / asm / opus / triton, CK default when untuned); every variant computes sum over 128-wide K blocks of (x_fp8 . w_fp8) * x_scale[row, kb] * w_scale[n // 128, kb] with fp32 accumulation and one bf16 rounding; the in-block accumulation order and split-K are kernel-specific (binary / tuned, not read)",
+          "external": [
+            "aiter 0.1.26:ops/gemm_op_a8w8.py:1165-1380"
+          ],
+          "source": [
+            "vllm/_aiter_ops.py:1072-1082",
+            "vllm/models/deepseek_v4/amd/rocm.py:1236-1258"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 server logs show aiter merging dsv4_a8w8_blockscale_bpreshuffle_tuned_gemm.csv and warning 'not found tuned config ... will use default config' for M 8192 profile shapes (copied from fp8_bpreshuffle_linear.linear.gemm)"
+        },
+        {
+          "id": "geometry",
+          "claim": "DeepseekV4Attention takes its geometry from the HF config: n_local_heads = num_attention_heads // tp (asserted divisible), q_lora_rank, o_lora_rank, head_dim, rope_head_dim = qk_rope_head_dim (nope = head_dim - rope_head_dim), n_local_groups = o_groups // tp, window_size = sliding_window, eps = rms_norm_eps (q_norm, kv_norm and the weightless per-head q norm), scale = head_dim**-0.5. fused_wqa_wkv is replicated ([q_lora_rank | head_dim] outputs), wq_b column-parallel over n_heads * head_dim, wo_a maps n_heads * head_dim // o_groups inputs per group to o_lora_rank (n_local_groups groups per rank), wo_b is row-parallel over o_groups * o_lora_rank",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:220-232",
+            "vllm/models/deepseek_v4/attention.py:248-249",
+            "vllm/models/deepseek_v4/attention.py:257-295"
+          ],
+          "status": "one_model",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files); the csa_moe TP4 frozen task's weight index (rank0.json) matches it for num_attention_heads 64, head_dim 512, q_lora_rank 1024, o_groups 8, o_lora_rank 1024 at tp 4: attn.wq_b.weight [8192, 1024], attn.wo_a.weight [2048, 4096], attn.wo_b.weight [4096, 2048], attn.attn_sink [16], attn.fused_wqa_wkv.weight [1536, 4096]"
+        },
+        {
+          "id": "layer_structure",
+          "claim": "Per layer: compress_ratio = max(1, the layer's ratio) (get_compress_ratios: the config's legacy compress_ratios list, else compress_rates by layer_types; 0 = sliding window only). The attention builds a compressor (attn.compressor, pooled entries into the attention's own compressed cache) exactly when compress_ratio > 1 and an indexer (attn.indexer, with its own compressor and fp8 key cache) exactly when compress_ratio == 4; the CompressorStateCache accepts only ratios 4 and 128",
+          "source": [
+            "vllm/transformers_utils/deepseek_v4_utils.py:6-18",
+            "vllm/models/deepseek_v4/attention.py:240-247",
+            "vllm/models/deepseek_v4/attention.py:307-321",
+            "vllm/models/deepseek_v4/attention.py:366-379",
+            "vllm/models/deepseek_v4/compressor.py:205-221"
+          ],
+          "status": "one_model",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files); the csa_moe frozen task (layer 4, compress_ratios[4] = 4) holds attn.compressor.* and attn.indexer.* tensors, the T6 hca / swa tasks (ratio 128 / 0) hold only the compressor / neither"
+        },
+        {
+          "id": "module_layout",
+          "claim": "Attribute names of the vLLM DeepSeek-V4 attention module (relative to the decoder layer's attention attribute): weights fused_wqa_wkv.weight (+ .weight_scale_inv), q_norm.weight, kv_norm.weight, wq_b.weight (+ .weight_scale_inv), wo_a.weight (+ .weight_scale_inv), wo_b.weight (+ .weight_scale_inv), attn_sink, rotary_emb.cos_sin_cache; compressor.{fused_wkv_wgate.weight, ape, norm.weight}; indexer.{wq_b.weight, wq_b.weight_scale_inv, weights_proj.weight} and indexer.compressor.{fused_wkv_wgate.weight, ape, norm.weight}. Cache modules (each holds kv_cache and its prefix): the SWA window cache swa_cache_layer (DeepseekV4SWACache), the compressed cache on the attention module itself (registered under its prefix, self.kv_cache), compressor.state_cache, indexer.k_cache, indexer.compressor.state_cache",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:255-305",
+            "vllm/models/deepseek_v4/attention.py:348-379",
+            "vllm/models/deepseek_v4/attention.py:954-1010",
+            "vllm/models/deepseek_v4/compressor.py:323-356",
+            "vllm/models/deepseek_v4/amd/model.py:937"
+          ],
+          "status": "one_model",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files); the csa_moe TP4 frozen task lists every weight path above under attn. (rank0.json params / buffers; fused_wqa_wkv keeps weight_scale_inv on this install) and its capture records the caches attn, attn.swa_cache_layer, attn.compressor.state_cache, attn.indexer.k_cache, attn.indexer.compressor.state_cache (reference_io kv_caches paths)"
+        },
+        {
+          "id": "cache_pages",
+          "claim": "Entries per cache page: the SWA cache (DeepseekV4SWACache, built without a block_size) has 64 tokens per page; the compressed cache and the indexer key cache are MLAAttentionSpec(block_size = cache_config.block_size, tokens_per_state = compress_ratio), i.e. block_size // compress_ratio entries per page (the ROCm decode maps compressed positions with attn_metadata.block_size // compress_ratio); the compressor state caches have block_size 4 for ratio 4 and 8 for ratio 128",
+          "source": [
+            "vllm/v1/attention/backends/mla/sparse_swa.py:76-111",
+            "vllm/models/deepseek_v4/attention.py:348-356",
+            "vllm/models/deepseek_v4/attention.py:822-846",
+            "vllm/models/deepseek_v4/attention.py:874-888",
+            "vllm/v1/kv_cache_interface.py:243-249",
+            "vllm/models/deepseek_v4/amd/rocm.py:1639-1641",
+            "vllm/models/deepseek_v4/compressor.py:205-221"
+          ],
+          "status": "one_model",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files); the csa_moe TP4 capture (--block-size 256, layer 4, ratio 4) records pages attn [64, 584], attn.indexer.k_cache [64, 132] (block_size 256, 4 tokens per entry), attn.swa_cache_layer [64, 584] (block_size 64), attn.compressor.state_cache [4, 2048], attn.indexer.compressor.state_cache [4, 512]"
+        },
+        {
+          "id": "indexer_geometry",
+          "claim": "DeepseekV4Indexer: topk_tokens = index_topk, n_head = index_n_heads, head_dim = index_head_dim, rope_dim = qk_rope_head_dim, softmax_scale = index_head_dim**-0.5; wq_b and weights_proj are replicated (index_head_dim * index_n_heads and index_n_heads outputs); the FP8 key cache row is index_head_dim fp8 bytes + one fp32 scale per 128",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:925-931",
+            "vllm/models/deepseek_v4/attention.py:954-968",
+            "vllm/models/deepseek_v4/attention.py:983-999"
+          ],
+          "status": "one_model",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files); the csa_moe frozen task holds attn.indexer.wq_b.weight [8192, 1024] and attn.indexer.weights_proj.weight [64, 4096] (index_n_heads 64, index_head_dim 128)"
+        },
+        {
+          "id": "weight_strides",
+          "claim": "The fp8 GEMM weights' row strides are those of the loaded tensors: on ROCm with VLLM_ROCM_FP8_PADDING (default on) _maybe_pad_fp8_weight pads a unit-column-stride weight whose row is a multiple of 512 bytes by 256 bytes and keeps the [..., :-256] view, so wq_b / wo_a / indexer.wq_b rows are K + 256 elements apart; fused_wqa_wkv and wo_b are then replaced by contiguous B-preshuffled tensors (row stride = K). The Freeze weight index records each tensor's stride",
+          "source": [
+            "vllm/model_executor/layers/quantization/utils/fp8_utils.py:1274-1288",
+            "vllm/envs.py:1484"
+          ],
+          "status": "one_model",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files); the csa_moe TP4 frozen weight index records attn.fused_wqa_wkv.weight [1536, 4096] stride [4096, 1], attn.wq_b.weight [8192, 1024] stride [1280, 1], attn.wo_a.weight [2048, 4096] stride [4352, 1], attn.wo_b.weight [4096, 2048] stride [2048, 1], attn.indexer.wq_b.weight [8192, 1024] stride [1280, 1]"
+        },
+        {
+          "id": "kv_layout",
+          "claim": "On ROCm the DSv4 attention stores the fp8_ds_mla record layout unless cache_config.cache_dtype is 'fp8_e4m3' (plain per-tensor fp8 rows); with that layout 'auto' becomes fp8 and the canonical 'fp8_ds_mla' (uint8 pages); a non-fp8 kv-cache dtype raises",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:99-134",
+            "vllm/models/deepseek_v4/amd/rocm.py:974-975"
+          ],
+          "status": "source_read",
+          "checked": "read on the installed vllm 0.34.1rc1.dev173+g5aea30579.rocm100 (the cited line numbers are that install's files)"
+        },
+        {
+          "id": "q_quant_floor",
+          "claim": "fused_qk_rmsnorm_group_quant's per-group amax starts at 1e-10 for an active row (thread_max = 1e-10f, then v_max3 over |x|); scale = amax * (1 / finfo max), stored fp32, inverted with v_rcp_f32 for the quotient",
+          "external": [
+            "aiter (the image's install):csrc/kernels/fused_qk_rmsnorm_group_quant.cu:94-95",
+            "aiter (the image's install):csrc/kernels/fused_qk_rmsnorm_group_quant.cu:251-318"
+          ],
+          "status": "source_read",
+          "checked": "read in the installed aiter_meta 0.1.29.post1 csrc of the deployment image (the q_quant fact, read on aiter 0.1.26, left the floor unread; cited as the image's install (aiter_meta 0.1.29.post1 on the read date), a label the version check does not compare)"
+        }
+      ]
+    }
+  }
+}

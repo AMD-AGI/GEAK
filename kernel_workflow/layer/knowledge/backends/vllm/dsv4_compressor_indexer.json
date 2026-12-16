@@ -1,0 +1,381 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "dsv4_compressor_indexer",
+  "identify": {
+    "compressor": "vllm.models.deepseek_v4.compressor.DeepseekCompressor (attn.compressor, head_dim 512; attn.indexer.compressor, head_dim 128)",
+    "indexer": "vllm.models.deepseek_v4.attention.DeepseekV4Indexer -> vllm.model_executor.layers.sparse_attn_indexer.SparseAttnIndexer.forward_hip -> torch.ops.vllm.rocm_aiter_sparse_attn_indexer",
+    "log": "'Using FP8 indexer cache for Lightning Indexer.' (attention.py) selects the FP8 indexer K cache; 'MXFP4' there would swap in DeepseekV4RocmMxfp4Compressor / Indexer, which this table does not describe",
+    "note": "knowledge table without a template: native_sources and facts for authoring the KV compressor (op compress) and the lightning-indexer top-k (op index_topk) of DeepSeek-V4-style compressed sparse attention on ROCm; recipes cite it by this literal id"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-16",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout, except vllm/utils/deep_gemm.py, cited by its checkout lines)"
+  },
+  "ops": {
+    "compress": {
+      "template": null,
+      "native_sources": [
+        {
+          "file": "vllm/models/deepseek_v4/compressor.py",
+          "symbol": "DeepseekCompressor.__init__, DeepseekCompressor.forward, DeepseekCompressor._compress_norm_rope_store",
+          "role": "overlap / coff, the fp32 state cache [kv | score], ape, the per-head-dim quant layout and which store kernel runs"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/common/ops/save_partial_states.py",
+          "symbol": "SavePartialStatesKernel",
+          "role": "every token's fp32 kv row and score + ape[pos % ratio] row written into the state cache at slot_mapping"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py",
+          "symbol": "compress_norm_rope_store_triton, _fused_kv_compress_norm_rope_insert_sparse_attn, compress_norm_rope_store_two_stage_triton, _fused_kv_compress_norm_rope_insert_indexer_attn",
+          "role": "softmax pooling over the group, fp32 RMSNorm, GPT-J RoPE at the group start position, UE8M0 fp8 quant and the compressed-cache record (head 512: fp8_ds_mla; head 128: fp8 + fp32 scale)"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/attention.py",
+          "symbol": "DeepseekV4Attention._run_parallel_input_projections",
+          "role": "the compressor projection: torch.mm(hidden_states, fused_wkv_wgate.weight.T, out_dtype=float32)"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/rocm.py",
+          "symbol": "DeepseekV4ROCMAiterMLAAttention._run_parallel_input_projections, prepare_compressor_gemm_fusion",
+          "role": "on CSA layers one fp32-output GEMM over the concatenated main + indexer compressor weights, split per compressor"
+        }
+      ],
+      "inputs": {},
+      "derived": {},
+      "op_params": {},
+      "ref": {
+        "note": "O2 (contract_ref_emit_attn): the float64 reference's parameters of the compressor (state rows, group-end pooling, the compressed record and the index-key record), each from the facts it cites. Tensor names are relative to the compressor module.",
+        "tensors": {
+          "value": {
+            "proj": "fused_wkv_wgate.weight",
+            "ape": "ape",
+            "norm": "norm.weight",
+            "state": "state_cache"
+          },
+          "facts": [
+            "projection",
+            "state_write"
+          ]
+        },
+        "proj_fmt": {
+          "value": "fp32",
+          "facts": [
+            "projection",
+            "state_write"
+          ]
+        },
+        "overlap_ratios": {
+          "value": [
+            4
+          ],
+          "facts": [
+            "projection",
+            "pooling"
+          ]
+        },
+        "rope_at": {
+          "value": "group_start",
+          "facts": [
+            "record_head512",
+            "record_head128"
+          ]
+        },
+        "record_fmt": {
+          "value": "fp8_e4m3",
+          "facts": [
+            "record_head512"
+          ]
+        },
+        "record_fp8_max": {
+          "value": 448.0,
+          "facts": [
+            "record_head512"
+          ]
+        },
+        "amax_floor": {
+          "value": 0.0001,
+          "facts": [
+            "record_head512",
+            "record_head128"
+          ]
+        },
+        "index_key": {
+          "value": {
+            "fmt": "fp8_e4m3",
+            "fp8_max": 448.0,
+            "scale": "fp32",
+            "quant_input_fmt": "bf16"
+          },
+          "facts": [
+            "record_head128"
+          ]
+        }
+      },
+      "out_of_scope": [],
+      "facts": [
+        {
+          "id": "kernels",
+          "claim": "With the FP8 indexer cache both compressors (attn.compressor, head_dim 512; attn.indexer.compressor, head_dim 128) are DeepseekCompressor on ROCm (DeepseekV4RocmMxfp4Compressor replaces the indexer's only for an MXFP4 indexer cache). The compress -> norm -> RoPE -> quant -> store step is compress_norm_rope_store_triton (head 512: _fused_kv_compress_norm_rope_insert_sparse_attn; head 128: the indexer kernel); a ratio-128 head-512 compressor uses compress_norm_rope_store_two_stage_triton on ROCm, which runs the same single-pass kernel on the decode tokens and a split gather only on prefill tokens",
+          "source": [
+            "vllm/models/deepseek_v4/compressor.py:39-42",
+            "vllm/models/deepseek_v4/compressor.py:246-249",
+            "vllm/models/deepseek_v4/compressor.py:429-524",
+            "vllm/models/deepseek_v4/attention.py:367-379",
+            "vllm/models/deepseek_v4/attention.py:938-939",
+            "vllm/models/deepseek_v4/amd/rocm.py:832-836",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:617-701"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 DeepSeek-V4-Flash server logs print 'Using FP8 indexer cache for Lightning Indexer.'"
+        },
+        {
+          "id": "projection",
+          "claim": "kv_score = hidden_states (bf16) @ fused_wkv_wgate.weight^T (bf16, unquantized: quant_config=None, replicated: disable_tp) with out_dtype float32; columns are [kv (coff * head_dim) | score (coff * head_dim)] with coff = 2 for compress_ratio 4 (overlap) and 1 otherwise. On CSA layers the main and indexer compressor weights may be one concatenated GEMM (prepare_compressor_gemm_fusion), split per compressor afterwards; the result per column is the same fp32 GEMM",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:676-736",
+            "vllm/models/deepseek_v4/amd/rocm.py:1196-1234",
+            "vllm/models/deepseek_v4/amd/rocm.py:1260-1285",
+            "vllm/models/deepseek_v4/compressor.py:239-240",
+            "vllm/models/deepseek_v4/compressor.py:271-279",
+            "vllm/models/deepseek_v4/compressor.py:354-367"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen csa task holds attn.compressor.fused_wkv_wgate.weight, attn.indexer.compressor.fused_wkv_wgate.weight and the buffer attn._fused_compressor_weight"
+        },
+        {
+          "id": "state_write",
+          "claim": "Every token (slot_mapping >= 0) writes its fp32 kv row and its score row + ape[position % compress_ratio] (fp32 add) into the compressor state cache at slot_mapping; the state's last dim is [kv_state | score_state], each coff * head_dim wide (2048 / 512 floats for the ratio-4 main / indexer compressors, 1024 for ratio 128)",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/save_partial_states.py:37-89",
+            "vllm/models/deepseek_v4/compressor.py:262-269",
+            "vllm/models/deepseek_v4/compressor.py:282-287",
+            "vllm/models/deepseek_v4/compressor.py:396-407"
+          ],
+          "status": "one_model",
+          "checked": "read; the csa_tp4 r3 capture's compressor state caches are float32 [.., 4, 2048] (main) and [.., 4, 512] (indexer)"
+        },
+        {
+          "id": "pooling",
+          "claim": "A token emits a compressed entry only when (position + 1) % compress_ratio == 0. It pools the state rows of positions start .. position, start = position - (1 + overlap) * ratio + 1, rows with position < 0 masked; with overlap (ratio 4) the older ratio rows read state columns [0, head_dim) and the newer ratio rows columns [head_dim, 2 * head_dim). Per column: softmax over the rows of the score state, then sum(kv * softmax) in fp32",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:199-248",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:764-811"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "record_head512",
+          "claim": "Head 512 (attention K): RMSNorm in fp32 (variance over 512, norm.weight, rms_norm_eps). NoPE: the normed values are rounded to bf16, then per block of 64: scale = 2^ceil(log2(max(amax, 1e-4) / 448)), value / scale clamped to +-448 and cast to OCP e4m3fn (tl.float8e4nv) on every arch, scale byte = exponent + 127 clamped to [0, 255] ([0, 254] on gfx950), pad byte 0. RoPE: GPT-J (interleaved pairs) forward rotation of the fp32 (not bf16-rounded) normed values at position (pos // ratio) * ratio, stored bf16. Written at the compressed cache's own slot_mapping (k_cache_metadata.slot_mapping) in the fp8_ds_mla page layout",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:250-339",
+            "vllm/models/deepseek_v4/compressor.py:295-310"
+          ],
+          "status": "one_model",
+          "checked": "read; on the csa_tp4 r3 capture (rank0, step 7) the 5120 live compressed 'attn' entries decode as e4m3fn with every 64-value group's |max| in [224, 448] and a 0 pad scale byte"
+        },
+        {
+          "id": "record_head128",
+          "claim": "Head 128 (indexer K, FP8 cache): RMSNorm in fp32; GPT-J forward RoPE on the last 64 of the 128 dims in fp32 at (pos // ratio) * ratio; then one quant block over the bf16-rounded rotated row: scale = 2^ceil(log2(max(amax, 1e-4) / 448)), OCP e4m3fn (tl.float8e4nv) bytes on every arch. Page of B entries: B x 128 fp8 bytes then B x 4-byte fp32 scale (the 4 packed UE8M0 bytes only when mqa_logits_use_mx_scales(), CUDA SM100)",
+          "source": [
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:812-887",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:1180-1195",
+            "vllm/utils/deep_gemm.py:630-639",
+            "vllm/models/deepseek_v4/attention.py:1019-1036"
+          ],
+          "status": "one_model",
+          "checked": "read; on the csa_tp4 r3 capture (rank0, step 7) the indexer k_cache pages are [81, 64, 132] uint8 = 64 x 128 data + 64 x 4 scale bytes; the 5120 live rows decode as e4m3fn with |max| in [224, 448] and power-of-two fp32 scales"
+        }
+      ]
+    },
+    "index_topk": {
+      "template": null,
+      "native_sources": [
+        {
+          "file": "vllm/models/deepseek_v4/attention.py",
+          "symbol": "DeepseekV4Indexer.forward, DeepseekV4Indexer._q_rope_quant, DeepseekV4Indexer._wq_b_proj, _fill_short_context_topk_indices, _sparse_indexer_and_attn",
+          "role": "the short-context shortcut, the index q projection, the q RoPE + quant and when the indexer op runs"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py",
+          "symbol": "FusedIndexerQRopeQuantTritonKernel, fused_indexer_q_rope_quant",
+          "role": "index q: GPT-J RoPE, bf16 rounding, per (token, head) power-of-two fp8 scale folded into the head weights"
+        },
+        {
+          "file": "vllm/model_executor/layers/sparse_attn_indexer.py",
+          "symbol": "SparseAttnIndexer.forward_hip",
+          "role": "ROCm dispatch to torch.ops.vllm.rocm_aiter_sparse_attn_indexer"
+        },
+        {
+          "file": "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+          "symbol": "rocm_aiter_sparse_attn_indexer, rocm_fp8_paged_mqa_logits, rocm_fp8_paged_mqa_logits_triton, _fp8_paged_mqa_logits_decode_kernel",
+          "role": "decode logits over the compressed indexer K cache and the top-k call"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "is_indexer_top_k_enabled, is_indexer_top_k_supported",
+          "role": "aiter's indexer top-k is gfx950-only; gfx942 uses torch.ops._C.top_k_per_row_decode"
+        }
+      ],
+      "inputs": {},
+      "derived": {},
+      "op_params": {},
+      "ref": {
+        "note": "O2 (contract_ref_emit_attn): the float64 reference's parameters of the indexer selection, each from the facts it cites. Tensor names are relative to the indexer module. The kernel's top-k output order is not captured (Freeze canonicalises the rows): the reference walks the selected entries in ascending order, which changes only the split-K slices of the decode.",
+        "tensors": {
+          "value": {
+            "q_b": "wq_b.weight",
+            "q_b_scale": "wq_b.weight_scale_inv",
+            "weights": "weights_proj.weight",
+            "compressor": "compressor",
+            "key_cache": "k_cache"
+          },
+          "facts": [
+            "index_q",
+            "dispatch"
+          ]
+        },
+        "weights_fmt": {
+          "value": "bf16",
+          "facts": [
+            "index_q"
+          ]
+        },
+        "q_fmt": {
+          "value": {
+            "gfx942": "fp8_e4m3fnuz"
+          },
+          "facts": [
+            "index_q"
+          ]
+        },
+        "q_fp8_max": {
+          "value": {
+            "gfx942": 224.0
+          },
+          "facts": [
+            "index_q"
+          ]
+        },
+        "q_amax_floor": {
+          "value": 0.0001,
+          "facts": [
+            "index_q"
+          ]
+        },
+        "key_read_fmt": {
+          "value": {
+            "gfx942": "fp8_e4m3fnuz"
+          },
+          "facts": [
+            "k_fp8_flavour"
+          ]
+        },
+        "key_scale": {
+          "value": "fp32",
+          "facts": [
+            "logits_topk"
+          ]
+        },
+        "relu_nan": {
+          "value": "maxnum",
+          "facts": [
+            "logits_relu"
+          ]
+        },
+        "tie_rel": {
+          "value": 0.0,
+          "facts": [
+            "logits_topk"
+          ]
+        },
+        "short_context": {
+          "value": "every_entry",
+          "facts": [
+            "short_context"
+          ]
+        },
+        "walk_order": {
+          "value": "ascending",
+          "facts": [
+            "logits_topk"
+          ]
+        }
+      },
+      "out_of_scope": [],
+      "facts": [
+        {
+          "id": "short_context",
+          "claim": "When the indexer metadata's max_seq_len // compress_ratio <= index_topk and no CUDA-graph capture is in progress, the indexer computes no logits: after running the compressor it writes [0, 1, .., (pos + 1) // ratio - 1, -1, ..] (every compressed entry) into topk_indices_buffer. With ratio 4 and index_topk 512 that covers contexts up to 2048 tokens, so those steps' selection is exact",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:75-91",
+            "vllm/models/deepseek_v4/attention.py:1105-1143"
+          ],
+          "status": "source_read",
+          "checked": "read; consistent with the T6 r3 csa / csa_hash captures, whose ctx-1024 steps are exact while longer contexts vary"
+        },
+        {
+          "id": "index_q",
+          "claim": "index q = wq_b(qr) viewed [tokens, index_n_heads, 128] (on the aiter fp8 path qr arrives pre-quantised per 1x128 from fused_qk_rmsnorm_group_quant and wq_b runs apply_pre_quantized_block_scaled_mm). fused_indexer_q_rope_quant rotates the last 64 dims (GPT-J pairs) in fp32, rounds the rotated values to bf16, takes scale = 2^ceil(log2(max(amax, 1e-4) / fp8_max)) per (token, head) with fp8_max 224 for e4m3fnuz (gfx942) else 448, stores div_rn(value, scale) as e4m3fnuz on gfx942, and returns weights = float(weights_proj(x)) * scale * index_head_dim**-0.5 * index_n_heads**-0.5 (fp32)",
+          "source": [
+            "vllm/models/deepseek_v4/attention.py:1087-1103",
+            "vllm/models/deepseek_v4/attention.py:1145-1185",
+            "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py:94-207",
+            "vllm/models/deepseek_v4/common/ops/fused_indexer_q.py:209-241"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "k_fp8_flavour",
+          "claim": "On gfx942 the decode logits for ratio 4 (page size % 64 == 0) run rocm_fp8_paged_mqa_logits_triton, which views the indexer K bytes as current_platform.fp8_dtype() = e4m3fnuz, while the compressor wrote them as OCP e4m3fn (record_head128). The same bits read as e4m3fnuz are half the e4m3fn value (vLLM's normalize_e4m3fn_to_e4m3fnuz doubles weight scales for this reason) and the byte 0x80 (OCP -0.0) reads as NaN. Every logit is therefore half of the encoded one (a uniform factor: the ranking is unchanged) except at entries holding a 0x80 byte, whose dot product is NaN; how the kernel's tl.maximum(NaN, 0) and the top-k then treat it was not read",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:543-622",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:624-692",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:789-806",
+            "vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py:868-882",
+            "vllm/model_executor/layers/quantization/utils/w8a8_utils.py:109-130"
+          ],
+          "status": "one_model",
+          "checked": "read; verified on the csa_tp4 r3 capture (rank0, step 7, pos 20480): the 5120 live indexer K rows decode as e4m3fn with |max| exactly in [224, 448], and 14 of their 655360 bytes are 0x80. The fnuz view was read in the kernel, not run"
+        },
+        {
+          "id": "logits_topk",
+          "claim": "Decode logit of compressed position j < the row's compressed length: sum over heads of max(q_h . k_j, 0) * w_h, times the entry's fp32 K scale (fp8 tl.dot with fp32 accumulation). The 512 positions per row come from torch.ops._C.top_k_per_row_decode on gfx942 (aiter's indexer top-k is enabled only on gfx950) into topk_indices_buffer as local compressed positions, -1 padded; the order of the selected positions is the kernel's, not sorted, and ties between equal logits are the kernel's choice, so compare the selected set",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:543-622",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1357-1473",
+            "vllm/_aiter_ops.py:2917-2962",
+            "csrc/sampler.cu:805-986"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "logits_relu",
+          "claim": "The decode logits kernel's relu is s = tl.maximum(s, 0.0) on the fp32 dot of the fp8 key rows with the fp8 query; Triton's tl.maximum with the default propagate_nan=NONE lowers to the IEEE maxNum, so a key whose bytes read as NaN (an e4m3fn 0x80 byte viewed as e4m3fnuz, k_fp8_flavour) contributes max(NaN, 0) = 0 for every head: its logit is a finite 0 (times its scale), not NaN",
+          "source": [
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:543-622"
+          ],
+          "status": "one_model",
+          "checked": "T6c2 validate_refs2 on the r4 DeepSeek-V4-Flash csa / csa_hash captures: scoring the reader-decoded keys with a maxNum relu, the reference's own top-512 equals the captured selection on every long-context step (c2_work/NOTES_A.md finding 1)"
+        },
+        {
+          "id": "dispatch",
+          "claim": "SparseAttnIndexer.forward_hip calls torch.ops.vllm.rocm_aiter_sparse_attn_indexer whenever aiter is enabled (or on gfx950 / gfx11); the DSv4 indexer passes skip_k_cache_insert=True because the compressor already wrote the K cache, and topk_indices_buffer is reset to -1 for the batch before the top-k",
+          "source": [
+            "vllm/model_executor/layers/sparse_attn_indexer.py:1163-1208",
+            "vllm/models/deepseek_v4/attention.py:1048-1060",
+            "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1244-1268"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

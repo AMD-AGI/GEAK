@@ -229,9 +229,15 @@ def test_measurement_identity_tracks_mode_files_and_gpu(ws, tmp_path):
 
 # 8. gpu_lock correlation
 def _lock_env(tmp_path, **kw):
+    # The fake GPU 97 is locked in a private dir, never the team's shared /tmp/team_gpu_locks; a
+    # multinode pin / lease dir or an outer lease from the caller would redirect or refuse the lock.
     env = dict(os.environ, GEAK_GPU_USE_LOG=str(tmp_path / "use.log"), GEAK_GPU_REQUIRE_IDLE="0",
-               KERNEL_ENV_SKIP_ENUM_REAP="1", KERNEL_ENV_KEEP_ARCH="1")
-    for k in ("GEAK_ENGINEER_ID", "GEAK_RECORDER_INV_ID", "GEAK_GPU_ALLOWED"):
+               KERNEL_ENV_SKIP_ENUM_REAP="1", KERNEL_ENV_KEEP_ARCH="1",
+               KERNEL_EXTRACT_LOCK_DIR=str(tmp_path / "gpu_locks"))
+    for k in ("GEAK_ENGINEER_ID", "GEAK_RECORDER_INV_ID", "GEAK_GPU_ALLOWED",
+              "GEAK_MN_STATE", "GEAK_MN_HOP", "GEAK_MN_LEASE_DIR",
+              "GEAK_GPU_LEASE_ACTIVE", "GEAK_GPU_LEASE_IDS",
+              "GEAK_GPU_REAP_ROOT", "GEAK_GPU_REAP_SIGNATURES", "TORCH_EXTENSIONS_DIR"):
         env.pop(k, None)
     env.update(kw)
     return env
@@ -249,6 +255,7 @@ def test_gpu_lock_log_is_unchanged_without_ids(tmp_path):
                    capture_output=True)
     line = json.loads((tmp_path / "use.log").read_text().splitlines()[-1])
     assert set(line) == {"t", "gpu", "pool", "pid", "mode", "wait_s"}
+    assert (tmp_path / "gpu_locks" / "gpu_97.lock").exists()   # private lock dir, not the team's
 
 
 def test_gpu_lock_drops_a_malformed_id(tmp_path):

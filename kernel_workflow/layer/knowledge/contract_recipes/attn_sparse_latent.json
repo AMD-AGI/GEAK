@@ -1,0 +1,95 @@
+{
+  "id": "attn_sparse_latent",
+  "about": "Low-rank (latent) sparse attention without a fused qkv / o_proj: a fused q-lora | kv projection, q / kv RMSNorm, a single latent kv row per token (shared by K and V) in a sliding-window cache with packed fp8 records, optionally a compressor that pools every compress_ratio tokens into a compressed cache and an indexer that selects the top-k compressed entries per query; attention over the window rows (+ compressed / selected entries) with a per-head sink, inverse rope, a grouped low-rank output projection and the tensor-parallel all-reduce, all inside one captured attention call. One stage checked at that boundary (finer cuts have no captured boundary); kv: true with a kv_write_skip naming every cache the call writes. Three variants by the layer's weights: window only, + compressor, + compressor and indexer.",
+  "match": {
+    "require_boundaries": ["self_attn"],
+    "require_weight_roles": ["self_attn.q_lora_kv_proj", "self_attn.o_a_proj", "self_attn.o_b_proj"],
+    "forbid_weight_roles": ["self_attn.qkv_proj", "self_attn.o_proj"]
+  },
+  "frameworks": ["vllm"],
+  "order": 13,
+  "skip_report": "partial",
+  "stages": [
+    {
+      "id": "attn",
+      "when": "!has_compressor",
+      "tp": "$tp",
+      "native_op": "sliding-window sparse latent attention: q / kv projections + norms + rope, current token's latent row written to the window cache, attention over the window rows with per-head sink, inverse rope, grouped o_a, o_b + all-reduce",
+      "inputs": [
+        {"name": "positions", "shape": "[w]", "dtype": "int64", "layout": "row", "rank": "all (replicated)", "draw": "keep"},
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [{"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": "$attn_weights",
+      "kv": true,
+      "kv_write_skip": "no kv_write form declares these writes (the kv_write layout describes one paged K / V cache of bf16 / fp8 elements; this call writes packed records, entry-unit compressed caches or several caches): this call writes $kv_cache_list. The writes are checked by the layer unittest's sequence cases, not by the stage gate (known gap: a candidate that skips a cache write passes single-step stage cases).",
+      "consumes": ["core_in"],
+      "produces": ["core_out", "kv_written"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "sparse_latent_attn", "backend": "vllm/rocm_sparse_mla_dsv4", "deploy": {"select": "window"}},
+      "reference_templates": ["decode_attention"],
+      "note": "window cache only (no compressor weights). W lists every loaded tensor of the attention module.",
+      "native": [{"backend": "rocm_sparse_mla_dsv4", "op": "sparse_mla_decode"}, {"backend": "fp8_bpreshuffle_linear", "op": "linear"}],
+      "native_ar": {"backend": "tp_all_reduce", "op": "all_reduce"},
+      "ref_helpers": ["L.unshuffle_bpreshuffle", "L.fp8_block_linear", "L.rmsnorm", "L.rope_tail(is_neox=False)", "L.ds_mla_decode", "L.ds_mla_encode", "L.split_decode_attention(p_fmt=, splits=)", "L.inverse_rope", "L.grouped_linear", "L.allreduce"],
+      "ref_weights": {"qkv": "self_attn.q_lora_kv_proj", "q_norm": "self_attn.q_norm", "kv_norm": "self_attn.kv_norm", "q_b": "self_attn.q_b_proj", "o_a": "self_attn.o_a_proj", "o_b": "self_attn.o_b_proj", "sink": "$sink_weight", "rotary": "self_attn.rotary_emb.cos_sin_cache"},
+      "ref_note": "q / kv: the fused q-lora | kv projection (fp8, B-preshuffled after load: its block scale is the attention module's own scale tensor; activation quant scale_op / q_op 'mul_recip'), split into qr | kv. q path: qr RMSNorm (q_norm weight) -> fp8 group-128 quant (mul_recip) -> wq_b -> per-head RMSNorm WITHOUT weight -> GPT-J (interleaved) rope on the LAST ROPE_DIM dims (rope_tail). kv path: kv RMSNorm (kv_norm weight) -> rope_tail on the current kv row. Output: inverse rope on the attention output, the grouped low-rank o_a projection (o groups per rank), o_b (B-preshuffled) and the tensor-parallel all-reduce. Attention: the current sequence's window rows of the captured window cache (packed records: ds_mla_decode) plus the current row, softmax with the per-head sink, V = the latent row. Kernel walk (split-K sparse decode over the gathered list: window rows, then the compressed / selected entries in index-buffer order; per-split running max from -inf, P rounded to bf16 for the PV dot, sink only in the combine; the split count from the backend's heuristic on the ragged index BUFFER width): L.split_decode_attention(p_fmt='bf16', tile=, splits=) -- the exact softmax leaves 2-3% on the captures. Numerics: the stage re-rounds intermediates it computed (qr and z fp8 quants, bf16 P): derive with L.requant_flip_bound + L.max_over (reference notes), never above the derivation.",
+      "ref": "attn"
+    },
+    {
+      "id": "attn",
+      "when": ["has_compressor", "!has_indexer"],
+      "tp": "$tp",
+      "native_op": "sparse latent attention with a compressed long-range cache: q / kv projections + norms + rope, window cache write, compressor (pool every compress_ratio tokens, RMSNorm, rope, packed record into the compressed cache at group end), attention over the window rows and every compressed entry with per-head sink, inverse rope, grouped o_a, o_b + all-reduce",
+      "inputs": [
+        {"name": "positions", "shape": "[w]", "dtype": "int64", "layout": "row", "rank": "all (replicated)", "draw": "keep"},
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [{"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": "$attn_weights",
+      "kv": true,
+      "kv_write_skip": "no kv_write form declares these writes (the kv_write layout describes one paged K / V cache of bf16 / fp8 elements; this call writes packed records, entry-unit compressed caches or several caches): this call writes $kv_cache_list. The writes are checked by the layer unittest's sequence cases, not by the stage gate (known gap: a candidate that skips a cache write passes single-step stage cases).",
+      "consumes": ["core_in"],
+      "produces": ["core_out", "kv_written"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "sparse_latent_attn", "backend": "vllm/rocm_sparse_mla_dsv4", "deploy": {"select": "all"}},
+      "reference_templates": ["decode_attention"],
+      "note": "compressor, no indexer: every compressed entry is attended (compress ratio $compress_ratio).",
+      "native": [{"backend": "rocm_sparse_mla_dsv4", "op": "sparse_mla_decode"}, {"backend": "dsv4_compressor_indexer", "op": "compress"}, {"backend": "fp8_bpreshuffle_linear", "op": "linear"}],
+      "native_ar": {"backend": "tp_all_reduce", "op": "all_reduce"},
+      "ref_helpers": ["L.unshuffle_bpreshuffle", "L.fp8_block_linear", "L.rmsnorm", "L.rope_tail(is_neox=False)", "L.ds_mla_decode", "L.ds_mla_encode", "L.split_decode_attention(p_fmt=, splits=)", "L.inverse_rope", "L.grouped_linear", "L.allreduce", "L.compress_pool"],
+      "ref_weights": {"qkv": "self_attn.q_lora_kv_proj", "q_norm": "self_attn.q_norm", "kv_norm": "self_attn.kv_norm", "q_b": "self_attn.q_b_proj", "o_a": "self_attn.o_a_proj", "o_b": "self_attn.o_b_proj", "sink": "$sink_weight", "rotary": "self_attn.rotary_emb.cos_sin_cache", "compressor": "self_attn.compressor"},
+      "ref_note": "q / kv: the fused q-lora | kv projection (fp8, B-preshuffled after load: its block scale is the attention module's own scale tensor; activation quant scale_op / q_op 'mul_recip'), split into qr | kv. q path: qr RMSNorm (q_norm weight) -> fp8 group-128 quant (mul_recip) -> wq_b -> per-head RMSNorm WITHOUT weight -> GPT-J (interleaved) rope on the LAST ROPE_DIM dims (rope_tail). kv path: kv RMSNorm (kv_norm weight) -> rope_tail on the current kv row. Output: inverse rope on the attention output, the grouped low-rank o_a projection (o groups per rank), o_b (B-preshuffled) and the tensor-parallel all-reduce. Compressor: its state cache holds the fp32 kv / score rows of the open group; at a group end (position + 1 divisible by COMPRESS_RATIO) compress_pool -> RMSNorm -> rope at the group's first position -> packed record (ds_mla_encode). Attention: window rows + every compressed entry of the sequence (no selection), sink as above. Kernel walk (split-K sparse decode over the gathered list: window rows, then the compressed / selected entries in index-buffer order; per-split running max from -inf, P rounded to bf16 for the PV dot, sink only in the combine; the split count from the backend's heuristic on the ragged index BUFFER width): L.split_decode_attention(p_fmt='bf16', tile=, splits=) -- the exact softmax leaves 2-3% on the captures. Numerics: the stage re-rounds intermediates it computed (qr and z fp8 quants, bf16 P): derive with L.requant_flip_bound + L.max_over (reference notes), never above the derivation.",
+      "ref": "attn"
+    },
+    {
+      "id": "attn",
+      "when": ["has_compressor", "has_indexer"],
+      "tp": "$tp",
+      "native_op": "sparse latent attention with an indexer: q / kv projections + norms + rope, window cache write, compressor (pooled entries every compress_ratio tokens), indexer (own q projection, own compressor and fp8 key cache, per-head weights; scores every compressed entry and writes the top-k entry indices into the parent-supplied index buffer), attention over the window rows and the selected entries with per-head sink, inverse rope, grouped o_a, o_b + all-reduce",
+      "inputs": [
+        {"name": "positions", "shape": "[w]", "dtype": "int64", "layout": "row", "rank": "all (replicated)", "draw": "keep"},
+        {"name": "ln1_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [{"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": "$attn_weights",
+      "kv": true,
+      "kv_write_skip": "no kv_write form declares these writes (the kv_write layout describes one paged K / V cache of bf16 / fp8 elements; this call writes packed records, entry-unit compressed caches or several caches): this call writes $kv_cache_list. The writes are checked by the layer unittest's sequence cases, not by the stage gate (known gap: a candidate that skips a cache write passes single-step stage cases).",
+      "consumes": ["core_in"],
+      "produces": ["core_out", "kv_written"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "sparse_latent_attn", "backend": "vllm/rocm_sparse_mla_dsv4", "deploy": {"select": "indexer"}},
+      "reference_templates": ["decode_attention"],
+      "note": "compressor + indexer: top-$index_topk compressed entries per query are attended. The indexer writes its selection into a buffer the parent model hands the layer constructor (ctor extra, layer_weights/ctor.json); its rows are an unordered index set, which Freeze canonicalises (sorted ascending, negative padding last) and declares in op_spec index_sets: compare the selection as a set, never by position.",
+      "native": [{"backend": "rocm_sparse_mla_dsv4", "op": "sparse_mla_decode"}, {"backend": "dsv4_compressor_indexer", "op": "compress"}, {"backend": "dsv4_compressor_indexer", "op": "index_topk"}, {"backend": "fp8_bpreshuffle_linear", "op": "linear"}],
+      "native_ar": {"backend": "tp_all_reduce", "op": "all_reduce"},
+      "ref_helpers": ["L.unshuffle_bpreshuffle", "L.fp8_block_linear", "L.rmsnorm", "L.rope_tail(is_neox=False)", "L.ds_mla_decode", "L.ds_mla_encode", "L.split_decode_attention(p_fmt=, splits=)", "L.inverse_rope", "L.grouped_linear", "L.allreduce", "L.compress_pool", "L.fp8_rows_decode", "L.indexer_scores(relu_nan=)", "L.topk_ties", "L.native_index_rows"],
+      "ref_weights": {"qkv": "self_attn.q_lora_kv_proj", "q_norm": "self_attn.q_norm", "kv_norm": "self_attn.kv_norm", "q_b": "self_attn.q_b_proj", "o_a": "self_attn.o_a_proj", "o_b": "self_attn.o_b_proj", "sink": "$sink_weight", "rotary": "self_attn.rotary_emb.cos_sin_cache", "compressor": "self_attn.compressor", "indexer": "self_attn.indexer"},
+      "ref_note": "q / kv: the fused q-lora | kv projection (fp8, B-preshuffled after load: its block scale is the attention module's own scale tensor; activation quant scale_op / q_op 'mul_recip'), split into qr | kv. q path: qr RMSNorm (q_norm weight) -> fp8 group-128 quant (mul_recip) -> wq_b -> per-head RMSNorm WITHOUT weight -> GPT-J (interleaved) rope on the LAST ROPE_DIM dims (rope_tail). kv path: kv RMSNorm (kv_norm weight) -> rope_tail on the current kv row. Output: inverse rope on the attention output, the grouped low-rank o_a projection (o groups per rank), o_b (B-preshuffled) and the tensor-parallel all-reduce. Compressor as for the compressed-cache variant (and the indexer's own compressor into its fp8 key cache: fp8_rows_decode). Indexer: indexer_scores (sum over heads of relu(q_h . k) * w_h) over the sequence's compressed entries, top INDEX_TOPK with topk_ties (selection is discrete: entries whose score gap is within the rounding of the native chain may swap; adopt the captured selection there). The indexer writes its selection into a buffer the parent model supplies to the layer constructor: its rows are an unordered index set, which Freeze canonicalises (sorted, negative padding last) and declares in op_spec index_sets; compare selections as sets. Kernel walk (split-K sparse decode over the gathered list: window rows, then the compressed / selected entries in index-buffer order; per-split running max from -inf, P rounded to bf16 for the PV dot, sink only in the combine; the split count from the backend's heuristic on the ragged index BUFFER width): L.split_decode_attention(p_fmt='bf16', tile=, splits=) -- the exact softmax leaves 2-3% on the captures. Numerics: the stage re-rounds intermediates it computed (qr and z fp8 quants, bf16 P): derive with L.requant_flip_bound + L.max_over (reference notes), never above the derivation. Index keys: decode as the reader does (fp8_rows_decode fmt='fp8_e4m3fnuz': written e4m3fn, so byte 0x80 reads NaN) and score with indexer_scores(relu_nan='maxnum') (the logits kernel's relu is a maxNum: NaN dot -> 0). Judge the selection as a SET; per step the capture keeps the native rows (L.native_index_rows(S.extra(r, i), <buffer of op_spec index_sets>)): topk_ties(..., native_ids=) adopts them only for ties / NaN entries and counts the adoptions.",
+      "ref": "attn"
+    }
+  ],
+  "checks": [
+    {"name": "self_attn", "stages": ["attn"], "boundary": "self_attn"}
+  ]
+}

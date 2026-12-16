@@ -1,0 +1,47 @@
+{
+ "note": "sha256 of the six draft files of contract_draft.draft on these fixture tasks, run by tests/_w2_draft_sha.py against the pre-W2 tree (robust2 edaa70f0); keyed by task and by whether torch imports (the attention ref family needs it). Regenerate only for an intended draft change: python3 tests/_w2_draft_sha.py <pre-change scripts dir> fixtures/w2_tables/<task> fixtures/w2_tables/model <empty work dir> (in a no-torch venv and in a torch image). 2026-11-30: stages.json / draft_stages.json (both envs) and the torch draft_report.json regenerated for the attn_sparse_latent template request (sparse_latent_attn on vllm/rocm_sparse_mla_dsv4); 2026-12-01: the no_torch draft_report.json entries regenerated in a no-torch venv (the same request adds one sparse_latent_attn entry to resolve_notes and to version_mismatch).",
+ "files": [
+  "stages.json",
+  "draft_stages.json",
+  "ref_stages.py",
+  "draft_ref_stages.py",
+  "native_sources.json",
+  "draft_report.json"
+ ],
+ "dsv4_old": {
+  "no_torch": {
+   "draft_ref_stages.py": "2098f553b692e30869eac23c9bc8e00501222d0ae0fd88f005c35a9f10dc11af",
+   "draft_report.json": "bcfa215a3228c5def428022994ab314734987db5c70c0fd50951b161cb40bc71",
+   "draft_stages.json": "3b5763d42f8066338e9d21f56eaacc7fc406776f22dcb3b69a881850b36b5b18",
+   "native_sources.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+   "ref_stages.py": "2098f553b692e30869eac23c9bc8e00501222d0ae0fd88f005c35a9f10dc11af",
+   "stages.json": "3b5763d42f8066338e9d21f56eaacc7fc406776f22dcb3b69a881850b36b5b18"
+  },
+  "torch": {
+   "draft_ref_stages.py": "c3459b19dd10118003ba7b1aa1fb6850ed7c4a0bded4d14b60aaee7946a6e014",
+   "draft_report.json": "6dcde72c81be168d3d61baba03b8ab2aaf908bcec9d2ab028d0a320a9e0a11ed",
+   "draft_stages.json": "3b5763d42f8066338e9d21f56eaacc7fc406776f22dcb3b69a881850b36b5b18",
+   "native_sources.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+   "ref_stages.py": "c3459b19dd10118003ba7b1aa1fb6850ed7c4a0bded4d14b60aaee7946a6e014",
+   "stages.json": "3b5763d42f8066338e9d21f56eaacc7fc406776f22dcb3b69a881850b36b5b18"
+  }
+ },
+ "dsv4_new": {
+  "no_torch": {
+   "draft_ref_stages.py": "3d52b9c138b00b36bd9a812b88aaecc2c5c5c0254f27886f095d2177e0ed757b",
+   "draft_report.json": "0c87fca22f73fb934cf8879b29b474d73d819a780800d113cb99266e7ba8f23c",
+   "draft_stages.json": "1563ab0bf9d084f683b71048e929cdfac6a2e4ce864cb4439295b7218b94dcca",
+   "native_sources.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+   "ref_stages.py": "3d52b9c138b00b36bd9a812b88aaecc2c5c5c0254f27886f095d2177e0ed757b",
+   "stages.json": "1563ab0bf9d084f683b71048e929cdfac6a2e4ce864cb4439295b7218b94dcca"
+  },
+  "torch": {
+   "draft_ref_stages.py": "7f6391d35075732c6005a03616ff5fe35abbc4ff255fb4bb2851e6ed2e915604",
+   "draft_report.json": "bc3f39de80a1573a4046c71bfac54322c96814e4b198aecbddc0d92fa5c33be7",
+   "draft_stages.json": "1563ab0bf9d084f683b71048e929cdfac6a2e4ce864cb4439295b7218b94dcca",
+   "native_sources.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+   "ref_stages.py": "7f6391d35075732c6005a03616ff5fe35abbc4ff255fb4bb2851e6ed2e915604",
+   "stages.json": "1563ab0bf9d084f683b71048e929cdfac6a2e4ce864cb4439295b7218b94dcca"
+  }
+ }
+}

@@ -1,0 +1,20 @@
+{
+ "layer_class": "vllm.models.deepseek_v4.amd.model:DeepseekV4DecoderLayer",
+ "extras": {
+  "topk_indices_buffer": {
+   "shape": [
+    8192,
+    512
+   ],
+   "dtype": "int32",
+   "share_id": 0
+  },
+  "aux_stream_list": {
+   "streams": 3
+  },
+  "fuse_heterogeneous_shared_expert": false
+ },
+ "skipped_tensors": [
+  "attrs:attn.topk_indices_buffer"
+ ]
+}

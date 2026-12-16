@@ -438,6 +438,127 @@ const lanesOf = (trace) => trace.lanes.map((l) => `${l.lang}:${l.mode}`).sort().
     ok(a.expert_skills_dir === '', 'declared gfx1151 derives no expert_skills_dir', a.expert_skills_dir);
   }
 
+  // -------------------------------------------------------------------------
+  console.log('\n# Z. mode=layer: ONE nested layer/layer_author.js (nested=true, direct, no Optimize)');
+  {
+    const LMA = require(path.join(WF_DIR, 'layer', 'layer_mode_args.js'));
+    const LBASE = { workflow_dir: WF_DIR, mode: 'layer', task_dir: '/ev/layers/dsv4_attn_task', gpu_ids: '0+1+2+3' };
+    // a build() whose workflow() returns a layer_author-shaped result
+    const buildL = (a, lr) => {
+      const t = build(a, {}).trace;
+      return { trace: t, run: () => {
+        const fnBody = BODY;
+        const g = {
+          args: a, phase: (x) => t.phases.push(x), log: (m) => t.logs.push(m),
+          workflow: async (ref, wa) => { t.workflowCalls.push({ scriptPath: ref.scriptPath, args: wa }); return lr; },
+          agent: async (pr, o) => { const label = (o && o.label) || ''; t.agentLabels.push(label); t.prompts.push({ label, prompt: pr }); return { written: true, ok: true }; },
+          parallel: async (th) => Promise.all(th.map((x) => x().catch(() => null))),
+          pipeline: async (items) => items,
+          budget: { total: null, spent: () => 0, remaining: () => Infinity },
+        };
+        return new Function(...Object.keys(g), `return (async () => { ${fnBody} })();`)(...Object.values(g));
+      } };
+    };
+    const LR = { status: 'delivered', validation_status: 'delivered', nested: true, eval_dir: '/ev',
+      llm_timeline: { schema: 'geak.agent_timeline/1', workflow: 'layer_author', events: [{ seq: 0 }], nested: [] } };
+    {
+      const { run, trace } = buildL({ ...LBASE }, LR);
+      const r = await run();
+      const c = trace.workflowCalls;
+      ok(c.length === 1, 'mode=layer: exactly one workflow() call', c.length);
+      ok(c[0] && c[0].scriptPath === `${WF_DIR}/layer/layer_author.js`, 'mode=layer: scriptPath = layer/layer_author.js', c[0] && c[0].scriptPath);
+      const la = (c[0] || {}).args || {};
+      ok(la.nested === true && la.mode === 'author' && la.route === 'direct' && la.direct_fallback === 'none' && la.budget === 0
+        && la.workflow_dir === WF_DIR && la.task_dir === LBASE.task_dir && la.gpu_ids === '0+1+2+3',
+        'mode=layer: nested, layer_mode author -> mode author, direct, no fallback, budget 0, workflow_dir, task_dir, gpu_ids', JSON.stringify(la));
+      ok(la.direct_speed_refines === 3 && la.direct_speed_target === 1.0 && la.direct_speed_minutes === 60,
+        'mode=layer: the direct speed refines at their defaults (3 rounds below 1.0x, 60 min)', JSON.stringify(la));
+      ok(!('layer_mode' in la) && !('kernel_path' in la), 'mode=layer: no dispatcher-only arg reaches layer_author', Object.keys(la).join(','));
+      ok(r === LR, 'mode=layer: returns the layer_author result as is (nested: true)', JSON.stringify(r));
+      ok(trace.phases.join() === 'Layer', 'mode=layer: phase Layer only (no Freeze / Discover / Bakeoff)', trace.phases.join());
+      ok(trace.agentLabels.join() === 'file_writer:persist_llm_stats', 'mode=layer: the dispatcher renders the run report from llm_timeline', trace.agentLabels.join());
+      const rp = (trace.prompts[0] || {}).prompt || '';
+      ok(rp.includes('/ev/reports/trace/agent_timeline.json') && rp.includes('geak_report.py" --eval-dir "/ev"') && rp.includes('"workflow":"layer_author"'),
+        'mode=layer: run report = the pass-through writer on the layer eval dir', rp.slice(0, 200));
+      ok(JSON.stringify(la) === JSON.stringify(LMA.layerModeArgs(LBASE, WF_DIR)), 'mode=layer: forwards exactly layerModeArgs(args)');
+    }
+    {
+      // kernel_path not required; MODE normalized; layer_mode=requalify -> layer_author mode=requalify; speed knobs pass through
+      const a = { ...LBASE, mode: '  LAYER ', layer_mode: 'Requalify', old_kernel_src: '/old/ks', old_task_dir: '/old/t',
+        direct_speed_refines: 1, direct_speed_target: 1.2, direct_fixes: 1, llm_stats: 'false', expected_gfx: 'gfx950',
+        expected_target: 'unknown', gpu_mode: 'pin', task: 'free text' };
+      const { run, trace } = buildL(a, { status: 'requalified', nested: true });
+      await run();
+      const la = (trace.workflowCalls[0] || {}).args || {};
+      ok(la.mode === 'requalify' && la.old_kernel_src === '/old/ks' && la.old_task_dir === '/old/t', 'layer_mode=Requalify -> mode=requalify (+ old_* args)', JSON.stringify(la));
+      ok(la.direct_speed_refines === 1 && la.direct_speed_target === 1.2 && la.direct_speed_minutes === 60 && la.direct_fixes === 1
+        && la.llm_stats === 'false' && la.expected_gfx === 'gfx950' && la.task === 'free text',
+        'layer_author arguments pass through; unset speed knobs get their defaults', JSON.stringify(la));
+      ok(!('expected_target' in la) && !('gpu_mode' in la), 'dispatcher-only args (expected_target, gpu_mode) are not forwarded', JSON.stringify(la));
+      ok(trace.agentLabels.length === 0, 'llm_stats=false: no run report agent');
+    }
+    {
+      // no run report without a timeline (e.g. load_failed), and a kernel_path is ignored (logged)
+      const { run, trace } = buildL({ ...LBASE, kernel_path: '/tmp/k' }, { status: 'load_failed', nested: true, eval_dir: '/ev' });
+      const r = await run();
+      ok(r.status === 'load_failed' && trace.agentLabels.length === 0, 'mode=layer: no llm_timeline -> no run report', trace.agentLabels.join());
+      ok(trace.logs.some((m) => /mode=layer: .*\(kernel_path unused\)/.test(m)), 'mode=layer: a kernel_path is logged as unused');
+      ok(!('kernel_path' in trace.workflowCalls[0].args), 'mode=layer: kernel_path is not forwarded');
+    }
+    // conflicts and required args: refused before any workflow() call
+    for (const [extra, re] of [
+      [{ optimizer: 'evo' }, /does not take args\.optimizer/],
+      [{ optimizer: 'greedy' }, /does not take args\.optimizer/],
+      [{ backends: ['hip'] }, /does not take args\.backends/],
+      [{ gpus_per_job: 4 }, /does not take args\.gpus_per_job/],
+      [{ gpus_per_job: '1' }, /does not take args\.gpus_per_job/],
+      [{ job_gpu_ids: '0,1' }, /does not take args\.job_gpu_ids/],
+      [{ kernel_lane_script: '/x/lane.js' }, /does not take args\.kernel_lane_script/],
+      [{ budget: 3 }, /runs no Optimize/],
+      [{ budget: '6' }, /runs no Optimize/],
+      [{ task_dir: '' }, /needs args\.task_dir/],
+      [{ task_dir: undefined }, /needs args\.task_dir/],
+      [{ gpu_ids: '' }, /needs args\.gpu_ids/],
+      [{ gpu_ids: undefined }, /needs args\.gpu_ids/],
+      [{ layer_mode: 'optimize' }, /layer_mode must be author or requalify/],
+    ]) {
+      const a = { ...LBASE, ...extra };
+      for (const k of Object.keys(extra)) if (extra[k] === undefined) delete a[k];
+      const { run, trace } = buildL(a, LR);
+      let m = null;
+      try { await run(); } catch (e) { m = e.message; }
+      ok(!!m && re.test(m) && trace.workflowCalls.length === 0, `mode=layer refuses ${JSON.stringify(extra)}`, m);
+    }
+    for (const extra of [{ budget: 0 }, { budget: '0' }, { backends: [] }, { optimizer: '' }]) {
+      const { run, trace } = buildL({ ...LBASE, ...extra }, LR);
+      let m = null;
+      try { await run(); } catch (e) { m = e.message; }
+      ok(!m && trace.workflowCalls.length === 1 && trace.workflowCalls[0].args.budget === 0, `mode=layer accepts ${JSON.stringify(extra)}`, m);
+    }
+    {
+      // route / direct_fallback / stage_ids are forwarded as given: layer_author (nested) refuses them itself
+      const { run, trace } = buildL({ ...LBASE, route: 'stages', direct_fallback: 'stages', stage_ids: 'a' }, LR);
+      await run();
+      const la = trace.workflowCalls[0].args;
+      ok(la.route === 'stages' && la.direct_fallback === 'stages' && la.stage_ids === 'a' && la.nested === true,
+        'mode=layer forwards route / direct_fallback / stage_ids as given (the nested layer_author refuses them)', JSON.stringify(la));
+    }
+    {
+      // the other modes still need kernel_path; the unknown-mode message names layer
+      let m = null;
+      try { await build({ workflow_dir: WF_DIR, mode: 'author' }, {}).run(); } catch (e) { m = e.message; }
+      ok(/kernel_path is required/.test(m || ''), 'mode=author still needs kernel_path', m);
+      m = null;
+      try { await build({ ...BASE, mode: 'layers' }, {}).run(); } catch (e) { m = e.message; }
+      ok(/unknown mode='layers'\. Use optimize \| author \| bakeoff \| layer\./.test(m || ''), 'unknown mode lists layer', m);
+    }
+    {
+      // the dispatcher meta names mode=layer and its Layer phase
+      const src = fs.readFileSync(DISPATCHER, 'utf8');
+      ok(/mode=layer/.test(src.slice(0, src.indexOf('phases:'))) && /title: 'Layer'/.test(src), 'meta: description / whenToUse name mode=layer; a Layer phase');
+    }
+  }
+
   console.log(failures === 0
     ? '\nPASS: mode dispatch + bake-off lane routing behave as specified.'
     : `\nFAILED: ${failures} assertion(s).`);

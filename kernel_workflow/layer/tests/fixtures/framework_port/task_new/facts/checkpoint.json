@@ -1,0 +1,32 @@
+{
+  "schema": "mk.prefix_checkpoint/1",
+  "source": "/nfs/data/DeepSeek-V4-Flash",
+  "layer": 4,
+  "keep_layers": 5,
+  "prune_version": 1,
+  "pruned_name": "DeepSeek-V4-Flash_L5_cf6e4e288e15",
+  "index_sha256": "128155b85a25dbed118996f48eb11044ee80b1bc27a400b3fe3a28b1e5bb2b14",
+  "config_sha256": "89cd06c76e2be52b5049724f7ee390085c8b8962b1de0bebffdb473740a29243",
+  "shards": {
+    "model-00001-of-00005.safetensors": {
+      "bytes": 4830668928,
+      "sha256": "94e79170dcee72d5f57333ecaf2c50a4ece9080ab12ff678082e3d085c1a8671"
+    },
+    "model-00002-of-00005.safetensors": {
+      "bytes": 4313753288,
+      "sha256": "bc22c439d96d2a6f8fb9409d7b435f78a3bedceaee351133c1751764ba539a1f"
+    },
+    "model-00003-of-00005.safetensors": {
+      "bytes": 4305867480,
+      "sha256": "d112bce70a3677c4ba812ab6f0c63d3501cc30ba7897d9a232d4c9a750599c4a"
+    },
+    "model-00004-of-00005.safetensors": {
+      "bytes": 4307548792,
+      "sha256": "8f58a2dd2bd0b2f8a8b99bdd6ee2a02f9eee41a4a0a54ca2c9813263451d535a"
+    },
+    "model-00005-of-00005.safetensors": {
+      "bytes": 2248225828,
+      "sha256": "991b3158eb75e3c37887f725ff51dc57851efcab9039a4af2953eefae5aef110"
+    }
+  }
+}

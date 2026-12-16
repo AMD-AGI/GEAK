@@ -19,9 +19,9 @@ with no kernel on this image), you **author one from scratch** in a target langu
 let the optimize loop improve it — all gated by the **immutable correctness oracle**. Use
 **GEAK** (the agent-driven kernel-authoring framework, supports HIP/Triton/FlyDSL) or the
 kernel `kernel_workflow`'s **author mode**
-([`author_engineer.md`](../../kernel_workflow/roles/author_engineer.md)). Correctness first,
-performance second. The authored kernel only counts when it **passes the oracle AND beats
-`best_known_ms`**.
+([`author_engineer.md`](../../kernel_workflow/roles/author_engineer.md)). Correctness is the gate;
+efficiency is designed in from the first cut. The authored kernel only counts when it **passes the
+oracle AND beats `best_known_ms`**.
 
 ## When to author (vs tune / swap)
 From the single-kernel ladder ([`optimize_single_kernel.md`](optimize_single_kernel.md)):
@@ -37,7 +37,7 @@ From the single-kernel ladder ([`optimize_single_kernel.md`](optimize_single_ker
 - **Triton** — always supported, fastest to iterate; the default author target for norms,
   rope, act, gated-delta, and general attention. See [`../languages/triton_amd/`](../languages/triton_amd/).
 - **FlyDSL** — aiter's Python kernel DSL, **JIT (no build step)**. The **preferred author
-  target for dense / quantized GEMM (esp. fp8 / A4W4 / mxfp4)**: the simplest correct
+  target for dense / quantized GEMM (esp. fp8 / A4W4 / mxfp4)**: the correct and efficient
   baseline calls aiter's production `flydsl_hgemm` / `flydsl_preshuffle_gemm_a8`
   (`out = a @ b.T (+bias)`), then the optimize loop tunes its **tile / split_k / preshuffle**
   knobs. Order FlyDSL FIRST for a GEMM head. See [`../languages/flydsl/`](../languages/flydsl/)
@@ -60,10 +60,13 @@ re-hash `reference_io_sha256` before trusting anything). `OP_SPEC` from `meta.js
   [`../operators/<op>/overview.md`](../operators/).
 - Hardware sanity for the FIRST cut only: right MFMA shape/dtype
   ([`../hardware/shared/`](../hardware/shared/)), FNUZ fp8 on gfx942, prefer
-  `matrix_instr_nonkdim=16`. Don't over-tune the baseline.
+  `matrix_instr_nonkdim=16`.
 
-### 2. Author the simplest implementation that PASSES the oracle
-Correctness first. Commit the passing baseline — optimization happens afterwards, not here.
+### 2. Author a correct and efficient implementation
+Estimate the op's memory / compute floor, pick a decomposition that fills every CU (split the reduction
+when the output is small), read memory coalesced and vectorized, then make it PASS the oracle. Commit
+the passing seed; the optimize loop tunes knobs and removes bottlenecks afterwards, it does not
+re-parallelize a serial design.
 
 ### 3. Optimize (the closed loop)
 Hand the passing baseline to the optimize loop (GEAK's profiling→optimization→validation
@@ -98,7 +101,8 @@ call site (`target_callable`) to the authored entry. If there's no Python seam �
 
 ## Pitfalls
 - **Optimizing before it passes** — correctness is the gate; a fast wrong kernel is worth 0.
-- **Over-engineering the baseline** — author the simplest correct version; let the loop tune.
+- **A structurally slow seed** — one workgroup doing all the work, or far fewer tasks than CUs; the
+  loop tunes knobs, it rarely rewrites the decomposition.
 - **Editing the oracle** — invalidates the result (anti-cheating).
 - **Hand-writing FlyDSL layout algebra** when `flydsl_hgemm` already gives a correct baseline.
 - **Authoring something with no rebind seam** — it can't reach the live path.

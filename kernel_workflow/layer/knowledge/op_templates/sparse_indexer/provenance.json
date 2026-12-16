@@ -1,0 +1,193 @@
+{
+  "template": "sparse_indexer",
+  "version": 2,
+  "written": "2026-11-17",
+  "changes": [
+    {
+      "version": 2,
+      "date": "2026-11-29",
+      "item": "K2",
+      "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+    }
+  ],
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in mk-vllm-001. Used: flydsl.compiler (kernel, jit), flydsl.expr (thread_idx, block_idx, SharedAllocator, rocdl.mfma_f32_16x16x32_fp8_fp8 / mfma_f32_16x16x16bf16_1k / cvt_pk_fp8_f32 / ds_bpermute / update_dpp / readlane), flydsl._mlir.dialects {arith, llvm, scf}, flydsl.expr.typing; all present in 0.4.0 (checked by import before use). FlyDSL refuses a jit whose module globals change between traces (a mutable module-level list was tried and rejected), so the stage keeps no mutable globals. An upgrade has to re-run template_gate.",
+    "recheck_on_upgrade": [
+      "flydsl",
+      "vllm (rocm_aiter_sparse_attn_indexer, minimax_m3 index_topk)",
+      "aiter (pa_mqa_logits)"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "this workflow's own templates (knowledge/op_templates/router_topk, decode_attention, mla_decode, read 2026-11-17)",
+      "files": [
+        "stage_router_topk.py",
+        "stage_decode_attention.py",
+        "stage_mla_decode.py",
+        "mk_stage.py",
+        "params.py",
+        "op_model.py"
+      ],
+      "took": [
+        "the interface and file structure (parameter block, grid-stride task loop, launcher, mk_stage scratch / ctl allocation, op_model bench layout, test layout)",
+        "the DPP row butterfly (router_topk _DPP_BFLY) for the relu-weighted head sum and the fold's amax",
+        "the fp8 / bf16 16x16 MFMA operand convention and C layout (decode_attention: lane holds column l % 16, rows 4 (l / 16) + i)",
+        "the fold pattern (mla_decode / decode_attention: the current token scored from the bits the stage writes; NaN-free stale cache, kv_reset / kv_readback)",
+        "stage scratch + completion flags (mk_runtime.scratch post / StandaloneCtx; the parallel flag wait mirrors SkeletonIO.wait_all)"
+      ],
+      "did_not_take": [
+        "router_topk's single-wave packed-key top-k (k up to 64): the indexer selects up to 4096 of up to ~10^6 candidates, so a radix select",
+        "router_topk's private arrival counters (a scratch the stage must leave zero): the epoch flags of docs/skeleton.md 3.1a instead"
+      ]
+    },
+    {
+      "source": "vLLM 0.32.1rc1 ROCm path of GlmMoeDsaForCausalLM (notes/i1_vllm_glm.md, src copy $SCR/src/vllm) + aiter",
+      "files": [
+        "vllm/models/deepseek_v32/common/kernels.py",
+        "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+        "aiter/ops/triton/gluon/pa_mqa_logits.py",
+        "vllm/model_executor/models/deepseek_v2.py"
+      ],
+      "took": [
+        "the score: logit = sum_h w'_h relu(k_scale_p * fp8dot(q_h, k_p)), fp32, no bf16 rounding (gluon pa_mqa_logits.py:997-1088; torch ref ops/rocm_aiter_mla_sparse.py:441-485)",
+        "w' = ((w_bf16 * q_scale) * 128^-0.5) * 32^-0.5 folded by the backend before the indexer (kernels.py:956-966): the stage's fp32 weights input",
+        "the shuffled 16-token page: (t, d) at (t // 16) * 16 * D + (d // 16) * 256 + (t % 16) * 16 + d % 16, then 16 fp32 scales at cb * D + 4 t (kernels.py:98-119; gluon/pa_mqa_logits.py:916-932)",
+        "the ue8m0 key quantiser: s = 2^ceil(log2(max(amax, 1e-4) / FP8_MAX)), fp8 = RN(x / s), FP8_MAX 224 for e4m3fnuz (kernels.py:25-27, 64-75)",
+        "top-2048, logical positions within the row, -1 fill, no forced candidates, candidates p < seq_len (attention.py:65; ops/rocm_aiter_mla_sparse.py:1393-1423)"
+      ],
+      "did_not_take": [
+        "the logits workspace of max_model_len columns and a separate top-k kernel: one stage, the scores in stage scratch",
+        "the backend's unspecified order of the top-k indices (stable=False): the canonical index-set order instead (judged as a set)"
+      ]
+    },
+    {
+      "source": "vLLM 0.32.1rc1 AMD path of MiniMaxM3SparseForCausalLM, Path A (notes/i1_vllm_minimax.md)",
+      "files": [
+        "vllm/models/minimax_m3/amd/ops/index_topk.py",
+        "vllm/models/minimax_m3/common/indexer.py",
+        "vllm/models/minimax_m3/amd/ops/sparse_pa.py"
+      ],
+      "took": [
+        "block_max: max over a 128-token block's valid positions of the fp32 q . k dot, no relu / weights / scale (index_topk.py L410-513, L407-408)",
+        "top-16 blocks, the local (current) block forced, no init block (config sparse_local_block 1 / sparse_init_block 0; amd/model.py L796-797)",
+        "one index head per TP4 rank selecting independently (linear.py L1404-1431); logical block ids, -1 fill (index_topk.py L771-780)",
+        "the bf16 [blocks][128][128] rows index cache (common/indexer.py L118-131; sparse_pa.py L300-317)"
+      ],
+      "did_not_take": [
+        "the 64-bit (score, block) key with ties to the lower block id: ties are excused by the set judgment, the template breaks them to the lower index too",
+        "Path C (gfx950 MSA fp8 indexer, HIP kernels not in the source copy)"
+      ]
+    }
+  ],
+  "not_referenced": [
+    "SGLang's DSA / MiniMax sparse backends (notes/i1_sglang_*.md were not needed for the vLLM shapes)",
+    "DeepSeek-V4's compressed indexer (stage 5 of the task book)"
+  ],
+  "verified_on": {
+    "date": "2026-11-17",
+    "arch": "gfx942 (MI300X), GPUs 0-1 of mk-vllm-001",
+    "shapes": [
+      "glm_tp4_fp8_shuffle16",
+      "minimax_tp4_blockmax_bf16",
+      "dsv4like_flat_fp8_w2",
+      "blockmax_h4_first1_local2_w3",
+      "relu_bf16_rows_fold_block4_w2"
+    ],
+    "how": "L1 native vs ref64 on CPU ($SCR/sparse_indexer/check_op_model.py: 0 violations, scores <= 0.15 tol, fold bytes exact; counter-proofs caught); template_gate.py check (all legs) on the five bench shapes: TEMPLATE_GATE PASS (final_gate); negative controls through the stage harness (negative_controls); the framework natives run on the same bench bytes ($SCR/sparse_indexer/native_bench.py): aiter deepgemm_fp8_paged_mqa_logits + vLLM top_k_per_row_decode and vLLM minimax_m3_index_decode both judged at 0 violations against this template's reference, the aiter logits within 0.0014 of a band of the float64 score (the shuffle16 layout, ue8m0 scales and relu-weighted sum of the bench are the framework's).",
+    "final_gate": "$SCR/gate/run4/template_gate.json (PASS; template.md / provenance.json edited after it, docs only)",
+    "kernel_time_us_vs_framework_native": {
+      "kernel_only_rocprof": {
+        "glm_tp4_fp8_shuffle16": {
+          "1024": [
+            14.6,
+            10.4
+          ],
+          "20480": [
+            48.8,
+            31.2
+          ],
+          "131072": [
+            89.6,
+            95.4
+          ]
+        },
+        "minimax_tp4_blockmax_bf16": {
+          "1024": [
+            12.0,
+            10.6
+          ],
+          "20480": [
+            21.4,
+            11.0
+          ],
+          "131072": [
+            30.7,
+            24.4
+          ]
+        },
+        "note": "[template kernel, sum of the framework's kernels], us, rocprofv3 kernel trace, median of 30 after a 512 MiB flush ($SCR/logs/i2_kernel_prof.txt)"
+      },
+      "graph_replay": {
+        "glm_tp4_fp8_shuffle16": {
+          "1024": [
+            23.8,
+            16.1
+          ],
+          "20480": [
+            55.3,
+            42.0
+          ],
+          "131072": [
+            95.5,
+            104.6
+          ]
+        },
+        "minimax_tp4_blockmax_bf16": {
+          "1024": [
+            22.4,
+            18.1
+          ],
+          "20480": [
+            31.2,
+            19.6
+          ],
+          "131072": [
+            41.1,
+            37.5
+          ]
+        },
+        "note": "[template, framework native], us, one CUDA-graph replay incl. launch, median of 50 ($SCR/logs/i2_native_bench_v4.txt)"
+      }
+    },
+    "caveat": "The baseline and the reference are this bench's models of the backends; PASS means the template matches them. The GLM and MiniMax models were cross-checked against the real framework kernels on the same bytes (above); a real layer's Contract stage gate is the final word.",
+    "negative_controls": "$SCR/gate/run4/negative_controls.json: plain template PASS; swap (glm, dsv4like, blockmax_h4), scaled scores (same), dropped forced block (minimax, blockmax_h4, relu_bf16) all FAIL",
+    "earlier_gates": [
+      "$SCR/gate/run2/template_gate.json (single-level select, CT 1024: PASS)",
+      "$SCR/gate/run3/template_gate.json (FAIL on blockmax_h4: stale scratch keys past a row's end; fixed)"
+    ],
+    "template_gate_speedup_vs_bench_torch_native": {
+      "glm_tp4_fp8_shuffle16": 3.28,
+      "minimax_tp4_blockmax_bf16": 3.16,
+      "dsv4like_flat_fp8_w2": 6.05,
+      "blockmax_h4_first1_local2_w3": 4.79,
+      "relu_bf16_rows_fold_block4_w2": 5.2
+    }
+  },
+  "known_limits": [
+    "one selection runs in one CTA (two levels above 8192 candidates): 1.1-2x slower than the framework's indexer kernels at ctx 1024 / 20480 (~10-15 us of serial latency in the select), on par at 131072 (GLM)",
+    "k layouts: shuffle16 / flat fp8 pages with an fp32 per-token scale, bf16 rows; not DSv4's compressed cache, packed ue8m0 scales, or an fp8 rows cache without a scale",
+    "topk <= 4096; block sizes 4, 8 or a power of two x 16; a fold needs dim 64 or 128; THREADS 64 .. 512",
+    "a forced place's score output is +inf (scores are carried as order-preserving keys)",
+    "tp 1 stages only; the several-cache KV handle (CACHE_KEY / cases_vllm.MultiKV) is not exercised on the bench",
+    "per-head selections ([rows, heads, k]) are judged through template_cases.flat_index_sets on the template gate; a real stage task needs the shared judgment to accept them (notes/requests_I2_sparse_indexer.md R1)"
+  ]
+}

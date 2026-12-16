@@ -1,0 +1,195 @@
+{
+  "template": "rmsnorm",
+  "version": 4,
+  "written": "2026-11-13",
+  "changes": [
+    {
+      "version": 2,
+      "date": "2026-11-14",
+      "item": "V5",
+      "what": "per-head form ([rows, heads, head_dim], one task per head; q / k norm) and a fused dynamic fp8 per-token-group quant output (out_fmt / out_group / out_scale / out_max / out_eps / out_in_fmt, a scale output port, one task per quant group); outputs must be in the order normed, new residual, scale; backend table fused_rms_norm_quant.json added, ir_rms_norm.json gained per_head / norm_quant_fused. Every pre-existing shape derives the same parameters (new keys off)."
+    },
+    {
+      "version": 3,
+      "date": "2026-11-14",
+      "item": "V10",
+      "what": "residual_mode 'add' | 'gated' (CONDITIONAL_REQUIRED): the gated residual alpha * stream + beta * GATE_Y_FMT(norm(branch)) with per-channel or one-element fp32 alpha / beta tensors (or a constant alpha), alone (the new stream only) or with the next norm of the stored new stream (a whole residual boundary: next_eps / next_weight_fmt / next_gain_center / next_input_scale); gain_center (w + gain in fp32), input_scale (the weight before the statistic), weight-less norms (weight_fmt '' with a residual_mode), fp32 x / normed / stream ports. New backend table muse_fused_rmsnorm.json (keyed on the norm / residual module classes and their constructor arguments). The launcher takes one fixed argument list (0 for absent addresses). Every pre-existing shape derives the same parameters (the new keys at their off values; regress_params compare OK)."
+    },
+    {
+      "version": 4,
+      "date": "2026-11-29",
+      "item": "K2",
+      "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+    }
+  ],
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in the development container. The FlyDSL source tree read below is 0.5.0 (third_party/FlyDSL @ 9b70d46). The template uses only flydsl.compiler, flydsl.expr (thread_idx / block_idx, rocdl.ds_bpermute, rocdl.cvt_pk_fp8_f32), flydsl._mlir.dialects {arith, llvm, math, scf} and flydsl.expr.typing, as decode_attention and linear do, and was gated against 0.4.0. An upgrade of either has to re-run template_gate.",
+    "recheck_on_upgrade": [
+      "flydsl",
+      "aiter (the fused norm + quant numerics in fused_rms_norm_quant.json)",
+      "vllm (the fusion passes)",
+      "vllm models/muse_spark (fused_rmsnorm.py numerics, muse_fused_rmsnorm.json)"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL @ 9b70d46, v0.5.0)",
+      "files": [
+        "kernels/norm/rmsnorm_kernel.py"
+      ],
+      "took": [
+        "the fused-add numerics of a native kernel: the sum x + residual is rounded to the element dtype before the sum of squares, and y = (added * rrms) * g is rounded once at the output -- the sum_fmt = 'bf16', norm_fmt = '' point of this template",
+        "fp32 accumulation of the sum of squares and a weight that may be bf16 or fp32 (weight_dtype)"
+      ],
+      "did_not_take": [
+        "its 0.5.0 API (fx.Tensor layouts, buffer copies, LDS BlockReduce): not all of it exists in the container's 0.4.0, and a CTA-wide LDS reduction needs an LDS budget and a barrier a fused-stage slot does not guarantee. This template reduces per wave with a ds_bpermute butterfly instead.",
+        "its one-block-per-row grid: a stage takes threads and block count from the skeleton, must be correct for any n_blocks >= 1, and must publish its output in the port's tiles",
+        "its int8 per-row quantised output: the fp8 group-quant output (v2) follows vLLM's fused ops below, not this kernel"
+      ]
+    },
+    {
+      "source": "aiter FlyDSL kernels (the container's aiter, /usr/local/lib/python3.12/dist-packages/aiter/ops/flydsl/)",
+      "files": [
+        "kernels/qk_norm_rope_quant.py"
+      ],
+      "took": [
+        "confirmation of the pattern, not code: aiter has no standalone FlyDSL RMSNorm; its fused q/k norm reduces one row per wave with an XOR-shuffle wave reduction (wave_reduce_add) over vectorised bf16 loads, which is the structure of this template's row (and per-head) statistic"
+      ],
+      "did_not_take": [
+        "its buffer-tensor views, fp8 packed stores and the RoPE / KV-write fusion: the qk-norm + rope fusion is rope_kv's variant (V6); this template's per-head form is the standalone q / k norm"
+      ]
+    },
+    {
+      "source": "aiter 0.1.26 Triton (the container's aiter, /usr/local/lib/python3.12/dist-packages/aiter/ops/triton/)",
+      "files": [
+        "_triton_kernels/quant/fused_fp8_quant.py",
+        "quant/fused_fp8_quant.py"
+      ],
+      "took": [
+        "the numerics of the fused norm + fp8 group quant vLLM's ROCm aiter fusion pass inserts (fused_rms_fp8_group_quant, classic path, _triton_kernels/quant/fused_fp8_quant.py:15-41 and 348-421): x + residual in fp32 (new residual = that sum cast to bf16), row * rsqrt(sum(row^2) / n + eps) * w all in fp32, the fp32 value quantised: m = max(amax, 1e-10), scale = m / DTYPE_MAX, q = clamp(y * (1 / scale)); DTYPE_MAX = torch.finfo(fp8).max (quant/fused_fp8_quant.py:280-284) -> the 'aiter' op_params of fused_rms_norm_quant.json and the bench shape add_h7168_fp8g128_aiter"
+      ],
+      "did_not_take": [
+        "its kernel structure (one Triton program per row with the whole row in registers) and its second-input / gated / transposed-scale variants"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c, the development model's deployed framework)",
+      "files": [
+        "vllm/ir/ops/layernorm.py",
+        "vllm/model_executor/layers/layernorm.py",
+        "csrc/layernorm_kernels.cu",
+        "vllm/_aiter_ops.py",
+        "vllm/kernels/vllm_c.py",
+        "vllm/model_executor/models/qwen3.py",
+        "vllm/compilation/passes/pass_manager.py",
+        "vllm/config/vllm.py",
+        "vllm/compilation/passes/fusion/rocm_aiter_fusion.py",
+        "vllm/compilation/passes/fusion/rms_quant_fusion.py",
+        "csrc/quantization/fused_kernels/layernorm_utils.cuh",
+        "csrc/quantization/fused_kernels/fused_layernorm_dynamic_per_token_quant.cu",
+        "csrc/quantization/utils.cuh",
+        "csrc/quantization/fused_kernels/quant_conversions.cuh",
+        "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py"
+      ],
+      "took": [
+        "the torch-native numerics (ir/ops/layernorm.py:9-21, 43-62): x + residual kept in fp32 for the variance, the residual output rounded to the input dtype, x * rsqrt(var + eps) rounded to the weight dtype before the multiply -- the sum_fmt = '', norm_fmt = 'bf16' point",
+        "the CUDA fused-add numerics (layernorm_kernels.cu fused_add_rms_norm): temp += residual in the element type (the sum is rounded before the variance), out = convert(x * s_variance * w) rounded once -- the sum_fmt = 'bf16', norm_fmt = '' point",
+        "the Gemma convention (layernorm.py:143-181 GemmaRMSNorm): weight.float() + 1.0, then the native path with an fp32 weight, i.e. no rounding before the multiply -- unit_offset with norm_fmt = ''",
+        "the per-head call (models/qwen3.py:153-169): q_norm / k_norm = RMSNorm(head_dim) applied to q.view(.., heads, head_dim); the vllm_c provider on ROCm reshapes a >2-D / strided input to [tokens * heads, head_dim] (kernels/vllm_c.py:23-44) -- the per-head form's numerics are the row form's per (token, head)",
+        "when a norm is fused with the fp8 quant after it (compilation/passes/pass_manager.py:178-186, config/vllm.py:157-164 and 254-330, fusion/rocm_aiter_fusion.py:184-298 and 699-790, fusion/rms_quant_fusion.py:156-206, 356-560, 772-840): only under compilation with pass_config.fuse_norm_quant, eps 1e-5 / 1e-6, a dynamic per-token-group fp8 QuantFP8 consumer; aiter's pass (group 128) runs before the C one (group 64 / 128) -> fused_rms_norm_quant.json",
+        "vLLM C rms_norm_per_block_quant numerics (layernorm_utils.cuh:219-276, 280-395, 463-547; utils.cuh:27-54; quant_conversions.cuh:40-77): fp32 sum, rsqrtf(ss / hidden + eps), the quantised value bf16(bf16(x * rms) * w), scale = max(amax / qmax, 1 / (qmax * 512)) with qmax = 224 on FNUZ, q = clamp(y * (1.0f / scale)) -> the 'c' op_params and the out_max / out_eps / out_in_fmt switches",
+        "fp32 scales on ROCm: the block-fp8 linear kernels build their QuantFP8 with use_ue8m0=False (BlockScaledMMLinearKernel.py:64-74)"
+      ],
+      "did_not_take": [
+        "the ROCm aiter IR provider (_aiter_ops.py -> aiter.rmsnorm2d_fwd_with_add, a CK kernel) for the plain norm: its rounding points were not checked, so no bench shape claims to be it; ir_rms_norm.json keeps it out of scope",
+        "the static per-tensor and dynamic per-token fused quant variants (rms_norm_static_fp8_quant, rms_norm_dynamic_per_token_quant, aiter's per-token / static patterns), the gated RMSNorm + fp8 path, the MLA dual-norm fusions and transposed (column-major) scales: not in this template",
+        "the C fusion pattern's e8m0 variant: it matches an e8m0 quant but its replacement passes no e8m0 flag (rms_quant_fusion.py:400-445; CUDA DeepGEMM only) -- recorded as an upstream inconsistency, not modelled"
+      ]
+    },
+    {
+      "source": "vLLM MuseSpark model code (monokernel_dev/vllm @ f09d5e30c: vllm/models/muse_spark/common and amd; the container's installed copy is identical for layers.py and ops/fused_rmsnorm.py) -- the evaluation target's own Python model code, read as the native numerics reference only (task book 2 / TEMPLATE_TODO 3); no FlyDSL monokernel of any target model was read",
+      "files": [
+        "vllm/models/muse_spark/common/layers.py",
+        "vllm/models/muse_spark/common/ops/fused_rmsnorm.py",
+        "vllm/models/muse_spark/amd/model.py",
+        "vllm/transformers_utils/configs/muse_spark.py"
+      ],
+      "took": [
+        "the norm numerics of the fused Triton kernel (ops/fused_rmsnorm.py:105-141 single tile, 142-205 multi-tile): fp32 loads, w' = w.float() + gain_center (28-31), x * w' before the sum of squares with INPUT_SCALE (115-116, 158-160), rstd = rsqrt(sum * (1 / D) + eps) (119, 169), y = x * rstd (* w' after, unless INPUT_SCALE), one rounding at the store in the output dtype (out_dtype, else x's: 295-296) -> norm_fmt '', gain_center, input_scale, fp32 in / out ports",
+        "gain_center semantics (layers.py:19-41 calculate_gain_center, 78-92 gain_center / fused_gain_center: the module's gain when it has a weight and zero_centered_gamma, else 0.0) -> op_params gain_center and the table's 'gain' rule; ROCm model call sites with gain types 'one' (1.0) and the final norm's 'zero' (amd/model.py:897-906)",
+        "MuseSpark1xRMSNormWithInputScale (layers.py:166-194: applies_weight_before_norm) -> input_scale; has_weight=False (layers.py:72-76; fused_rmsnorm.py:231-233) -> weight_fmt '' (a weight-less norm)",
+        "the gated residual (layers.py:224-286 MuseSpark1xNormPreservingResidualConnection: beta = sigmoid(g / t), alpha = sqrt(max(eps, sigmoid(-g / t) (1 + beta))) or 1.0 without a stream gate, materialised as fp32 buffers of dim or 1 elements, 325-336 and amd/model.py:1185; 299-322 norm_then_gated_residual; fused_rmsnorm.py:34-66 _blend_and_store: alpha * stream + beta * y with the fp32 y, one rounding at the store in the stream's dtype, 238-265 GATE_STREAM / PER_CHANNEL / alpha_scalar) -> residual_mode 'gated', gate_alpha, gate_shape, gate_y_fmt ''; the two-op fallback (layers.py:276-286, 322: the norm stored in the branch dtype, then the fp32 blend) -> gate_y_fmt 'bf16'",
+        "the residual boundary (amd/model.py:101-137 norm_residual_then_norm; fused_rmsnorm.py:354-430 _norm_residual_norm_fwd_kernel: post-norm, blend, the fp32 new stream stored, the pre-norm of the same fp32 value; 433-446 supports_norm_residual_norm: an fp32 contiguous stream, next_power_of_2(D) <= 8192; else the gated op and pre_norm(new_stream)) -> the next norm of the stored stream (NEXT_* switches), equal on both paths for an fp32 stream",
+        "the fp32 residual stream of the ROCm decoder (amd/model.py:807, 915, 829-863, 960-990) and the draft config's residual_dtype bf16 / fp32 (configs/muse_spark.py:124, 188-190) -> fp32 / bf16 stream ports"
+      ],
+      "did_not_take": [
+        "the kernels' structure (one Triton program per row tile with the row in registers, bT x bD tiles, PDL): this template keeps its per-wave butterfly statistic and 16-column store tiles",
+        "the Kahan / fp64 cross-tile accumulation (fused_rmsnorm.py:20-25, 142-169): a summation order for rows over 8192 elements, not a rounding point; the template sums in fp32 per lane and butterfly, inside the sum-of-squares bound",
+        "flashinfer's gated_residual_rmsnorm (fused_rmsnorm.py:10-17, 267-293): CUDA only (no flashinfer in the ROCm container); the table puts it out of scope",
+        "MuseSpark1xRMSNormWithInputScale.forward_native (F.rms_norm, layers.py:171-194) and a variance over a prefix (var_hidden_size): out of scope in the table (not read / not in the template)",
+        "the fused qk-norm + rope + kv insert, the o-norm with the sigmoid o-gate (rms_norm_gated), the pre-expert norm expansion and the post-expert finalize norm: those are rope_kv (V6), decode_attention (V11) and moe_experts (V13) variants"
+      ]
+    },
+    {
+      "source": "this workflow's linear template (knowledge/op_templates/linear, v2 tree, read 2026-11-14)",
+      "files": [
+        "stage_linear.py",
+        "op_model.py"
+      ],
+      "took": [
+        "the activation-quant device code: the group scale by fp32 division, the ue8m0 rounding on the bits (a positive normal with a non-zero mantissa moves up one binade, then the mantissa is cleared), the clamp and the cvt_pk_fp8_f32 rounding into the arch's fp8 (stage_linear.py _act_scale / _quantise / _fp8_round) -- this template's _out_scale and _store_fp8",
+        "the reference's fp32 quant steps with tensor operands (op_model._act_quant32, ref_stage_lib.act_quant_fp8(scale_op=..., q_op=...)): op_model._quant32 here, checked bit-equal to ref_stage_lib.act_quant_fp8(scale_op='div', q_op='mul_recip') when out_max is the format's finite max (L1)"
+      ],
+      "did_not_take": [
+        "its scale_op / q_op switches: both fused norm + quant backends divide for the scale and multiply by the reciprocal for the quotient, and a one-ulp change of either is below the fp8 output's tolerance, so it would be a switch the gate cannot check",
+        "its lane-group amax (act_group / 8 adjacent lanes): a norm task reduces the group's amax per row with a full-wave butterfly over 4-column vector loads"
+      ]
+    },
+    {
+      "source": "this workflow's own stage kernel for the development model's post-attention norm (a Fuse-phase workspace, <dev>/fuse_l1_fix/workspace/kernel_src/stage_post_norm.py and mk_stage_post_norm.py)",
+      "files": [
+        "stage_post_norm.py",
+        "mk_stage_post_norm.py"
+      ],
+      "why_recorded": "Read for the io contract of a norm stage in the skeleton (wait_all on both inputs, sc1 store of the hand-off output, a plain store of the layer-output residual, one publish per 16-column tile) and for slot_args returning the weight. The development model is not an evaluation target, so this is kept; if it becomes one, results on it are not evidence of this template's generality.",
+      "took": [
+        "the io sequence: io.wait_all on every hand-off input before the first read, the tile-stride loop over 16-column tiles, io.publish once per output tile",
+        "slot_args returning the norm weight as the only non-port argument"
+      ],
+      "did_not_take": [
+        "its row reduction (every thread serially sums the whole row): this template reduces with a wave butterfly",
+        "its shapes, port names and weight path: all are parameters here, and the placeholder block holds none of the development model's values",
+        "its fixed rounding (sum rounded to bf16 first): sum_fmt / norm_fmt are parameters"
+      ]
+    }
+  ],
+  "verified_on": {
+    "shapes": "op_model.SHAPES (15 configurations, 14 of them not the development model's): v2's 9 (the rounding conventions above, with and without the fused add, bf16 and fp32 weight, (1 + w) with an fp32 and a bf16-stored weight; per head 32 x 128 and 8 x 128; fp8 group-128 output with the fused add (aiter numerics) and group-64 without it (vLLM C numerics, ue8m0)) and v3's 6: a whole gated boundary (hidden 3584, bf16 branch with the weight before the statistic and gain 1.0, per-channel alpha / beta buffers, an fp32 stream, the next norm with gain 1.0 to bf16, width 2); a stream-only gated residual of a weight-less norm with one-element alpha / beta, gate_y_fmt bf16 and a bf16 stream (hidden 2048, width 3, every port hand-off); a gated boundary with a constant alpha 1.0, small per-channel betas, an fp32 weight with gain 0.25, a bf16 stream and a weight-first next norm written as fp32 (hidden 1024); a norm of fp32 rows with gain 1.0 (hidden 2560, width 4); a weight-less norm written as fp32 (hidden 1536); a weight-less per-head norm (16 x 128, width 2)",
+    "real_ops": "<dev>/template_dev_v2/V5/verify_backends.py (gate_slot, MI300X, torch 2.13 + ROCm, amd-aiter 0.1.26, the container's vLLM): vLLM C _C.rms_norm_per_block_quant (groups 64 / 128, with and without residual, a zero group) == the bench native with the 'c' op_params bit for bit (fp8 bytes, scales, residual); _C.rms_norm on the per-head view == the per-head native (norm_fmt '') bit for bit; aiter fused_rms_fp8_group_quant == the 'aiter' native on the fp8 bytes (0 of 7168 and 21504 differ, 1 of 8192 without residual) and the residual, with scales within 2.4e-7 relative (a reduction-order difference, 1/40 of the scale tolerance). Every flipped switch (out_in_fmt, norm_fmt, out_max) differs in 96 to 16745 bytes. Result: <dev>/template_dev_v2/V5/verify_backends.json",
+    "caveat": "The baseline and the float64 reference of every shape are this bench's model of the backends listed above. For the fused norm + quant ops and the per-head vllm_c norm that model was checked against the real ops on synthetic inputs (real_ops); the plain-norm providers were read from source, not run. Passing shows the kernel matches those models; it does not show agreement with a real deployment's capture, and on the bench's distributions the sum_fmt / norm_fmt switches are below a bf16 output's tolerance, so the gate cannot tell a wrong switch from a right one there (with an fp8 output the scale port does). Which deployment runs which op is a source_read table rule (fused_rms_norm_quant.json fused_op) that a check-refs run against a compiled capture has to confirm. v3 (gated residual, gain centre, weight side, weight-less, fp32 rows): the bench models the MuseSpark Triton kernels as read from source and checked against the real modules on synthetic inputs (real_ops_v3: bit-exact on bf16 outputs); the gate's alpha / beta are synthetic gate parameters materialised with the module's own formula, not a checkpoint's.",
+    "how": "scripts/template_gate.py check --template rmsnorm",
+    "record": "the run's template_gate.json (v2: <dev>/template_dev_v2/gate/rmsnorm_v5/template_gate.json; v3: <dev>/template_dev_v2/gate/rmsnorm_v10/template_gate.json)",
+    "real_ops_v3": "<dev>/template_dev_v2/V10/verify_muse.py (gate_slot, MI300X, torch 2.13 + ROCm, the container's vLLM whose muse_spark layers.py / ops/fused_rmsnorm.py equal the f09d5e30c source): the real modules / kernels on every v3 bench shape and context, on the bench's own weights and gate buffers -- fused_norm_residual_norm_fwd (fp32-stream boundary, weight-first post-norm with gain 1.0, per-channel gates), norm_then_gated_residual + pre_norm (the two-kernel boundary: bit-equal to the one-kernel boundary on both outputs), the connection's two-op fallback (weight-less norm, one-element gates, bf16 stream), a bf16-stream boundary with a constant alpha and a weight-first fp32 next norm written as fp32, MuseSpark1xRMSNorm on fp32 rows with gain 1.0, weight-less to fp32, weight-less per head. Every bf16 output is bit-equal to op_model.native (1 element of 7168 differs once, in the boundary's normed); fp32 outputs differ in the last fp32 bits (summation order, FMA contraction) at <= 0.011 of the stage tolerance; real op vs ref64 <= 0.43 tol everywhere. The module's own coefficient materialisation equals the bench's for one-element gates and is within float ulps for per-channel ones (GPU vs CPU sigmoid / sqrt). Result: <dev>/template_dev_v2/V10/verify_muse.json"
+  },
+  "known_limits": [
+    "bf16 or fp32 activations (x, the normed output, the gated stream; a fused add and an fp8 output only over bf16 rows); the weight may be bf16, fp32 or absent (with a residual_mode); the normed output bf16, fp32 or the arch's fp8 with fp32 group scales.",
+    "hidden (and head_dim, and out_group) must be a multiple of 16 (the hand-off tile unit of a [rows, hidden] port).",
+    "per head: no fused residual add and no fp8 output (no vLLM path does either); the ports must be declared [w, heads, head_dim] -- a per-head norm declared on a flattened [w, heads * head_dim] port derives as a row norm (ir_rms_norm.json's per_head says which call it is).",
+    "fp8 output: row-major [rows, hidden / out_group] scales only (no column-major / transposed scales), no int8 / per-token / static per-tensor quant, no bf16 copy of the normed value next to the fp8 one; the scale is formed by fp32 division and the quotient by the fp32 reciprocal (both modelled backends), not a switch.",
+    "fp8 output tolerance: the fp8 values are judged at one fp8 ulp (kernel fp32 vs reference fp64 quotients), so only the scale port pins the rounding switches; ue8m0 scales are not covered against a scale that lands within the fp32 bound of a power of two.",
+    "the row statistic is recomputed by every wave of every block (and per group for the fp8 amax): correct and simple, but it reads the input THREADS / 64 * n_blocks times; reducing it is an Optimize step.",
+    "the residual / stream ports are identified by name (*resid* / *stream*), the scale port by name (*scale*), the gate tensors by attribute name (alpha / beta); outputs must be in the order normed, new residual, scale (a gated stage may return only the new stream).",
+    "tp > 1 is untested: the synthetic tasks are tp=1, and a norm does not reduce across ranks.",
+    "gated residual: no per-head form and no fp8 output; alpha / beta must be the materialised fp32 buffers (or a constant alpha); a plain stream + branch connection is cut as a norm stage and an add. The blend is two fp32 products and an fp32 add (a backend that contracts one product into an FMA differs by an fp32 ulp, inside the tolerance).",
+    "not provable at the stage tolerance: gate_y_fmt on a bf16 stream (0.18 / 0.39 tol) and the next norm reading a bf16 stream rounded vs unrounded (0.15 tol); the fp32-stream shape pins both. Kahan vs plain fp32 cross-tile sums is a summation order, not a switch.",
+    "the next norm (boundary) reads the new stream as stored: for an fp32 stream that is the one-kernel boundary's unrounded fp32 value, for a bf16 stream the two-kernel path's rounded one -- the two vLLM paths, not a switch."
+  ]
+}

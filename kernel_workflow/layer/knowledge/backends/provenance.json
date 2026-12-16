@@ -1,0 +1,67 @@
+{
+  "about": "Where each table's one_model / multi_model statuses come from. For people reviewing the tables; the tables themselves stay model-neutral.",
+  "vllm/tp_all_reduce": {
+    "checked_on": [
+      {"model": "(none: synthetic bf16 partials)", "tp": 2, "gfx": "gfx942", "framework": "vLLM 0.32.1rc1, aiter 0.1.26",
+       "how": "probes on two GPUs against the installed backends: probe_ar_rounding.py (aiter custom LL / LL128 / 1-stage, vLLM custom, RCCL at [1|8|16|64|128, 4096]) and probe_fused_ar_rms.py (aiter fused 1-stage all-reduce + rmsnorm at [1|8|32, 4096], eps 1e-6), bit for bit",
+       "facts": ["aiter_truncates", "vllm_custom_numerics", "rccl_tp2", "fused_1stage_numerics"],
+       "where": "<dev>/template_dev/tp_allreduce/ (probe scripts and logs; window B, 2026-11-13)"}
+    ],
+    "note": "one_model here means measured on one deployment with synthetic data, not on a model's capture; tp > 2 orders were simulated on CPU (sim_order_tp4.py), not measured"
+  },
+  "vllm/TRITON_ATTN_DIFFKV": {
+    "checked_on": [
+      {"model": "MiMo-V2.6-Flash-MOPD", "tp": 4, "gfx": "gfx942", "framework": "vLLM 0.32.1rc1",
+       "how": "Contract ref_stages against Freeze captures of the decode attention boundary, width 1",
+       "facts": ["cache_layout", "kv_fp8_view", "query_quant_rule", "split_k_rule", "segments_rule",
+                 "tile_rule", "p_rounding", "window_convention", "sink_seed"],
+       "numbers": {
+         "fp8 q + fp8 P + tile 32 + 16 segments": "an unsplit model was bit-exact only on the short-context steps (12 steps, L <= 32); the 16-segment emulation (diag_attn3, variant fp8q_seg16) was bit-exact (ndiff 0) on 50 fresh steps of the full-attention MoE layer",
+         "sinks dropped": "max_rel_err 0.92 on the windowed layers",
+         "windowed layers": "self_attn 0.106 against 0.007 on full-attention dense; adding fp8 q / P + tile 32 + 16 segments while still tiling the truncated window from 0 made it 0.199. The absolute-position tiling (ref_stage_lib first_pos) was written from the source afterwards and has NOT been re-measured on these layers, so window_absolute_tiling stays source_read",
+         "derived tolerance": "0.1328 with the query rounding excluded as a cancelling term, matching the real Contract's value (0.2578 with it wrongly included)"
+       },
+       "not_covered": ["bf16 query (tile 16, P rounded to bf16)", "the 2D path (wide batches)", "non-unit q / k / v scales", "a padded page"]}
+    ],
+    "also_seeded_from": "the decode_attention op template's synthetic shapes exercise the same rules (bf16 P, N2BHD / N2HBD strides) against the template's own torch model of the backend, which is not independent evidence about vLLM"
+,
+    "rope_kv": "the rope_kv op's facts are source_read except cache_layout and kv_fp8_view, which it shares with decode_attention (checked there). No capture of the rope / cache-write boundary has been compared yet; the rope_kv template's bench is the template's own torch model of these rules, not evidence about vLLM"
+  },
+  "vllm/fp8_block_linear": {
+    "checked_on": [
+      {"model": "MiMo-V2.6-Flash-MOPD", "tp": 4, "gfx": "gfx942", "framework": "vLLM 0.32.1rc1",
+       "how": "the Freeze capture's server.log and meta, and Contract ref_stages of the dense MLP / attention projections",
+       "facts": ["kernel_choice", "aiter_gemm_choice", "fnuz_weight", "act_quant_dynamic_group"],
+       "numbers": {
+         "kernel": "server.log: 'Selected AiterFp8BlockScaledMMKernel for Fp8LinearMethod' (VLLM_ROCM_USE_AITER=1); module_gemm_a8w8_blockscale.so loaded",
+         "weight": "meta.loaded_formats: qkv_proj.weight float8_e4m3fnuz",
+         "activation quant": "a reference without it measured twice the error of one with it on the MLP"
+       },
+       "not_covered": ["which of the three activation quant variants ran (the HIP kernel is compiled; the div / mul_recip difference is below the tolerance)", "the CK GEMM's accumulation order", "a bias", "gfx950 (OCP fp8, aiter Triton GEMM)"]}
+    ]
+  },
+  "vllm/aiter_w4a16_moe": {
+    "checked_on": [
+      {"model": "MiMo-V2.6-Flash-MOPD", "tp": 4, "gfx": "gfx942", "framework": "vLLM 0.32.1rc1",
+       "how": "Contract ref_stages against Freeze captures of the MoE mlp boundary (after the TP all-reduce), width 1",
+       "facts": ["route_entry", "layout", "interleave", "swiglu"],
+       "numbers": {
+         "routing": "RoutingMethodType.DeepSeekV3, n_group 1, top 8 of 256, bf16 gate weight, fp32 logits, e_score_correction_bias, no routed scaling: topk_route(scoring='sigmoid', bias=..., renormalize=True)",
+         "mlp boundary": "max_rel_err 0.0055-0.0066 on every captured step with act_round='bf16' and without out_round (written before the per-expert bf16 store was read)",
+         "near ties": "full_attn_moe: 5 of 14 steps have a token whose 8th / 9th biased scores differ by < 1e-3 relative; one bf16 ulp on the router input moves that gap by up to 4e-3. compare.router.tie_rel 0.0082 (full_attn_moe), 0.0008 (swa_moe)"
+       },
+       "not_covered": ["out_round='bf16' (the per-expert bf16 store) has not been re-measured", "the higher-id tie rule (no exact ties seen)", "swigluoai / a clamp limit", "gfx950 scale swizzle", "bf16 logits", "Renormalize (softmax) routing"]}
+    ]
+  },
+  "vllm/ir_rms_norm": {
+    "checked_on": [
+      {"model": "MiMo-V2.6-Flash-MOPD", "tp": 4, "gfx": "gfx942", "framework": "vLLM 0.32.1rc1",
+       "how": "the Freeze capture's server.log",
+       "facts": [],
+       "numbers": {
+         "priority": "the capture (eager, -O0) logged rms_norm=['vllm_c', 'native']: the non-inductor, no-cudagraph branch of rocm_priority. The other branches (aiter first under cudagraph + AITER, native only under inductor) were not observed, so the fact stays source_read"
+       },
+       "not_covered": ["the aiter provider the deployment regime (cudagraph + VLLM_ROCM_USE_AITER=1) would select", "native under inductor", "GemmaRMSNorm"]}
+    ]
+  }
+}

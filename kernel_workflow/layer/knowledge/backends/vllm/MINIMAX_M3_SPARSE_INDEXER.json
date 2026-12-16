@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "MINIMAX_M3_SPARSE_INDEXER",
+  "identify": {
+    "get_name": "MINIMAX_M3_SPARSE_INDEXER (MiniMaxM3IndexerBackend, the index cache's backend)",
+    "impl": "vllm.models.minimax_m3.common.indexer.MiniMaxM3IndexerTritonImpl (Path A / B: bf16 index cache); MiniMaxM3IndexerMSAImpl (gfx950 + fp8 index cache, Path C) and MiniMaxM3IndexerTritonCPImpl are out of scope",
+    "log": "'... indexer: selected <Triton|Triton CP|MSA> ...' (select_indexer_impl_cls / select_msa_indexer_impl_cls, logged once): contract_aliases.parse_backends reads the word after 'indexer: selected' as indexer_impl",
+    "note": "a block-granular, per-index-head indexer: block score = max over the block's positions of q_h . k_p (fp32), the current (local) block forced, top-k block ids per (row, index head)"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-17",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout)",
+    "notes": "<dev>/indexer_dev_v2/notes/i1_vllm_minimax.md (sections A-E)"
+  },
+  "ops": {
+    "sparse_indexer": {
+      "template": "sparse_indexer",
+      "native_sources": [
+        {
+          "file": "vllm/models/minimax_m3/common/indexer.py",
+          "symbol": "select_indexer_impl_cls, MiniMaxM3IndexerTritonImpl.forward, MiniMaxM3IndexerCache",
+          "role": "which indexer runs, the index cache ([blocks, 128, head_dim], its own KV-cache group) and the decode call"
+        },
+        {
+          "file": "vllm/models/minimax_m3/amd/ops/index_topk.py",
+          "symbol": "minimax_m3_index_decode, _decode_index_score_kernel, _decode_topk_fused_kernel, _decode_topk_key",
+          "role": "block-max scoring (fp32, no scale), the forced local / init sentinels, the 64-bit key (lower block id wins ties) and the -1 fill"
+        },
+        {
+          "file": "vllm/models/minimax_m3/amd/model.py",
+          "symbol": "MiniMaxM3SparseAttention.__init__ / forward",
+          "role": "the indexer's constructor arguments from sparse_attention_config, the fused norm + rope + index-cache insert before the indexer"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch, e.g. gfx942"},
+        "indexer_impl": {"how": "the word after 'indexer: selected' in the server log ('Triton', 'Triton CP', 'MSA'), else the class of layer.self_attn.indexer.impl"},
+        "indexer_kv_dtype": {"how": "attention_config.indexer_kv_dtype as resolved (resolve_indexer_kv_dtype: 'auto' -> 'bf16')", "default": "'bf16'"},
+        "sparse_block_size": {"how": "config sparse_attention_config.sparse_block_size"},
+        "topk_blocks": {"how": "config sparse_attention_config.sparse_topk_blocks"},
+        "init_blocks": {"how": "config sparse_attention_config.sparse_init_block (the constructor's default when absent: 0)", "default": "0"},
+        "local_blocks": {"how": "config sparse_attention_config.sparse_local_block (the constructor's default when absent: 0)", "default": "0"},
+        "score_type": {"how": "config sparse_attention_config.sparse_score_type", "default": "'max'"},
+        "index_cache_block": {"how": "the index cache's block size: layer.self_attn.indexer.index_cache.kv_cache.shape[1]"},
+        "index_cache_stride": {"how": "the index cache's strides in elements ([blocks, block_size, head_dim]; the captured shape, contiguous)"},
+        "block_table_stride": {"how": "attn_metadata[index_cache.prefix].decode.block_table.stride(0), int32 elements (the index cache's own group)"},
+        "max_model_len": {"how": "model_config.max_model_len (sizes the score workspace)"},
+        "k_write_in_stage": {"how": "the stage cut, stated by the recipe / Contract: True when the indexer stage writes the current token's index key itself, False when an earlier stage wrote it (natively the fused qk-norm / rope / cache-insert kernel)", "default": "False"},
+        "indexer_cp": {"how": "attention_config.minimax_m3_indexer_cp", "default": "False"},
+        "max_query_len": {"how": "query tokens per request in the decode step", "default": "1"}
+      },
+      "derived": {},
+      "op_params": {
+        "granularity": {"expr": "'block'", "facts": ["scoring"]},
+        "block_size": {"expr": "sparse_block_size", "facts": ["scoring"]},
+        "score": {"expr": "'block_max' if score_type == 'max' else score_type", "facts": ["scoring"]},
+        "topk": {"expr": "topk_blocks", "facts": ["topk"]},
+        "force_first": {"expr": "init_blocks", "facts": ["forced"]},
+        "force_local": {"expr": "local_blocks", "facts": ["forced"]},
+        "q_fmt": {"expr": "'bf16'", "facts": ["index_cache"]},
+        "k_fmt": {"expr": "'bf16'", "facts": ["index_cache"]},
+        "k_scale": {"expr": "''", "facts": ["scoring"]},
+        "k_layout": {"expr": "'rows'", "facts": ["index_cache"]},
+        "cache_block": {"expr": "index_cache_block", "facts": ["index_cache"]},
+        "bt_stride": {"expr": "block_table_stride", "facts": ["index_cache"]},
+        "k_strides": {"expr": "{'page': index_cache_stride[0], 'pos': index_cache_stride[1]}", "facts": ["index_cache"]},
+        "max_len": {"expr": "max_model_len", "facts": ["topk"]},
+        "kv_write": {"expr": "'fold' if k_write_in_stage else 'none'", "facts": ["index_cache_write"]},
+        "k_quant": {"expr": "'cast' if k_write_in_stage else ''", "facts": ["index_cache_write"]},
+        "fp8_max": {"expr": "0.0", "facts": ["index_cache_write"]}
+      },
+      "out_of_scope": [
+        {"when": "indexer_impl != 'Triton'", "why": "only the Triton indexer (bf16 index cache) is described: the MSA path (gfx950, fp8 index cache, aiter HIP pa_sparse_block_score_decode / pa_sparse_block_topk, sources not readable) and the context-parallel Triton CP indexer are other kernels"},
+        {"when": "indexer_kv_dtype != 'bf16'", "why": "an fp8 index cache is the MSA path (gfx950 only on ROCm)"},
+        {"when": "score_type != 'max'", "why": "only the block-max score is in the template"},
+        {"when": "indexer_cp", "why": "the context-parallel indexer shards the block axis across ranks"},
+        {"when": "max_query_len > 1", "why": "a speculative verify block selects for several query positions per request"}
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "On ROCm the indexer impl is chosen once: the Triton CP impl when attention_config.minimax_m3_indexer_cp, the MSA impl on gfx950 with AITER + shuffled KV + an fp8 index cache, else MiniMaxM3IndexerTritonImpl (fp8 on the Triton impl needs CUDA); each choice logs 'indexer: selected ...' once",
+          "source": ["vllm/models/minimax_m3/common/indexer.py:495-575", "vllm/models/minimax_m3/amd/indexer_msa.py:846-874"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "scoring",
+          "claim": "Per decode row, index head h and logical block b < ceil(L / block): score = max over the block's positions p < L of dot(q_h, k_p) in fp32 (no ReLU, no head weights, no scale: the constructor's scale is not used at decode); positions >= L are -inf",
+          "source": ["vllm/models/minimax_m3/amd/ops/index_topk.py:405-513", "vllm/models/minimax_m3/amd/model.py:786-800"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "forced",
+          "claim": "The last local_blocks visible blocks get the sentinel 1e29 and the first init_blocks blocks 1e30, so they are always selected; the constructor takes sparse_init_block / sparse_local_block from sparse_attention_config (default 0)",
+          "source": ["vllm/models/minimax_m3/amd/ops/index_topk.py:465-514", "vllm/models/minimax_m3/amd/model.py:786-800"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "topk",
+          "claim": "The top-k keys are (1 << 48) | ordered fp32 score bits << 16 | (0xFFFF - block) (NaN -> -1e30, equal scores prefer the lower block id); the output is int32 logical block ids into topk_indices_buffer[head, token, :topk], -1 beyond min(topk, visible blocks); the order is the selection's (an unordered set for the consumer)",
+          "source": ["vllm/models/minimax_m3/amd/ops/index_topk.py:735-744", "vllm/models/minimax_m3/amd/ops/index_topk.py:768-780"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "index_cache",
+          "claim": "The index cache is MiniMaxM3IndexerCache: one key row per token, [blocks, block_size, head_dim] with the kernel block size forced to 128, bf16 when indexer_kv_dtype resolves to bf16 (the ROCm default), in its own KV-cache group (own slot mapping and block table); index q is bf16 as well",
+          "source": ["vllm/models/minimax_m3/common/indexer.py:102-153", "vllm/config/attention.py:93-98"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "index_cache_write",
+          "claim": "The current token's index key is Gemma-RMSNorm'd and NeoX-RoPE'd and inserted (plain cast to the cache dtype) by the fused qk-norm / rope / kv-insert kernel before the indexer runs (Path A: torch.ops._C.fused_minimax_m3_qknorm_rope_kv_insert with index_slot_mapping)",
+          "source": ["vllm/models/minimax_m3/amd/model.py:1180-1202"],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

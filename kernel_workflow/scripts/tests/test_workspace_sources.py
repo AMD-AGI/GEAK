@@ -209,10 +209,24 @@ def test_source_root_alias(parent, tmp_path):
     assert (child / "aliased.cu").resolve() == child / "quant_kernels.cu"
 
 
+# Caller state that would make gpu_lock.sh lock, log or forward outside this test: a multinode pin
+# or lease dir replaces the lock dir, an outer lease refuses the call, a use-log is a shared file.
+WRAPPER_ENV_LEAKS = (
+    "GEAK_MN_STATE", "GEAK_MN_HOP", "GEAK_MN_LEASE_DIR",
+    "GEAK_GPU_LEASE_ACTIVE", "GEAK_GPU_LEASE_IDS", "GEAK_GPU_USE_LOG",
+    "GEAK_GPU_REAP_ROOT", "GEAK_GPU_REAP_SIGNATURES",
+    "GEAK_ENGINEER_ID", "GEAK_RECORDER_INV_ID",
+)
+
+
 def gpu_run(workspace, code):
-    # Exercise the real wrapper without using a GPU or running ROCm discovery.
-    env = dict(
-        os.environ,
+    # Exercise the real wrapper without using a GPU or running ROCm discovery, and without
+    # touching the team's shared lock dir (/tmp/team_gpu_locks): the fake GPU 9876 is locked in a
+    # private dir next to the workspace. A lock file there left by another user (e.g. a root run)
+    # is not writable and would fail the wrapper before the command runs.
+    env = {k: v for k, v in os.environ.items() if k not in WRAPPER_ENV_LEAKS}
+    env.update(
+        KERNEL_EXTRACT_LOCK_DIR=str(workspace.parent / "gpu_locks"),
         GEAK_GPU_REQUIRE_IDLE="0",
         KERNEL_ENV_SKIP_ENUM_REAP="1",
         KERNEL_ENV_KEEP_ARCH="1",
@@ -257,6 +271,8 @@ def test_gpu_wrapper_rejects_stale_sources(parent, tmp_path, when, kind):
 def test_wrapper_preserves_command_failure(parent, tmp_path):
     child = materialize(parent, tmp_path / "child")
     assert gpu_run(child, "raise SystemExit(7)").returncode == 7
+    # The lock was taken in the test's private lock dir, not the team's shared one.
+    assert (tmp_path / "gpu_locks" / "gpu_9876.lock").exists()
 
 
 def test_wrapper_rejects_swallowed_input_validation_failure(parent, tmp_path):

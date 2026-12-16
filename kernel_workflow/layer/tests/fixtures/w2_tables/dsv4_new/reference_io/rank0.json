@@ -1,0 +1,99 @@
+{
+ "layer": "vllm.models.deepseek_v4.amd.model:DeepseekV4DecoderLayer",
+ "layer_index": 4,
+ "n_steps": 21,
+ "boundaries": [
+  "attn",
+  "ffn",
+  "attn_norm",
+  "ffn_norm",
+  "mhc_pre",
+  "mhc_post",
+  "mhc_fused_post_pre"
+ ],
+ "skipped": 0,
+ "first_step": {
+  "args": [
+   "(1, 4096):bfloat16",
+   "(1,):int64",
+   "(1,):int32",
+   "(1, 4, 1):float32",
+   "(1, 4, 4):float32",
+   "(1, 4, 4096):bfloat16"
+  ],
+  "out": [
+   "(1, 4096):bfloat16",
+   "(1, 4, 4096):bfloat16",
+   "(1, 4, 1):float32",
+   "(1, 4, 4):float32"
+  ],
+  "boundaries": {
+   "attn": [
+    "(1, 4096):bfloat16"
+   ],
+   "ffn": [
+    "(1, 4096):bfloat16"
+   ],
+   "attn_norm": [],
+   "ffn_norm": [],
+   "mhc_pre": [],
+   "mhc_post": [],
+   "mhc_fused_post_pre": [
+    [
+     "(1, 4, 4096):bfloat16",
+     "(1, 4, 1):float32",
+     "(1, 4, 4):float32",
+     "(1, 4096):bfloat16"
+    ],
+    [
+     "(1, 4, 4096):bfloat16",
+     "(1, 4, 1):float32",
+     "(1, 4, 4):float32",
+     "(1, 4096):bfloat16"
+    ]
+   ]
+  }
+ },
+ "kv_caches": [
+  {
+   "key": "model.layers.4.attn",
+   "status": null,
+   "block_size": 256,
+   "tokens_per_entry": 4,
+   "window": null,
+   "_error": null
+  },
+  {
+   "key": "model.layers.4.attn.indexer.k_cache",
+   "status": null,
+   "block_size": 256,
+   "tokens_per_entry": 4,
+   "window": null,
+   "_error": null
+  },
+  {
+   "key": "model.layers.4.attn.indexer.compressor.state_cache",
+   "status": null,
+   "block_size": 4,
+   "tokens_per_entry": 1,
+   "window": 8,
+   "_error": null
+  },
+  {
+   "key": "model.layers.4.attn.swa_cache",
+   "status": null,
+   "block_size": 64,
+   "tokens_per_entry": 1,
+   "window": 128,
+   "_error": null
+  },
+  {
+   "key": "model.layers.4.attn.compressor.state_cache",
+   "status": null,
+   "block_size": 4,
+   "tokens_per_entry": 1,
+   "window": 8,
+   "_error": null
+  }
+ ]
+}

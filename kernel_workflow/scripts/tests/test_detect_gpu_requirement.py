@@ -326,6 +326,29 @@ def test_declaration_disagreeing_and_unusable_counts(tmp_path):
                                          "the multi-rank default 3600 is used")
 
 
+def test_declaration_of_a_layer_handback_dir(tmp_path):
+    # A layer handback (kernel_workflow/layer/scripts/handback.py) has no run/ or meta.json: support.json's
+    # required_gpu_count (= the frozen task's tp) is its declaration.
+    import subprocess
+    import sys
+    hb = _task(tmp_path / "handback", {"support.json": {"tp": [4], "ep": [1], "required_gpu_count": 4},
+                                       "init.py": "def prepare(ctx):\n    pass\n",
+                                       "kernel_src/mk_adapter.py": "import torch\n"})
+    decl = load().declaration(str(hb))
+    assert decl == {"required_gpu_count": 4, "ut_total_s": 3600, "evidence": [
+        f"{hb}/support.json: required_gpu_count = 4 (declared)",
+        f"ut_total_s = 3600: {hb}/meta.json unreadable (FileNotFoundError); the multi-rank default 3600 is used"]}
+    for arg in (hb, hb / "support.json"):
+        run = subprocess.run([sys.executable, str(MODULE_PATH), "--declaration", str(arg)], capture_output=True, text=True)
+        assert run.returncode == 0, run.stderr
+        assert json.loads(run.stdout) == decl
+    assert load().detect([str(hb)]) == {"kind": "fixed", "gpus_per_job": 4,
+                                        "evidence": [f"{hb}/support.json: required_gpu_count = 4 (declared)"]}
+    # An unusable value is ignored as for the other declarations; a frozen task has no support.json.
+    hb2 = _task(tmp_path / "bad", {"support.json": {"required_gpu_count": True}})
+    assert load().declaration(str(hb2))["required_gpu_count"] is None
+
+
 def test_declaration_cli_is_deterministic_json(tmp_path):
     import subprocess
     import sys

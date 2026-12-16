@@ -1,0 +1,4538 @@
+{
+ "schema": 1,
+ "about": "Where every input of a backend table (knowledge/backends/<fw>/<table>.json, ops.<op>.inputs) comes from in a Freeze task. contract_draft._fill_template evaluates these per stage, then lays the recipe's explicit deploy (table input keys only) on top. An input that no rule here yields and that has no table default is reported as missing, with the table's `how`, for the Contract agent to fill and cite; nothing is defaulted by stage id. Rules name structural facts (weight roles, config fields, env, the capture's compilation state, the layer's model source), never a model name.",
+ "sources": {
+  "fact": "a key of contract_draft.collect_facts (None = not recorded)",
+  "env": "meta.regime.env[key] parsed as `type` (bool: 1/true; int; str). Absent: the input is left out, so the table's default -- vLLM's own env default -- applies",
+  "config": "the model config.json (text_config merged), dotted `key`, optional `index` into a list. Absent: left out",
+  "golden": "the compilation state of the process that produced the golden capture (collect_facts['golden']: from the capture server.log's compilation_config line, else meta.regime.engine.enforce_eager)",
+  "weight_shape / weight_dtype / weight_stride / weight_present / weight_contiguous": "the Freeze weight index entry of the tensor `tensor` (suffix alternatives, tried in order; the empty suffix \"\" is the role's own name, for a role naming a bare parameter) of weight role `role` (`$weight` / `$experts` / `$norm` ... = the recipe template's field of that name; contract_aliases resolves roles); strides via contract_draft.weight_stride (index -> rank0.pt -> missing). `dim` picks one entry. With `name_fact` instead of `role`: the index entry of the tensor a collect_facts key names (e.g. a block scale a post-load repack moved onto another module)",
+  "tensor_leaf": "with `name_fact`: the last name of the tensor that fact names (e.g. the module attribute holding a moved scale)",
+  "weight_attr": "a tensor attribute Freeze recorded for the loaded tensor (weight index `tensor_attrs`, layer_capture.TENSOR_ATTRS, e.g. aiter's is_shuffled) of `tensor` of weight role `role`; None when the index has no tensor_attrs entry for the attribute (an index that predates it, or no tensor of the layer carries it: use an expr fallback)",
+  "capture_arg": "an argument of the captured boundary calls of `boundary` (collect_facts capture_args), named by the table op `names` (\"<table>:<op>\") ref call_args (`arg`) / call_kwargs (`kwarg`); `test: is_tensor` gives whether it is a tensor; every captured call must agree unless `call` picks one",
+  "image_probe": "a fact of the serving image read by the framework's own probe (contract_draft.IMAGE_PROBES), only when the drafting image's framework version is meta.framework.version; None otherwise",
+  "model_sub_attr_class": "the class a submodule (template field `module`, e.g. $act) assigns to its attribute `attr`; `all: true` gives every class assigned (model_source attrs_all, both arms of an if)",
+  "model_kw": "a keyword of a constructor call in the layer's model module (collect_facts['model_src']: AST of vllm/<target module>.py at the framework commit), literal or config.<field>; `absent` is the framework default when the keyword is not passed (with the source line in `absent_source`)",
+  "model_attr_class": "the class a decoder-layer __init__ assigns to the attribute of `role` (`self.<attr> = <Class>(...)`)",
+  "expr": "a backend_table rule expression over `bind` (each a rule of this file)",
+  "stage": "the stage's own structure: n_inputs / n_outputs / input_names / output_names",
+  "deploy": "another input of the same deploy (the recipe's explicit value or an earlier rule)"
+ },
+ "tables": {
+  "unquantized_linear": {
+   "linear": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "x_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "n": {
+     "from": "fact",
+     "key": "width"
+    },
+    "m": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "dim": 0
+    },
+    "k": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "dim": 1
+    },
+    "bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "weight_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "weight_contiguous": {
+     "from": "weight_contiguous",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "skinny": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_SKINNY_GEMM",
+     "type": "bool"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_linear": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_LINEAR",
+     "type": "bool"
+    },
+    "use_aiter_triton_gemm": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_TRITON_GEMM",
+     "type": "bool"
+    },
+    "batch_invariant": {
+     "from": "env",
+     "key": "VLLM_BATCH_INVARIANT",
+     "type": "bool"
+    },
+    "cu_count": {
+     "from": "fact",
+     "key": "cu_count"
+    },
+    "epilogue_act": {
+     "from": "expr",
+     "expr": "{'SiluAndMul': 'silu', 'SwigluOAIAndMul': 'swigluoai', 'SituAndMul': 'situ'}.get(cls, None)",
+     "bind": {
+      "cls": {
+       "from": "model_sub_attr_class",
+       "module": "$act",
+       "attr": "act_fn"
+      }
+     },
+     "required": true,
+     "note": "only for a stage whose template names the module it absorbs the activation of ($act, e.g. 'mlp'); an act_fn class not in the map (e.g. GeluAndMul, which needs its approximate= argument) or not readable is reported missing, never the table's no-activation default"
+    },
+    "act_custom_op": {
+     "from": "expr",
+     "expr": "(('+' + act + '_and_mul') in ops) or ('all' in ops and ('-' + act + '_and_mul') not in ops)",
+     "bind": {
+      "ops": {
+       "from": "golden",
+       "key": "custom_ops"
+      },
+      "act": {
+       "from": "deploy",
+       "key": "epilogue_act"
+      }
+     },
+     "note": "whether the activation runs as vLLM's custom op in the golden process (compilation_config.custom_ops)"
+    },
+    "situ_beta": {
+     "from": "config",
+     "key": "activation_situ_beta",
+     "note": "V14: the absorbed SituAndMul's beta is the config's activation_situ_beta as the model passes it; unset (absent or null): not given -> with epilogue_act 'situ' the table keeps the stage out of scope (a model that substitutes a value for null states it in the Contract)"
+    },
+    "situ_linear_beta": {
+     "from": "config",
+     "key": "activation_situ_linear_beta",
+     "null_ok": true,
+     "note": "V14: the absorbed SituAndMul's linear_beta = config.activation_situ_linear_beta; a field present as null is the valid 'no clip' value; an absent field is not given (out of scope with situ)"
+    }
+   }
+  },
+  "fp8_block_linear": {
+   "linear": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_linear": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_LINEAR",
+     "type": "bool"
+    },
+    "batch_invariant": {
+     "from": "env",
+     "key": "VLLM_BATCH_INVARIANT",
+     "type": "bool"
+    },
+    "weight_block": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size"
+    },
+    "act_group": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size",
+     "index": 1
+    },
+    "out_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "weight_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "scale_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight_scale_inv",
+      "weight_scale"
+     ]
+    },
+    "epilogue_act": {
+     "from": "expr",
+     "expr": "{'SiluAndMul': 'silu', 'SwigluOAIAndMul': 'swigluoai', 'SituAndMul': 'situ'}.get(cls, None)",
+     "bind": {
+      "cls": {
+       "from": "model_sub_attr_class",
+       "module": "$act",
+       "attr": "act_fn"
+      }
+     },
+     "required": true,
+     "note": "only for a stage whose template names the module it absorbs the activation of ($act, e.g. 'mlp'); an act_fn class not in the map (e.g. GeluAndMul, which needs its approximate= argument) or not readable is reported missing, never the table's no-activation default"
+    },
+    "act_custom_op": {
+     "from": "expr",
+     "expr": "(('+' + act + '_and_mul') in ops) or ('all' in ops and ('-' + act + '_and_mul') not in ops)",
+     "bind": {
+      "ops": {
+       "from": "golden",
+       "key": "custom_ops"
+      },
+      "act": {
+       "from": "deploy",
+       "key": "epilogue_act"
+      }
+     },
+     "note": "whether the activation runs as vLLM's custom op in the golden process (compilation_config.custom_ops)"
+    },
+    "fp8_padding": {
+     "from": "env",
+     "key": "VLLM_ROCM_FP8_PADDING",
+     "type": "bool"
+    },
+    "situ_beta": {
+     "from": "config",
+     "key": "activation_situ_beta",
+     "note": "V14: the absorbed SituAndMul's beta is the config's activation_situ_beta as the model passes it; unset (absent or null): not given -> with epilogue_act 'situ' the table keeps the stage out of scope (a model that substitutes a value for null states it in the Contract)"
+    },
+    "situ_linear_beta": {
+     "from": "config",
+     "key": "activation_situ_linear_beta",
+     "null_ok": true,
+     "note": "V14: the absorbed SituAndMul's linear_beta = config.activation_situ_linear_beta; a field present as null is the valid 'no clip' value; an absent field is not given (out of scope with situ)"
+    }
+   }
+  },
+  "ir_rms_norm": {
+   "rmsnorm": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "norm_class": {
+     "from": "model_attr_class",
+     "role": "$weight"
+    },
+    "residual": {
+     "from": "expr",
+     "expr": "n_inputs > 1",
+     "bind": {
+      "n_inputs": {
+       "from": "stage",
+       "key": "n_inputs"
+      }
+     },
+     "note": "the call passes a residual exactly when the stage has a residual input port next to x"
+    },
+    "x_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "param_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "eps": {
+     "from": "fact",
+     "key": "eps"
+    },
+    "batch_invariant": {
+     "from": "env",
+     "key": "VLLM_BATCH_INVARIANT",
+     "type": "bool"
+    },
+    "inductor": {
+     "from": "golden",
+     "key": "inductor"
+    },
+    "cudagraph": {
+     "from": "golden",
+     "key": "cudagraph"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_rmsnorm": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_RMSNORM",
+     "type": "bool"
+    },
+    "priority": {
+     "from": "expr",
+     "expr": "prio['fused_add_rms_norm' if residual else 'rms_norm']",
+     "bind": {
+      "prio": {
+       "from": "fact",
+       "key": "ir_op_priority"
+      },
+      "residual": {
+       "from": "deploy",
+       "key": "residual"
+      }
+     },
+     "note": "the captured process's IR op priority (reference_io rank0.pt framework.ir_op_priority) of fused_add_rms_norm / rms_norm, chosen by the stage's residual; not recorded: the table's default recomputes vLLM's own choice from the golden's cudagraph / inductor / aiter state"
+    },
+    "per_head": {
+     "from": "expr",
+     "expr": "r[0] == 3 or int(shape[0]) != hidden",
+     "bind": {
+      "r": {
+       "from": "stage",
+       "key": "input_ranks"
+      },
+      "shape": {
+       "from": "weight_shape",
+       "role": "$weight",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "hidden": {
+       "from": "fact",
+       "key": "hidden"
+      }
+     },
+     "note": "per-head: the stage's x port is [w, heads, head_dim], or the norm weight's numel is not the hidden size (a norm built on head_dim and applied to the [.., heads, head_dim] view: q_norm / k_norm)"
+    },
+    "norm_quant_fused": {
+     "from": "expr",
+     "expr": "False if fq == False else None",
+     "bind": {
+      "fq": {
+       "from": "golden",
+       "key": "fuse_norm_quant"
+      }
+     },
+     "note": "False when the golden process ran no norm + quant fusion pass (collect_facts golden.fuse_norm_quant: pass_config.fuse_norm_quant of the capture server.log compilation_config; False without Inductor, where no pass runs); with the pass on, whether it replaced this norm is read off the compiled graph, which Freeze does not record (the table's default then reports it)"
+    }
+   }
+  },
+  "aiter_w4a16_moe": {
+   "router_topk": {
+    "topk": {
+     "from": "fact",
+     "key": "topk"
+    },
+    "n_experts": {
+     "from": "fact",
+     "key": "n_experts"
+    },
+    "scoring_func": {
+     "from": "fact",
+     "key": "router_scoring"
+    },
+    "renormalize": {
+     "from": "fact",
+     "key": "router_renormalize"
+    },
+    "logits_dtype": {
+     "from": "fact",
+     "key": "router_logits_dtype"
+    },
+    "gate_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "topk_group": {
+     "from": "fact",
+     "key": "topk_group_cfg"
+    },
+    "correction_bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "routed_scaling_factor": {
+     "from": "config",
+     "key": "routed_scaling_factor"
+    },
+    "num_expert_group": {
+     "from": "fact",
+     "key": "n_group_cfg"
+    },
+    "herd": {
+     "from": "env",
+     "key": "AITER_TRITON_USE_HERD",
+     "type": "bool"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    }
+   },
+   "moe_experts": {
+    "_weights": {
+     "note": "the tensors this backend's experts op reads, in the template's order (w13, w13 scale, w2, w2 scale): the stage's `weights`",
+     "role": "$experts",
+     "tensors": [
+      [
+       "w13_weight.storage.data"
+      ],
+      [
+       "_w1.scale.b_mx_scale.storage.data"
+      ],
+      [
+       "w2_weight.storage.data"
+      ],
+      [
+       "_w2.scale.b_mx_scale.storage.data"
+      ]
+     ]
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "activation": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "activation",
+     "absent": "silu",
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:119 (FusedMoE.__init__ activation default)"
+    },
+    "has_bias": {
+     "from": "expr",
+     "expr": "w13_bias or w2_bias",
+     "bind": {
+      "w13_bias": {
+       "from": "weight_present",
+       "role": "$experts",
+       "tensor": [
+        "w13_bias",
+        "w13_bias.storage.data"
+       ]
+      },
+      "w2_bias": {
+       "from": "weight_present",
+       "role": "$experts",
+       "tensor": [
+        "w2_bias",
+        "w2_bias.storage.data"
+       ]
+      }
+     }
+    },
+    "expert_parallel": {
+     "from": "fact",
+     "key": "expert_parallel"
+    },
+    "hidden_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "w13_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight.storage.data"
+     ]
+    },
+    "w13_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "_w1.scale.b_mx_scale.storage.data"
+     ]
+    },
+    "w2_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight.storage.data"
+     ]
+    },
+    "w2_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "_w2.scale.b_mx_scale.storage.data"
+     ]
+    },
+    "local_experts": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight.storage.data"
+     ],
+     "dim": 0
+    },
+    "inter_per_rank": {
+     "from": "expr",
+     "expr": "w2_shape[1] * 2",
+     "bind": {
+      "w2_shape": {
+       "from": "weight_shape",
+       "role": "$experts",
+       "tensor": [
+        "w2_weight.storage.data"
+       ]
+      }
+     },
+     "note": "w2 storage is [E, I/2, H] packed fp4 (two values per byte), see the table's inter_per_rank how"
+    },
+    "shared_in_stage": {
+     "from": "expr",
+     "expr": "'addend' in roles",
+     "bind": {
+      "roles": {
+       "from": "stage",
+       "key": "input_roles"
+      }
+     },
+     "note": "the stage has an input marked role 'addend' (the shared expert's output, V9: moe_routed experts_ar of a layer with shared experts)"
+    },
+    "routed_scaling_factor": {
+     "from": "fact",
+     "key": "moe_routed_scaling_factor",
+     "required": true,
+     "note": "the routed_scaling_factor keyword of the layer's MoE constructor (literal, config.<field>, or a self attribute assigned once from config; FusedMoE's default 1.0 when not passed, layer.py:111); not readable: reported missing (the table's default would state an unscaled layer)"
+    },
+    "apply_routed_scale_to_output": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "apply_routed_scale_to_output",
+     "absent": false,
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:136 (FusedMoE.__init__ apply_routed_scale_to_output default)",
+     "required": true,
+     "note": "a value decided at run time (e.g. passed through a constructor argument) is not readable: reported missing (the table's default False would be a guess)"
+    }
+   }
+  },
+  "TRITON_ATTN_DIFFKV": {
+   "decode_attention": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "num_q_heads": {
+     "from": "fact",
+     "key": "nh"
+    },
+    "num_kv_heads": {
+     "from": "fact",
+     "key": "nkv"
+    },
+    "head_size_qk": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "head_size_v": {
+     "from": "fact",
+     "key": "vhd"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "decode_cudagraph": {
+     "from": "golden",
+     "key": "full_decode_cudagraph"
+    },
+    "capture_sizes": {
+     "from": "golden",
+     "key": "capture_sizes"
+    },
+    "batch_invariant": {
+     "from": "env",
+     "key": "VLLM_BATCH_INVARIANT",
+     "type": "bool"
+    },
+    "sliding_window": {
+     "from": "fact",
+     "key": "sliding_window_or_0"
+    },
+    "has_sinks": {
+     "from": "fact",
+     "key": "has_sinks"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "softmax_scale"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride"
+    },
+    "o_gate_in_stage": {
+     "from": "expr",
+     "expr": "'' if not ('gate' in n or 'o_gate' in n or 'og' in n or 'attn_gate' in n or 'q_gate' in n) else None",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "required": true,
+     "note": "the stage's cut: no input port named gate / o_gate / og / attn_gate / q_gate (the decode_attention template's gate ports, contract_aliases.O_GATE_PORT_NAMES) = '' (the stage ends at the attention output). A stage with a gate port holds the gate multiply: whether it is 'sigmoid' (attn * sigmoid(gate)) or 'rms_sigmoid' (rms_norm_gated) is the recipe's / Contract's cut and is stated in the template's deploy (o_gate_in_stage); it is never read from a model name"
+    },
+    "gate_compiled": {
+     "from": "expr",
+     "expr": "False if not ind else (True if s == 'compiled' else (False if s == 'ignored' or s == 'not_compiled' else None))",
+     "bind": {
+      "ind": {
+       "from": "golden",
+       "key": "inductor"
+      },
+      "s": {
+       "from": "fact",
+       "key": "model_compile_scope",
+       "null_ok": true
+      }
+     },
+     "note": "the golden process compiled with Inductor (collect_facts golden.inductor) AND vLLM's torch.compile covers the layer's code: collect_facts model_compile_scope, read off the decorators of the layer's module (model_source.compile_scope: @support_torch_compile on the layer or the model class that builds it = 'compiled', @ignore_torch_compile = 'ignored', none = 'not_compiled'; vllm/compilation/decorators.py:61-83, 121-140). An eager golden is False whatever the scope; a compiled one with the scope not decidable (enable_if, no source) is not recorded"
+    },
+    "inductor_emulate_casts": {
+     "from": "env",
+     "key": "TORCHINDUCTOR_EMULATE_PRECISION_CASTS",
+     "type": "bool"
+    },
+    "o_norm_eps": {
+     "from": "expr",
+     "expr": "float(e) if g == 'rms_sigmoid' and e is not None else None",
+     "bind": {
+      "g": {
+       "from": "deploy",
+       "key": "o_gate_in_stage"
+      },
+      "e": {
+       "from": "config",
+       "key": "rms_norm_eps",
+       "null_ok": true
+      }
+     },
+     "note": "only for a stage holding rms_norm_gated (o_gate_in_stage 'rms_sigmoid'): the model config's rms_norm_eps (the gated norm's eps; a module-less functional call, so no constructor keyword to read); otherwise not used"
+    },
+    "sink_dtype": {
+     "from": "expr",
+     "expr": "'' if not hs and not (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else (({'bfloat16': 'bf16', 'torch.bfloat16': 'bf16', 'float32': 'fp32', 'torch.float32': 'fp32'}.get((idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1], (idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1])) if (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else None)",
+     "bind": {
+      "w": {
+       "from": "stage",
+       "key": "weights"
+      },
+      "idx": {
+       "from": "fact",
+       "key": "weight_index"
+      },
+      "hs": {
+       "from": "fact",
+       "key": "has_sinks"
+      }
+     },
+     "note": "the dtype (bf16 / fp32, other dtypes by their torch name) of the stage's sink tensor in the Freeze weight index ([shape, dtype] entries): the stage's weight whose name holds 'sink' (decode_attention reads one listed sink weight; params.derive refuses two). '' when the layer has no sinks and the stage lists none. Not recorded (None: the Contract lists the sink tensor in the stage's weights, or states sink_dtype) when the layer has sinks but the stage lists no sink weight or the index lacks it"
+    }
+   },
+   "rope_kv": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "head_size_qk": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride"
+    },
+    "rotary_dim": {
+     "from": "fact",
+     "key": "rotary_dim_or_none"
+    },
+    "is_neox_style": {
+     "from": "fact",
+     "key": "rope_is_neox"
+    },
+    "rope_kind": {
+     "from": "fact",
+     "key": "rope_kind"
+    },
+    "custom_ops": {
+     "from": "golden",
+     "key": "custom_ops"
+    },
+    "compiled": {
+     "from": "golden",
+     "key": "inductor"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "aiter_triton_rope": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_TRITON_ROPE",
+     "type": "bool"
+    },
+    "inductor_emulate_casts": {
+     "from": "env",
+     "key": "TORCHINDUCTOR_EMULATE_PRECISION_CASTS",
+     "type": "bool"
+    },
+    "v_multiplier": {
+     "from": "fact",
+     "key": "v_multiplier",
+     "note": "the model's v multiply belongs to the rope stage in the standard cut (attn_qkv_paged): rope_kv's v_mul"
+    },
+    "qk_norm": {
+     "from": "expr",
+     "expr": "None if q != k else ((q and 'self_attn.q_norm' in r and 'self_attn.k_norm' in r) or (not q and wl))",
+     "bind": {
+      "q": {
+       "from": "weight_present",
+       "role": "self_attn.q_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "k": {
+       "from": "weight_present",
+       "role": "self_attn.k_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "r": {
+       "from": "stage",
+       "key": "weight_roles"
+      },
+      "wl": {
+       "from": "fact",
+       "key": "qk_norm_weightless",
+       "null_ok": true
+      }
+     },
+     "note": "True when the Freeze weight index has both the self_attn.q_norm and self_attn.k_norm weight roles AND this stage's weights list them (the recipe's cut puts the norm here: attn_qkv_paged's qk-norm variant), or the index has neither and the attention module's source builds a weightless per-head q / k norm called before the rope (collect_facts qk_norm_weightless). Not decided (left to the table's default False) when only one of the two roles is present -- the stage then lists the pair and rope_kv's derive refuses it -- or when a weightless module is built conditionally (X(...) if c else None) or no model source is readable: the Contract states qk_norm in the template's deploy"
+    },
+    "qk_norm_eps": {
+     "from": "fact",
+     "key": "qk_norm_eps",
+     "note": "the q / k norm module's eps keyword in the attention module's source: a literal, config.<field>, or a constructor argument the decoder layer passes as one of those (Qwen3: q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps), self_attn = Qwen3Attention(..., rms_norm_eps=config.rms_norm_eps), qwen3.py:153-154, 202-208); not readable, or q and k disagree: not recorded (rope_kv then goes out of scope with qk_norm)"
+    },
+    "qk_norm_weight": {
+     "from": "fact",
+     "key": "qk_norm_weight_fmt",
+     "note": "the dtype of the q_norm / k_norm weights in the Freeze weight index (bf16 / fp32; both the same), '' for a weightless module (has_weight=False); recorded only for the plain vLLM RMSNorm (x * rsqrt(mean(x^2) + eps) * w, vllm/model_executor/layers/layernorm.py) built on head_dim ([head_dim] weights) and called before the rope -- a Gemma-style (1 + w) or other norm class, a whole-row q / k norm, or one after the rope is not what rope_kv's pre_norm computes, so it is left unrecorded and the table keeps qk_norm out of scope"
+    },
+    "qk_norm_priority": {
+     "from": "expr",
+     "expr": "p.get('rms_norm')",
+     "bind": {
+      "p": {
+       "from": "fact",
+       "key": "ir_op_priority"
+      }
+     },
+     "note": "the captured process's vLLM IR rms_norm priority (reference_io rank0.pt framework.ir_op_priority['rms_norm'], collect_facts ir_op_priority: the fact ir_rms_norm's priority input describes); a per-head q / k norm is called without a residual, so rms_norm, not fused_add_rms_norm"
+    },
+    "qk_norm_rope_fusion": {
+     "from": "golden",
+     "key": "qk_norm_rope_fusion",
+     "note": "compilation_config.pass_config.enable_qk_norm_rope_fusion of the golden process (collect_facts golden.qk_norm_rope_fusion: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_qk_norm_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_qk_norm_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_qk_norm_rope_kvcache of the golden process (collect_facts golden.fuse_qk_norm_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    }
+   }
+  },
+  "ROCM_ATTN": {
+   "decode_attention": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "num_q_heads": {
+     "from": "fact",
+     "key": "nh"
+    },
+    "num_kv_heads": {
+     "from": "fact",
+     "key": "nkv"
+    },
+    "head_size": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "softmax_scale"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride"
+    },
+    "sliding_window": {
+     "from": "fact",
+     "key": "sliding_window_or_0"
+    },
+    "has_sinks": {
+     "from": "fact",
+     "key": "has_sinks"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "max_model_len": {
+     "from": "fact",
+     "key": "max_model_len"
+    },
+    "o_gate_in_stage": {
+     "from": "expr",
+     "expr": "'' if not ('gate' in n or 'o_gate' in n or 'og' in n or 'attn_gate' in n or 'q_gate' in n) else None",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "required": true,
+     "note": "the stage's cut: no input port named gate / o_gate / og / attn_gate / q_gate (the decode_attention template's gate ports, contract_aliases.O_GATE_PORT_NAMES) = '' (the stage ends at the attention output). A stage with a gate port holds the gate multiply: whether it is 'sigmoid' (attn * sigmoid(gate)) or 'rms_sigmoid' (rms_norm_gated) is the recipe's / Contract's cut and is stated in the template's deploy (o_gate_in_stage); it is never read from a model name"
+    },
+    "gate_compiled": {
+     "from": "expr",
+     "expr": "False if not ind else (True if s == 'compiled' else (False if s == 'ignored' or s == 'not_compiled' else None))",
+     "bind": {
+      "ind": {
+       "from": "golden",
+       "key": "inductor"
+      },
+      "s": {
+       "from": "fact",
+       "key": "model_compile_scope",
+       "null_ok": true
+      }
+     },
+     "note": "the golden process compiled with Inductor (collect_facts golden.inductor) AND vLLM's torch.compile covers the layer's code: collect_facts model_compile_scope, read off the decorators of the layer's module (model_source.compile_scope: @support_torch_compile on the layer or the model class that builds it = 'compiled', @ignore_torch_compile = 'ignored', none = 'not_compiled'; vllm/compilation/decorators.py:61-83, 121-140). An eager golden is False whatever the scope; a compiled one with the scope not decidable (enable_if, no source) is not recorded"
+    },
+    "inductor_emulate_casts": {
+     "from": "env",
+     "key": "TORCHINDUCTOR_EMULATE_PRECISION_CASTS",
+     "type": "bool"
+    },
+    "o_norm_eps": {
+     "from": "expr",
+     "expr": "float(e) if g == 'rms_sigmoid' and e is not None else None",
+     "bind": {
+      "g": {
+       "from": "deploy",
+       "key": "o_gate_in_stage"
+      },
+      "e": {
+       "from": "config",
+       "key": "rms_norm_eps",
+       "null_ok": true
+      }
+     },
+     "note": "only for a stage holding rms_norm_gated (o_gate_in_stage 'rms_sigmoid'): the model config's rms_norm_eps (the gated norm's eps; a module-less functional call, so no constructor keyword to read); otherwise not used"
+    },
+    "fuse_qk_norm_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_qk_norm_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_qk_norm_rope_kvcache of the golden process (collect_facts golden.fuse_qk_norm_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_rope_kvcache of the golden process (collect_facts golden.fuse_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "sink_dtype": {
+     "from": "expr",
+     "expr": "'' if not hs and not (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else (({'bfloat16': 'bf16', 'torch.bfloat16': 'bf16', 'float32': 'fp32', 'torch.float32': 'fp32'}.get((idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1], (idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1])) if (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else None)",
+     "bind": {
+      "w": {
+       "from": "stage",
+       "key": "weights"
+      },
+      "idx": {
+       "from": "fact",
+       "key": "weight_index"
+      },
+      "hs": {
+       "from": "fact",
+       "key": "has_sinks"
+      }
+     },
+     "note": "the dtype (bf16 / fp32, other dtypes by their torch name) of the stage's sink tensor in the Freeze weight index ([shape, dtype] entries): the stage's weight whose name holds 'sink' (decode_attention reads one listed sink weight; params.derive refuses two). '' when the layer has no sinks and the stage lists none. Not recorded (None: the Contract lists the sink tensor in the stage's weights, or states sink_dtype) when the layer has sinks but the stage lists no sink weight or the index lacks it"
+    }
+   },
+   "rope_kv": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "rotary_dim": {
+     "from": "fact",
+     "key": "rotary_dim_or_none"
+    },
+    "is_neox_style": {
+     "from": "fact",
+     "key": "rope_is_neox"
+    },
+    "rope_kind": {
+     "from": "fact",
+     "key": "rope_kind"
+    },
+    "custom_ops": {
+     "from": "golden",
+     "key": "custom_ops"
+    },
+    "compiled": {
+     "from": "golden",
+     "key": "inductor"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "aiter_triton_rope": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_TRITON_ROPE",
+     "type": "bool"
+    },
+    "inductor_emulate_casts": {
+     "from": "env",
+     "key": "TORCHINDUCTOR_EMULATE_PRECISION_CASTS",
+     "type": "bool"
+    },
+    "v_multiplier": {
+     "from": "fact",
+     "key": "v_multiplier"
+    },
+    "qk_norm": {
+     "from": "expr",
+     "expr": "None if q != k else ((q and 'self_attn.q_norm' in r and 'self_attn.k_norm' in r) or (not q and wl))",
+     "bind": {
+      "q": {
+       "from": "weight_present",
+       "role": "self_attn.q_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "k": {
+       "from": "weight_present",
+       "role": "self_attn.k_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "r": {
+       "from": "stage",
+       "key": "weight_roles"
+      },
+      "wl": {
+       "from": "fact",
+       "key": "qk_norm_weightless",
+       "null_ok": true
+      }
+     },
+     "note": "True when the Freeze weight index has both the self_attn.q_norm and self_attn.k_norm weight roles AND this stage's weights list them (the recipe's cut puts the norm here: attn_qkv_paged's qk-norm variant), or the index has neither and the attention module's source builds a weightless per-head q / k norm called before the rope (collect_facts qk_norm_weightless). Not decided (left to the table's default False) when only one of the two roles is present -- the stage then lists the pair and rope_kv's derive refuses it -- or when a weightless module is built conditionally (X(...) if c else None) or no model source is readable: the Contract states qk_norm in the template's deploy"
+    },
+    "qk_norm_eps": {
+     "from": "fact",
+     "key": "qk_norm_eps",
+     "note": "the q / k norm module's eps keyword in the attention module's source: a literal, config.<field>, or a constructor argument the decoder layer passes as one of those (Qwen3: q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps), self_attn = Qwen3Attention(..., rms_norm_eps=config.rms_norm_eps), qwen3.py:153-154, 202-208); not readable, or q and k disagree: not recorded (rope_kv then goes out of scope with qk_norm)"
+    },
+    "qk_norm_weight": {
+     "from": "fact",
+     "key": "qk_norm_weight_fmt",
+     "note": "the dtype of the q_norm / k_norm weights in the Freeze weight index (bf16 / fp32; both the same), '' for a weightless module (has_weight=False); recorded only for the plain vLLM RMSNorm (x * rsqrt(mean(x^2) + eps) * w, vllm/model_executor/layers/layernorm.py) built on head_dim ([head_dim] weights) and called before the rope -- a Gemma-style (1 + w) or other norm class, a whole-row q / k norm, or one after the rope is not what rope_kv's pre_norm computes, so it is left unrecorded and the table keeps qk_norm out of scope"
+    },
+    "qk_norm_priority": {
+     "from": "expr",
+     "expr": "p.get('rms_norm')",
+     "bind": {
+      "p": {
+       "from": "fact",
+       "key": "ir_op_priority"
+      }
+     },
+     "note": "the captured process's vLLM IR rms_norm priority (reference_io rank0.pt framework.ir_op_priority['rms_norm'], collect_facts ir_op_priority: the fact ir_rms_norm's priority input describes); a per-head q / k norm is called without a residual, so rms_norm, not fused_add_rms_norm"
+    },
+    "qk_norm_rope_fusion": {
+     "from": "golden",
+     "key": "qk_norm_rope_fusion",
+     "note": "compilation_config.pass_config.enable_qk_norm_rope_fusion of the golden process (collect_facts golden.qk_norm_rope_fusion: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_qk_norm_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_qk_norm_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_qk_norm_rope_kvcache of the golden process (collect_facts golden.fuse_qk_norm_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_rope_kvcache of the golden process (collect_facts golden.fuse_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    }
+   }
+  },
+  "ROCM_AITER_UNIFIED_ATTN": {
+   "decode_attention": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "num_q_heads": {
+     "from": "fact",
+     "key": "nh"
+    },
+    "num_kv_heads": {
+     "from": "fact",
+     "key": "nkv"
+    },
+    "head_size": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "softmax_scale"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride"
+    },
+    "sliding_window": {
+     "from": "fact",
+     "key": "sliding_window_or_0"
+    },
+    "has_sinks": {
+     "from": "fact",
+     "key": "has_sinks"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "head_size_v": {
+     "from": "fact",
+     "key": "vhd"
+    },
+    "o_gate_in_stage": {
+     "from": "expr",
+     "expr": "'' if not ('gate' in n or 'o_gate' in n or 'og' in n or 'attn_gate' in n or 'q_gate' in n) else None",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "required": true,
+     "note": "the stage's cut: no input port named gate / o_gate / og / attn_gate / q_gate (the decode_attention template's gate ports, contract_aliases.O_GATE_PORT_NAMES) = '' (the stage ends at the attention output). A stage with a gate port holds the gate multiply: whether it is 'sigmoid' (attn * sigmoid(gate)) or 'rms_sigmoid' (rms_norm_gated) is the recipe's / Contract's cut and is stated in the template's deploy (o_gate_in_stage); it is never read from a model name"
+    },
+    "gate_compiled": {
+     "from": "expr",
+     "expr": "False if not ind else (True if s == 'compiled' else (False if s == 'ignored' or s == 'not_compiled' else None))",
+     "bind": {
+      "ind": {
+       "from": "golden",
+       "key": "inductor"
+      },
+      "s": {
+       "from": "fact",
+       "key": "model_compile_scope",
+       "null_ok": true
+      }
+     },
+     "note": "the golden process compiled with Inductor (collect_facts golden.inductor) AND vLLM's torch.compile covers the layer's code: collect_facts model_compile_scope, read off the decorators of the layer's module (model_source.compile_scope: @support_torch_compile on the layer or the model class that builds it = 'compiled', @ignore_torch_compile = 'ignored', none = 'not_compiled'; vllm/compilation/decorators.py:61-83, 121-140). An eager golden is False whatever the scope; a compiled one with the scope not decidable (enable_if, no source) is not recorded"
+    },
+    "inductor_emulate_casts": {
+     "from": "env",
+     "key": "TORCHINDUCTOR_EMULATE_PRECISION_CASTS",
+     "type": "bool"
+    },
+    "o_norm_eps": {
+     "from": "expr",
+     "expr": "float(e) if g == 'rms_sigmoid' and e is not None else None",
+     "bind": {
+      "g": {
+       "from": "deploy",
+       "key": "o_gate_in_stage"
+      },
+      "e": {
+       "from": "config",
+       "key": "rms_norm_eps",
+       "null_ok": true
+      }
+     },
+     "note": "only for a stage holding rms_norm_gated (o_gate_in_stage 'rms_sigmoid'): the model config's rms_norm_eps (the gated norm's eps; a module-less functional call, so no constructor keyword to read); otherwise not used"
+    },
+    "fuse_qk_norm_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_qk_norm_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_qk_norm_rope_kvcache of the golden process (collect_facts golden.fuse_qk_norm_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_rope_kvcache of the golden process (collect_facts golden.fuse_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "sink_dtype": {
+     "from": "expr",
+     "expr": "'' if not hs and not (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else (({'bfloat16': 'bf16', 'torch.bfloat16': 'bf16', 'float32': 'fp32', 'torch.float32': 'fp32'}.get((idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1], (idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1])) if (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else None)",
+     "bind": {
+      "w": {
+       "from": "stage",
+       "key": "weights"
+      },
+      "idx": {
+       "from": "fact",
+       "key": "weight_index"
+      },
+      "hs": {
+       "from": "fact",
+       "key": "has_sinks"
+      }
+     },
+     "note": "the dtype (bf16 / fp32, other dtypes by their torch name) of the stage's sink tensor in the Freeze weight index ([shape, dtype] entries): the stage's weight whose name holds 'sink' (decode_attention reads one listed sink weight; params.derive refuses two). '' when the layer has no sinks and the stage lists none. Not recorded (None: the Contract lists the sink tensor in the stage's weights, or states sink_dtype) when the layer has sinks but the stage lists no sink weight or the index lacks it"
+    }
+   },
+   "rope_kv": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "rotary_dim": {
+     "from": "fact",
+     "key": "rotary_dim_or_none"
+    },
+    "is_neox_style": {
+     "from": "fact",
+     "key": "rope_is_neox"
+    },
+    "rope_kind": {
+     "from": "fact",
+     "key": "rope_kind"
+    },
+    "custom_ops": {
+     "from": "golden",
+     "key": "custom_ops"
+    },
+    "compiled": {
+     "from": "golden",
+     "key": "inductor"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "aiter_triton_rope": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_TRITON_ROPE",
+     "type": "bool"
+    },
+    "inductor_emulate_casts": {
+     "from": "env",
+     "key": "TORCHINDUCTOR_EMULATE_PRECISION_CASTS",
+     "type": "bool"
+    },
+    "v_multiplier": {
+     "from": "fact",
+     "key": "v_multiplier"
+    },
+    "qk_norm": {
+     "from": "expr",
+     "expr": "None if q != k else ((q and 'self_attn.q_norm' in r and 'self_attn.k_norm' in r) or (not q and wl))",
+     "bind": {
+      "q": {
+       "from": "weight_present",
+       "role": "self_attn.q_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "k": {
+       "from": "weight_present",
+       "role": "self_attn.k_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "r": {
+       "from": "stage",
+       "key": "weight_roles"
+      },
+      "wl": {
+       "from": "fact",
+       "key": "qk_norm_weightless",
+       "null_ok": true
+      }
+     },
+     "note": "True when the Freeze weight index has both the self_attn.q_norm and self_attn.k_norm weight roles AND this stage's weights list them (the recipe's cut puts the norm here: attn_qkv_paged's qk-norm variant), or the index has neither and the attention module's source builds a weightless per-head q / k norm called before the rope (collect_facts qk_norm_weightless). Not decided (left to the table's default False) when only one of the two roles is present -- the stage then lists the pair and rope_kv's derive refuses it -- or when a weightless module is built conditionally (X(...) if c else None) or no model source is readable: the Contract states qk_norm in the template's deploy"
+    },
+    "qk_norm_eps": {
+     "from": "fact",
+     "key": "qk_norm_eps",
+     "note": "the q / k norm module's eps keyword in the attention module's source: a literal, config.<field>, or a constructor argument the decoder layer passes as one of those (Qwen3: q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps), self_attn = Qwen3Attention(..., rms_norm_eps=config.rms_norm_eps), qwen3.py:153-154, 202-208); not readable, or q and k disagree: not recorded (rope_kv then goes out of scope with qk_norm)"
+    },
+    "qk_norm_weight": {
+     "from": "fact",
+     "key": "qk_norm_weight_fmt",
+     "note": "the dtype of the q_norm / k_norm weights in the Freeze weight index (bf16 / fp32; both the same), '' for a weightless module (has_weight=False); recorded only for the plain vLLM RMSNorm (x * rsqrt(mean(x^2) + eps) * w, vllm/model_executor/layers/layernorm.py) built on head_dim ([head_dim] weights) and called before the rope -- a Gemma-style (1 + w) or other norm class, a whole-row q / k norm, or one after the rope is not what rope_kv's pre_norm computes, so it is left unrecorded and the table keeps qk_norm out of scope"
+    },
+    "qk_norm_priority": {
+     "from": "expr",
+     "expr": "p.get('rms_norm')",
+     "bind": {
+      "p": {
+       "from": "fact",
+       "key": "ir_op_priority"
+      }
+     },
+     "note": "the captured process's vLLM IR rms_norm priority (reference_io rank0.pt framework.ir_op_priority['rms_norm'], collect_facts ir_op_priority: the fact ir_rms_norm's priority input describes); a per-head q / k norm is called without a residual, so rms_norm, not fused_add_rms_norm"
+    },
+    "qk_norm_rope_fusion": {
+     "from": "golden",
+     "key": "qk_norm_rope_fusion",
+     "note": "compilation_config.pass_config.enable_qk_norm_rope_fusion of the golden process (collect_facts golden.qk_norm_rope_fusion: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_qk_norm_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_qk_norm_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_qk_norm_rope_kvcache of the golden process (collect_facts golden.fuse_qk_norm_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    },
+    "fuse_rope_kvcache": {
+     "from": "golden",
+     "key": "fuse_rope_kvcache",
+     "note": "compilation_config.pass_config.fuse_rope_kvcache of the golden process (collect_facts golden.fuse_rope_kvcache: the capture server.log compilation_config line; False when the golden ran without Inductor, where no compile pass runs)"
+    }
+   }
+  },
+  "aiter_fp8_block_moe": {
+   "router_topk": {
+    "use_grouped_topk": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "use_grouped_topk",
+     "absent": false,
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py FusedMoE.__init__ use_grouped_topk default"
+    },
+    "topk": {
+     "from": "fact",
+     "key": "topk"
+    },
+    "n_experts": {
+     "from": "fact",
+     "key": "n_experts"
+    },
+    "logits_dtype": {
+     "from": "fact",
+     "key": "router_logits_dtype"
+    },
+    "gate_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    },
+    "scoring_func": {
+     "from": "fact",
+     "key": "router_scoring"
+    },
+    "renormalize": {
+     "from": "fact",
+     "key": "router_renormalize"
+    },
+    "num_expert_group": {
+     "from": "fact",
+     "key": "n_group_cfg"
+    },
+    "topk_group": {
+     "from": "fact",
+     "key": "topk_group_cfg"
+    },
+    "correction_bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "routed_scaling_factor": {
+     "from": "config",
+     "key": "routed_scaling_factor"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_moe": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_MOE",
+     "type": "bool"
+    }
+   },
+   "moe_experts": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "activation": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "activation",
+     "absent": "silu",
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:119 (FusedMoE.__init__ activation default)"
+    },
+    "hidden_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "w13_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ]
+    },
+    "w2_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ]
+    },
+    "local_experts": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ],
+     "dim": 0
+    },
+    "inter_per_rank": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ],
+     "dim": 2
+    },
+    "has_bias": {
+     "from": "weight_present",
+     "role": "$experts",
+     "tensor": [
+      "w13_bias"
+     ]
+    },
+    "expert_parallel": {
+     "from": "fact",
+     "key": "expert_parallel"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_moe": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_MOE",
+     "type": "bool"
+    },
+    "_weights": {
+     "note": "w13, (w13 scale), w2, (w2 scale) in the template's order",
+     "role": "$experts",
+     "tensors": [
+      [
+       "w13_weight"
+      ],
+      [
+       "w13_weight_scale_inv"
+      ],
+      [
+       "w2_weight"
+      ],
+      [
+       "w2_weight_scale_inv"
+      ]
+     ]
+    },
+    "weight_block": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    },
+    "w13_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight_scale_inv"
+     ]
+    },
+    "w2_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight_scale_inv"
+     ]
+    },
+    "shared_in_stage": {
+     "from": "expr",
+     "expr": "'addend' in roles",
+     "bind": {
+      "roles": {
+       "from": "stage",
+       "key": "input_roles"
+      }
+     },
+     "note": "the stage has an input marked role 'addend' (the shared expert's output, V9: moe_routed experts_ar of a layer with shared experts)"
+    },
+    "routed_scaling_factor": {
+     "from": "fact",
+     "key": "moe_routed_scaling_factor",
+     "required": true,
+     "note": "the routed_scaling_factor keyword of the layer's MoE constructor (literal, config.<field>, or a self attribute assigned once from config; FusedMoE's default 1.0 when not passed, layer.py:111); not readable: reported missing (the table's default would state an unscaled layer)"
+    },
+    "apply_routed_scale_to_output": {
+     "from": "expr",
+     "expr": "kw['apply_routed_scale_to_output']",
+     "bind": {
+      "kw": {
+       "from": "fact",
+       "key": "moe_routed_scale_kwargs"
+      }
+     },
+     "null_ok": true,
+     "note": "the apply_routed_scale_to_output keyword of the layer's MoE constructor (literal; FusedMoE's default False when not passed, layer.py:136); a value decided at run time (e.g. passed through a constructor argument) is stated as None = not known, which the table keeps out of scope when routed_scaling_factor != 1"
+    }
+   }
+  },
+  "unquantized_moe": {
+   "router_topk": {
+    "use_grouped_topk": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "use_grouped_topk",
+     "absent": false,
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py FusedMoE.__init__ use_grouped_topk default"
+    },
+    "topk": {
+     "from": "fact",
+     "key": "topk"
+    },
+    "n_experts": {
+     "from": "fact",
+     "key": "n_experts"
+    },
+    "logits_dtype": {
+     "from": "fact",
+     "key": "router_logits_dtype"
+    },
+    "gate_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    },
+    "scoring_func": {
+     "from": "fact",
+     "key": "router_scoring"
+    },
+    "renormalize": {
+     "from": "fact",
+     "key": "router_renormalize"
+    },
+    "num_expert_group": {
+     "from": "fact",
+     "key": "n_group_cfg"
+    },
+    "topk_group": {
+     "from": "fact",
+     "key": "topk_group_cfg"
+    },
+    "correction_bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "routed_scaling_factor": {
+     "from": "config",
+     "key": "routed_scaling_factor"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_moe": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_MOE",
+     "type": "bool"
+    }
+   },
+   "moe_experts": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "activation": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "activation",
+     "absent": "silu",
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:119 (FusedMoE.__init__ activation default)"
+    },
+    "hidden_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "w13_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ]
+    },
+    "w2_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ]
+    },
+    "local_experts": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ],
+     "dim": 0
+    },
+    "inter_per_rank": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ],
+     "dim": 2
+    },
+    "has_bias": {
+     "from": "weight_present",
+     "role": "$experts",
+     "tensor": [
+      "w13_bias"
+     ]
+    },
+    "expert_parallel": {
+     "from": "fact",
+     "key": "expert_parallel"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_moe": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_MOE",
+     "type": "bool"
+    },
+    "_weights": {
+     "note": "w13, (w13 scale), w2, (w2 scale) in the template's order",
+     "role": "$experts",
+     "tensors": [
+      [
+       "w13_weight"
+      ],
+      [
+       "w2_weight"
+      ]
+     ]
+    },
+    "shared_in_stage": {
+     "from": "expr",
+     "expr": "'addend' in roles",
+     "bind": {
+      "roles": {
+       "from": "stage",
+       "key": "input_roles"
+      }
+     },
+     "note": "the stage has an input marked role 'addend' (the shared expert's output, V9: moe_routed experts_ar of a layer with shared experts)"
+    },
+    "routed_scaling_factor": {
+     "from": "fact",
+     "key": "moe_routed_scaling_factor",
+     "required": true,
+     "note": "the routed_scaling_factor keyword of the layer's MoE constructor (literal, config.<field>, or a self attribute assigned once from config; FusedMoE's default 1.0 when not passed, layer.py:111); not readable: reported missing (the table's default would state an unscaled layer)"
+    },
+    "apply_routed_scale_to_output": {
+     "from": "expr",
+     "expr": "kw['apply_routed_scale_to_output']",
+     "bind": {
+      "kw": {
+       "from": "fact",
+       "key": "moe_routed_scale_kwargs"
+      }
+     },
+     "null_ok": true,
+     "note": "the apply_routed_scale_to_output keyword of the layer's MoE constructor (literal; FusedMoE's default False when not passed, layer.py:136); a value decided at run time (e.g. passed through a constructor argument) is stated as None = not known, which the table keeps out of scope when routed_scaling_factor != 1"
+    },
+    "situ_beta": {
+     "from": "config",
+     "key": "activation_situ_beta",
+     "note": "V14: FusedMoE(activation_situ_beta=...) is the config's activation_situ_beta when hidden_act is situ (fused_moe/layer.py:115, 388); unset: not given -> out of scope with activation 'situ'"
+    },
+    "situ_linear_beta": {
+     "from": "config",
+     "key": "activation_situ_linear_beta",
+     "null_ok": true,
+     "note": "V14: FusedMoE(activation_situ_linear_beta=...) = config.activation_situ_linear_beta; present as null = no clip; absent: not given (out of scope with situ)"
+    }
+   }
+  },
+  "TRITON_MLA": {
+   "mla_decode": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "num_heads": {
+     "from": "fact",
+     "key": "nh"
+    },
+    "kv_lora_rank": {
+     "from": "fact",
+     "key": "mla_kv_lora_rank",
+     "note": "config kv_lora_rank, else the loaded kv_b_proj weight's columns"
+    },
+    "num_cus": {
+     "from": "fact",
+     "key": "cu_count"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "mla_kv_cache_stride",
+     "note": "the captured 3-D latent cache shape [blocks, block_size, kv_lora + rope] (kv_block_dim 0), contiguous as the stage harness rebuilds it; the capture did not record a 3-D cache shape for this layer"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "mla_softmax_scale",
+     "note": "layer.impl.scale: read off the model source only when the attention class assigns it once by an arithmetic expression over the MLA head dims; a yarn mscale^2 correction (assigned under a condition) or an attention class picked through a variable is not attributed -- the Contract supplies layer.impl.scale (REPORT_N1 deploy_facts_needed)"
+    },
+    "w_uk_t_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "W_UK_T"
+     ],
+     "note": "MLAAttention.W_UK_T is registered by process_weights_after_loading (mla_attention.py:1349); a Freeze weight index taken before that has no W_UK_T"
+    },
+    "w_uv_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "W_UV"
+     ],
+     "note": "MLAAttention.W_UV (mla_attention.py:1347); read for the in_kernel cut ([w, heads * v] output)"
+    },
+    "decode_cudagraph": {
+     "from": "golden",
+     "key": "full_decode_cudagraph"
+    },
+    "batch_invariant": {
+     "from": "env",
+     "key": "VLLM_BATCH_INVARIANT",
+     "type": "bool"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    },
+    "dcp_world_size": {
+     "from": "fact",
+     "key": "dcp_size"
+    },
+    "aiter_bmm": {
+     "from": "fact",
+     "key": "aiter_mla_bmm"
+    },
+    "_weights": {
+     "note": "W_UK_T, W_UV of the MLA attention module (the template finds the fp8 cache scale as <W_UK_T module>._k_scale)",
+     "role": "$weight",
+     "tensors": [
+      [
+       "W_UK_T"
+      ],
+      [
+       "W_UV"
+      ]
+     ]
+    }
+   }
+  },
+  "ROCM_AITER_MLA": {
+   "mla_decode": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "kv_lora_rank": {
+     "from": "fact",
+     "key": "mla_kv_lora_rank",
+     "note": "config kv_lora_rank, else the loaded kv_b_proj weight's columns"
+    },
+    "decode_kernel": {
+     "from": "fact",
+     "key": "aiter_mla_decode_kernel",
+     "note": "the AiterMLAImpl._forward_mqa branch (asm / gluon / dcp) is decided at metadata build time (rocm_aiter_mla.py:1582-1598) and not recorded by Freeze; read it off the built AiterMLADecodeMetadata or the dispatch log"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "mla_kv_cache_stride",
+     "note": "the captured 3-D latent cache shape [blocks, block_size, kv_lora + rope] (kv_block_dim 0), contiguous as the stage harness rebuilds it; the capture did not record a 3-D cache shape for this layer"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "mla_softmax_scale",
+     "note": "layer.impl.scale: read off the model source only when the attention class assigns it once by an arithmetic expression over the MLA head dims; a yarn mscale^2 correction (assigned under a condition) or an attention class picked through a variable is not attributed -- the Contract supplies layer.impl.scale (REPORT_N1 deploy_facts_needed)"
+    },
+    "w_uk_t_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "W_UK_T"
+     ],
+     "note": "MLAAttention.W_UK_T is registered by process_weights_after_loading (mla_attention.py:1349); a Freeze weight index taken before that has no W_UK_T"
+    },
+    "w_uv_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "W_UV"
+     ],
+     "note": "MLAAttention.W_UV (mla_attention.py:1347); read for the in_kernel cut ([w, heads * v] output)"
+    },
+    "asm_tile": {
+     "from": "fact",
+     "key": "aiter_mla_asm_tile",
+     "note": "MEASURED, not recorded by Freeze: aiter's asm stage-1 MLA kernel is a binary; fit it on the deployment arch (aiter.mla.mla_decode_fwd on a captured step against op_model._ref64) -- ROCM_AITER_MLA.json `how`"
+    },
+    "asm_p_fmt": {
+     "from": "fact",
+     "key": "aiter_mla_asm_p_fmt",
+     "note": "MEASURED, not recorded by Freeze: aiter's asm stage-1 MLA kernel is a binary; fit it on the deployment arch (aiter.mla.mla_decode_fwd on a captured step against op_model._ref64) -- ROCM_AITER_MLA.json `how`"
+    },
+    "asm_splits_max": {
+     "from": "fact",
+     "key": "aiter_mla_asm_splits_max",
+     "note": "MEASURED, not recorded by Freeze: aiter's asm stage-1 MLA kernel is a binary; fit it on the deployment arch (aiter.mla.mla_decode_fwd on a captured step against op_model._ref64) -- ROCM_AITER_MLA.json `how` (per step: aiter.mla.get_meta_param's split count)"
+    },
+    "asm_split_work": {
+     "from": "fact",
+     "key": "aiter_mla_asm_split_work",
+     "note": "MEASURED, not recorded by Freeze: aiter's asm stage-1 MLA kernel is a binary; fit it on the deployment arch (aiter.mla.mla_decode_fwd on a captured step against op_model._ref64) -- ROCM_AITER_MLA.json `how`"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    },
+    "dcp_world_size": {
+     "from": "fact",
+     "key": "dcp_size"
+    },
+    "aiter_bmm": {
+     "from": "fact",
+     "key": "aiter_mla_bmm"
+    },
+    "_weights": {
+     "note": "W_UK_T, W_UV of the MLA attention module (the template finds the fp8 cache scale as <W_UK_T module>._k_scale)",
+     "role": "$weight",
+     "tensors": [
+      [
+       "W_UK_T"
+      ],
+      [
+       "W_UV"
+      ]
+     ]
+    }
+   }
+  },
+  "gdn_decode": {
+   "delta_rule_decode": {
+    "layer_class": {
+     "from": "model_attr_class",
+     "role": "$weight",
+     "note": "the class the decoder layer assigns to its linear-attention attribute (model source AST)"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "spec_decode": {
+     "from": "fact",
+     "key": "spec_decode",
+     "note": "whether the deployment sets speculative_config (engine args / --speculative-config); Freeze recorded neither engine args nor serve flags"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "aiter_gdn_kernels": {
+     "from": "fact",
+     "key": "aiter_gdn_kernels",
+     "note": "an import probe of aiter's GDN Triton kernels in the serving process (vllm/_aiter_ops.py:2683 _gdn_triton_kernels_importable()); Freeze does not record it"
+    },
+    "conv_state_dim_first": {
+     "from": "expr",
+     "expr": "layout == 'DS'",
+     "bind": {
+      "layout": {
+       "from": "env",
+       "key": "VLLM_SSM_CONV_STATE_LAYOUT",
+       "type": "str"
+      }
+     }
+    },
+    "packed_decode": {
+     "from": "env",
+     "key": "VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE",
+     "type": "bool"
+    },
+    "kda_decode_kernel": {
+     "from": "expr",
+     "expr": "'n/a' if per_head_gate else None",
+     "bind": {
+      "per_head_gate": {
+       "from": "weight_present",
+       "role": "linear_attn.in_proj_ba",
+       "tensor": [
+        "weight"
+       ]
+      }
+     },
+     "note": "'n/a' for a layer with a per-head decay gate projection (in_proj_ba); a per-channel-gate (KDA) layer's decode kernel module is recorded at capture, not by Freeze"
+    },
+    "state_dtype": {
+     "from": "fact",
+     "key": "linear_state_dtype",
+     "note": "layer.kv_cache[1].dtype (the recurrent state tensor): Freeze does not dump the state tensor's meta yet (mamba_ssm_cache_dtype after the model config's update)"
+    },
+    "state_stride": {
+     "from": "fact",
+     "key": "linear_state_stride",
+     "note": "list(layer.kv_cache[1].stride()): Freeze does not dump the state tensor's meta yet"
+    },
+    "scale": {
+     "from": "fact",
+     "key": "gdn_scale",
+     "note": "head_k_dim ** -0.5 with head_k_dim = config.linear_key_head_dim (qwen_gdn_linear_attn.py:570); the config has no such field"
+    },
+    "norm_eps": {
+     "from": "config",
+     "key": "rms_norm_eps",
+     "note": "the gated norm's eps = config.rms_norm_eps (gdn/base.py:38, qwen_gdn_linear_attn.py:666-668)"
+    },
+    "norm_activation": {
+     "from": "config",
+     "key": "output_gate_type",
+     "absent": "silu",
+     "absent_source": "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:659 getattr(config, 'output_gate_type', 'silu')"
+    },
+    "norm_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "linear_attn.norm",
+     "tensor": [
+      "weight"
+     ],
+     "optional": false
+    },
+    "dt_bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "dt_bias"
+     ],
+     "optional": false
+    },
+    "gate_lower_bound": {
+     "from": "config",
+     "key": "linear_attn_config.gate_lower_bound",
+     "null_ok": true,
+     "note": "None when the config has no linear_attn_config.gate_lower_bound (gdn_decode.json `how`)"
+    }
+   }
+  },
+  "fused_rms_norm_quant": {
+   "rmsnorm": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "fused_op": {
+     "from": "expr",
+     "expr": "'' if fq == False else None",
+     "bind": {
+      "fq": {
+       "from": "golden",
+       "key": "fuse_norm_quant"
+      }
+     },
+     "note": "'' when the golden process ran no norm + quant fusion pass (collect_facts golden.fuse_norm_quant: pass_config.fuse_norm_quant of the capture server.log compilation_config; False without Inductor, where no pass runs). With the pass on, which op replaced the norm and its QuantFP8 ('aiter': vllm.rocm_aiter_rmsnorm[_with_add]_fp8_group_quant, 'c': _C.rms_norm_per_block_quant, '' when not replaced) is read off the compiled graph (Inductor's output code, the passes' 'Replaced N patterns' log): Freeze does not record it"
+    },
+    "residual": {
+     "from": "expr",
+     "expr": "n_inputs > 1",
+     "bind": {
+      "n_inputs": {
+       "from": "stage",
+       "key": "n_inputs"
+      }
+     },
+     "note": "the call passes a residual exactly when the stage has a residual input port next to x"
+    },
+    "x_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "param_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "norm_class": {
+     "from": "model_attr_class",
+     "role": "$weight"
+    },
+    "eps": {
+     "from": "fact",
+     "key": "eps"
+    },
+    "act_group": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size",
+     "index": 1,
+     "note": "the consuming fp8 block-scaled linear's activation group = quantization_config.weight_block_size[1] (fp8_block_linear act_group); a config without a block size has no fused group quant"
+    }
+   }
+  },
+  "muse_fused_rmsnorm": {
+   "rmsnorm": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "call": {
+     "from": "expr",
+     "expr": "'norm' if n_in == 1 else ('gated' if n_out == 1 else 'boundary')",
+     "bind": {
+      "n_in": {
+       "from": "stage",
+       "key": "n_inputs"
+      },
+      "n_out": {
+       "from": "stage",
+       "key": "n_outputs"
+      }
+     },
+     "note": "the stage's cut: x only = one norm module ('norm'); branch + stream in, the new stream out = 'gated'; branch + stream in, normed + new stream out = 'boundary'. A 'norm' stage with a residual input (forward_native's fused add) states call 'norm' and residual_arg in the recipe's deploy"
+    },
+    "norm_class": {
+     "from": "expr",
+     "expr": "cls if cls in ['MuseSpark1xRMSNorm', 'MuseSpark1xRMSNormWithInputScale'] else None",
+     "bind": {
+      "cls": {
+       "from": "model_attr_class",
+       "role": "$weight"
+      }
+     },
+     "note": "the class the decoder layer assigns to the norm attribute; a class picked through a variable (cls = A if cond else B) is not attributed"
+    },
+    "has_weight": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "note": "a norm built with has_weight False registers no weight parameter (common/layers.py:72-76)"
+    },
+    "zero_centered_gamma": {
+     "from": "model_attr_kw",
+     "role": "$weight",
+     "kw": "zero_centered_gamma",
+     "note": "norm.zero_centered_gamma: the constructor keyword, read only when the decoder layer passes a literal or config.<field>"
+    },
+    "gain_center": {
+     "from": "fact",
+     "key": "norm_gain_center",
+     "note": "norm.gain_center: a float the norm's constructor computes (calculate_gain_center from its gain-centre type and residual id); Freeze dumps tensors only and the constructor arithmetic is not evaluated -- the Contract reads it off the loaded module (REPORT_V10 deploy_facts_needed)"
+    },
+    "eps": {
+     "from": "model_attr_kw",
+     "role": "$weight",
+     "kw": "eps",
+     "note": "norm.variance_epsilon: the constructor's eps, read only when the decoder layer passes a literal or config.<field>"
+    },
+    "param_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "optional": false,
+     "note": "norm.weight.dtype; a weight-less norm (has_weight False) has '' -- state it in the recipe's deploy"
+    },
+    "x_dtype": {
+     "from": "expr",
+     "expr": "d[0]",
+     "bind": {
+      "d": {
+       "from": "stage",
+       "key": "input_dtypes"
+      }
+     },
+     "note": "the dtype of the stage's x port (the branch for 'gated' / 'boundary')"
+    },
+    "connection_class": {
+     "from": "model_attr_class",
+     "role": "$connection",
+     "note": "'gated' / 'boundary': the class the decoder layer assigns to the residual connection named by the template's `connection` role"
+    },
+    "use_stream_gate": {
+     "from": "expr",
+     "expr": "a if b else None",
+     "bind": {
+      "a": {
+       "from": "weight_present",
+       "role": "$connection",
+       "tensor": [
+        "alpha"
+       ]
+      },
+      "b": {
+       "from": "weight_present",
+       "role": "$connection",
+       "tensor": [
+        "beta"
+       ]
+      }
+     },
+     "note": "materialize_coefficients registers beta always and alpha only with use_stream_gate (common/layers.py:265-273); without beta in the dump it is not decided"
+    },
+    "coefficients_ready": {
+     "from": "weight_present",
+     "role": "$connection",
+     "tensor": [
+      "beta"
+     ],
+     "note": "the beta buffer exists only after materialize_coefficients (common/layers.py:265-274)"
+    },
+    "channel_wise": {
+     "from": "expr",
+     "expr": "int(s[0]) == hidden",
+     "bind": {
+      "s": {
+       "from": "weight_shape",
+       "role": "$connection",
+       "tensor": [
+        "gate"
+       ]
+      },
+      "hidden": {
+       "from": "config",
+       "key": "hidden_size"
+      }
+     },
+     "note": "connection.gate.numel() == hidden (common/layers.py:249)"
+    },
+    "stream_dtype": {
+     "from": "expr",
+     "expr": "d[1] if len(d) > 1 else None",
+     "bind": {
+      "d": {
+       "from": "stage",
+       "key": "input_dtypes"
+      }
+     },
+     "note": "the dtype of the stage's stream input port (the second input)"
+    },
+    "hidden": {
+     "from": "config",
+     "key": "hidden_size"
+    },
+    "next_norm_class": {
+     "from": "expr",
+     "expr": "cls if cls in ['MuseSpark1xRMSNorm', 'MuseSpark1xRMSNormWithInputScale'] else None",
+     "bind": {
+      "cls": {
+       "from": "model_attr_class",
+       "role": "$next_weight"
+      }
+     },
+     "note": "'boundary': the class of the next pre-norm named by the template's `next_weight` role"
+    },
+    "next_has_weight": {
+     "from": "weight_present",
+     "role": "$next_weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "next_zero_centered_gamma": {
+     "from": "model_attr_kw",
+     "role": "$next_weight",
+     "kw": "zero_centered_gamma",
+     "note": "'boundary': pre_norm.zero_centered_gamma, read only when the decoder layer passes a literal or config.<field>"
+    },
+    "next_gain_center": {
+     "from": "fact",
+     "key": "norm_gain_center",
+     "note": "'boundary': pre_norm.gain_center: a float the norm's constructor computes (calculate_gain_center from its gain-centre type and residual id); Freeze dumps tensors only and the constructor arithmetic is not evaluated -- the Contract reads it off the loaded module (REPORT_V10 deploy_facts_needed)"
+    },
+    "next_eps": {
+     "from": "model_attr_kw",
+     "role": "$next_weight",
+     "kw": "eps",
+     "note": "'boundary': pre_norm.variance_epsilon, read only when the decoder layer passes a literal or config.<field>"
+    },
+    "next_param_dtype": {
+     "from": "weight_dtype",
+     "role": "$next_weight",
+     "tensor": [
+      "weight"
+     ],
+     "optional": false,
+     "note": "'boundary': pre_norm.weight.dtype; '' for a weight-less pre-norm -- state it in the recipe's deploy"
+    }
+   }
+  },
+  "post_norm_moe": {
+   "router_topk": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    },
+    "topk": {
+     "from": "config",
+     "key": "num_experts_per_tok",
+     "note": "the router's top_k = config.num_experts_per_tok (post_norm_moe.json how)"
+    },
+    "n_experts": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "dim": 0,
+     "note": "the router weight's rows = router_logits.shape[-1]"
+    },
+    "hidden": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "dim": 1,
+     "note": "the router GEMM's K = the router weight's columns"
+    },
+    "gate_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "optional": false
+    },
+    "route_scale": {
+     "from": "config",
+     "key": "routed_scaling_factor",
+     "note": "the router's route_scale = config.routed_scaling_factor (post_norm_moe.json how); the config has no such field"
+    },
+    "output_multiplier": {
+     "from": "config",
+     "key": "output_multiplier",
+     "null_ok": true,
+     "note": "None when the config has no output_multiplier (no multiplier)"
+    },
+    "hidden_dtype": {
+     "from": "expr",
+     "expr": "d[0]",
+     "bind": {
+      "d": {
+       "from": "stage",
+       "key": "input_dtypes"
+      }
+     }
+    },
+    "score_normalization": {
+     "from": "expr",
+     "expr": "kw['router_score_normalization']",
+     "bind": {
+      "kw": {
+       "from": "fact",
+       "key": "moe_router_kwargs"
+      }
+     },
+     "note": "the literal keyword of the router module the MoE constructor receives as router= (collect_facts moe_router_kwargs, model source AST); not passed or not a literal: the table's default applies"
+    },
+    "division_eps": {
+     "from": "expr",
+     "expr": "kw['router_score_division_eps']",
+     "bind": {
+      "kw": {
+       "from": "fact",
+       "key": "moe_router_kwargs"
+      }
+     },
+     "null_ok": true,
+     "note": "the literal keyword of the router module the MoE constructor receives as router= (None = no epsilon); not passed or not a literal: the table's default applies"
+    }
+   },
+   "moe_experts": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "experts_weight_fmt": {
+     "from": "expr",
+     "expr": "{'bf16': 'bf16', 'fp8_e4m3fnuz': 'fp8_w8a8', 'fp8_e4m3fn': 'fp8_w8a8', 'uint8': 'mxfp4_w4a4', 'torch.uint8': 'mxfp4_w4a4'}.get(d, None)",
+     "bind": {
+      "d": {
+       "from": "weight_dtype",
+       "role": "$experts",
+       "tensor": [
+        "w13_weight"
+       ],
+       "optional": false
+      }
+     },
+     "note": "the routed experts' format after load, by the w13 weight's dtype: bf16 (unquantized experts), fp8 (the W8A8 FP8 method), uint8 = packed MXFP4 (OCP MXFP4 or the online mxfp4 quant: W4A4); another dtype is not mapped"
+    },
+    "reduce_dtype": {
+     "from": "expr",
+     "expr": "{'bf16': 'bf16', 'BF16': 'bf16', 'fp32': 'fp32', 'FP32': 'fp32'}.get(v, v)",
+     "bind": {
+      "v": {
+       "from": "env",
+       "key": "VLLM_ROCM_MUSE_MOE_REDUCE_DTYPE",
+       "type": "str"
+      }
+     },
+     "note": "meta.regime.env (vLLM lower-cases it, envs.py:1280-1282); absent: the table's default 'fp32' (vLLM's)"
+    },
+    "expert_parallel": {
+     "from": "fact",
+     "key": "expert_parallel"
+    },
+    "hidden_dtype": {
+     "from": "expr",
+     "expr": "d[0]",
+     "bind": {
+      "d": {
+       "from": "stage",
+       "key": "input_dtypes"
+      }
+     }
+    },
+    "activation": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "activation",
+     "absent": "silu",
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:119 (FusedMoE.__init__ activation default)"
+    },
+    "post_norm_eps": {
+     "from": "expr",
+     "expr": "float(kw['eps'])",
+     "bind": {
+      "kw": {
+       "from": "fact",
+       "key": "moe_post_expert_norm_kwargs"
+      }
+     },
+     "note": "post_expert_norm.variance_epsilon = the eps keyword (literal or config.<field>) of the norm the MoE constructor hands its runner as runner_args['post_expert_norm'] (collect_facts moe_post_expert_norm_kwargs)"
+    },
+    "post_norm_gain": {
+     "from": "fact",
+     "key": "moe_post_expert_norm_gain",
+     "note": "post_expert_norm.fused_gain_center: gain_center if has_weight and zero_centered_gamma else 0, with gain_center a float the norm's constructor computes; Freeze dumps tensors only and the constructor arithmetic is not evaluated -- the Contract reads it off the loaded module (REPORT_V12V13V9 deploy_facts_needed)"
+    },
+    "post_norm_weight_first": {
+     "from": "fact",
+     "key": "moe_post_expert_norm_weight_first",
+     "note": "post_expert_norm.applies_weight_before_norm: the class-level literal of the norm's class (or a base), imports followed (collect_facts moe_post_expert_norm_weight_first)"
+    },
+    "post_norm_w_dtype": {
+     "from": "weight_dtype",
+     "role": "mlp.post_expert_norm",
+     "tensor": [
+      "weight"
+     ],
+     "optional": false,
+     "note": "post_expert_norm.weight.dtype (the weight index entry of the MoE block's post_expert_norm)"
+    },
+    "w13_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ]
+    },
+    "w2_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ]
+    },
+    "local_experts": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ],
+     "dim": 0
+    },
+    "inter_per_rank": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ],
+     "dim": 2,
+     "note": "w2_weight [E, H, I] (bf16 experts): I = intermediate_size_per_partition"
+    }
+   }
+  },
+  "sgl_aiter_rmsnorm": {
+   "rmsnorm": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "norm_class": {
+     "from": "model_attr_class",
+     "role": "$weight"
+    },
+    "residual": {
+     "from": "expr",
+     "expr": "n_inputs > 1",
+     "bind": {
+      "n_inputs": {
+       "from": "stage",
+       "key": "n_inputs"
+      }
+     },
+     "note": "the call passes a residual exactly when the stage has a residual input port next to x"
+    },
+    "x_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "param_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "eps": {
+     "from": "fact",
+     "key": "eps"
+    },
+    "per_head": {
+     "from": "expr",
+     "expr": "r[0] == 3 or int(shape[0]) != hidden",
+     "bind": {
+      "r": {
+       "from": "stage",
+       "key": "input_ranks"
+      },
+      "shape": {
+       "from": "weight_shape",
+       "role": "$weight",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "hidden": {
+       "from": "fact",
+       "key": "hidden"
+      }
+     },
+     "note": "per-head: the stage's x port is [w, heads, head_dim], or the norm weight's numel is not the hidden size (a norm built on head_dim and applied to the [.., heads, head_dim] view: q_norm / k_norm)"
+    },
+    "hidden": {
+     "from": "fact",
+     "key": "hidden"
+    },
+    "use_aiter": {
+     "from": "fact",
+     "key": "sglang_use_aiter",
+     "note": "SGLANG_USE_AITER of the deployment (the regime env, else the SGLang image's own env: contract_draft._sglang_facts)"
+    }
+   }
+  },
+  "sgl_fp8_block_linear": {
+   "linear": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "weight_block": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size"
+    },
+    "act_group": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size",
+     "index": 1
+    },
+    "out_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "weight_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "scale_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight_scale_inv",
+      "weight_scale"
+     ]
+    },
+    "epilogue_act": {
+     "from": "expr",
+     "expr": "{'SiluAndMul': 'silu', 'SwigluOAIAndMul': 'swigluoai', 'SituAndMul': 'situ'}.get(cls, None)",
+     "bind": {
+      "cls": {
+       "from": "model_sub_attr_class",
+       "module": "$act",
+       "attr": "act_fn"
+      }
+     },
+     "required": true,
+     "note": "only for a stage whose template names the module it absorbs the activation of ($act, e.g. 'mlp'); an act_fn class not in the map (e.g. GeluAndMul, which needs its approximate= argument) or not readable is reported missing, never the table's no-activation default"
+    },
+    "use_aiter": {
+     "from": "fact",
+     "key": "sglang_use_aiter",
+     "note": "SGLANG_USE_AITER of the deployment (the regime env, else the SGLang image's own env: contract_draft._sglang_facts)"
+    }
+   }
+  },
+  "sgl_unquantized_linear": {
+   "linear": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "x_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "n": {
+     "from": "fact",
+     "key": "width"
+    },
+    "m": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "dim": 0
+    },
+    "k": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ],
+     "dim": 1
+    },
+    "bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "bias"
+     ]
+    },
+    "weight_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "cu_count": {
+     "from": "fact",
+     "key": "cu_count"
+    },
+    "epilogue_act": {
+     "from": "expr",
+     "expr": "{'SiluAndMul': 'silu', 'SwigluOAIAndMul': 'swigluoai', 'SituAndMul': 'situ'}.get(cls, None)",
+     "bind": {
+      "cls": {
+       "from": "model_sub_attr_class",
+       "module": "$act",
+       "attr": "act_fn"
+      }
+     },
+     "required": true,
+     "note": "only for a stage whose template names the module it absorbs the activation of ($act, e.g. 'mlp'); an act_fn class not in the map (e.g. GeluAndMul, which needs its approximate= argument) or not readable is reported missing, never the table's no-activation default"
+    },
+    "use_aiter": {
+     "from": "fact",
+     "key": "sglang_use_aiter",
+     "note": "SGLANG_USE_AITER of the deployment (the regime env, else the SGLang image's own env: contract_draft._sglang_facts)"
+    },
+    "aiter_tuned_libtype": {
+     "from": "expr",
+     "expr": "None if t is None else t.get(m * 1000003 + k)",
+     "bind": {
+      "t": {
+       "from": "fact",
+       "key": "aiter_bf16_tuned_libtypes",
+       "null_ok": true
+      },
+      "m": {
+       "from": "weight_shape",
+       "role": "$weight",
+       "tensor": [
+        "weight"
+       ],
+       "dim": 0
+      },
+      "k": {
+       "from": "weight_shape",
+       "role": "$weight",
+       "tensor": [
+        "weight"
+       ],
+       "dim": 1
+      }
+     },
+     "note": "the libtype of aiter's merged bf16 tuned table row for this weight's decode shape on this device ('' = no row), looked up by contract_draft._aiter_bf16_tuned_libtypes in the SGLang image"
+    }
+   }
+  },
+  "sgl_triton_decode": {
+   "decode_attention": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "num_q_heads": {
+     "from": "fact",
+     "key": "nh"
+    },
+    "num_kv_heads": {
+     "from": "fact",
+     "key": "nkv"
+    },
+    "head_size_qk": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "head_size_v": {
+     "from": "fact",
+     "key": "vhd"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "kv_block_size"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "sliding_window": {
+     "from": "fact",
+     "key": "sliding_window_or_0"
+    },
+    "has_sinks": {
+     "from": "fact",
+     "key": "has_sinks"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "softmax_scale"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride"
+    },
+    "o_gate_in_stage": {
+     "from": "expr",
+     "expr": "'' if not ('gate' in n or 'o_gate' in n or 'og' in n or 'attn_gate' in n or 'q_gate' in n) else None",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "required": true,
+     "note": "the stage's cut: no input port named gate / o_gate / og / attn_gate / q_gate (the decode_attention template's gate ports, contract_aliases.O_GATE_PORT_NAMES) = '' (the stage ends at the attention output). A stage with a gate port holds the gate multiply: whether it is 'sigmoid' (attn * sigmoid(gate)) or 'rms_sigmoid' (rms_norm_gated) is the recipe's / Contract's cut and is stated in the template's deploy (o_gate_in_stage); it is never read from a model name"
+    },
+    "sink_dtype": {
+     "from": "expr",
+     "expr": "'' if not hs and not (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else (({'bfloat16': 'bf16', 'torch.bfloat16': 'bf16', 'float32': 'fp32', 'torch.float32': 'fp32'}.get((idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1], (idx.get((w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else '')))) or ['', None])[1])) if (w[0] if len(w) > 0 and 'sink' in w[0] else (w[1] if len(w) > 1 and 'sink' in w[1] else (w[2] if len(w) > 2 and 'sink' in w[2] else ''))) else None)",
+     "bind": {
+      "w": {
+       "from": "stage",
+       "key": "weights"
+      },
+      "idx": {
+       "from": "fact",
+       "key": "weight_index"
+      },
+      "hs": {
+       "from": "fact",
+       "key": "has_sinks"
+      }
+     },
+     "note": "the dtype (bf16 / fp32, other dtypes by their torch name) of the stage's sink tensor in the Freeze weight index ([shape, dtype] entries): the stage's weight whose name holds 'sink' (decode_attention reads one listed sink weight; params.derive refuses two). '' when the layer has no sinks and the stage lists none. Not recorded (None: the Contract lists the sink tensor in the stage's weights, or states sink_dtype) when the layer has sinks but the stage lists no sink weight or the index lacks it"
+    },
+    "device_core_count": {
+     "from": "fact",
+     "key": "cu_count",
+     "note": "physical CUs of the device (plan_draft device identity)"
+    },
+    "v_cache_stride": {
+     "from": "fact",
+     "key": "v_cache_stride",
+     "note": "SGLang's V buffer of the layer, contiguous (captured v_buffer_shape)"
+    },
+    "max_kv_splits": {
+     "from": "fact",
+     "key": "max_kv_splits",
+     "note": "the backend's max_kv_splits as the capture recorded it (16 on HIP)"
+    }
+   },
+   "rope_kv": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "rotary_dim": {
+     "from": "fact",
+     "key": "rotary_dim_or_none"
+    },
+    "is_neox_style": {
+     "from": "fact",
+     "key": "rope_is_neox"
+    },
+    "rope_kind": {
+     "from": "fact",
+     "key": "rope_kind"
+    },
+    "qk_norm": {
+     "from": "expr",
+     "expr": "None if q != k else ((q and 'self_attn.q_norm' in r and 'self_attn.k_norm' in r) or (not q and wl))",
+     "bind": {
+      "q": {
+       "from": "weight_present",
+       "role": "self_attn.q_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "k": {
+       "from": "weight_present",
+       "role": "self_attn.k_norm",
+       "tensor": [
+        "weight"
+       ]
+      },
+      "r": {
+       "from": "stage",
+       "key": "weight_roles"
+      },
+      "wl": {
+       "from": "fact",
+       "key": "qk_norm_weightless",
+       "null_ok": true
+      }
+     },
+     "note": "True when the Freeze weight index has both the self_attn.q_norm and self_attn.k_norm weight roles AND this stage's weights list them (the recipe's cut puts the norm here: attn_qkv_paged's qk-norm variant), or the index has neither and the attention module's source builds a weightless per-head q / k norm called before the rope (collect_facts qk_norm_weightless). Not decided (left to the table's default False) when only one of the two roles is present -- the stage then lists the pair and rope_kv's derive refuses it -- or when a weightless module is built conditionally (X(...) if c else None) or no model source is readable: the Contract states qk_norm in the template's deploy"
+    },
+    "v_scale_folded": {
+     "from": "fact",
+     "key": "v_scale_folded",
+     "note": "self_attn.v_scale_folded of the captured layer (the model folded attention_value_scale into o_proj)"
+    },
+    "v_scale": {
+     "from": "fact",
+     "key": "v_scale"
+    }
+   }
+  },
+  "sgl_aiter_fp8_moe": {
+   "router_topk": {
+    "topk": {
+     "from": "fact",
+     "key": "topk"
+    },
+    "n_experts": {
+     "from": "fact",
+     "key": "n_experts"
+    },
+    "logits_dtype": {
+     "from": "fact",
+     "key": "router_logits_dtype"
+    },
+    "gate_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    },
+    "scoring_func": {
+     "from": "fact",
+     "key": "router_scoring"
+    },
+    "renormalize": {
+     "from": "fact",
+     "key": "router_renormalize"
+    },
+    "num_expert_group": {
+     "from": "fact",
+     "key": "n_group_cfg"
+    },
+    "topk_group": {
+     "from": "fact",
+     "key": "topk_group_cfg"
+    },
+    "correction_bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "routed_scaling_factor": {
+     "from": "config",
+     "key": "routed_scaling_factor"
+    },
+    "use_aiter": {
+     "from": "fact",
+     "key": "sglang_use_aiter",
+     "note": "SGLANG_USE_AITER of the deployment (the regime env, else the SGLang image's own env: contract_draft._sglang_facts)"
+    },
+    "bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "use_grouped_topk": {
+     "from": "model_kw",
+     "call": [
+      "TopK"
+     ],
+     "kw": "use_grouped_topk",
+     "absent": false,
+     "absent_source": "sglang/srt/layers/moe/topk.py TopK.__init__ use_grouped_topk default"
+    }
+   },
+   "moe_experts": {
+    "_weights": {
+     "note": "w13, (w13 scale), w2, (w2 scale) in the template's order",
+     "role": "$experts",
+     "tensors": [
+      [
+       "w13_weight"
+      ],
+      [
+       "w13_weight_scale_inv"
+      ],
+      [
+       "w2_weight"
+      ],
+      [
+       "w2_weight_scale_inv"
+      ]
+     ]
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "hidden_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "w13_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ]
+    },
+    "w2_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ]
+    },
+    "local_experts": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight"
+     ],
+     "dim": 0
+    },
+    "inter_per_rank": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight"
+     ],
+     "dim": 2
+    },
+    "has_bias": {
+     "from": "weight_present",
+     "role": "$experts",
+     "tensor": [
+      "w13_bias"
+     ]
+    },
+    "expert_parallel": {
+     "from": "fact",
+     "key": "expert_parallel"
+    },
+    "weight_block": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size"
+    },
+    "tokens": {
+     "from": "fact",
+     "key": "width"
+    },
+    "w13_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight_scale_inv"
+     ]
+    },
+    "w2_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight_scale_inv"
+     ]
+    },
+    "shared_in_stage": {
+     "from": "expr",
+     "expr": "'addend' in roles",
+     "bind": {
+      "roles": {
+       "from": "stage",
+       "key": "input_roles"
+      }
+     },
+     "note": "the stage has an input marked role 'addend' (the shared expert's output, V9: moe_routed experts_ar of a layer with shared experts)"
+    },
+    "use_aiter": {
+     "from": "fact",
+     "key": "sglang_use_aiter",
+     "note": "SGLANG_USE_AITER of the deployment (the regime env, else the SGLang image's own env: contract_draft._sglang_facts)"
+    },
+    "routed_scaling_factor": {
+     "from": "fact",
+     "key": "moe_routed_scaling_factor",
+     "required": true,
+     "note": "the routed_scaling_factor keyword the layer passes to TopK (contract_draft._sglang_facts)"
+    },
+    "activation": {
+     "from": "model_kw",
+     "call": [
+      "experts_type",
+      "FusedMoE",
+      "get_moe_impl_class"
+     ],
+     "kw": "activation",
+     "absent": "silu",
+     "absent_source": "sglang/srt/layers/moe/fused_moe_triton/layer.py FusedMoE.__init__ activation default"
+    }
+   }
+  },
+  "rocm_aiter_sparse_indexer": {
+   "sparse_indexer": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "index_topk": {
+     "from": "fact",
+     "key": "index_topk",
+     "note": "config index_topk"
+    },
+    "index_head_dim": {
+     "from": "fact",
+     "key": "index_head_dim",
+     "note": "config index_head_dim"
+    },
+    "indexer_block_size": {
+     "from": "fact",
+     "key": "indexer_kv_block_size",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index: block size (also in reference_io/rank0.json kv_caches)"
+    },
+    "indexer_cache_stride": {
+     "from": "fact",
+     "key": "indexer_kv_cache_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index: its captured shape, contiguous (uint8: bytes); a json-only task copy has no rank0.pt and so no shape"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "indexer_block_table_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index: its block_table.stride(0)"
+    },
+    "max_model_len": {
+     "from": "fact",
+     "key": "max_model_len"
+    },
+    "k_write_in_stage": {
+     "from": "expr",
+     "expr": "'index_k' in n or 'k_new' in n or 'k_idx' in n or 'k_index' in n",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "note": "I4: the stage cut -- True when the indexer stage takes the current token's pre-quantisation key as an input (the sparse_indexer template's k_new port names) and so writes the cache itself; a recipe / Contract may state it in the template's deploy"
+    },
+    "compress_ratio": {
+     "from": "fact",
+     "key": "compress_ratio",
+     "note": "config compress_ratios[layer] (absent for a per-token indexer: the table default 1)"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    }
+   }
+  },
+  "ROCM_AITER_MLA_SPARSE": {
+   "mla_decode": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "kv_lora_rank": {
+     "from": "fact",
+     "key": "mla_kv_lora_rank",
+     "note": "config kv_lora_rank, else the loaded kv_b_proj weight's columns"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "sparse_attn_kv_cache_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry): the layer's other (attention) cache: its captured 3-D shape [blocks, block_size, kv_lora + rope], contiguous"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "sparse_attn_kv_block_size",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry): the layer's other (attention) cache: its block size"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "sparse_attn_block_table_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry): the layer's other (attention) cache: its block_table.stride(0)"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "dsa_softmax_scale",
+     "note": "I4: (qk_nope + qk_rope) ** -0.5 from the config when its RoPE is the default one (vllm/models/deepseek_v32/attention.py:149-164); a yarn-scaled RoPE multiplies mscale ** 2, which the Contract reads off layer.impl.scale"
+    },
+    "w_uk_t_stride": {
+     "from": "fact",
+     "key": "mla_w_uk_t_stride",
+     "note": "I4: the stride of the loaded layer's one *.W_UK_T tensor in the Freeze weight index"
+    },
+    "w_uv_stride": {
+     "from": "fact",
+     "key": "mla_w_uv_stride",
+     "note": "I4: the stride of the loaded layer's one *.W_UV tensor in the Freeze weight index"
+    },
+    "cu_count": {
+     "from": "fact",
+     "key": "device_cu_count",
+     "note": "meta.cu_count, else plan_draft.json device.physical_cu_count"
+    },
+    "asm_tile": {
+     "from": "fact",
+     "key": "aiter_mla_asm_tile",
+     "note": "MEASURED, not recorded by Freeze: aiter's asm stage-1 MLA kernel is a binary; fit it on the deployment arch (aiter.mla.mla_decode_fwd on a captured step against the template's float64 reference) -- ROCM_AITER_MLA_SPARSE.json `how`"
+    },
+    "asm_p_fmt": {
+     "from": "fact",
+     "key": "aiter_mla_asm_p_fmt",
+     "note": "MEASURED, not recorded by Freeze: whether the asm kernel rounds P to bf16 before its PV MFMA -- ROCM_AITER_MLA_SPARSE.json `how`"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    },
+    "dcp_world_size": {
+     "from": "fact",
+     "key": "dcp_size"
+    },
+    "aiter_bmm": {
+     "from": "fact",
+     "key": "aiter_mla_bmm"
+    },
+    "use_aiter_triton_sparse_mla": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_TRITON_SPARSE_MLA",
+     "type": "bool"
+    }
+   }
+  },
+  "MINIMAX_M3_SPARSE_INDEXER": {
+   "sparse_indexer": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "indexer_impl": {
+     "from": "fact",
+     "key": "indexer_backend_impl",
+     "note": "I4: the word after 'indexer: selected' in the capture server.log (contract_aliases.parse_sparse_backends)"
+    },
+    "indexer_kv_dtype": {
+     "from": "fact",
+     "key": "indexer_kv_dtype",
+     "note": "attention_config.indexer_kv_dtype is an engine argument Freeze does not record; absent = vLLM's resolved default (the table default bf16)"
+    },
+    "sparse_block_size": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_block_size"
+    },
+    "topk_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_topk_blocks"
+    },
+    "init_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_init_block"
+    },
+    "local_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_local_block"
+    },
+    "score_type": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_score_type"
+    },
+    "index_cache_block": {
+     "from": "fact",
+     "key": "indexer_kv_block_size",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index"
+    },
+    "index_cache_stride": {
+     "from": "fact",
+     "key": "indexer_kv_cache_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index: its captured shape, contiguous (elements)"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "indexer_block_table_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index: its block_table.stride(0) (the index cache's own group)"
+    },
+    "max_model_len": {
+     "from": "fact",
+     "key": "max_model_len"
+    },
+    "k_write_in_stage": {
+     "from": "expr",
+     "expr": "'index_k' in n or 'k_new' in n or 'k_idx' in n or 'k_index' in n",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "note": "I4: the stage cut -- True when the indexer stage takes the current token's pre-quantisation key as an input (the sparse_indexer template's k_new port names) and so writes the cache itself; a recipe / Contract may state it in the template's deploy"
+    },
+    "indexer_cp": {
+     "from": "fact",
+     "key": "minimax_indexer_cp",
+     "note": "attention_config.minimax_m3_indexer_cp is an engine argument Freeze does not record; absent = False (the table default)"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    }
+   }
+  },
+  "MINIMAX_M3_SPARSE": {
+   "decode_attention": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "attend_impl": {
+     "from": "fact",
+     "key": "sparse_attn_backend_impl",
+     "note": "I4: the word after 'sparse attention selected' in the capture server.log (contract_aliases.parse_sparse_backends)"
+    },
+    "num_kv_heads": {
+     "from": "fact",
+     "key": "nkv"
+    },
+    "head_size": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "sparse_block_size": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_block_size"
+    },
+    "topk_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_topk_blocks"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "softmax_scale",
+     "note": "the scale the layer passes to its attention, read off the model source"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "sparse_attn_kv_cache_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry): the layer's other (attention) cache: the main cache [blocks, kv_heads, block_size, 2 * head_dim], contiguous"
+    },
+    "block_size": {
+     "from": "fact",
+     "key": "sparse_attn_kv_block_size",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry): the layer's other (attention) cache"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "sparse_attn_block_table_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry): the layer's other (attention) cache: its block_table.stride(0)"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    }
+   }
+  },
+  "sgl_dsa": {
+   "sparse_indexer": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "sglang_use_aiter": {
+     "from": "fact",
+     "key": "sglang_use_aiter"
+    },
+    "fuse_topk": {
+     "from": "env",
+     "key": "SGLANG_DSA_FUSE_TOPK",
+     "type": "bool"
+    },
+    "index_topk": {
+     "from": "fact",
+     "key": "index_topk",
+     "note": "config index_topk"
+    },
+    "index_page_size": {
+     "from": "fact",
+     "key": "indexer_kv_block_size",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index (SGLang: the index-K pool's page size; no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment)"
+    },
+    "index_cache_stride": {
+     "from": "fact",
+     "key": "sgl_index_cache_page_bytes",
+     "note": "the index-K pool buffer's row stride in bytes ([pages, page_size * (head_dim + 4)]); no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "index_page_table_stride": {
+     "from": "fact",
+     "key": "sgl_index_page_table_stride",
+     "note": "the indexer real_page_table's row stride; no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "max_len": {
+     "from": "fact",
+     "key": "sgl_index_logits_width",
+     "note": "real_page_table.shape[1] * page_size (the context length under a CUDA graph); no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "k_write_in_stage": {
+     "from": "expr",
+     "expr": "'index_k' in n or 'k_new' in n or 'k_idx' in n or 'k_index' in n",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "note": "I4: the stage cut -- True when the indexer stage takes the current token's pre-quantisation key as an input (the sparse_indexer template's k_new port names) and so writes the cache itself; a recipe / Contract may state it in the template's deploy"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    }
+   },
+   "mla_decode": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "kv_lora_rank": {
+     "from": "fact",
+     "key": "mla_kv_lora_rank"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "dsa_softmax_scale",
+     "note": "I4: (qk_nope + qk_rope) ** -0.5 for the default RoPE"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride",
+     "note": "the latent pool buffer [slots, 1, kv_lora + rope] (captured SGLang token pool shape, contiguous); no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride",
+     "note": "req_to_token.stride(0) (the SGLang capture's req_to_token_stride)"
+    },
+    "w_uk_t_stride": {
+     "from": "fact",
+     "key": "sgl_w_kc_stride",
+     "note": "self_attn.w_kc.stride(); no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "w_uv_stride": {
+     "from": "fact",
+     "key": "sgl_w_vc_stride",
+     "note": "self_attn.w_vc.stride(); no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "kv_splits": {
+     "from": "fact",
+     "key": "sgl_sparse_mla_kv_splits",
+     "note": "triton_sparse_mla_decode_splitk's kv_splits for the deployment's batch and CU count; no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "fuse_topk": {
+     "from": "env",
+     "key": "SGLANG_DSA_FUSE_TOPK",
+     "type": "bool"
+    },
+    "cuda_graph": {
+     "from": "expr",
+     "expr": "not eager",
+     "bind": {
+      "eager": {
+       "from": "fact",
+       "key": "sgl_disable_cuda_graph"
+      }
+     },
+     "note": "--disable-cuda-graph of the deployment; no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "dcp_size": {
+     "from": "fact",
+     "key": "dcp_size"
+    },
+    "split_partial_fmt": {
+     "from": "fact",
+     "key": "sgl_sparse_mla_partial_fmt",
+     "note": "the format the split-K sparse MLA kernel stores its partials in (bf16 for a bf16 query); no Freeze of a layer on this backend exists yet: absent = the table default 'bf16'"
+    }
+   }
+  },
+  "sgl_minimax_sparse_hip": {
+   "sparse_indexer": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "main_attn": {
+     "from": "fact",
+     "key": "indexer_backend_impl",
+     "note": "I4: main_attn in the '[MiniMaxSparse] Backend initialized' line of the capture server.log"
+    },
+    "index_cache_dtype": {
+     "from": "fact",
+     "key": "indexer_kv_cache_dtype",
+     "note": "kv_pool.index_k_pool dtype; no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment"
+    },
+    "page_size": {
+     "from": "fact",
+     "key": "kv_block_size",
+     "note": "the SGLang capture's page_size"
+    },
+    "sparse_block_size": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_block_size"
+    },
+    "topk_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_topk_blocks"
+    },
+    "init_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_init_block"
+    },
+    "local_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_local_block"
+    },
+    "score_type": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_score_type"
+    },
+    "index_cache_stride": {
+     "from": "fact",
+     "key": "indexer_kv_cache_stride",
+     "note": "I4: the capture's per-cache geometry (contract_draft._kv_geometry, reference_io/rank0.pt): the cache whose layer-relative key names an index (SGLang: the index pool's k_buffer[layer] [slots, 1, head_dim]; no Freeze of a layer on this backend exists yet; the Contract reads it off the deployment)"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride",
+     "note": "req_to_token.stride(0) (the SGLang capture's req_to_token_stride)"
+    },
+    "max_len": {
+     "from": "fact",
+     "key": "max_model_len",
+     "note": "the context length the score buffer is sized for under a CUDA graph"
+    },
+    "k_write_in_stage": {
+     "from": "expr",
+     "expr": "'index_k' in n or 'k_new' in n or 'k_idx' in n or 'k_index' in n",
+     "bind": {
+      "n": {
+       "from": "stage",
+       "key": "input_names"
+      }
+     },
+     "note": "I4: the stage cut -- True when the indexer stage takes the current token's pre-quantisation key as an input (the sparse_indexer template's k_new port names) and so writes the cache itself; a recipe / Contract may state it in the template's deploy"
+    },
+    "indexer_cp": {
+     "from": "env",
+     "key": "SGLANG_MINIMAX_M3_INDEXER_CP",
+     "type": "bool"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    }
+   },
+   "decode_attention": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "model_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype"
+    },
+    "main_attn": {
+     "from": "fact",
+     "key": "sparse_attn_backend_impl",
+     "note": "I4: main_attn in the '[MiniMaxSparse] Backend initialized' line of the capture server.log"
+    },
+    "page_size": {
+     "from": "fact",
+     "key": "kv_block_size",
+     "note": "the SGLang capture's page_size"
+    },
+    "sparse_block_size": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_block_size"
+    },
+    "topk_blocks": {
+     "from": "config",
+     "key": "sparse_attention_config.sparse_topk_blocks"
+    },
+    "softmax_scale": {
+     "from": "fact",
+     "key": "softmax_scale"
+    },
+    "kv_cache_stride": {
+     "from": "fact",
+     "key": "kv_cache_stride",
+     "note": "captured SGLang token pool K buffer shape, contiguous"
+    },
+    "v_cache_stride": {
+     "from": "fact",
+     "key": "v_cache_stride",
+     "note": "captured SGLang token pool V buffer shape, contiguous"
+    },
+    "head_size": {
+     "from": "fact",
+     "key": "hd"
+    },
+    "block_table_stride": {
+     "from": "fact",
+     "key": "block_table_stride",
+     "note": "req_to_token.stride(0) (the SGLang capture's req_to_token_stride)"
+    },
+    "width": {
+     "from": "fact",
+     "key": "width"
+    },
+    "num_kv_heads": {
+     "from": "fact",
+     "key": "nkv"
+    },
+    "max_query_len": {
+     "from": "expr",
+     "expr": "n + 1",
+     "bind": {
+      "n": {
+       "from": "fact",
+       "key": "num_speculative_tokens"
+      }
+     },
+     "note": "num_speculative_tokens + 1 from the deployment's speculative_config (engine args / --speculative-config)"
+    }
+   }
+  },
+  "fp8_bpreshuffle_linear": {
+   "linear": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "w_shuffled": {
+     "from": "expr",
+     "expr": "flag if flag is not None else moved",
+     "bind": {
+      "flag": {
+       "from": "weight_attr",
+       "role": "$weight",
+       "tensor": [
+        "weight"
+       ],
+       "attr": "is_shuffled",
+       "null_ok": true
+      },
+      "moved": {
+       "from": "fact",
+       "key": "shared_gate_up_repacked",
+       "null_ok": true
+      }
+     },
+     "note": "the loaded weight's own is_shuffled flag (aiter shuffle_weight sets it, aiter/ops/shuffle.py:190-207; Freeze records it in the weight index's tensor_attrs, layer_capture.TENSOR_ATTRS); a weight index without an is_shuffled entry (it predates tensor_attrs, or no tensor of the layer is flagged) falls back to collect_facts shared_gate_up_repacked (the repack moved the projection's block scale onto the module)"
+    },
+    "weight_shape": {
+     "from": "weight_shape",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "weight_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "scale_attr": {
+     "from": "tensor_leaf",
+     "name_fact": "shared_gate_up_scale"
+    },
+    "scale_shape": {
+     "from": "weight_shape",
+     "name_fact": "shared_gate_up_scale"
+    },
+    "scale_stride": {
+     "from": "weight_stride",
+     "name_fact": "shared_gate_up_scale"
+    },
+    "scale_dtype": {
+     "from": "weight_dtype",
+     "name_fact": "shared_gate_up_scale"
+    },
+    "weight_block": {
+     "from": "config",
+     "key": "quantization_config.weight_block_size"
+    },
+    "out_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "epilogue_act": {
+     "from": "expr",
+     "expr": "'silu' if ('SiluAndMulWithClamp' if lim is not None else 'SiluAndMul') in classes else None",
+     "bind": {
+      "classes": {
+       "from": "model_sub_attr_class",
+       "module": "$act",
+       "attr": "act_fn",
+       "all": true
+      },
+      "lim": {
+       "from": "model_sub_ctor_kw",
+       "module": "$act",
+       "kw": "swiglu_limit",
+       "null_ok": true
+      }
+     },
+     "required": true,
+     "note": "the class the module assigns to act_fn for the swiglu_limit its constructor call receives (as act_limit) (SiluAndMulWithClamp when it is set, else SiluAndMul; model_source attrs_all lists both arms of the if) must be among its assignments; both are silu-and-mul"
+    },
+    "act_limit": {
+     "from": "model_sub_ctor_kw",
+     "module": "$act",
+     "kw": "swiglu_limit",
+     "null_ok": true,
+     "note": "fix round (review F3): the swiglu_limit keyword the shared expert's constructor call actually receives (self.shared_experts = <MLP>(..., swiglu_limit=<x>) in the MoE block: a literal, config.<f>, or self.<y> assigned once from config), not config.swiglu_limit by name; the module clamps iff it is not None (None: the valid 'no clamp'); a keyword not passed or not of those forms is not read -> the table default 'not_recorded' (out of scope)"
+    },
+    "act_custom_op": {
+     "from": "expr",
+     "expr": "(('+silu_and_mul_with_clamp' if lim is not None else '+silu_and_mul') in ops) or ('all' in ops and ('-silu_and_mul_with_clamp' if lim is not None else '-silu_and_mul') not in ops)",
+     "bind": {
+      "ops": {
+       "from": "golden",
+       "key": "custom_ops"
+      },
+      "lim": {
+       "from": "deploy",
+       "key": "act_limit",
+       "null_ok": true
+      }
+     }
+    },
+    "act_alpha": {
+     "from": "expr",
+     "expr": "kw if len(args) < 2 else 'not_recorded'",
+     "bind": {
+      "kw": {
+       "from": "model_kw",
+       "call": [
+        "SiluAndMulWithClamp"
+       ],
+       "kw": "alpha",
+       "absent": 1.0,
+       "absent_source": "vllm/model_executor/layers/activation.py:224-228"
+      },
+      "args": {
+       "from": "model_kw",
+       "call": [
+        "SiluAndMulWithClamp"
+       ],
+       "kw": "_args",
+       "absent": []
+      }
+     },
+     "note": "the SiluAndMulWithClamp(...) call's alpha keyword, else (2nd positional argument present) not read, else the signature default"
+    },
+    "act_beta": {
+     "from": "expr",
+     "expr": "kw if len(args) < 3 else 'not_recorded'",
+     "bind": {
+      "kw": {
+       "from": "model_kw",
+       "call": [
+        "SiluAndMulWithClamp"
+       ],
+       "kw": "beta",
+       "absent": 0.0,
+       "absent_source": "vllm/model_executor/layers/activation.py:224-228"
+      },
+      "args": {
+       "from": "model_kw",
+       "call": [
+        "SiluAndMulWithClamp"
+       ],
+       "kw": "_args",
+       "absent": []
+      }
+     },
+     "note": "as act_alpha with the 3rd positional argument"
+    }
+   }
+  },
+  "triton_unfused_mxfp4_moe": {
+   "router_topk": {
+    "scoring_func": {
+     "from": "fact",
+     "key": "router_scoring"
+    },
+    "renormalize": {
+     "from": "fact",
+     "key": "router_renormalize"
+    },
+    "topk": {
+     "from": "fact",
+     "key": "topk"
+    },
+    "n_experts": {
+     "from": "fact",
+     "key": "n_experts"
+    },
+    "logits_dtype": {
+     "from": "fact",
+     "key": "router_logits_dtype"
+    },
+    "gate_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "weight"
+     ]
+    },
+    "correction_bias": {
+     "from": "weight_present",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "bias_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "e_score_correction_bias"
+     ]
+    },
+    "hash_routing": {
+     "from": "fact",
+     "key": "has_hash_router"
+    },
+    "hash_table_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      "tid2eid"
+     ],
+     "note": "the token-id -> expert-ids table held next to the gate weight (role mlp.router_hash_table)"
+    },
+    "routed_scaling_factor": {
+     "from": "fact",
+     "key": "moe_routed_scaling_factor"
+    },
+    "apply_routed_scale_to_output": {
+     "from": "fact",
+     "key": "moe_apply_routed_scale_to_output"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "use_aiter_moe": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER_MOE",
+     "type": "bool"
+    },
+    "vision_layers": {
+     "from": "config",
+     "key": "vision_n_layers"
+    },
+    "fused_shared_experts": {
+     "from": "expr",
+     "expr": "fse and (n_shared or 0) > 0",
+     "bind": {
+      "fse": {
+       "from": "env",
+       "key": "VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS",
+       "type": "bool"
+      },
+      "n_shared": {
+       "from": "config",
+       "key": "n_shared_experts",
+       "absent": 0,
+       "null_ok": true
+      }
+     },
+     "note": "fix round (review F4): an upper bound of vLLM's shared-expert fusion -- both paths that append fused shared slots (the fse path, _fuse_shared_experts_enabled: config n_shared_experts and env VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS, then is_shared_expert_quant_fse_compatible; the heterogeneous path, rocm_aiter_ops.is_fusion_moe_shared_experts_enabled = the same env, vllm/_aiter_ops.py:2218, 2338-2339) need the env and a shared expert; the env not set in meta.regime.env is vLLM's default False (envs.py:1388) -> not fused. With the env set the compatibility checks are not read, so true (out of scope), never a guess"
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    }
+   },
+   "moe_experts": {
+    "_weights": {
+     "note": "the tensors UnfusedOAITritonExperts reads, in the template's order (w13, w13 scale, w2, w2 scale)",
+     "role": "$experts",
+     "tensors": [
+      [
+       "w13_weight.storage.data"
+      ],
+      [
+       "_w1.scale.b_mx_scale.storage.data"
+      ],
+      [
+       "w2_weight.storage.data"
+      ],
+      [
+       "_w2.scale.b_mx_scale.storage.data"
+      ]
+     ]
+    },
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "triton_kernels_version": {
+     "from": "image_probe",
+     "key": "triton_kernels_version",
+     "note": "vllm.utils.import_utils.get_triton_kernels_version() of the serving image (contract_draft.IMAGE_PROBES), read only when the drafting image is the Freeze image (vllm == meta.framework.version and env IMAGE_DIGEST == meta.framework.image_digest: triton_kernels is versioned apart from vllm)"
+    },
+    "prepare_finalize": {
+     "from": "fact",
+     "key": "moe_prepare_finalize",
+     "note": "the class the server logged at oracle/mxfp4.py:2303 (contract_aliases.parse_backends)"
+    },
+    "activation": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "activation",
+     "absent": "silu",
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:119 (FusedMoE.__init__ activation default)"
+    },
+    "gemm1_clamp_limit": {
+     "from": "fact",
+     "key": "moe_act_limit",
+     "note": "the swiglu_limit the model passes to the MoE constructor (else config swiglu_limit); None: the table default None"
+    },
+    "has_bias": {
+     "from": "expr",
+     "expr": "w13_bias or w2_bias",
+     "bind": {
+      "w13_bias": {
+       "from": "weight_present",
+       "role": "$experts",
+       "tensor": [
+        "w13_bias",
+        "w13_bias.storage.data"
+       ]
+      },
+      "w2_bias": {
+       "from": "weight_present",
+       "role": "$experts",
+       "tensor": [
+        "w2_bias",
+        "w2_bias.storage.data"
+       ]
+      }
+     }
+    },
+    "expert_parallel": {
+     "from": "fact",
+     "key": "expert_parallel"
+    },
+    "fuse_shared_into_routed": {
+     "from": "expr",
+     "expr": "fse and (n_shared or 0) > 0",
+     "bind": {
+      "fse": {
+       "from": "env",
+       "key": "VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS",
+       "type": "bool"
+      },
+      "n_shared": {
+       "from": "config",
+       "key": "n_shared_experts",
+       "absent": 0,
+       "null_ok": true
+      }
+     },
+     "note": "fix round (review F4): the same upper bound as router_topk.fused_shared_experts (fuse_shared_into_routed = is_fused_shared_expert_enabled or fuse_heterogeneous_shared_expert; both need env VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS and a shared expert); env unset (vLLM default False) -> not fused; set -> true (out of scope: the compatibility checks are not read)"
+    },
+    "apply_router_weight_on_input": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "apply_router_weight_on_input",
+     "absent": false,
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:118 (FusedMoE.__init__ apply_router_weight_on_input default)"
+    },
+    "hidden_dtype": {
+     "from": "fact",
+     "key": "model_dtype"
+    },
+    "w13_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight.storage.data"
+     ]
+    },
+    "w13_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "_w1.scale.b_mx_scale.storage.data"
+     ]
+    },
+    "w2_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "w2_weight.storage.data"
+     ]
+    },
+    "w2_scale_stride": {
+     "from": "weight_stride",
+     "role": "$experts",
+     "tensor": [
+      "_w2.scale.b_mx_scale.storage.data"
+     ]
+    },
+    "local_experts": {
+     "from": "weight_shape",
+     "role": "$experts",
+     "tensor": [
+      "w13_weight.storage.data"
+     ],
+     "dim": 0
+    },
+    "inter_per_rank": {
+     "from": "expr",
+     "expr": "w2_shape[1] * 2",
+     "bind": {
+      "w2_shape": {
+       "from": "weight_shape",
+       "role": "$experts",
+       "tensor": [
+        "w2_weight.storage.data"
+       ]
+      }
+     },
+     "note": "w2 storage is [E, I/2, H] packed fp4"
+    },
+    "shared_in_stage": {
+     "from": "expr",
+     "expr": "'addend' in roles",
+     "bind": {
+      "roles": {
+       "from": "stage",
+       "key": "input_roles"
+      }
+     }
+    },
+    "routed_scaling_factor": {
+     "from": "fact",
+     "key": "moe_routed_scaling_factor",
+     "required": true
+    },
+    "apply_routed_scale_to_output": {
+     "from": "model_kw",
+     "call": [
+      "FusedMoE",
+      "FusedMoEFactory",
+      "SharedFusedMoE"
+     ],
+     "kw": "apply_routed_scale_to_output",
+     "absent": false,
+     "absent_source": "vllm/model_executor/layers/fused_moe/layer.py:136 (FusedMoE.__init__ apply_routed_scale_to_output default)",
+     "required": true
+    }
+   }
+  },
+  "aiter_mhc": {
+   "hc_stream": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "aiter_mhc_fused": {
+     "from": "expr",
+     "expr": "imp and {'gfx90a': 2, 'gfx942': 3, 'gfx950': 4, 'gfx1250': 5}.get(gfx, 0) > 2 and (not folded or norm_ok)",
+     "bind": {
+      "imp": {
+       "from": "image_probe",
+       "key": "aiter_mhc_fused_post_pre"
+      },
+      "norm_ok": {
+       "from": "image_probe",
+       "key": "aiter_mhc_fused_post_pre_norm"
+      },
+      "folded": {
+       "from": "capture_arg",
+       "boundary": "hc_post_pre",
+       "names": "aiter_mhc:hc_post_pre",
+       "kwarg": "norm_weight",
+       "test": "is_tensor"
+      },
+      "gfx": {
+       "from": "fact",
+       "key": "gfx"
+      }
+     },
+     "note": "vLLM's own forward_hip decision for the captured call (model_executor/layers/mhc.py:839-842): HAS_AITER_MHC_FUSED (mhc.py:34-41: aiter found and supported, CDNA >= 3: _aiter_ops.py:203-224, platforms/rocm.py:367-376 get_cdna_version, and aiter.ops.mhc.mhc_fused_post_pre importable) and, when the call folds the norm (norm_weight a tensor), HAS_AITER_MHC_FUSED_NORM (mhc.py:44-59, 73: the fused op or its _fake takes norm_weight and norm_eps; _aiter_mhc_supported mhc.py:79-92). Both are image probes, read only on the Freeze image (vllm version and image digest); no env check. (hidden % 256 / hc_mult == 4 are the table's derived aiter_path)"
+    },
+    "hidden": {
+     "from": "config",
+     "key": "hidden_size"
+    },
+    "hc_mult": {
+     "from": "fact",
+     "key": "hc_mult"
+    },
+    "hc_eps": {
+     "from": "fact",
+     "key": "hc_eps"
+    },
+    "hc_sinkhorn_iters": {
+     "from": "fact",
+     "key": "hc_sinkhorn_iters"
+    },
+    "rms_norm_eps": {
+     "from": "fact",
+     "key": "eps"
+    },
+    "post_mult": {
+     "from": "capture_arg",
+     "boundary": "hc_post_pre",
+     "names": "aiter_mhc:hc_post_pre",
+     "arg": "post_mult",
+     "note": "the captured fused call's post multiplier (a model-source constant, not a config field); every captured call of the boundary must agree"
+    },
+    "norm_folded": {
+     "from": "capture_arg",
+     "boundary": "hc_post_pre",
+     "names": "aiter_mhc:hc_post_pre",
+     "kwarg": "norm_weight",
+     "test": "is_tensor",
+     "note": "the captured call carries a norm_weight tensor (the same read as contract_ref_emit_hc)"
+    },
+    "norm_weight_dtype": {
+     "from": "weight_dtype",
+     "role": "$norm",
+     "tensor": [
+      "weight"
+     ],
+     "optional": false,
+     "note": "the folded norm's weight (the template's norm role)"
+    },
+    "fn_dtype": {
+     "from": "weight_dtype",
+     "role": "$weight",
+     "tensor": [
+      ""
+     ],
+     "optional": false
+    },
+    "fn_stride": {
+     "from": "weight_stride",
+     "role": "$weight",
+     "tensor": [
+      ""
+     ]
+    },
+    "max_tokens": {
+     "from": "expr",
+     "expr": "max(widths)",
+     "bind": {
+      "widths": {
+       "from": "fact",
+       "key": "widths"
+      }
+     }
+    }
+   }
+  },
+  "rocm_sparse_mla_dsv4": {
+   "sparse_latent_attn": {
+    "gfx": {
+     "from": "fact",
+     "key": "gfx"
+    },
+    "use_aiter": {
+     "from": "env",
+     "key": "VLLM_ROCM_USE_AITER",
+     "type": "bool"
+    },
+    "kv_cache_dtype": {
+     "from": "fact",
+     "key": "kv_cache_dtype",
+     "note": "meta.regime.kv_cache_dtype (--kv-cache-dtype); not recorded: the table default 'auto' (vLLM's)"
+    },
+    "select": {
+     "from": "expr",
+     "expr": "'indexer' if i else ('all' if c else 'window')",
+     "bind": {
+      "c": {
+       "from": "fact",
+       "key": "has_compressor"
+      },
+      "i": {
+       "from": "fact",
+       "key": "has_indexer"
+      }
+     },
+     "note": "the stage variant from the layer's loaded weights (self_attn.compressor / self_attn.indexer roles); the recipe states it per when-variant in the template's deploy, which wins"
+    },
+    "tp": {
+     "from": "fact",
+     "key": "tp"
+    },
+    "attn_module": {
+     "from": "fact",
+     "key": "attn_module",
+     "note": "the attention module's attribute in the decoder layer, read off the Freeze weight index (the prefix every attention tensor shares)"
+    },
+    "num_attention_heads": {
+     "from": "config",
+     "key": "num_attention_heads",
+     "note": "config num_attention_heads (all ranks)"
+    },
+    "head_dim": {
+     "from": "config",
+     "key": "head_dim",
+     "note": "config head_dim"
+    },
+    "qk_rope_head_dim": {
+     "from": "config",
+     "key": "qk_rope_head_dim",
+     "note": "config qk_rope_head_dim"
+    },
+    "q_lora_rank": {
+     "from": "config",
+     "key": "q_lora_rank",
+     "note": "config q_lora_rank"
+    },
+    "o_groups": {
+     "from": "config",
+     "key": "o_groups",
+     "note": "config o_groups (all ranks)"
+    },
+    "o_lora_rank": {
+     "from": "config",
+     "key": "o_lora_rank",
+     "note": "config o_lora_rank"
+    },
+    "sliding_window": {
+     "from": "config",
+     "key": "sliding_window",
+     "note": "config sliding_window"
+    },
+    "rms_norm_eps": {
+     "from": "config",
+     "key": "rms_norm_eps",
+     "note": "config rms_norm_eps"
+    },
+    "compress_ratio": {
+     "from": "fact",
+     "key": "compress_ratio",
+     "note": "config compress_ratios[layer index] (collect_facts: the representative layer's entry)"
+    },
+    "index_n_heads": {
+     "from": "config",
+     "key": "index_n_heads",
+     "note": "config index_n_heads; a model without the field has no indexer (None)",
+     "null_ok": true
+    },
+    "index_head_dim": {
+     "from": "config",
+     "key": "index_head_dim",
+     "note": "config index_head_dim; a model without the field has no indexer (None)",
+     "null_ok": true
+    },
+    "index_topk": {
+     "from": "config",
+     "key": "index_topk",
+     "note": "config index_topk; a model without the field has no indexer (None)",
+     "null_ok": true
+    },
+    "max_model_len": {
+     "from": "fact",
+     "key": "max_model_len"
+    },
+    "block_size": {
+     "from": "expr",
+     "expr": "((m.get('regime') or {}).get('deployed_engine') or {}).get('block_size') or ((m.get('regime') or {}).get('engine') or {}).get('block_size')",
+     "bind": {
+      "m": {
+       "from": "fact",
+       "key": "meta"
+      }
+     },
+     "note": "cache_config.block_size: meta.regime.deployed_engine / engine block_size (--block-size); not recorded when neither has it (then read the server's cache_config line)"
+    },
+    "hidden_size": {
+     "from": "config",
+     "key": "hidden_size",
+     "note": "config hidden_size"
+    },
+    "qkv_weight_stride": {
+     "from": "weight_stride",
+     "role": "self_attn.q_lora_kv_proj",
+     "tensor": [
+      "weight"
+     ],
+     "note": "the loaded fused q-lora | kv weight's stride (weight index, else rank0.pt)"
+    },
+    "q_b_weight_stride": {
+     "from": "weight_stride",
+     "role": "self_attn.q_b_proj",
+     "tensor": [
+      "weight"
+     ],
+     "note": "the loaded wq_b weight's stride (weight index, else rank0.pt)"
+    },
+    "o_a_weight_stride": {
+     "from": "weight_stride",
+     "role": "self_attn.o_a_proj",
+     "tensor": [
+      "weight"
+     ],
+     "note": "the loaded wo_a weight's stride (weight index, else rank0.pt)"
+    },
+    "o_b_weight_stride": {
+     "from": "weight_stride",
+     "role": "self_attn.o_b_proj",
+     "tensor": [
+      "weight"
+     ],
+     "note": "the loaded wo_b weight's stride (weight index, else rank0.pt)"
+    },
+    "index_q_b_weight_stride": {
+     "from": "weight_stride",
+     "role": "self_attn.indexer",
+     "tensor": [
+      "wq_b.weight"
+     ],
+     "optional": true,
+     "note": "the loaded indexer wq_b weight's stride; a layer without an indexer has none (the table default None)"
+    },
+    "cu_count": {
+     "from": "fact",
+     "key": "device_cu_count",
+     "note": "meta.cu_count, else plan_draft.json device.physical_cu_count (a device fact, never per arch)"
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,317 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "ROCM_AITER_MLA",
+  "identify": {
+    "get_name": "ROCM_AITER_MLA",
+    "impl": "vllm.v1.attention.backends.mla.rocm_aiter_mla.AiterMLAImpl"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-14",
+    "external": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter)"
+  },
+  "ops": {
+    "mla_decode": {
+      "template": "mla_decode",
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/attention/mla_attention.py",
+          "symbol": "MLAAttention.forward / forward_impl, _v_up_proj",
+          "role": "the latent cache write, the W_UK_T bmm, the fp8 query quantisation, the W_UV bmm"
+        },
+        {
+          "file": "vllm/v1/attention/backends/mla/rocm_aiter_mla.py",
+          "symbol": "AiterMLAImpl._forward_mqa, AiterMLAMetadataBuilder._build_decode, AiterMLAHelper",
+          "role": "which decode kernel runs (gluon / dcp / asm), the output dtype, head padding, q_scale / kv_scale, the per-token paged_kv_indices"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "_rocm_aiter_mla_decode_fwd_impl",
+          "role": "the cache viewed as page size 1 ([-1, 1, 1, kv_lora_rank + rope]) for aiter.mla.mla_decode_fwd"
+        },
+        {
+          "external": "aiter 0.1.26:mla.py:956-1300",
+          "symbol": "aiter.mla.mla_decode_fwd, get_meta_param, aiter.mla_decode_stage1_asm_fwd",
+          "role": "split schedule and the asm stage-1 kernel (binary: its tile, numerator rounding and split boundaries are not readable)"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32"
+        },
+        "kv_cache_dtype": {
+          "how": "cache_config.cache_dtype: auto / bfloat16 / fp8 / fp8_e4m3 / fp8_e5m2"
+        },
+        "kv_lora_rank": {
+          "how": "layer.impl.kv_lora_rank"
+        },
+        "decode_kernel": {
+          "how": "which branch of AiterMLAImpl._forward_mqa a decode step takes: 'gluon' (decode.use_gluon_decode, gfx950 only), 'gluon_verify', 'dcp_triton' / 'dcp_segmented' (decode.dcp_route), else 'asm' (rocm_aiter_ops.mla_decode_fwd); read it off the built AiterMLADecodeMetadata or the server's dispatch log"
+        },
+        "kv_cache_stride": {
+          "how": "kv_cache.stride() of the layer's MLA cache tensor as forward_impl receives it (logical [blocks, block_size, kv_lora_rank + rope], cache elements)"
+        },
+        "block_size": {
+          "how": "kv_cache.size(1) (the kernel block size; AITER accepts any, it expands the block table into per-token indices)"
+        },
+        "block_table_stride": {
+          "how": "attn_metadata.decode.block_table.stride(0), int32 elements"
+        },
+        "softmax_scale": {
+          "how": "layer.impl.scale"
+        },
+        "w_uk_t_stride": {
+          "how": "layer.W_UK_T.stride() after process_weights_after_loading"
+        },
+        "w_uv_stride": {
+          "how": "layer.W_UV.stride() after process_weights_after_loading (only read for an in_kernel output)",
+          "default": "[0, 0, 0]"
+        },
+        "asm_tile": {
+          "how": "MEASURED, no default: the KV tile of the asm stage-1 kernel (aiter.mla_decode_stage1_asm_fwd is a binary; its source is not in aiter 0.1.26). Fit it on the deployment arch by running aiter.mla.mla_decode_fwd and the template's float64 reference (op_model._ref64 with tile overridden) on a captured step and recording the tile whose reference matches"
+        },
+        "asm_p_fmt": {
+          "how": "MEASURED, no default: whether the asm kernel rounds the softmax numerator before its P @ V MFMA ('bf16' for a bf16 MFMA, '' if it keeps fp32); fit as asm_tile"
+        },
+        "asm_splits_max": {
+          "how": "MEASURED / per step, no default: the split count aiter.mla.get_meta_param (or the persistent work schedule) chose for the step (it depends on batch, total KV and the CU count); with asm_split_work 0 it is used as a fixed count"
+        },
+        "asm_split_work": {
+          "how": "MEASURED, no default: 0 when asm_splits_max is the step's fixed split count (the only form this table can state; aiter's schedule is not a next_pow2(max_len // n) rule)"
+        },
+        "max_query_len": {
+          "how": "query tokens per request in the decode step",
+          "default": "1"
+        },
+        "dcp_world_size": {
+          "how": "decode context parallel size",
+          "default": "1"
+        },
+        "aiter_bmm": {
+          "how": "rocm_aiter_ops.is_fp8bmm_enabled() or is_fp4bmm_enabled()",
+          "default": "False"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8', 'fp8_e4m3', 'fp8_e5m2']"
+      },
+      "op_params": {
+        "kv_write": {
+          "expr": "'fold'",
+          "facts": ["cache_write_in_layer"]
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": ["cache_dtypes"]
+        },
+        "kv_scale": {
+          "expr": "'div' if kv_fp8 else ''",
+          "facts": ["cache_write_in_layer"]
+        },
+        "kv_read_fmt": {
+          "expr": "model_dtype",
+          "facts": ["bf16_cache_read"]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": ["cache_layout"]
+        },
+        "bt_stride": {
+          "expr": "block_table_stride",
+          "facts": ["cache_layout"]
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'pos': kv_cache_stride[1], 'rope_offset': kv_lora_rank * kv_cache_stride[2]}",
+          "facts": ["cache_layout"]
+        },
+        "scale": {
+          "expr": "softmax_scale",
+          "facts": ["asm_call"]
+        },
+        "tile": {
+          "expr": "asm_tile",
+          "facts": ["asm_opaque"]
+        },
+        "splits_max": {
+          "expr": "asm_splits_max",
+          "facts": ["asm_opaque", "split_schedule"]
+        },
+        "split_work": {
+          "expr": "asm_split_work",
+          "facts": ["asm_opaque", "split_schedule"]
+        },
+        "q_lat_fmt": {
+          "expr": "model_dtype",
+          "facts": ["absorb_bmm"]
+        },
+        "q_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else ''",
+          "facts": ["query_quantised"]
+        },
+        "p_fmt": {
+          "expr": "asm_p_fmt",
+          "facts": ["asm_opaque"]
+        },
+        "o_lat_fmt": {
+          "expr": "model_dtype",
+          "facts": ["latent_out_dtype"]
+        },
+        "w_fmt": {
+          "expr": "model_dtype",
+          "facts": ["absorb_bmm"]
+        },
+        "w_uk_strides": {
+          "expr": "{'head': w_uk_t_stride[0], 'nope': w_uk_t_stride[1], 'lat': w_uk_t_stride[2]}",
+          "facts": ["absorb_bmm"]
+        },
+        "w_uv_strides": {
+          "expr": "{'head': w_uv_stride[0], 'lat': w_uv_stride[1], 'v': w_uv_stride[2]}",
+          "facts": ["absorb_bmm"]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs and reads bf16 W_UK_T / W_UV"
+        },
+        {
+          "when": "kv_fp8",
+          "why": "with an fp8 cache forward_impl quantises the absorbed query to fp8 (q / q_scale) and the asm kernel runs fp8 x fp8 with q_scale / kv_scale: an fp8-query attention the template does not have (params.derive rejects q_fmt fp8)"
+        },
+        {
+          "when": "decode_kernel != 'asm'",
+          "why": "only the asm decode path is described here; the gluon (gfx950) and DCP routes are other kernels"
+        },
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify block runs several query tokens per request (MTP qlen > 1 kernels); the template attends one query token per row"
+        },
+        {
+          "when": "dcp_world_size > 1",
+          "why": "decode context parallel merges partial outputs by LSE across ranks"
+        },
+        {
+          "when": "aiter_bmm",
+          "why": "the AITER fp8 / fp4 batched GEMMs re-quantise W_UK / W_UV online"
+        }
+      ],
+      "facts": [
+        {
+          "id": "cache_write_in_layer",
+          "claim": "as on every MLA backend the layer writes the current token's latent + rope key with concat_and_cache_mla in the same forward, before the decode attention (fp8: fp8(x / k_scale)); padding rows (slot -1) write nothing",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:783-820",
+            "vllm/v1/attention/backend.py:1108-1129",
+            "csrc/cache_kernels.cu:449-463"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_dtypes",
+          "claim": "AITER MLA accepts auto / bfloat16 / fp8 / fp8_e4m3 / fp8_e5m2 caches; an fp8 cache is viewed as the platform fp8 dtype for the decode",
+          "source": [
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:498-507",
+            "vllm/model_executor/layers/attention/mla_attention.py:974-979"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "cache_layout",
+          "claim": "the cache is the common MLA [blocks, block_size, kv_lora_rank + rope] tensor; the AITER decode views it as page size 1 and the builder expands decode.block_table (any kernel block size) into per-token paged_kv_indices, i.e. position p of a row is block_table[row, p // block_size] * block_size + p % block_size",
+          "source": [
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:514-519",
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:1610-1640",
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:2968",
+            "vllm/_aiter_ops.py:775-784"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "bf16_cache_read",
+          "claim": "with a bf16 cache and a bf16 query the decode reads the cache values as stored (no scale, no conversion), so a read-back rounding to the model dtype is the identity",
+          "source": [
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:960-987"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "asm_call",
+          "claim": "the asm path calls rocm_aiter_ops.mla_decode_fwd(q, kv_buffer, o, self.scale, ..., q_scale=layer._q_scale, kv_scale=layer._k_scale) with o allocated [B, padded heads, kv_lora_rank] in decode.attn_out_dtype; heads are padded to a multiple of 16 and sliced back",
+          "source": [
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:2940-2976",
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:3018-3043",
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:2052-2056"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "asm_opaque",
+          "claim": "the stage-1 decode is aiter.mla_decode_stage1_asm_fwd, a prebuilt asm kernel: its KV tile, whether it rounds P before the PV MFMA and its split boundaries cannot be read from source; this table therefore takes them as measured deployment inputs (no default). The template's L1 shows that with a bf16 numerator the tile and split layout move the output by well under the stage tolerance, so a measurement mainly has to settle p_fmt and the split count",
+          "external": [
+            "aiter 0.1.26:mla.py:1300-1320",
+            "aiter 0.1.26:mla.py:1660-1680"
+          ],
+          "status": "source_read",
+          "checked": "read; not run (the asm kernel was not exercised against the template's reference)"
+        },
+        {
+          "id": "split_schedule",
+          "claim": "the split count comes from aiter's get_meta_param (bs, total_kv, nhead, CU count; fp8 block caps) or the persistent work schedule built by get_mla_metadata_v1 in the metadata builder, not from a next_pow2(max_seq_len // n) rule",
+          "external": [
+            "aiter 0.1.26:mla.py:291-384",
+            "aiter 0.1.26:mla.py:1130-1160"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "absorb_bmm",
+          "claim": "the absorbed query and the v projection are the common MLA bf16 torch.bmm through the W_UK_T / W_UV views of the dequantised kv_b_proj (AITER fp8 / fp4 bmm off by default)",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:1085-1105",
+            "vllm/model_executor/layers/attention/mla_attention.py:1345-1349",
+            "vllm/model_executor/layers/attention/mla_attention.py:1403-1438"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "query_quantised",
+          "claim": "AiterMLAImpl keeps MLACommonImpl's supports_quant_query_input = True, so with an fp8 cache forward_impl quantises cat(ql_nope, q_pe) to fp8 with layer._q_scale before the kernel; the builder sizes the decode for an fp8 query then",
+          "source": [
+            "vllm/model_executor/layers/attention/mla_attention.py:3366-3369",
+            "vllm/model_executor/layers/attention/mla_attention.py:1107-1112",
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:981-986"
+          ],
+          "status": "one_model",
+          "checked": "read; verified on DeepSeek-V3-5layer capture 2026-11-15, real weights (VLLM_ROCM_USE_AITER=1; P7/out/dsv3_aiter.json): layers.{0,3}.modules['self_attn.mla_attn.mla_attn'].impl_attrs.supports_quant_query_input = True on AiterMLAImpl (attribute only; the fp8-cache query quantisation itself needs the --kv-cache-dtype fp8 run 1c)"
+        },
+        {
+          "id": "latent_out_dtype",
+          "claim": "the decode output o is allocated in decode.attn_out_dtype = model_config.dtype (bf16) before _v_up_proj",
+          "source": [
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:862",
+            "vllm/v1/attention/backends/mla/rocm_aiter_mla.py:2955-2961"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

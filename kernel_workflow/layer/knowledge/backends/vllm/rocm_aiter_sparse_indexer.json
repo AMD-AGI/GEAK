@@ -1,0 +1,168 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "rocm_aiter_sparse_indexer",
+  "identify": {
+    "indexer": "vllm.models.deepseek_v32.amd.rocm.DeepseekV32ROCmIndexer (indexer_cache_cls DeepseekV32ROCmIndexerCache, cache backend get_name DEEPSEEK_V32_INDEXER)",
+    "op": "vllm.model_executor.layers.sparse_attn_indexer.SparseAttnIndexer.forward_hip -> torch.ops.vllm.rocm_aiter_sparse_attn_indexer (vllm/v1/attention/ops/rocm_aiter_mla_sparse.py)",
+    "log": "'Using AITER paged-MQA logits from aiter.ops.triton.attention.pa_mqa_logits.' (rocm_fp8_paged_mqa_logits, logged once per process when the aiter paged-MQA logits module serves the decode logits): contract_aliases.parse_backends maps it to this table (indexer_table)",
+    "note": "the token-granular DSA lightning indexer of an MLA layer on ROCm: per decode row, fp32 logits sum_h w_h relu(k_scale_p q_h . k_p) over every cached position and the top-index_topk positions. The DeepSeek-V4 compressed indexer runs the same op with compress_ratio > 1 (out of scope here: dsv4_compressor_indexer describes it)"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-17",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout)",
+    "external": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter)",
+    "notes": "<dev>/indexer_dev_v2/notes/i1_vllm_glm.md (sections B-E)"
+  },
+  "ops": {
+    "sparse_indexer": {
+      "template": "sparse_indexer",
+      "native_sources": [
+        {
+          "file": "vllm/models/deepseek_v32/amd/rocm.py",
+          "symbol": "DeepseekV32MLAAttention.__init__, _fused_attention, _run_indexer",
+          "role": "the ROCm indexer op (SparseAttnIndexer with skip_k_cache_insert=True), the order norm/rope/cache write -> index q quant -> logits + top-k -> sparse MLA"
+        },
+        {
+          "file": "vllm/models/deepseek_v32/common/kernels.py",
+          "symbol": "_fp8_ue8m0_quantize, _fp8_quant_and_cache_write, _fused_norm_rope_kernel, _fused_q_kernel",
+          "role": "index-K LayerNorm + interleaved RoPE + ue8m0 fp8 quant + the shuffled cache write; index-q RoPE + ue8m0 quant; the head weights w * q_scale * softmax_scale * n_head^-0.5"
+        },
+        {
+          "file": "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+          "symbol": "rocm_aiter_sparse_attn_indexer, rocm_fp8_paged_mqa_logits",
+          "role": "the -1 prefill of the top-k buffer, the paged-MQA logits call (ChunkK 256, Preshuffle, KVBlockSize) and the decode top-k dispatch"
+        },
+        {
+          "file": "vllm/model_executor/layers/sparse_attn_indexer.py",
+          "symbol": "SparseAttnIndexer.forward_hip",
+          "role": "the AITER gate (gfx942 without AITER raises)"
+        },
+        {
+          "file": "vllm/_aiter_ops.py",
+          "symbol": "is_indexer_top_k_enabled, indexer_top_k_decode",
+          "role": "aiter top_k_per_row_decode on gfx950 with AITER; torch.ops._C.top_k_per_row_decode otherwise"
+        },
+        {
+          "external": "aiter 0.1.26:ops/triton/gluon/pa_mqa_logits.py:834-1254",
+          "symbol": "_gluon_deepgemm_fp8_paged_mqa_logits_preshuffle",
+          "role": "fp8 x fp8 MFMA (fp32 accumulate) over the shuffled 16-token groups, * k_scale, relu, * w, sum over heads; one program per disjoint KV split"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch, e.g. gfx942"},
+        "use_aiter": {"how": "env VLLM_ROCM_USE_AITER (rocm_aiter_ops.is_enabled())", "default": "False"},
+        "index_topk": {"how": "config index_topk (DeepseekV32Indexer.topk_tokens)"},
+        "index_head_dim": {"how": "config index_head_dim (DeepseekV32Indexer.head_dim)"},
+        "indexer_block_size": {"how": "the indexer K cache's block size: layer.self_attn.indexer.k_cache.kv_cache.shape[1] (the capture's kv_caches entry of the indexer cache)"},
+        "indexer_cache_stride": {"how": "the indexer K cache's strides in bytes as the stage sees it ([blocks, block_size, head_dim + 4] uint8; the captured shape, contiguous as the stage harness rebuilds it)"},
+        "block_table_stride": {"how": "the indexer metadata's decode.block_table.stride(0) (int32 elements; the MLA and indexer caches share one KV-cache group, so the table is the MLA layer's)"},
+        "max_model_len": {"how": "model_config.max_model_len (the logits workspace width, the top-k row stride)"},
+        "k_write_in_stage": {"how": "the stage cut, stated by the recipe / Contract: True when the indexer stage itself quantises and writes the current token's index key (kv_write fold), False when an earlier stage wrote it (the native fused_norm_rope does it before the indexer op)"},
+        "compress_ratio": {"how": "the indexer's compress_ratio (1 for a per-token indexer; > 1 for a compressed-cache indexer)", "default": "1"},
+        "max_query_len": {"how": "query tokens per request in the decode step (num_speculative_tokens + 1)", "default": "1"}
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "fp8_max_arch": "{'gfx942': 224.0, 'gfx950': 448.0}.get(gfx, 0.0)"
+      },
+      "op_params": {
+        "granularity": {"expr": "'token'", "facts": ["logits"]},
+        "block_size": {"expr": "1", "facts": ["logits"]},
+        "score": {"expr": "'relu_weighted_sum'", "facts": ["logits", "head_weights"]},
+        "topk": {"expr": "index_topk", "facts": ["topk"]},
+        "force_first": {"expr": "0", "facts": ["topk"]},
+        "force_local": {"expr": "0", "facts": ["topk"]},
+        "q_fmt": {"expr": "arch_fp8", "facts": ["index_q"]},
+        "k_fmt": {"expr": "arch_fp8", "facts": ["index_k_cache"]},
+        "k_scale": {"expr": "'fp32_per_token'", "facts": ["index_k_cache", "logits"]},
+        "k_layout": {"expr": "'shuffle16'", "facts": ["index_k_cache"]},
+        "cache_block": {"expr": "indexer_block_size", "facts": ["index_k_cache"]},
+        "bt_stride": {"expr": "block_table_stride", "facts": ["shared_block_table"]},
+        "k_strides": {"expr": "{'page': indexer_cache_stride[0]}", "facts": ["index_k_cache"]},
+        "max_len": {"expr": "max_model_len", "facts": ["logits"]},
+        "kv_write": {"expr": "'fold' if k_write_in_stage else 'none'", "facts": ["index_k_write"]},
+        "k_quant": {"expr": "'ue8m0' if k_write_in_stage else ''", "facts": ["index_k_write"]},
+        "fp8_max": {"expr": "fp8_max_arch if k_write_in_stage else 0.0", "facts": ["index_k_write", "fp8_types"]}
+      },
+      "out_of_scope": [
+        {"when": "arch_fp8 == ''", "why": "not a ROCm arch the template has an fp8 MFMA for"},
+        {"when": "not use_aiter and gfx == 'gfx942'", "why": "on gfx942 without VLLM_ROCM_USE_AITER SparseAttnIndexer.forward_hip raises (no indexer runs)"},
+        {"when": "not use_aiter and gfx == 'gfx950'", "why": "on gfx950 without AITER the logits fall back to fp8_paged_mqa_logits_torch, which reads a block-flat cache while the writer emits the shuffled layout (a different computation)"},
+        {"when": "indexer_block_size % 16 != 0", "why": "the shuffled layout and the template's packed layouts are whole 16-token groups (block size 1 takes the non-shuffled reader)"},
+        {"when": "compress_ratio != 1", "why": "a compressed-cache indexer (entries of compress_ratio tokens, DeepSeek-V4 style) is not this table's per-token indexer"},
+        {"when": "max_query_len > 1", "why": "a speculative verify block (next_n > 1) scores several query rows per request with shifted lengths; the template selects one row per request"}
+      ],
+      "facts": [
+        {
+          "id": "dispatch",
+          "claim": "On ROCm the DSA attention is DeepseekV32MLAAttention whose indexer_cls is DeepseekV32ROCmIndexer; it builds its own SparseAttnIndexer(..., skip_k_cache_insert=True) and calls forward_hip, which runs torch.ops.vllm.rocm_aiter_sparse_attn_indexer when AITER is enabled (or on gfx950 / gfx11) and raises otherwise",
+          "source": ["vllm/models/deepseek_v32/__init__.py:24-26", "vllm/models/deepseek_v32/amd/rocm.py:35-63", "vllm/model_executor/layers/sparse_attn_indexer.py:1163-1208"],
+          "status": "one_model",
+          "checked": "read; the GLM-5.1-FP8-5layer TP4 capture (gfx942, VLLM_ROCM_USE_AITER=1) records the writers self_attn / self_attn.indexer_op and the server log line 'Using AITER paged-MQA logits from aiter.ops.triton.attention.pa_mqa_logits.'"
+        },
+        {
+          "id": "index_q",
+          "claim": "The index query is RoPE'd in fp32 and quantised per (token, head) over head_dim with a ue8m0 scale: s = 2^ceil(log2(max(amax, 1e-4) / FP8_MAX)), q = fp8(x / s); the fp8 type is the platform's (e4m3fnuz with FP8_MAX 224 on gfx942, e4m3 with 448 elsewhere); the scale is not stored but folded into the head weight",
+          "source": ["vllm/models/deepseek_v32/common/kernels.py:25-27", "vllm/models/deepseek_v32/common/kernels.py:64-75", "vllm/models/deepseek_v32/common/kernels.py:956-966"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "head_weights",
+          "claim": "The fp32 head weight the logits read is ((w_bf16 * q_scale) * head_dim^-0.5) * n_heads^-0.5, three sequential fp32 multiplies in _fused_q_kernel (the stage's weights input already holds it)",
+          "source": ["vllm/models/deepseek_v32/common/kernels.py:956-966", "vllm/models/deepseek_v32/attention.py:85-90"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "index_k_cache",
+          "claim": "The indexer K cache is uint8 [blocks, block_size, head_dim + head_dim // 128 * 4] (132 bytes per token for head_dim 128); per block of 16 tokens the fp8 values sit in the shuffled layout [blk/16][D/16][16 tok][16 B] (byte of (t, d) = (t//16)*16*D + (t%16)*16 + (d//16)*256 + d%16) followed by one fp32 ue8m0 scale per token; writer and reader both step pages by the tensor's stride(0)",
+          "source": ["vllm/models/deepseek_v32/attention.py:95-100", "vllm/model_executor/models/deepseek_v2.py:653-666", "vllm/models/deepseek_v32/common/kernels.py:98-119", "vllm/models/deepseek_v32/amd/rocm.py:24-32"],
+          "external": ["aiter 0.1.26:ops/triton/attention/pa_mqa_logits.py:664-671"],
+          "status": "one_model",
+          "checked": "read; the GLM-5.1-FP8-5layer capture records the cache 'model.layers.3.self_attn.indexer.k_cache' as uint8 [blocks, 16, 132] (page 2112 B) next to the bf16 MLA cache [blocks, 16, 576]"
+        },
+        {
+          "id": "index_k_write",
+          "claim": "The current token's index key (bf16 GEMM output -> fp32 LayerNorm with bias -> fp32 interleaved RoPE on the first rope dims) is quantised with the same ue8m0 rule and written at the MLA slot_mapping by fused_norm_rope before the indexer op runs (skip_k_cache_insert=True); padding slots (< 0) write nothing; seq_len includes the current token, so it is scored",
+          "source": ["vllm/models/deepseek_v32/common/kernels.py:243-250", "vllm/models/deepseek_v32/common/kernels.py:409-515", "vllm/models/deepseek_v32/amd/rocm.py:187-189", "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1262-1269"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "fp8_types",
+          "claim": "FP8_MAX of the ue8m0 quantiser is 224.0 for float8_e4m3fnuz (gfx942) and 448.0 for float8_e4m3fn",
+          "source": ["vllm/models/deepseek_v32/common/kernels.py:25-27"],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "logits",
+          "claim": "Decode logits are fp32 per token: sum_h w_h * relu(k_scale_p * dot_fp8(q_h, k_p)) (fp8 MFMA, fp32 accumulation over head_dim, head sum in fp32), written into a [rows, max_model_len] fp32 workspace with ChunkK 256 / Preshuffle (block_size > 1) / KVBlockSize = block size; the KV splits own disjoint ranges, no bf16 rounding of logits; columns past seq_len are garbage and never read",
+          "source": ["vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:756", "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:810-842"],
+          "external": ["aiter 0.1.26:ops/triton/attention/pa_mqa_logits.py:562-810", "aiter 0.1.26:ops/triton/gluon/pa_mqa_logits.py:997-1024"],
+          "status": "source_read",
+          "checked": "read; the logits kernel is a JIT gluon kernel whose fp32 head-sum order is compiler-defined (inside the template's score band)"
+        },
+        {
+          "id": "topk",
+          "claim": "Top-k: index_topk (2048 for the GLM-style config) logical positions within the request (0..seq_len-1) per decode row into topk_indices_buffer[:T, :topk], int32, -1 for unused slots (the buffer is -1 filled first); no forced first / local positions (no candidate blocks are passed); rows with seq_len <= k are 0..seq_len-1 ascending; longer rows come from a non-stable radix select (aiter top_k_per_row_decode on gfx950 with AITER, torch.ops._C.top_k_per_row_decode otherwise) whose order and tie choice are unspecified, so the output is an unordered index set (Freeze canonicalises it)",
+          "source": ["vllm/models/deepseek_v32/attention.py:60-66", "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1252", "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1420-1425", "vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:1449-1460", "vllm/_aiter_ops.py:2915-2921"],
+          "external": ["aiter 0.1.26:ops/topk.py:798-893"],
+          "status": "one_model",
+          "checked": "read; the GLM-5.1-FP8-5layer capture declares meta.index_sets.topk_indices_buffer (rule sorted_rows_negative_last, width 2048, writers self_attn / self_attn.indexer_op)"
+        },
+        {
+          "id": "shared_block_table",
+          "claim": "The MLA cache and the indexer cache have the same block size and full-attention type, so they share one KV-cache group (one block table); the ROCm path writes the index key with the MLA slot mapping and the indexer reads attn_metadata[k_cache.prefix].decode.block_table",
+          "source": ["vllm/v1/core/kv_cache_planning.py:1143-1147", "vllm/models/deepseek_v32/amd/rocm.py:187-189"],
+          "status": "one_model",
+          "checked": "read; the GLM capture's two cache records carry block tables of the same shape and stride ([1, 65], stride 8216) at ctx 1024"
+        }
+      ]
+    }
+  }
+}

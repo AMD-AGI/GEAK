@@ -1,0 +1,342 @@
+{
+  "template": "rope_kv",
+  "version": 6,
+  "written": "2026-11-14",
+  "arch": [
+    "gfx942"
+  ],
+  "arch_untested": [
+    "gfx950"
+  ],
+  "runtime": {
+    "flydsl": "0.4.0",
+    "note": "The version installed in the development container; the FlyDSL source tree read below is 0.5.0 (third_party/FlyDSL). The template only uses flydsl.compiler, flydsl.expr (thread_idx, block_idx, rocdl.cvt_pk_fp8_f32), flydsl._mlir.dialects {arith, llvm, scf} and flydsl.expr.typing, all present in 0.4.0, and it was gated against 0.4.0. An upgrade of either has to re-run template_gate.",
+    "recheck_on_upgrade": [
+      "flydsl"
+    ]
+  },
+  "upstream": [
+    {
+      "source": "this workflow's own decode_attention template (knowledge/op_templates/decode_attention)",
+      "files": [
+        "stage_decode_attention.py",
+        "mk_stage.py",
+        "op_model.py",
+        "params.py"
+      ],
+      "took": [
+        "the interface and the file structure: the parameter block, the grid-stride task loop over query heads, the launcher, the mk_stage argument cache, the bench layout of op_model",
+        "the cache addressing as four element strides (page, head, pos, v_offset) and the three bench layouts, so that what this template writes is what decode_attention reads",
+        "the bf16 hand-off load / store helpers through io and the hardware fp8 convert"
+      ],
+      "did_not_take": [
+        "the wave-0-only compute: rope has no reduction, so every thread of the block takes a share of the dims"
+      ]
+    },
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL, v0.5.0)",
+      "files": [
+        "kernels/attention/fused_rope_cache_kernel.py"
+      ],
+      "took": [
+        "the op split: q rotation, k rotation plus the K cache write, the V cache write, in one kernel",
+        "the fp8 cache write through cvt_pk_fp8_f32 and the slot convention (slot < 0 is skipped, page = slot // block_size, position = slot % block_size)",
+        "int64 positions and slot mapping"
+      ],
+      "did_not_take": [
+        "its grid ((max(QH, KH), T) with one block per head and token) and its ds_bpermute pair exchange: a fused-stage slot takes threads and blocks from the skeleton and has to publish a [rows, heads, dim] tile once, so one task is one query head over all rows and each thread loads both halves of its pair",
+        "the reciprocal-multiply scale (k * rcp(k_scale)): vLLM's cache write divides, so KV_SCALE is 'div'",
+        "its restrictions (neox only, rotary_dim == head_dim, the x-packed non-flash key cache): this template does neox and GPT-J and partial rotation, and the x-packed layout has no four-stride description",
+        "its rotation in the input dtype's vector arithmetic: the numerics here are a parameter (ROPE_MATH)"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c, the deployed backend of the development model)",
+      "files": [
+        "csrc/pos_encoding_kernels.cu",
+        "vllm/_custom_ops.py",
+        "vllm/model_executor/layers/rotary_embedding/base.py",
+        "vllm/model_executor/layers/rotary_embedding/common.py",
+        "vllm/model_executor/custom_op.py",
+        "vllm/config/vllm.py",
+        "vllm/platforms/rocm.py",
+        "vllm/_aiter_ops.py",
+        "vllm/envs.py",
+        "vllm/v1/attention/backends/triton_attn_diffkv.py",
+        "vllm/v1/attention/ops/triton_reshape_and_cache_flash.py",
+        "vllm/model_executor/layers/attention/attention.py",
+        "vllm/v1/worker/block_table.py",
+        "vllm/model_executor/models/mimo_v2.py",
+        "vllm/model_executor/models/llama.py",
+        "vllm/v1/attention/backends/triton_attn.py"
+      ],
+      "took": [
+        "the rope numerics as parameters: the C kernel's fp32 products and sums with one rounding (ROPE_MATH 'fp32'), the native path's per-op bf16 (ROPE_MATH 'bf16_ops'), the neox / GPT-J pairing with cos / sin indexed by the pair, the table cast to the query dtype (COS_SIN_FMT)",
+        "the dispatch: rotary_embedding is a custom op that is off by default under Inductor, so the deployed rope is then the compiled native code",
+        "the cache write: x / scale in fp32 then the implicit fp8 cast for an fp8 cache, a copy for bf16, a negative slot skipped, K and V in one row; rope and cache write are separate kernels on this backend, so the write gets the bf16 k_rot (K_ROUND 'bf16')",
+        "the packed split: the model forward splits the qkv row with qkv.split([q_size, kv_size, kv_size]) (llama.py:230; MiMo-V2 _split_qkv mimo_v2.py:561-566 with q_size = Hq*D, k_size = Hk*D, v_size = Hk*Dv, mimo_v2.py:255-257), so the template derives Q_OFF / K_OFF / V_OFF from the output shapes in that order",
+        "where the rope ends and the cache write starts: the model forward rotates q / k (mimo_v2.py:361-380, llama.py:224-234) and then calls self.attn(q, k, v); Attention.forward writes the cache through unified_kv_cache_update -> impl.do_kv_cache_update because TritonAttentionBackend.forward_includes_kv_cache_update is False (attention.py:540-575, 729-751; triton_attn.py:348; triton_attn_diffkv.py:68, 128-146): kv_write 'none' for a rope stage on this backend",
+        "the v multiply: MiMo-V2 stores config.attention_value_scale as self.v_scale (mimo_v2.py:259, 402) and computes v = v * self.v_scale before self.attn (mimo_v2.py:372-374): V_MUL"
+      ],
+      "did_not_take": [
+        "anything model-specific: head counts, dims, rotary_dim, the base and the scales are bench parameters, and params.py refuses to default any backend fact",
+        "the AITER Triton rope (VLLM_ROCM_USE_AITER_TRITON_ROPE): its numerics were not read, the backend table puts it out of scope",
+        "MiMo-V2's chunk-interleaved K|V layout of the packed row (kv_chunk_rows != 0, mimo_v2.py:525-566): qkv_layout 'kv_chunked' is refused; the development model's three rope stages have kv_chunk_rows 0 (their widths are exactly q + k + v)"
+      ]
+    },
+    {
+      "source": "PyTorch 2.13.0 (the development container's)",
+      "files": [
+        "torch/_inductor/config.py"
+      ],
+      "took": [
+        "emulate_precision_casts defaults off, i.e. Inductor computes a fused bf16 pointwise chain in fp32 and rounds at the store; that is why the compiled native rope is ROPE_MATH 'fp32'"
+      ],
+      "did_not_take": [
+        "the generated Triton kernel itself was not inspected"
+      ]
+    },
+    {
+      "source": "this workflow's run artifacts (runs/mimo_tp4_20261109_040235, read only)",
+      "files": [
+        "contracts/full_dense/stages.json"
+      ],
+      "why_recorded": "The development model's qk_rope stage (16 query heads, 1 kv head, 192-wide heads, 64 rotated dims, an fp8 cache written by the attention stage) is the source of the one from_test_model shape. The development model is not an evaluation target; results on that shape are not evidence of generality.",
+      "took": [
+        "the from_test_model bench shape mqa16_fp8_partial (head counts, dims, rotary_dim, the fp8 cache, the NHB[K|V] layout)"
+      ],
+      "did_not_take": [
+        "its block size, scales or any value in the placeholder parameter block",
+        "its v multiply ahead of the cache write is now a template parameter (v_mul) fed by the backend table's v_multiplier input; in v1 it was out of scope (v_scaled_by_model)"
+      ]
+    },
+    {
+      "source": "PyTorch 2.13.0+rocm10.0.0 (the development container's), run, not read",
+      "files": [
+        "<dev>/template_dev_v2/V1/vmul_torch_check.py",
+        "<dev>/template_dev_v2/V1/vmul_torch_check.log"
+      ],
+      "took": [
+        "a bf16 tensor times a Python float is bf16(fp32(v) * fp32(c)): every finite bf16 value and 4M randn values times 0.707, 0.7071067811865476, 1.37, 1.5, 0.3 and 3.1e-3 are bit-identical to that formula on CPU and on gfx942; the template computes V_MUL that way"
+      ],
+      "did_not_take": [
+        "the ATen source of the scalar multiply was not read (not in the wheel)"
+      ]
+    },
+    {
+      "source": "the development model's v2 dry-run stage tasks (<dev>/template_dev_v2/dry/mimo/stage_tasks/{swa_moe,full_moe,full_dense}/qk_rope/op_spec.json, read only)",
+      "why_recorded": "The real rope stages of the development model: a packed qkv input with q_rot / k_rot / v outputs and the v * attention_value_scale multiply (swa_moe, full_moe), and a separate q / k form without v (full_dense). They are the source of the from_test_model shape packed_mqa16_vmul_none and of the integration check (<dev>/template_dev_v2/V1/integration_check.{py,log}); results on them are not evidence of generality.",
+      "took": [
+        "the from_test_model packed shape (16 query / 2 kv heads, qk 192, v 128, rotary 64 neox, v_mul 0.707)",
+        "port names qkv / positions / q_rot / k_rot / v"
+      ],
+      "did_not_take": [
+        "anything into the template body: the shapes and the constant live in op_model.SHAPES only"
+      ]
+    },
+    {
+      "source": "FlyDSL kernels (third_party/FlyDSL, v0.5.0) -- re-read for V1",
+      "files": [
+        "kernels/attention/fused_rope_cache_kernel.py"
+      ],
+      "took": [],
+      "did_not_take": [
+        "nothing new: its rope reads separate q / k tensors; the packed-row addressing and the per-16-column-tile waits are this template's own (the skeleton's [w, hidden] tile unit)"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c) -- read for v3 (V6: qk-norm, NoPE, per-layer theta)",
+      "files": [
+        "vllm/model_executor/models/qwen3.py",
+        "vllm/model_executor/layers/layernorm.py",
+        "vllm/ir/ops/layernorm.py",
+        "vllm/ir/op.py",
+        "vllm/kernels/vllm_c.py",
+        "vllm/kernels/aiter_ops.py",
+        "csrc/layernorm_kernels.cu",
+        "vllm/config/vllm.py",
+        "vllm/config/compilation.py",
+        "vllm/compilation/passes/pass_manager.py",
+        "vllm/model_executor/models/llama4.py"
+      ],
+      "took": [
+        "where the q / k norm sits: Qwen3Attention builds q_norm / k_norm = RMSNorm(head_dim, eps=rms_norm_eps) (qwen3.py:153-154) and its forward splits qkv, views q / k per head, normalises them and only then calls self.rotary_emb(positions, q, k) (qwen3.py:156-171): the norm module returns a bf16 tensor, so the rope reads the norm output rounded to bf16 (PRE_NORM_ROUND 'bf16' for every vLLM path)",
+        "the norm's numerics per provider: native ir.ops.rms_norm computes x * rsqrt(mean(x^2) + eps) in fp32, then .to(weight.dtype) * weight (a bf16 weight rounds x * inv to bf16 first: PRE_NORM_FMT 'bf16'), then .to(x dtype) (vllm/ir/ops/layernorm.py:9-21); the vllm_c kernel computes s = rsqrtf(variance / hidden + eps) and scalar_t(x * s * w) with one rounding (csrc/layernorm_kernels.cu:54-99; PRE_NORM_FMT ''); the provider is the first of the IR priority whose supports_args holds (vllm/ir/op.py:321-359, vllm/kernels/vllm_c.py:17-44, vllm/kernels/aiter_ops.py:60-75)",
+        "the statistic in the kernel the way the C kernel forms it: sum of squares in fp32, divided by HEAD_DIM, plus eps, rsqrt",
+        "the fused-pass switches that would replace norm + rope by one kernel (enable_qk_norm_rope_fusion off at every level, fuse_qk_norm_rope_kvcache only with AITER: vllm/config/vllm.py:246-252, 300-330; vllm/compilation/passes/pass_manager.py:196-218) -- out of scope in the backend tables",
+        "NoPE: a NoPE layer has no rotary_emb (llama4.py:240-249); the template then reads neither the table nor the positions"
+      ],
+      "did_not_take": [
+        "the aiter rms_norm and the fused qk-norm + rope kernels: their rounding points are not in readable source; the backend tables put them out of scope",
+        "the Inductor-compiled native norm: unverified like in ir_rms_norm (out of scope until checked on a capture)"
+      ]
+    },
+    {
+      "source": "MuseSpark Python model code and its fused op (vllm/models/muse_spark/{amd/model.py, common/layers.py, common/ops/fused_qk_norm_rope_kv.py, amd/ops/fused_qk_norm_rope_kv.py}; csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu) -- read as the native numerics reference only",
+      "why_recorded": "The task allows MuseSpark's Python model code and fused ops as a numerics reference (not their kernel structure). They are the source of the weightless norm and of the fused-norm rounding switch.",
+      "took": [
+        "a weightless per-head q / k norm exists (MuseSpark1xRMSNorm(head_dim, has_weight=False), amd/model.py:427-439): PRE_NORM_W ''",
+        "the unfused path rounds the norm output before the rotation: qk_norm(..., out_dtype=torch.float32) then q.to(v.dtype) before rotary_emb.forward_cuda (amd/model.py:635-650; common/layers.py:94-129): PRE_NORM_ROUND 'bf16'",
+        "the fused qk-norm + rope + KV insert does not: 'Norm and rotation run in fp32 and round once at the store' (csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:22-24, 363-387): PRE_NORM_ROUND '' -- and it quantises the cache after rounding k to the model dtype (K_ROUND 'bf16', lines 193-227, 385-406)",
+        "per-layer theta and NoPE: config.layer_rope_theta[layer] > 0 decides use_rope and the per-layer base of the layer's own RotaryEmbedding (amd/model.py:401-404, 505-525); cos_sin_cache None and rotary_dim 0 on NoPE layers (amd/model.py:598-608)"
+      ],
+      "did_not_take": [
+        "any kernel structure (its lane grouping, 16-byte vectors, slot enumeration over [q | k | v] heads): the template keeps its own task = head mapping and the skeleton's hand-off units",
+        "its fp8 cache write as x * (1 / scale) (a reciprocal multiply, lines 196-227): not taken in v3 (kv_scale was the divide only); taken in v4 as kv_scale 'mul_recip' (see the v4 entry)",
+        "its [q | k | v | o_gate] packed row: the template's packed row must be exactly q | k | v",
+        "its in-place write of the normed / rotated q / k back into qkv: the template hands q_rot / k_rot off as ports"
+      ]
+    },
+    {
+      "source": "this workflow's own rmsnorm template (knowledge/op_templates/rmsnorm, read only) and ref_stage_lib.rmsnorm",
+      "files": [
+        "stage_rmsnorm.py",
+        "op_model.py"
+      ],
+      "took": [
+        "the wave-local reduction: every wave reduces the whole head over ds_bpermute XOR butterflies, so no LDS and no barrier",
+        "the tolerance rule for a rounding the float64 reference models too (a whole ulp, 2u: an fp32 input can cross a boundary the fp64 one does not) and the reference ref_stage_lib.rmsnorm(..., norm_fmt)"
+      ],
+      "did_not_take": [
+        "its vector loads and per-group fp8 output: this template keeps one element per load / store (the first Optimize step)"
+      ]
+    },
+    {
+      "source": "vLLM (monokernel_dev/vllm @ f09d5e30c) and the container's HIP headers -- read for v4 (B3: the MuseSpark fused op's fp8 KV write)",
+      "why_recorded": "kv_scale 'mul_recip' and kv_sat 'satfinite' rest on these lines only (source_read; no MuseSpark checkpoint exists locally, so nothing here was verified on a real checkpoint or with the real op on the device). Only the vLLM Python model code and the generic C++ / HIP ops it calls were read; no FlyDSL / gfx950 monokernel product of the model.",
+      "files": [
+        "vllm/models/muse_spark/amd/model.py:375-577 (MuseSpark1xAttention.__init__: weightless qk-norm 427-438, GPT-J whole-head rope with an fp32 table 505-528, per-layer theta / NoPE 401-404, the fused-insert condition 567-577)",
+        "vllm/models/muse_spark/amd/model.py:598-667 (_qk_norm_rope_kv_insert / forward: the fused op in place, the [q|k|v|o_gate] split, attn(q, None, None))",
+        "vllm/models/muse_spark/amd/ops/fused_qk_norm_rope_kv.py:18-99",
+        "vllm/models/muse_spark/common/ops/fused_qk_norm_rope_kv.py:17-110 (supports_fused_kv_insert; k_scale = attn_layer._k_scale for an fp8 cache)",
+        "csrc/fused_muse_spark_qknorm_rope_kv_insert_kernel.cu:1-25, 176-231 (packElems, storeCache: ROCm v = float(rounded) * inv_scale; scaled_convert(v, 1.0f)), 326-408 (k_inv = 1.0f / *k_scale per thread; norm, rotation, insert, padded slots), 612-750 (host checks: [nb, nkv, bs, 2*hd] cache with stride(3) == 1, per-tensor fp32 scales, fp8 storage)",
+        "csrc/quantization/w8a8/fp8/amd/quant_utils.cuh:15-68, 358-363, 387-429 (fp8_type fnuz unless OCP; scaled_vec_conversion<uint8_t, float> = __hip_cvt_float_to_fp8(a / scale, __default_saturation); ROCm dispatch kFp8E4M3 only)",
+        "csrc/core/vec_dtypes/dtype_fp8.cuh:15-36 (cache dtype string -> kFp8E4M3 / kFp8E5M2)",
+        "CMakeLists.txt:446-470, 1160-1185 (the kernel in VLLM_STABLE_EXT_SRC, no fast-math flag for it)",
+        "vllm/v1/attention/backends/rocm_aiter_fa.py:497-501, 886-985 (forward_includes_kv_cache_update False, supports_kv_cache_update_bypass, block sizes, LBHNC / LHBNC layouts)",
+        "vllm/v1/kv_cache_layout.py:15-58",
+        "vllm/transformers_utils/configs/muse_spark.py:80-112, 321-344 (head_dim 128, 40 / 8 heads, rms_norm_eps 1e-5 defaults; layer_rope_theta per layer)",
+        "benchmarks/kernels/benchmark_muse_spark_qknorm_rope_kv_insert.py:16, 225 (head_dim 64, nq per rank)",
+        "rocm-sdk 7.15 (container) include/hip/amd_detail/amd_hip_fp8.h:15-34 (gfx942 -> FNUZ), 527-580 (saturate: fmed3 to +-240 / +-448 unless NaN / Inf, then RNE cvt_pk_fp8_f32), 707-712, 1258-1263 (__default_saturation = __HIP_SATFINITE)"
+      ],
+      "took": [
+        "kv_scale 'mul_recip': cache = fp8(x * rcp) with rcp = fp32(1.0f / scale) once per call (kernel.cu:330-341, 223-228; quant_utils.cuh:358-363 with scale 1.0f is an exact divide)",
+        "rcp is a correctly rounded fp32 division: the kernel is built without fast-math (CMakeLists.txt) -- the template's arith.divf(1.0, scale)",
+        "kv_sat 'satfinite': finite values clamped to +-240 (gfx942 e4m3fnuz) / +-448 (OCP) before the RNE convert, NaN / Inf not clamped (HIP header)",
+        "the fp8 flavour on gfx942 is e4m3fnuz (HIP header 15-34; quant_utils 62-68) and fp8_e5m2 has no ROCm branch (out of scope in the table)",
+        "k is rounded to the model dtype before the quantisation (k_round bf16) and v is the raw loaded vector (v_mul 1.0)",
+        "the cache addressing (block, head, token strides off the tensor, V at +head_dim) = the template's four kv_strides; padded slots skipped",
+        "the bench geometry of the MuseSpark-like shape: head_dim 64 with 16 / 2 heads per rank (the kernel's tuned TP4 schedule, kernel.cu:526-541), GPT-J over the whole head, fp32 table, eps 1e-5"
+      ],
+      "did_not_take": [
+        "the kernel's structure (16-byte lane groups, heads-per-group chunks, FastDiv): the template keeps its task = query head mapping",
+        "the [q | k | v | o_gate] row (o_gate tail): still refused; the stage must be cut to the q | k | v columns",
+        "the FlashInfer-only fp8 q output (q_fp8_out): not on ROCm",
+        "anything of the unfused path (torch qk_norm module + rotary_emb.forward_cuda + the backend's cache write): out of scope of the new table"
+      ]
+    },
+    {
+      "source": "SGLang (sglang @ 22e1cb6d98, the image lmsysorg/sglang-rocm:v0.5.23-rocm720-mi30x-20261115; source tree <dev>/sglang_dev_v1/src/sglang-22e1cb6d98)",
+      "files": [
+        "python/sglang/srt/layers/rotary_embedding/base.py",
+        "python/sglang/srt/models/mimo_v2.py",
+        "python/sglang/kernels/aot/csrc/elementwise/pos_enc.cu",
+        "python/sglang/kernels/aot/csrc/elementwise/pos_enc.hip",
+        "python/sglang/kernels/aot/include/utils_hip.h",
+        "torch/headeronly/util/BFloat16.h (the image's torch: c10::BFloat16 operators)"
+      ],
+      "took": [
+        "cos_sin_src 'fp32': on HIP RotaryEmbedding keeps cos_sin_cache fp32 (base.py:118-125) and forward_cuda hands the kernel cos_sin_cache_as(query.dtype) (base.py:515-523), a memoised .to(bf16) copy (base.py:225-236): the kernel loads the fp32 element and rounds it to bf16 (RNE, the bits of the copy)",
+        "the kernel math: rotary_embedding_kernel<bf16, bf16, true> (pos_enc.cu:20-41) loads cos / sin into scalar_t (c10::BFloat16) and computes arr[x] = x * cos - y * sin on c10::BFloat16, whose operators return BFloat16(float(a) op float(b)) -- every product and the sum rounded to bf16 (RNE): ROPE_MATH 'bf16_ops', not vLLM's float math (vllm csrc/pos_encoding_kernels.cu computes in float and rounds once)",
+        "the image's sgl_kernel is this tree's build: /opt/venv/.../sgl_kernel/common_ops.cpython-310-x86_64-linux-gnu.so has the md5 of /sgl-workspace/sglang/python/sglang/kernels/aot/build/lib.../common_ops*.so (b1a42840...), whose build/temp pos_enc.o (md5 0ab89c36...) was compiled from pos_enc.hip identical to the tree's (md5 6e2a3085...), git HEAD 22e1cb6d98476a936dad7e7e336b0d59f5055cbe",
+        "v_mul 1.0: MiMo-V2 multiplies v by v_scale only when not v_scale_folded (mimo_v2.py:865-866); kv_write 'none': the rope does not touch the cache (mimo_v2.py:859-867)"
+      ],
+      "did_not_take": [
+        "the fused rope + cache path (fused_qk_rope_reshape_and_cache / try_bf16_rope_store): only with fused_set_kv_buffer_arg or a target-verify batch, which a decode step of MiMo-V2 does not pass"
+      ]
+    }
+  ],
+  "verified_on": {
+    "shapes": "op_model.SHAPES (12 configurations, 10 of them not the development model's; the four v3 pre-norm shapes are described under v3_shapes). Paged: neox and GPT-J, full and partial rotation, fp32 and per-op bf16 math, bf16 and fp32 tables, bf16 and fp8 caches with unit and non-unit scales, k rounded and not rounded before the quantisation, three cache layouts, widths 1-4 with padding rows, with and without k_rot, separate and packed inputs, v_mul 1.0 and 1.5. Rope only (kv_write none): packed [q|k|v] rows of GQA 8:1 qk = v = 128 full neox (width 2), MHA qk 72 / v 40 partial GPT-J in bf16 math with an fp32 table and v_mul 1.37 (width 3, heads straddling 16-column tiles), and the development model's 16 / 2 heads qk 192 / v 128 with v_mul 0.707",
+    "kv_write": "the whole cache is compared after every call. Paged: a kernel that writes nothing or writes slot + 1 was checked to fail on every v1 shape (error 1.1 to 42 against tolerances 0.008 to 0.15); flipping kv_write paged -> none fails by 17-343 x tol (L1). None: the readback must equal the pristine cache bit for bit; the template rendered with KV_WRITE 'paged' on a none shape (a stray write) fails the gate's run leg (<dev>/template_dev_v2/V1/neg)",
+    "packed": "offsets from the output shapes; the L1 counter-proofs (split q|v|k, k|q|v) fail by 100-400 x tol; a kernel reading v at k's offset and a kernel waiting only the first 16-column tile of each head fail the run / io legs (<dev>/template_dev_v2/V1/neg)",
+    "v_mul": "bf16(fp32(v) * fp32(c)), the backend's own op checked exhaustively over bf16 (torch run above); dropping it fails by 27-39 x tol (L1) and on the GPU run leg",
+    "bitwise": "on every shape and context (all 8, with and without the cache write, packed and separate) the kernel's outputs and the whole cache are bit-identical to the bench's torch native (<dev>/template_dev_v2/V1/bitwise.{py,log}, run with FLYDSL_RUNTIME_ENABLE_CACHE=0)",
+    "caveat": "The baseline and the float64 reference of every shape are this bench's model of one backend family (vLLM's rope C kernel / native rope, its model-forward split and v multiply, and its Triton DiffKV cache write). Passing shows the kernel matches that model at shapes and layouts the development model does not have; it does not show agreement with a second real backend, nor with the deployed Inductor-compiled rope bit for bit (FMA contraction can move a rounding). That needs a check-refs run against a capture. The kv_write 'none' rule rests on source reading (status source_read).",
+    "how": "scripts/template_gate.py check --template rope_kv",
+    "record": "the run's template_gate.json (V1: <dev>/template_dev_v2/gate/rope_kv_v1final/template_gate.json; V6: <dev>/template_dev_v2/gate/rope_kv_v6final2/template_gate.json)",
+    "v3_shapes": "four pre-norm shapes, none the development model's: packed GQA 16/4 heads of 128 with bf16 q / k norm weights in the native provider's rounding (x * inv to bf16 before the weight, bf16 into an fp32 neox rotation), kv_write none, width 2; a NoPE packed 8/2 heads of 64 with a weightless norm, eps 1e-5 on heads of RMS 0.001-0.02 and no positions input, width 3; a fused weightless norm whose fp32 output feeds a full GPT-J rotation with an fp32 table and an fp8 cache write (scale divide, k rounded to bf16 first, a padding row), width 2; separate inputs 4/2 heads of 64 with fp32 weights ahead of a partial neox rotation in per-op bf16 math and a bf16 head-major cache write, width 4 with a padding row. Every (row, head) has its own input scale",
+    "v3_gate": "TEMPLATE_GATE PASS on all 12 shapes, foreign_shapes 10 (was 6): <dev>/template_dev_v2/gate/rope_kv_v6final2/template_gate.json (1393 s; the identical device code also passed in rope_kv_v6final before the VGPR estimate change). Every shape: run PASS, hollow FAIL, blocks 1 / 7 / 304 PASS, io PASS, resources PASS; kv_skip FAIL on all 6 paged shapes. ISA 28-67 VGPRs on the norm shapes, no scratch",
+    "v3_bitwise": "on the four norm shapes and one v2 shape, every context: the kernel's outputs and the whole cache are bit-identical to the bench's torch native (<dev>/template_dev_v2/V6/bitwise.{py,log}, FLYDSL_RUNTIME_ENABLE_CACHE=0) -- including the norm statistic, despite the different summation order, on these inputs",
+    "v3_negatives": "<dev>/template_dev_v2/V6/negatives.py, results negatives3.log and neg/negatives.json (run on gate/rope_kv_v6final2, ALL REJECTED): the filled kernel with the norm dropped (two shapes), the weight multiply skipped, the q / k weight paths swapped, eps 1e-6 instead of 1e-5, the mean over 2 x HEAD_DIM, and the wave butterfly missing its 32-lane step each fail the stage gate's run leg",
+    "v3_l1": "<dev>/template_dev_v2/rope_kv/check_op_model.py: native vs float64 within tol on all 12 shapes x 3 contexts; counter-proofs pre_norm dropped (72-315 x tol), weights dropped (21-24 x), q / k weights swapped (34-51 x), eps 1e-5 -> 1e-6 (77-96 x), NoPE instead of the rotation (57-301 x) all rejected; pre_norm_fmt / pre_norm_round flips are one bf16 rounding each: observable (110-1158 differing output bytes against the unflipped native) but inside tol by the PG-5 construction (0.1-0.5 x tol), recorded as such",
+    "v3_real_ops": "one_model, <dev>/template_dev_v2/V6/verify_real_ops.{py,log,json} (installed vLLM 0.32.1rc1.dev602+g5d35ce393, whose vllm/ir/ops/layernorm.py is identical to the f09d5e30c source read; gfx942): vLLM's vllm_c rms_norm on the per-head view + _C.rotary_embedding vs the bench native with pre_norm_fmt '', and the native IR rms_norm (bf16 weight) + _C.rotary_embedding vs pre_norm_fmt 'bf16', on the packed GQA norm shape, 3 contexts x 3 draws: 0 differing q_rot / k_rot elements; the native IR rms_norm with an fp32 weight and the vllm_c weightless norm vs the bench's norm: 0 differing elements. So the rounding rules the backend tables derive (pre_norm_fmt by provider, pre_norm_round = the module's bf16 output) are the real ops' bit for bit on these inputs",
+    "v3_caveat": "The pre-norm shapes model vLLM's q_norm / k_norm modules (native / vllm_c provider) and a fused norm + rope kernel by source reading; the fused shape's numerics are this bench's model (an fp32 norm into the rotation), not a run of a real fused kernel. The deployment rule for which provider runs is the golden process's IR priority (a deploy fact), and the Inductor-compiled native norm is out of scope until checked on a capture.",
+    "fixed_by_v2_shapes": "the foreign shape packed_mha6_gptj_vdiff_w3 (bf16_ops rope with an fp32 cos/sin table, a combination no v1 shape had) showed the kernel multiplying the unrounded fp32 cos / sin in bf16_ops (within tol, not bit-identical to the native); forward_native casts the table to the input's dtype first (vllm/model_executor/layers/rotary_embedding/base.py:160-219), so _rotate now rounds cos / sin to bf16 in bf16_ops; a no-op for a bf16 table, so no v1 shape changes",
+    "v4_shapes": "packed_gqa8_qknorm_gptj_fp8rcp_w2 (MuseSpark-like 16 / 2 x 64 packed q|k|v, fused weightless norm, full GPT-J rope, fp32 table, fp8 e4m3fnuz cache with kv_scale mul_recip, scales 7 * 2^-7 / 7 * 2^-6, NHB[K|V] block 16, width 2) and sep_mqa8_nope_fp8rcp_sat_w4 (NoPE, separate inputs, MQA 8:1 x 128, weightless norm on RMS-0.004 inputs, N2HBD block 32, scales 7 * 2^-9 / 7 * 2^-10 so that ~25 written cache elements per call saturate at 240, width 4 with a padding row). Both from_test_model False",
+    "v4_l1": "<dev>/op_tpl_dev_v3/B3/check_op_model.py -> B3/logs/l1.log: RESULT PASS over all 14 shapes. New shapes: beyond-storage error 0 x tol (raw kv_cache 0.39-0.41 x tol, q_rot / k_rot 0.27-0.35 x tol). Counter-proofs: kv_scale mul_recip -> '' rejected (6.8-7.2 x tol), kv_write paged -> none rejected (7.3-9.1 x tol), kv_sat satfinite -> '' rejected (NaN cache), pre_norm dropped / eps / NoPE rejected; kv_scale mul_recip -> div: observable (7 cache bytes differ on the packed, non-saturating shape, 0.39 x tol) but inside tol by construction (known_limits); on the saturating shape the same flip is rejected (NaN cache, 86 bytes differ) because the div path does not clamp -- separable through the clamp, not the reciprocal",
+    "v4_gate": "GPU template_gate over all 14 shapes (GPUs 4-7 through gpu_lock): <dev>/op_tpl_dev_v3/B3/logs/tg_final.json, root B3/tg_final; results per shape in B3/REPORT_B3.md. A first single-shape run (B3/logs/tg_rcp1.json) of packed_gqa8_qknorm_gptj_fp8rcp_w2: run PASS (speedup 6.17 over the bench's torch native), hollow FAIL, kv_skip FAIL, blocks 1 / 7 / 304 PASS, io PASS, 49 VGPRs, no scratch",
+    "v4_caveat": "mul_recip / satfinite are source facts (backend table muse_fused_qk_norm_rope_kv.json, status source_read). NOT verified on a real checkpoint (no MuseSpark checkpoint locally). The scale op and the clamp were probed against the container's real fused op with synthetic data (v4_real_op); the norm / rope part of that op and the stage cut were not. The bench's native and reference model the source as read.",
+    "v4_real_op": "real-op probe on gfx942 (MI300X), synthetic data, no checkpoint: <dev>/op_tpl_dev_v3/B3/probe/probe_real_op.py -> probe.log. The container's vLLM fused_muse_spark_qknorm_rope_kv_insert wrote fp8 cache bytes bit-identical to fp8(sat(x * fp32(1 / scale))) (x = the op's own rounded k, and the raw v) in 3 configurations (16/2 x 64 rope with an o_gate tail; NoPE 8/1 x 128 saturating; 40/8 x 128 with 12700 saturated codes), 0 stray bytes, padded token not written; the x / scale model differed in 121-12159 codes and the unclamped model in 0-11814. This checks the scale op and the clamp, not the norm / rope (their reduction order differs)",
+    "v5_gate": "TEMPLATE_GATE PASS on all 14 shapes, foreign_shapes 11 (was 10), gfx942, GPU 0 through the shared lock: <dev>/sglang_dev_v1/d4/rope_kv/gate/v4_all/template_gate.json (9696 s with lock waits). Every shape: run PASS, hollow FAIL, blocks 1 / 7 / 304 PASS, io PASS, resources PASS. The 12 v3 shapes derive the v3 parameters plus COS_SIN_SRC '' and the v3 tolerances (dump before / after: <dev>/sglang_dev_v1/d4/rope_kv/{before,after}.json) (gated as v4 on main before the v3 merge, 14 shapes)",
+    "v5_bitwise": "the two v5 shapes and two v3 shapes (packed_mqa16_vmul_none, packed_mha6_gptj_vdiff_w3), every context x 2 draws: the kernel's outputs and the whole cache are bit-identical to the bench's native (<dev>/sglang_dev_v1/d4/rope_kv/bitwise.{py,log}, FLYDSL_RUNTIME_ENABLE_CACHE=0). Negative (bitwise_noround.log): the kernel with CS_ROUND forced off differs from the native in 10-351 bytes per output on every context with position > 0, at 0.06-0.14 x tol (inside tol: the gate cannot see it, see known_limits) (gated as v4 on main before the v3 merge, 14 shapes)"
+  },
+  "known_limits": [
+    "U1 (2026-11-14): kv_write 'paged' on a tp > 1 stage is refused by derive -- the multi-rank bench sums row-parallel partials and does not model a per-rank cache write; attention cuts keep the write in a tp 1 stage per rank",
+    "the cache layout (kv_write paged) must be four strides over one allocation with contiguous head dims; an x-packed key cache or a separate V allocation does not fit.",
+    "the cache is not a port: with kv_write paged the write is ordered before q_rot's publish, which covers a reader in the fenced discipline; under the direct discipline decode_attention's plain cache loads can see a stale line, so that pairing needs a coherent load of the current position (not run).",
+    "with kv_write paged each kv head's k rotation and cache write is repeated by its GROUP query-head tasks; with kv_write none each kv head is one task.",
+    "the packed input must be exactly [q | k | v] with N a multiple of 16; padded or chunk-interleaved K|V rows (MiMo-V2 kv_chunk_rows != 0) are refused, not read.",
+    "v_mul belongs in this stage only when the Contract's cut puts the model's v multiply here; the backend table cannot see the cut (its v_multiplier input defaults to 1.0).",
+    "a k multiply by the model is out of scope (k_scaled_by_model).",
+    "one 1- or 2-byte load / store per element and one wait per 16-column tile of a packed input: correct and slow, vectorising is the first Optimize step.",
+    "fp8 values outside the format's range: the backend's behaviour was not read and the bench stays inside it.",
+    "L1 (native vs float64): every output is within tol, but a stored bf16 output's single rounding alone is up to tol / 2 of the PG-5 tolerance, so the task book's raw err <= tol / 4 holds only for the error beyond that storage rounding (see <dev>/template_dev_v2/rope_kv/check_op_model.py).",
+    "tp > 1 is untested.",
+    "v3 pre_norm: the per-head statistic is reduced redundantly by every wave (each wave loads the head once more); its summation order differs from torch's, so on the norm shapes the kernel matches the native to tol, not bit for bit.",
+    "v3 pre_norm_fmt / pre_norm_round: each moves one bf16 rounding of the normalised value; flipping either stays inside the PG-5 tolerance (L1 shows hundreds of differing output bytes, 0.1-0.5 x tol), so the gate cannot tell them apart and the backend table must get them right (source_read for the native / vllm_c providers; the vllm_c per-head norm is one_model from V5).",
+    "v3 not modelled: the aiter rms_norm provider, the compile-pass fused qk-norm + rope (+ cache) kernels, an Inductor-compiled native norm (backend tables: out of scope); (the reciprocal-multiply fp8 write is v4's kv_scale 'mul_recip'); a packed row with a trailing gate part ([q | k | v | o_gate]); a q-only norm while k is rotated; a norm over part of the head; a Gemma-style 1 + w weight.",
+    "v3 deploy facts qk_norm / qk_norm_eps / qk_norm_weight / qk_norm_priority are not yet mapped by deploy_map.json (REQUESTS.md); qk_norm defaults False, and derive refuses an op_spec listing q / k norm weights with pre_norm '', so an unmapped weighted norm is a rejection, an unmapped weightless one is not detectable from the op_spec.",
+    "v4 kv_scale div vs mul_recip: when no written element saturates they are one fp32 rounding apart and pick neighbouring fp8 codes only at rounding midpoints; the cache tolerance must allow that ulp, so the gate cannot separate them there (L1 shows the differing bytes, 0.39 x tol); the backend table decides. When an element saturates they are separable, but only through the clamp (the div path does not clamp: NaN where mul_recip writes +-max), not through the reciprocal. Not verified on a real checkpoint (MuseSpark: none local).",
+    "v4 kv_sat: only 'satfinite' (clamp finite values to the fp8 max) is implemented and only with mul_recip; the 'div' path still does not clamp (its backend's overflow behaviour is unread) and a non-saturating mul_recip backend is refused; a non-empty kv_sat with kv_scale 'div' or '' is refused too (v4 review fix: it would otherwise derive ok and run the unclamped convert).",
+    "v4 MuseSpark's [q | k | v | o_gate] row: a port holding the o_gate tail is refused; the Contract must cut the rope_kv stage to the q | k | v columns (SHARED_REQUESTS B3).",
+    "v5 cos_sin_src: reading the fp32 table without the bf16 round stays inside the tolerance (the float64 reference reads the layer's fp32 table, and the cast is one tolerance term), so the gate's run leg cannot tell the two apart; the bitwise check against the native (which reads the cast) does, and the backend table must state cos_sin_src",
+    "v5: the SGLang shape's numerics are this bench's model of sgl_kernel rotary_embedding_kernel<bf16, bf16, true> by source reading (pos_enc.cu + c10::BFloat16 operators); it was not run against the real sgl_kernel (that needs the SGLang container's GPU)"
+  ],
+  "variants": {
+    "v1": "rope + paged KV write of the current token, separate q / k / v inputs (the four paged shapes)",
+    "v2": "V1 of the task book: a packed qkv [rows, Hq*D + Hk*D + Hk*Dv] input split [q|k|v]; kv_write 'none' (rope only, no cache access) next to 'paged'; v_mul (a model constant multiplying v ahead of its hand-off / cache write); a v output; port names from the op_spec (fill renames the device function's port_* placeholders and drops the io calls of absent ports); CONDITIONAL_REQUIRED + required_for for the cache keys",
+    "v3": "V6 of the task book: pre_norm 'rms_per_head' (a per-head q / k RMSNorm fused ahead of the rotation: pre_norm_eps, pre_norm_weight '' / bf16 / fp32 with the weights from op_spec.weights, pre_norm_fmt and pre_norm_round as rounding switches) as a REQUIRED switch with CONDITIONAL_REQUIRED keys (off value ''); NoPE as rotary_dim 0 (no rope keys, no table, positions optional); per-layer theta documented as needing nothing (the layer's own table)",
+    "v4": "B3 of the OT task book: kv_scale 'mul_recip' (fp8 cache = sat(x * fp32(1 / scale)), the reciprocal once per call) with the conditional fact kv_sat ('satfinite' only), CONDITIONAL_REQUIRED kv_scale nested under kv_write 'paged' (NESTED_IN); no new parameter key, existing shapes derive byte-identical parameters; backend table vllm/muse_fused_qk_norm_rope_kv.json",
+    "v5": "D4 of the SGLang port: cos_sin_src (optional, off value ''): 'fp32' with cos_sin_fmt 'bf16' = the layer holds an fp32 table that the backend reads as its bf16 cast, the kernel rounds each element on load (CS_ROUND in _cs_at) and mk_stage checks the layer's table against COS_SIN_SRC or COS_SIN_FMT; a value equal to cos_sin_fmt normalises to ''. bf16_ops now tests COS_SIN_FMT == 'fp32' for its own table cast (the same condition as before for every v3 shape). Two shapes: packed_mqa16_sgl_fp32src_none (the development model's full-attention rope per SGLang TP4 rank) and packed_gqa4_fp32src_fp32math_w2 (foreign). Every v3 shape derives the same parameters plus COS_SIN_SRC '' and the same tolerances; the filled device code differs only in the new parameter line and comments"
+  },
+  "changes": [
+    {
+      "version": 6,
+      "date": "2026-11-29",
+      "item": "K2",
+      "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+      "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+    },
+    {
+      "version": 5,
+      "date": "2026-11-20",
+      "item": "merge v3 -> main (the SGLang port's D4, 2026-11-16)",
+      "what": "cos_sin_src (optional, off value ''): 'fp32' with cos_sin_fmt 'bf16' = the layer holds an fp32 table the backend reads as its bf16 cast (SGLang cos_sin_cache_as(bf16)); the kernel loads fp32 and rounds each element on load. Written on main as v4 in parallel with OT-B3's v4 (kv_scale mul_recip) on v3; numbered v5 at the merge. Two shapes (packed_mqa16_sgl_fp32src_none, packed_gqa4_fp32src_fp32math_w2)."
+    },
+    {
+      "version": 4,
+      "date": "2026-11-18",
+      "item": "OT-B3",
+      "what": "kv_scale 'mul_recip' + kv_sat; device branch (rcp once, multiply, satfinite clamp); native / ref64 / kv_tol; two foreign shapes; tests MulRecipTest; table muse_fused_qk_norm_rope_kv.json",
+      "regress": "regress_params compare rope_kv: IDENTICAL for the 12 OT-0 shape-widths"
+    },
+    {
+      "version": 4,
+      "date": "2026-11-18",
+      "item": "OT-B3 review fix",
+      "what": "derive refuses a non-empty kv_sat unless kv_scale is 'mul_recip' (test MulRecipTest.test_kv_sat_is_refused_on_the_div_write: 4 subtests failed before, pass after); stale v3 known_limit on the reciprocal multiply updated; div vs mul_recip known_limit narrowed to non-saturating writes; backend table note mentions the real-op probe",
+      "regress": "regress_params compare rope_kv: IDENTICAL for the 12 OT-0 shape-widths"
+    }
+  ]
+}

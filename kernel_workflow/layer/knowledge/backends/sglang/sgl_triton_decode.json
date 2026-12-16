@@ -1,0 +1,944 @@
+{
+  "schema": 1,
+  "framework": "sglang",
+  "backend": "sgl_triton_decode",
+  "identify": {
+    "server_args": "--attention-backend triton (decode backend triton)",
+    "impl": "sglang.srt.layers.attention.triton_backend.TritonAttnBackend",
+    "kernels_rocm": [
+      "_fwd_grouped_kernel_stage1",
+      "_fwd_kernel_stage2",
+      "sglang::store_kvcache_kernel",
+      "rotary_embedding_kernel<bf16,bf16,true>"
+    ]
+  },
+  "source": {
+    "repo": "sglang",
+    "commit": "22e1cb6d98",
+    "read_on": "2026-11-16"
+  },
+  "ops": {
+    "decode_attention": {
+      "template": "decode_attention",
+      "native_sources": [
+        {
+          "file": "sglang/srt/layers/attention/triton_backend.py",
+          "symbol": "TritonAttnBackend.forward_decode",
+          "role": "KV write (_set_kv_buffer) before attending, full / window rail selection, k / v descale, lean gate, launcher arguments"
+        },
+        {
+          "file": "sglang/srt/layers/attention/triton_backend.py",
+          "symbol": "TritonAttnBackend.get_num_kv_splits / __init__ (max_kv_splits, static_kv_splits, split_tile_size)",
+          "role": "split count per row"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/metadata.py",
+          "symbol": "get_num_kv_splits_triton",
+          "role": "on-device split-count heuristic"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/decode_attention.py",
+          "symbol": "decode_attention_fwd / decode_attention_fwd_grouped",
+          "role": "lean / MHA / grouped dispatch, sm_scale * k_scale"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/decode_attention.py",
+          "symbol": "_decode_grouped_att_m_fwd, _fwd_grouped_kernel_stage1",
+          "role": "BLOCK_N 32, split boundaries, q cast to fp8, fp8 P, per-split normalised partial and LSE"
+        },
+        {
+          "file": "sglang/kernels/ops/attention/decode_attention.py",
+          "symbol": "_decode_softmax_reducev_fwd, _fwd_kernel_stage2",
+          "role": "LSE merge of the splits, sinks, v_scale"
+        },
+        {
+          "file": "sglang/srt/mem_cache/memory_pool.py",
+          "symbol": "MHATokenToKVPool.set_kv_buffer / _store_kv_layer / _create_buffers_normal",
+          "role": "cache write numerics (div, fp8 cast), separate K / V allocations"
+        },
+        {
+          "file": "sglang/srt/mem_cache/kv/alloc/runner_ids.py",
+          "symbol": "RunnerIds.pack_read_stream / _passthrough_table",
+          "role": "kv_indices gathered from req_to_token[req_pool_indices]"
+        },
+        {
+          "file": "sglang/srt/arg_groups/platform_hook.py",
+          "symbol": "handle_amd_specifics",
+          "role": "triton_attention_num_kv_splits = 16 on HIP"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942 (torch.cuda.get_device_properties().gcnArchName)"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32 (the dtype of q / k / v at the attention call)"
+        },
+        "kv_cache_dtype": {
+          "how": "the resolved KV cache label (configure_kv_cache_dtype: server_args.kv_cache_dtype, 'auto' resolved): fp8_e4m3 / fp8_e5m2 / bf16 / auto (= model dtype)"
+        },
+        "num_q_heads": {
+          "how": "query heads on this rank (layer.self_attn.attn.tp_q_head_num)"
+        },
+        "num_kv_heads": {
+          "how": "kv heads on this rank (layer.self_attn.attn.tp_k_head_num)"
+        },
+        "head_size_qk": {
+          "how": "layer.self_attn.attn.qk_head_dim"
+        },
+        "head_size_v": {
+          "how": "layer.self_attn.attn.v_head_dim"
+        },
+        "block_size": {
+          "how": "server_args.page_size as resolved (1 on HIP unless SGLANG_AITER_KV_CACHE_LAYOUT=vectorized_5d); TritonAttnBackend.page_size",
+          "default": "1"
+        },
+        "width": {
+          "how": "decode rows per step as the kernel sees them: under a CUDA graph this is the padded capture batch size (padding rows have seq_len 1, which makes a batch ragged), not the live request count"
+        },
+        "max_query_len": {
+          "how": "query tokens per request in the step; 1 for plain decode, > 1 for a speculative verify / extend batch",
+          "default": "1"
+        },
+        "max_kv_splits": {
+          "how": "TritonAttnBackend.max_kv_splits = triton_attention_num_kv_splits as resolved (the HIP platform hook declares 16, which wins over --triton-attention-num-kv-splits; the flag default is 8 elsewhere)",
+          "default": "16"
+        },
+        "static_kv_splits": {
+          "how": "env SGLANG_TRITON_DECODE_ATTN_STATIC_KV_SPLITS (TritonAttnBackend.static_kv_splits)",
+          "default": "False"
+        },
+        "device_core_count": {
+          "how": "TritonAttnBackend.device_core_count (compute units, 304 on MI300X)"
+        },
+        "deterministic": {
+          "how": "--enable-deterministic-inference (get_exec().deterministic.enable_deterministic_inference)",
+          "default": "False"
+        },
+        "split_tile_size": {
+          "how": "--triton-attention-split-tile-size (None when unset)",
+          "default": "None"
+        },
+        "lean_disabled": {
+          "how": "env SGLANG_DISABLE_LEAN_ATTENTION or enable_lean_attention False (then the lean decode kernel never runs)",
+          "default": "False"
+        },
+        "use_mla": {
+          "how": "TritonAttnBackend.use_mla",
+          "default": "False"
+        },
+        "dcp_size": {
+          "how": "decode context-parallel size (TritonAttnBackend.dcp_size)",
+          "default": "1"
+        },
+        "kv_reads_translated": {
+          "how": "the runner's full-attention reads are translated through a v2p map (runner_ids.space(FULL).read_v2p is not None: a unified pool); False for the static MHATokenToKVPool / SWAKVPool, whose kv_indices are req_to_token entries",
+          "default": "False"
+        },
+        "kv_cache_layout": {
+          "how": "MHATokenToKVPool.kv_cache_layout: 'nhd' (rows, heads, dim), 'hnd' or 'vectorized_5d'",
+          "default": "'nhd'"
+        },
+        "sliding_window": {
+          "how": "the layer's window W when layer.sliding_window_size > -1 (it attends the last W tokens including the current one through the window rail), else 0",
+          "default": "0"
+        },
+        "has_sinks": {
+          "how": "the model passes sinks to the attention call (MiMo-V2: self_attn.attention_sink_bias is not None, from add_full_attention_sink_bias / add_swa_attention_sink_bias)",
+          "default": "False"
+        },
+        "sink_dtype": {
+          "how": "element dtype of the sink tensor handed to the kernel ('bf16' / 'fp32'); '' when the layer has none. A weight fact: read it off the stage's sink weight in the Freeze weight index",
+          "default": "''"
+        },
+        "softmax_scale": {
+          "how": "layer.self_attn.attn.scaling (MiMo-V2: head_dim ** -0.5)"
+        },
+        "k_scale": {
+          "how": "layer.self_attn.attn.k_scale_float when layer.k_scale is set, else 1.0",
+          "default": "1.0"
+        },
+        "v_scale": {
+          "how": "layer.self_attn.attn.v_scale_float when layer.v_scale is set, else 1.0",
+          "default": "1.0"
+        },
+        "softcap": {
+          "how": "logit cap of the layer (layer.logit_cap; 0 = off)",
+          "default": "0"
+        },
+        "kv_cache_stride": {
+          "how": "stride() of the layer's K buffer (pool.k_buffer[i], [rows, kv_heads, qk]) in elements, e.g. (192, 192, 1) for one kv head"
+        },
+        "v_cache_stride": {
+          "how": "stride() of the layer's V buffer (pool.v_buffer[i], [rows, kv_heads, v]) in elements, e.g. (128, 128, 1)"
+        },
+        "block_table_stride": {
+          "how": "req_to_token_pool.req_to_token.stride(0), int32 elements (the row stride of the table the template indexes by req_pool_indices[row]; the context length + 4 in the checked deployment)"
+        },
+        "v_scaled_by_model": {
+          "how": "the model multiplies v (or k) by a constant between the qkv projection and the attention call, inside what the Contract cuts as this stage (MiMo-V2 with v_scale_folded does not)",
+          "default": "False"
+        },
+        "o_gate_in_stage": {
+          "how": "the Contract's cut: '' when the stage ends at the attention output; any gate form is not read for this backend",
+          "default": "''"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8_e4m3', 'fp8_e5m2']",
+        "kv_group": "num_q_heads // num_kv_heads",
+        "head_block": "min(16, kv_group)",
+        "token_grid": "width * ((num_q_heads + head_block - 1) // head_block)",
+        "splits_fixed": "(static_kv_splits or device_core_count <= 0) and not deterministic",
+        "uniform_splits": "splits_fixed or (width == 1 and (device_core_count + token_grid - 1) // token_grid >= max_kv_splits)",
+        "lean_possible": "(head_size_qk in [288, 576] or (head_size_qk <= 128 and head_size_v <= 128)) and not has_sinks and not softcap"
+      },
+      "op_params": {
+        "n_kv_heads": {
+          "expr": "num_kv_heads",
+          "facts": []
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": [
+            "kv_fp8_view"
+          ]
+        },
+        "block_size": {
+          "expr": "block_size",
+          "facts": [
+            "page_size_one",
+            "read_ids_req_to_token"
+          ]
+        },
+        "bt_stride": {
+          "expr": "block_table_stride",
+          "facts": [
+            "read_ids_req_to_token"
+          ]
+        },
+        "bt_rows": {
+          "expr": "'req_pool'",
+          "facts": [
+            "read_ids_req_to_token"
+          ]
+        },
+        "kv_strides": {
+          "expr": "{'page': kv_cache_stride[0], 'head': kv_cache_stride[1], 'pos': 0, 'v_offset': 0, 'v_page': v_cache_stride[0], 'v_head': v_cache_stride[1], 'v_pos': 0}",
+          "facts": [
+            "kv_layout_separate",
+            "page_size_one"
+          ]
+        },
+        "scale": {
+          "expr": "softmax_scale * k_scale",
+          "facts": [
+            "scale_rule",
+            "q_in_kernel_fp8"
+          ]
+        },
+        "tile": {
+          "expr": "32",
+          "facts": [
+            "block_n",
+            "split_boundaries"
+          ]
+        },
+        "segments": {
+          "expr": "max_kv_splits",
+          "facts": [
+            "max_kv_splits_hip",
+            "num_kv_splits_rule",
+            "split_boundaries"
+          ]
+        },
+        "split_merge": {
+          "expr": "'lse'",
+          "facts": [
+            "split_lse_merge"
+          ]
+        },
+        "window": {
+          "expr": "sliding_window",
+          "facts": [
+            "window_rail",
+            "mimo_full_layer"
+          ]
+        },
+        "q_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else ''",
+          "facts": [
+            "q_in_kernel_fp8"
+          ]
+        },
+        "p_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": [
+            "p_rounding"
+          ]
+        },
+        "sinks": {
+          "expr": "has_sinks",
+          "facts": [
+            "sink_combine",
+            "mimo_full_layer"
+          ]
+        },
+        "sink_fmt": {
+          "expr": "sink_dtype if has_sinks else ''",
+          "facts": [
+            "sink_combine"
+          ]
+        },
+        "sink_at": {
+          "expr": "'combine' if has_sinks else ''",
+          "facts": [
+            "sink_combine"
+          ]
+        },
+        "kv_write": {
+          "expr": "'fold'",
+          "facts": [
+            "kv_write_in_attention_call",
+            "graph_padding_rows"
+          ]
+        },
+        "kv_scale": {
+          "expr": "'div' if kv_fp8 else ''",
+          "facts": [
+            "fold_cache_write_numerics"
+          ]
+        },
+        "o_gate": {
+          "expr": "''",
+          "facts": [
+            "attn_output"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify / extend batch runs other kernels (extend / verify paths); the template computes one query token per row"
+        },
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for (gfx1250 also keeps q in bf16 and P in fp32 in this kernel)"
+        },
+        {
+          "when": "kv_cache_dtype not in ['fp8_e4m3', 'fp8_e5m2', 'bf16', 'bfloat16', 'auto']",
+          "why": "another KV cache label (mxfp8, fp4 / nvfp4, a platform-registered storage dtype) is a quantized or block-scaled cache whose write / read path is not read here; kv_fp8 would silently fall back to the model dtype"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs only"
+        },
+        {
+          "when": "kv_group == 1",
+          "why": "one query head per kv head runs decode_attention_fwd_normal (_fwd_kernel_stage1, which casts the product instead of q), not read here"
+        },
+        {
+          "when": "use_mla or head_size_qk >= 576",
+          "why": "MLA / latent decode (BLOCK_N 16 on HIP, tuned split plans); not this template"
+        },
+        {
+          "when": "lean_possible and not lean_disabled",
+          "why": "qk and v head dims <= 128 (or the MLA rope-split qk 288 / 576) without sinks / softcap make the lean (persistent work-stealing) decode kernel eligible, chosen per call by a capture policy or a seq-len gate; its numerics are not read here"
+        },
+        {
+          "when": "deterministic or split_tile_size != None",
+          "why": "deterministic inference / a fixed split tile size gives cdiv(L, tile) splits per row, not the max_kv_splits grid"
+        },
+        {
+          "when": "not uniform_splits",
+          "why": "the per-row split count depends on the batch (max / min seq len, rows x head tiles vs compute units), so a constant segments value does not reproduce the split boundaries; set SGLANG_TRITON_DECODE_ATTN_STATIC_KV_SPLITS=1 or decode at width 1"
+        },
+        {
+          "when": "block_size != 1 or kv_cache_layout != 'nhd'",
+          "why": "paged (page_size > 1), HND or vectorized_5d caches use another address path and writer; only the page-size-1 row layout is read here"
+        },
+        {
+          "when": "kv_cache_stride[2] != 1 or v_cache_stride[2] != 1",
+          "why": "the head dims of a K / V row are not contiguous"
+        },
+        {
+          "when": "k_scale != 1.0 or v_scale != 1.0",
+          "why": "SGLang divides the bf16 k / v by the scale in bf16 (cache_k.div_) and multiplies the merged output by v_scale; the template's kv_scale 'div' is an fp32 divide and it has no V scale, so they agree only at unit scales"
+        },
+        {
+          "when": "softcap",
+          "why": "logit softcap is not in the template"
+        },
+        {
+          "when": "sliding_window > 0",
+          "why": "a windowed layer attends a rail of the last min(L, W) ids (SWA pool ids via full_to_swa_index_mapping) and splits it from the window start with no mask; the template tiles absolute positions over req_to_token and masks, so its fp8 P grid and its block-table entries differ (needs a window-origin / id-map extension)"
+        },
+        {
+          "when": "dcp_size > 1",
+          "why": "decode context parallelism shards the cache and merges across ranks by LSE"
+        },
+        {
+          "when": "kv_reads_translated",
+          "why": "a unified pool's reads go through a v2p map (or a packed read table), so req_to_token entries are not cache rows"
+        },
+        {
+          "when": "v_scaled_by_model",
+          "why": "a model constant multiplied into v (or k) ahead of the attention call sits in the stage with kv_write fold; the template writes and attends v as it receives it"
+        },
+        {
+          "when": "o_gate_in_stage != ''",
+          "why": "no output gate form is read for this backend"
+        },
+        {
+          "when": "has_sinks and sink_dtype not in ['bf16', 'fp32']",
+          "why": "the sink tensor is neither bf16 nor fp32"
+        }
+      ],
+      "facts": [
+        {
+          "id": "backend_dispatch",
+          "claim": "TritonAttnBackend.forward_decode allocates o in q's dtype ([rows, Hq * v]), writes the current token's K / V, picks the full rail (forward_metadata.kv_indptr / kv_indices) or the layer's window rail, and calls decode_attention_fwd(q [rows, Hq, qk], K buffer, V buffer, ..., num_kv_splits, max_kv_splits, layer.scaling, k_descale, v_descale, sinks=...); decode_attention_fwd runs the lean kernel when eligible, decode_attention_fwd_normal when kv_group_num == 1, else decode_attention_fwd_grouped with sm_scale * k_scale",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2428-2453",
+            "sglang/srt/layers/attention/triton_backend.py:2490-2517",
+            "sglang/srt/layers/attention/triton_backend.py:2605-2634",
+            "sglang/kernels/ops/attention/decode_attention.py:1190-1325"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_write_in_attention_call",
+          "claim": "the current token's K / V are written inside forward_decode before attending (save_kv_cache: _set_kv_buffer(forward_batch, layer, KVWriteLoc.for_batch(...), k, v, layer.k_scale, layer.v_scale) -> kv_layers.layer(id).store -> MHATokenToKVPool.set_kv_buffer at out_cache_loc for a full layer); the model's rope does not touch the cache, so a stage cut at the attention call holds the write: kv_write 'fold'",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2452-2488",
+            "sglang/srt/layers/attention/triton_backend.py:1703-1738",
+            "sglang/srt/mem_cache/kv/router.py:65-92",
+            "sglang/srt/models/mimo_v2.py:859-867"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "fold_cache_write_numerics",
+          "claim": "MHATokenToKVPool.set_kv_buffer (nhd, not quantized, no dcp mask): cache_k.div_(k_scale) / cache_v.div_(v_scale) in place on the bf16 tensors with the layer's 0-d fp32 scale tensors (only when the layer has them, i.e. a KV cache quant method created layer.k_scale / v_scale; with None there is no divide), then .to(pool fp8 dtype) with no clamp on this path (the prefix-valid commit path clamps; sglang's own note says the eager float8_e4m3fnuz cast gives NaN at every magnitude >= 256.0; the probe notes report NaN from >= 248, i.e. values that round past 240), viewed as uint8 and scattered by store_cache to row loc of the K and V buffers",
+          "source": [
+            "sglang/srt/mem_cache/memory_pool.py:2997-3116",
+            "sglang/srt/mem_cache/memory_pool.py:3118-3164",
+            "sglang/srt/mem_cache/memory_pool.py:164-190",
+            "sglang/srt/mem_cache/memory_pool.py:2249-2259",
+            "sglang/kernels/ops/quantization/fp8_kernel.py:110-128"
+          ],
+          "status": "source_read",
+          "checked": "read; that a bf16 tensor divided in place by a 0-d fp32 tensor stays bf16 (one bf16 rounding of x / scale) is torch type promotion, not read here; identical to fp8(bf16 x) at scale 1. Whether the template's hardware fp32 -> fp8 convert agrees with torch's cast outside the format's range is unverified; the probe saw the two div kernels (PORT_FACTS section 4a rows 6-7), so the MiMo layers do carry k_scale / v_scale tensors (1.0)"
+        },
+        {
+          "id": "graph_padding_rows",
+          "claim": "under a CUDA graph the padding rows get seq_len 1 (get_cuda_graph_seq_len_fill_value) and, per the probe notes, out_cache_loc / req_pool_indices 0: a padding row writes the reserved slot 0 (rows = size + page_size, slot 0 absorbs dummy writes) and attends one position; it is not skipped like vLLM's slot -1",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:1511-1512",
+            "sglang/srt/mem_cache/memory_pool.py:2662-2673",
+            "sglang/srt/mem_cache/memory_pool.py:3158-3161"
+          ],
+          "status": "source_read",
+          "checked": "read the fill value and the reserved slot; the 0 fill of out_cache_loc / req_pool_indices is from the probe notes (PORT_FACTS section 5), not re-read here"
+        },
+        {
+          "id": "kv_layout_separate",
+          "claim": "the full pool keeps K and V of a layer as two allocations on HIP (the fused K|V allocation is taken only when k_shape == v_shape and not HIP): K [size + page_size, kv_heads, qk], V [size + page_size, kv_heads, v], row-major, so a K row is page = kv_heads * qk elements with head stride qk, a V row kv_heads * v with head stride v; with page size 1 a token id is a row",
+          "source": [
+            "sglang/srt/mem_cache/memory_pool.py:2662-2673",
+            "sglang/srt/mem_cache/memory_pool.py:2675-2758",
+            "sglang/kernels/ops/attention/decode_attention.py:204-217"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_fp8_view",
+          "claim": "--kv-cache-dtype fp8_e4m3 (and fp8_e5m2) on HIP makes the pool dtype sglang's fp8_dtype: float8_e4m3fnuz when the device arch contains gfx94, else float8_e4m3fn (OCP); the label is returned resolved ('auto' with an FP8 kv_cache_quant_algo becomes fp8_e4m3, 'auto' otherwise means the model dtype). The pool stores uint8 and the backend reads it through a view in that fp8 dtype",
+          "source": [
+            "sglang/srt/mem_cache/kv_cache_dtype.py:28-67",
+            "sglang/kernels/ops/quantization/fp8_kernel.py:93-107",
+            "sglang/srt/mem_cache/memory_pool.py:1987-1991",
+            "sglang/srt/mem_cache/memory_pool.py:2942-2986"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "read_ids_req_to_token",
+          "claim": "the full rail's kv_indices of row b are req_to_token[req_pool_indices[b], 0:seq_len_b] (a static pool's passthrough table: row_stride req_to_token.stride(0), entry page size 1, int32 entries gathered to int64), and the kernel reads K / V row kv_indices[i]; so the template's block table is req_to_token indexed by req_pool_indices[row] (bt_rows 'req_pool'), bt_stride its row stride, block_size 1",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:630-651",
+            "sglang/srt/mem_cache/kv/alloc/runner_ids.py:655-675",
+            "sglang/srt/mem_cache/kv/alloc/runner_ids.py:714-721",
+            "sglang/kernels/ops/attention/kv_indices.py:59-110",
+            "sglang/kernels/ops/attention/decode_attention.py:665-686"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "page_size_one",
+          "claim": "page_size defaults to 1 on HIP (64 only with SGLANG_AITER_KV_CACHE_LAYOUT=vectorized_5d); the backend passes page_size to the kernel, whose PAGE_SIZE == 1 path addresses kv_loc * row stride",
+          "source": [
+            "sglang/srt/arg_groups/overrides.py:1594-1618",
+            "sglang/srt/layers/attention/triton_backend.py:256-258",
+            "sglang/kernels/ops/attention/decode_attention.py:673-683"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "max_kv_splits_hip",
+          "claim": "on HIP the platform hook declares triton_attention_num_kv_splits = 16 and a declaration wins over the raw flag, so max_kv_splits is 16 whatever --triton-attention-num-kv-splits says (flag default 8)",
+          "source": [
+            "sglang/srt/arg_groups/platform_hook.py:61-66",
+            "sglang/srt/arg_groups/overrides.py:172-185",
+            "sglang/srt/arg_groups/fields/exec_.py:453-456",
+            "sglang/srt/layers/attention/triton_backend.py:347-350"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "num_kv_splits_rule",
+          "claim": "num_kv_splits per row: max_kv_splits when SGLANG_TRITON_DECODE_ATTN_STATIC_KV_SPLITS (or no core count); cdiv(L, split_tile_size) under deterministic inference; else get_num_kv_splits_triton: min_len snaps to max_len when max_len * 8 < min_len * 10, s1 = min(cdiv(max_len, min_len), M), s2 = min(cdiv(cores * max(log2(max_len / 64), 1), rows * cdiv(Hq, min(16, group))), M), splits = max(cdiv(L, cdiv(max_len, s1)), cdiv(L, cdiv(max_len, s2))). At width 1 with cdiv(cores, head tiles) >= M this is cdiv(L, cdiv(L, M))",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:546-595",
+            "sglang/srt/layers/attention/triton_backend.py:379-395",
+            "sglang/kernels/ops/attention/metadata.py:74-125"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_boundaries",
+          "claim": "split i of a row covers [i * n, min((i + 1) * n, L)) with n = cdiv(cdiv(L, S), 32) * 32 (MIN_BLOCK_KV 32), walked in BLOCK_N tiles from the split start; stage 2 recomputes the same n. For S = cdiv(L, cdiv(L, M)) (width 1) and for S = M (static), cdiv(cdiv(L, S), 32) == cdiv(L, 32 * M), i.e. the template's M segments of 32-position tiles on absolute positions",
+          "source": [
+            "sglang/kernels/ops/attention/decode_attention.py:46",
+            "sglang/kernels/ops/attention/decode_attention.py:621-635",
+            "sglang/kernels/ops/attention/decode_attention.py:665-667",
+            "sglang/kernels/ops/attention/decode_attention.py:980-991"
+          ],
+          "status": "source_read",
+          "checked": "read; the identity was enumerated on CPU for L = 1 .. 140000 and M in 4, 8, 16, 32 (0 mismatches), not compared against a capture"
+        },
+        {
+          "id": "block_n",
+          "claim": "the grouped stage 1 runs BLOCK_N 32 (16 only on HIP with qk >= 576), BLOCK_H 16, BLOCK_DMODEL next_pow2(qk) masked to qk, BLOCK_DV next_pow2(v)",
+          "source": [
+            "sglang/kernels/ops/attention/decode_attention.py:815-846"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "q_in_kernel_fp8",
+          "claim": "stage 1 loads q (bf16) and casts it to the K buffer's element type (fp8 for an fp8 cache) with no scale, except on gfx1250; qk = tl.dot(q_fp8, k_fp8) in fp32, then qk *= sm_scale * k_scale",
+          "source": [
+            "sglang/kernels/ops/attention/decode_attention.py:648-660",
+            "sglang/kernels/ops/attention/decode_attention.py:683-691",
+            "sglang/kernels/ops/attention/decode_attention.py:707"
+          ],
+          "status": "source_read",
+          "checked": "read; the behaviour of Triton's bf16 -> fp8 cast outside the format's range is unverified"
+        },
+        {
+          "id": "scale_rule",
+          "claim": "the logit scale is layer.scaling * k_descale (k_descale = layer.k_scale_float, 1.0 when the checkpoint has no KV scale; the fnuz x2 applies only to loaded scales); MiMo-V2 sets scaling = head_dim ** -0.5",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2504-2509",
+            "sglang/kernels/ops/attention/decode_attention.py:1289-1310",
+            "sglang/srt/layers/quantization/kv_cache.py:52-82",
+            "sglang/srt/models/mimo_v2.py:728"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "p_rounding",
+          "claim": "p = exp(qk - running max) in fp32 (natural exp), acc += tl.dot(p.to(v.dtype), v): P rounded to the cache dtype (fp8 with an fp8 cache), while e_sum accumulates fp32 p",
+          "source": [
+            "sglang/kernels/ops/attention/decode_attention.py:749-768"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "split_lse_merge",
+          "claim": "stage 1 stores each split's normalised partial acc / e_sum (fp32 attn_logits [rows, Hq, max_kv_splits, v]) and lse = e_max + log(e_sum); stage 2 merges non-empty splits with exp(lse - running max) weights in fp32 and stores acc / e_sum * v_scale to the bf16 output: a different fp32 order from vLLM's (m, l, acc) segment reduce (split_merge 'lse')",
+          "source": [
+            "sglang/kernels/ops/attention/decode_attention.py:770-790",
+            "sglang/kernels/ops/attention/decode_attention.py:933-1017"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "sink_combine",
+          "claim": "sinks enter only stage 2: after the split merge e_sum += exp(sink[head] - e_max) with the sink loaded in its own dtype; they never seed a split's running max (sink_at 'combine'); the lean kernel declines sinks. MiMo-V2 builds its sink parameter with torch.empty (default dtype)",
+          "source": [
+            "sglang/kernels/ops/attention/decode_attention.py:1009-1016",
+            "sglang/kernels/ops/attention/decode_attention.py:1912-1948",
+            "sglang/srt/models/mimo_v2.py:774-778"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "lean_gate",
+          "claim": "the lean decode kernel runs only on HIP when qk <= 128 and v <= 128 (or MLA's 288 / 576), no softcap / sinks / temperature / score_mod, and the backend resolves enable_lean True (capture policy under a graph, seq-len gate in eager; never with deterministic or SGLANG_DISABLE_LEAN_ATTENTION)",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2519-2553",
+            "sglang/kernels/ops/attention/decode_attention.py:1233-1266",
+            "sglang/kernels/ops/attention/decode_attention.py:1327-1338"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "window_rail",
+          "claim": "a layer with sliding_window_size > -1 attends the window rail: kv_lens = min(L, W) ids starting at L - W, in the window sub-pool's id space (full_to_swa_index_mapping for a static SWA pool); the kernel has no window mask, so splits are cut from the rail start",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2490-2501",
+            "sglang/srt/layers/attention/triton_backend.py:2916-2982"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "mimo_full_layer",
+          "claim": "MiMo-V2 full layers are built with sliding_window_size -1 and sinks only if config.add_full_attention_sink_bias; SWA layers take config.sliding_window_size and add_swa_attention_sink_bias",
+          "source": [
+            "sglang/srt/models/mimo_v2.py:901-941"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "attn_output",
+          "claim": "the attention output is o in q's dtype (bf16), consumed by o_proj in the model forward; no gate in MiMo-V2",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2443-2448",
+            "sglang/srt/models/mimo_v2.py:867-868"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    },
+    "rope_kv": {
+      "template": "rope_kv",
+      "native_sources": [
+        {
+          "file": "sglang/srt/models/mimo_v2.py",
+          "symbol": "MiMoV2Attention.forward",
+          "role": "qkv split, rope call, v multiply unless folded, attention call"
+        },
+        {
+          "file": "sglang/srt/layers/rotary_embedding/base.py",
+          "symbol": "RotaryEmbedding.__init__ / cos_sin_cache_as / forward_cuda",
+          "role": "fp32 cache, bf16 cast copy, sgl_kernel.rotary_embedding fallback kernel"
+        },
+        {
+          "file": "sglang/kernels/fused_op.py",
+          "symbol": "BaseFusedOp._resolve_forward_method",
+          "role": "HIP dispatch forward_hip -> forward_cuda"
+        },
+        {
+          "external": "sgl_kernel (lmsysorg/sglang-rocm:v0.5.23-rocm720-mi30x-20261115 build): rotary_embedding",
+          "symbol": "rotary_embedding_kernel<bf16, bf16, true>",
+          "role": "the rope kernel; source not in the checked tree"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch, e.g. gfx942"
+        },
+        "model_dtype": {
+          "how": "model_config.dtype as bf16 / fp16 / fp32 (the dtype of q / k / v at the rope)"
+        },
+        "kv_cache_dtype": {
+          "how": "the resolved KV cache label (fp8_e4m3 / fp8_e5m2 / bf16 / auto); see the decode_attention op"
+        },
+        "rotary_dim": {
+          "how": "layer.self_attn.rotary_emb.rotary_dim (get_rope: head_dim * partial_rotary_factor)"
+        },
+        "is_neox_style": {
+          "how": "layer.self_attn.rotary_emb.is_neox_style"
+        },
+        "rope_kind": {
+          "how": "'plain' when type(rotary_emb) is RotaryEmbedding (or a subclass that keeps its forward_cuda and only changes cos_sin_cache), else the class name"
+        },
+        "cos_sin_cache_dtype": {
+          "how": "layer.self_attn.rotary_emb.cos_sin_cache.dtype as fp32 / bf16 (fp32 on HIP: the buffer is kept fp32)",
+          "default": "'fp32'"
+        },
+        "torch_compile": {
+          "how": "--enable-torch-compile (the op then runs its compile-mode forward)",
+          "default": "False"
+        },
+        "rope_force_native": {
+          "how": "RotaryEmbedding._force_native (deterministic rl_on_policy_target set), or SGLANG_FORCE_FUSED_OP_BACKEND / set_fused_op_backend forcing a non-platform backend (fused_op.py dispatch step 2): any path other than forward_cuda's sgl_kernel call",
+          "default": "False"
+        },
+        "v_scale_folded": {
+          "how": "layer.self_attn.v_scale_folded (MiMo-V2: True when config.attention_value_scale was folded into a bf16 / fp16 / fp32 o_proj weight at load)",
+          "default": "False"
+        },
+        "v_scale": {
+          "how": "layer.self_attn.v_scale (config.attention_value_scale; None when the model has none)",
+          "default": "None"
+        },
+        "k_scaled_by_model": {
+          "how": "the model multiplies k by a constant between the qkv projection and the attention call",
+          "default": "False"
+        },
+        "qk_norm": {
+          "how": "a per-head q / k norm sits between the qkv split and the rope in this stage (MiMo-V2: none)",
+          "default": "False"
+        },
+        "max_query_len": {
+          "how": "query tokens per request (> 1: target verify, where a CUDA-only fused rope + store path may run)",
+          "default": "1"
+        }
+      },
+      "derived": {
+        "arch_fp8": "{'gfx942': 'fp8_e4m3fnuz', 'gfx950': 'fp8_e4m3'}.get(gfx, '')",
+        "kv_fp8": "kv_cache_dtype in ['fp8_e4m3', 'fp8_e5m2']",
+        "rope_impl": "'native' if rope_force_native else ('compiled' if torch_compile else 'sgl_kernel')"
+      },
+      "op_params": {
+        "rotary_dim": {
+          "expr": "rotary_dim",
+          "facts": [
+            "rope_params"
+          ]
+        },
+        "rope_style": {
+          "expr": "'neox' if is_neox_style else 'gptj'",
+          "facts": [
+            "rope_params",
+            "kernel_math_unconfirmed"
+          ]
+        },
+        "cos_sin_fmt": {
+          "expr": "model_dtype",
+          "facts": [
+            "cos_sin_dtype"
+          ]
+        },
+        "cos_sin_src": {
+          "expr": "cos_sin_cache_dtype",
+          "facts": [
+            "cos_sin_dtype"
+          ]
+        },
+        "rope_math": {
+          "expr": "'bf16_ops'",
+          "facts": [
+            "rope_dispatch",
+            "kernel_math_unconfirmed"
+          ]
+        },
+        "k_round": {
+          "expr": "model_dtype",
+          "facts": [
+            "rope_in_place_bf16"
+          ]
+        },
+        "kv_fmt": {
+          "expr": "arch_fp8 if kv_fp8 else model_dtype",
+          "facts": [
+            "kv_fp8_view"
+          ]
+        },
+        "kv_scale": {
+          "expr": "'div' if kv_fp8 else ''",
+          "facts": [
+            "kv_write_in_attention"
+          ]
+        },
+        "kv_write": {
+          "expr": "'none'",
+          "facts": [
+            "rope_in_model_forward",
+            "kv_write_in_attention"
+          ]
+        },
+        "v_mul": {
+          "expr": "1.0 if v_scale_folded or v_scale == None else float(v_scale)",
+          "facts": [
+            "v_scale_fold",
+            "rope_in_model_forward"
+          ]
+        },
+        "qkv_layout": {
+          "expr": "'q|k|v'",
+          "facts": [
+            "qkv_split"
+          ]
+        },
+        "pre_norm": {
+          "expr": "''",
+          "facts": [
+            "rope_in_model_forward"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "rope_kind != 'plain'",
+          "why": "the rotary class overrides forward (mrope, offsets, per-chunk tables): not the plain rope the template computes"
+        },
+        {
+          "when": "rope_impl != 'sgl_kernel'",
+          "why": "the native / compiled rope (torch ops, or Inductor) has other rounding points, not read here"
+        },
+        {
+          "when": "model_dtype != 'bf16'",
+          "why": "the template loads and stores bf16 hand-offs only"
+        },
+        {
+          "when": "arch_fp8 == ''",
+          "why": "not a ROCm arch the template has an fp8 convert for"
+        },
+        {
+          "when": "kv_cache_dtype not in ['fp8_e4m3', 'fp8_e5m2', 'bf16', 'bfloat16', 'auto']",
+          "why": "another KV cache label (mxfp8, fp4 / nvfp4, a platform-registered storage dtype) is a quantized or block-scaled cache whose write / read path is not read here; kv_fp8 would silently fall back to the model dtype"
+        },
+        {
+          "when": "cos_sin_cache_dtype not in ['fp32', 'bf16']",
+          "why": "a cos / sin table in another dtype"
+        },
+        {
+          "when": "k_scaled_by_model",
+          "why": "a constant multiply of k between the projection and the attention call: the template multiplies only v (v_mul)"
+        },
+        {
+          "when": "qk_norm",
+          "why": "a q / k norm ahead of the rope is not read for this backend"
+        },
+        {
+          "when": "max_query_len > 1",
+          "why": "a speculative verify batch; the template computes one decode token per row"
+        }
+      ],
+      "facts": [
+        {
+          "id": "rope_dispatch",
+          "claim": "on HIP RotaryEmbedding resolves to forward_cuda (it defines no forward_hip and declares no kernel backends; HIP dispatch tries forward_hip then forward_cuda), and use_fallback_kernel is True on HIP, so forward_cuda calls sgl_kernel.rotary_embedding(positions, query, key, head_size, cos_sin_cache_as(query.dtype), is_neox_style) in place on the q / k views; the fused rope + cache write (fused_qk_rope_reshape_and_cache) runs only with fused_set_kv_buffer_arg, which MiMo-V2's forward does not pass; _force_native / torch.compile switch to the native / compile forward",
+          "source": [
+            "sglang/srt/layers/rotary_embedding/base.py:126-148",
+            "sglang/srt/layers/rotary_embedding/base.py:163-169",
+            "sglang/srt/layers/rotary_embedding/base.py:458-536",
+            "sglang/kernels/fused_op.py:157-160",
+            "sglang/kernels/fused_op.py:580-622",
+            "sglang/srt/models/mimo_v2.py:859-863"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kernel_math_unconfirmed",
+          "claim": "the sgl_kernel rotary_embedding (HIP) source is not in the image tree; measured instead: it reads cos[i] / sin[i] from row positions[t] of the bf16 [max_pos, rot_dim] table (cos half then sin half), pairs (i, i + rot_dim / 2) for neox and computes x*cos - y*sin, y*cos + x*sin on bf16 values with every product and the sum rounded to bf16 (scalar_t arithmetic, as aiter csrc/kernels/pos_encoding_kernels.cu:51-52), not in fp32 with one store rounding: rope_math 'bf16_ops'",
+          "source": [
+            "sglang/srt/layers/rotary_embedding/base.py:515-534"
+          ],
+          "status": "one_model",
+          "checked": "experiment (<dev>/sglang_dev_v1/work/rope_probe/probe.py, gfx942, sgl_kernel in the sglang-rocm v0.5.23 image): 64 tokens x 16 q heads + 1 k head, head 192, rotary 64, neox, random positions < 131072: the kernel equals a torch bf16-ops rotation bit for bit (0 of 208896 elements differ) and differs from the fp32-math rotation in 22431 elements (max 0.0625)",
+          "external": [
+            "sgl_kernel (lmsysorg/sglang-rocm:v0.5.23-rocm720-mi30x-20261115 build): rotary_embedding_kernel<bf16, bf16, true> named by the probe's profiler trace (PORT_FACTS section 4 row 5); kernel source not read"
+          ]
+        },
+        {
+          "id": "cos_sin_dtype",
+          "claim": "the cos | sin cache is computed in fp32 and kept fp32 on HIP (cache.to(dtype) only off CUDA / HIP / XPU); forward_cuda hands the kernel cos_sin_cache_as(query.dtype), a memoised cast copy (bf16 for a bf16 model) reused until the cache is replaced: cos_sin_fmt = the model dtype, read from an fp32 source (cos_sin_src fp32)",
+          "source": [
+            "sglang/srt/layers/rotary_embedding/base.py:118-125",
+            "sglang/srt/layers/rotary_embedding/base.py:225-236",
+            "sglang/srt/layers/rotary_embedding/base.py:258-271",
+            "sglang/srt/layers/rotary_embedding/base.py:515-523"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "rope_in_model_forward",
+          "claim": "MiMo-V2 attention splits qkv with qkv.split([q_size, k_size, v_size]), rotates q and k with self.rotary_emb, multiplies v by v_scale only when not folded, then calls self.attn(q, k, v, forward_batch, sinks=...): no q / k norm and the rope does not touch the cache",
+          "source": [
+            "sglang/srt/models/mimo_v2.py:843-868"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_write_in_attention",
+          "claim": "the current token's K / V are written inside TritonAttnBackend.forward_decode (_set_kv_buffer -> set_kv_buffer: div by the layer's k / v scale, cast to the pool's fp8 dtype, store_cache), so a stage ending at the rope writes nothing (kv_write 'none')",
+          "source": [
+            "sglang/srt/layers/attention/triton_backend.py:2452-2488",
+            "sglang/srt/mem_cache/memory_pool.py:3057-3067"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "rope_in_place_bf16",
+          "claim": "the rope kernel writes q / k in place in the bf16 qkv views, so the cache write receives k_rot rounded to bf16 (k_round = model dtype)",
+          "source": [
+            "sglang/srt/layers/rotary_embedding/base.py:515-536",
+            "sglang/srt/models/mimo_v2.py:859-867"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "kv_fp8_view",
+          "claim": "--kv-cache-dtype fp8_e4m3 (and fp8_e5m2) on HIP makes the pool dtype sglang's fp8_dtype: float8_e4m3fnuz when the device arch contains gfx94, else float8_e4m3fn (OCP); the label is returned resolved ('auto' with an FP8 kv_cache_quant_algo becomes fp8_e4m3, 'auto' otherwise means the model dtype). The pool stores uint8 and the backend reads it through a view in that fp8 dtype",
+          "source": [
+            "sglang/srt/mem_cache/kv_cache_dtype.py:28-67",
+            "sglang/kernels/ops/quantization/fp8_kernel.py:93-107",
+            "sglang/srt/mem_cache/memory_pool.py:1987-1991",
+            "sglang/srt/mem_cache/memory_pool.py:2942-2986"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "v_scale_fold",
+          "claim": "MiMo-V2 folds config.attention_value_scale into every bf16 / fp16 / fp32 o_proj weight after loading and sets v_scale_folded, which disables the runtime v multiply; the cache then holds unscaled v (v_mul 1.0)",
+          "source": [
+            "sglang/srt/models/mimo_v2.py:723-726",
+            "sglang/srt/models/mimo_v2.py:864-866",
+            "sglang/srt/models/mimo_v2.py:1783-1819"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "qkv_split",
+          "claim": "the packed qkv row of a rank is [Q | K | V] with q_size = Hq * qk, k_size = Hk * qk, v_size = Hk * v, each head contiguous",
+          "source": [
+            "sglang/srt/models/mimo_v2.py:715-721",
+            "sglang/srt/models/mimo_v2.py:859"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "rope_params",
+          "claim": "MiMo-V2 builds get_rope(head_dim, rotary_dim=head_dim, ..., partial_rotary_factor) with is_neox_style left at its default True; get_rope scales rotary_dim by partial_rotary_factor and returns a plain RotaryEmbedding when rope_scaling is None",
+          "source": [
+            "sglang/srt/models/mimo_v2.py:753-760",
+            "sglang/srt/layers/rotary_embedding/factory.py:124-162"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    }
+  }
+}

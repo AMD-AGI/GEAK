@@ -1819,10 +1819,13 @@ def test_a_second_sync_keeps_the_verdicts_the_store_earned_between_them(tmp_path
     write_entry(root, "20260101_000000_a")
     _sync(root, store)
     session = os.path.basename(os.path.dirname(_sessions(store)[0]))
+    # The tree entry records no stack, so it is filed at `unspecified` — the page read back below.
+    # Pinned rather than detected: on a ROCm box the default reads /opt/rocm/.info/version and
+    # attests `:7.2` (absent) plus the version-agnostic rung, never the page this test inspects.
     for _ in range(2):
         run("attest-remote", "--store", store, "--session-id", session, "--outcome",
             "not_reproduced", "--kernel-name", "fused_moe_kernel", "--language", "triton",
-            "--gfx", "gfx950", "--apply")
+            "--gfx", "gfx950", "--framework-version", "unspecified", "--apply")
 
     _sync(root, store)
     value = json.load(open(_sessions(store)[0]))["value"]
@@ -1927,8 +1930,11 @@ def test_a_sync_does_not_undo_a_retraction_a_recall_already_lifted(tmp_path):
     assert json.load(open(_sessions(store)[0]))["speedup"] == 0.0
 
     # A box reproduces the win the retraction distrusted, and a rewrite lifts the tombstone.
+    # Pinned to the page the tree entry is filed at (it records no stack), as in the test above:
+    # left to detection, a ROCm box would attest `:7.2` and the version-agnostic rung instead.
     run("attest-remote", "--store", store, "--session-id", session, "--outcome", "validated",
-        "--kernel-name", "fused_moe_kernel", "--language", "triton", "--gfx", "gfx950", "--apply")
+        "--kernel-name", "fused_moe_kernel", "--language", "triton", "--gfx", "gfx950",
+        "--framework-version", "unspecified", "--apply")
     _sync(root, store)
     lifted = json.load(open(_sessions(store)[0]))
     assert lifted["value"].get("unretired_at")
@@ -1956,6 +1962,27 @@ def test_re_filing_a_tombstone_does_not_re_date_the_retraction(tmp_path):
     assert json.load(open(path))["value"]["retracted_at"] == "2020-01-01T00:00:00Z" != first
 
 
+def _drop_dac_override():
+    """preexec_fn: remove CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH from the bounding set, so the
+    exec'd child -- even as root -- is refused a mode-0 file like any other user."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    for cap in (1, 2):                                    # CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH
+        if libc.prctl(24, cap, 0, 0, 0) != 0:             # PR_CAPBSET_DROP
+            raise OSError(ctypes.get_errno(), "prctl(PR_CAPBSET_DROP, %d)" % cap)
+
+
+def _sync_obeying_file_modes(root, store):
+    """`_sync`, but a chmod-0 payload is unreadable to it whoever runs the suite. Root bypasses file
+    modes, so without this the injected failure silently does not happen under root."""
+    if os.geteuid() != 0:
+        return _sync(root, store)
+    p = subprocess.run([sys.executable, STORE, "sync-local", "--root", str(root), "--store",
+                        str(store)], capture_output=True, text=True, preexec_fn=_drop_dac_override)
+    assert p.returncode == 0, f"store must never fail the caller: {p.stderr}"
+    return json.loads(p.stdout)
+
+
 def test_the_sync_names_the_entry_it_could_not_file_and_carries_the_rest(tmp_path):
     """A catch-up that aborts on the first bad entry leaves the read with a page that is thin for a
     reason nothing recorded. The rest of the backlog is worth more than the failure is."""
@@ -1964,7 +1991,7 @@ def test_the_sync_names_the_entry_it_could_not_file_and_carries_the_rest(tmp_pat
     broken = write_entry(root, "20260102_000000_b", speedup=1.5, direction="unroll")
     os.chmod(os.path.join(broken, "patch.diff"), 0)      # readable meta, unreadable payload
     try:
-        summary = _sync(root, store)
+        summary = _sync_obeying_file_modes(root, store)
     finally:
         os.chmod(os.path.join(broken, "patch.diff"), 0o644)
     assert summary["ok"] is False

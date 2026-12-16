@@ -573,6 +573,8 @@ def test_dynamic_pool_allows_partial_mapping_when_enough_candidates_remain(
         return 0
 
     monkeypatch.setattr(gpu_lease, "run_command", fake_run)
+    for name in WRAPPER_ENV_LEAKS:              # an outer lease would refuse main(); see isolated_env
+        monkeypatch.delenv(name, raising=False)
 
     result = gpu_lease.main(
         [
@@ -664,6 +666,7 @@ def test_cli_maps_missing_command_to_127_without_traceback(tmp_path):
             "--",
             "definitely-not-a-real-command-geak",
         ],
+        env=isolated_env(),
         text=True,
         capture_output=True,
         timeout=5,
@@ -881,9 +884,26 @@ def test_signal_during_popen_does_not_leak_started_child(tmp_path):
             os.kill(child_pid, signal.SIGKILL)
 
 
+# Caller state that would send gpu_lock.sh / gpu_lease.py outside the test: a multinode pin or lease
+# dir replaces the private lock dir, an outer lease refuses the call, an allocation fences it, a
+# use-log is a shared file, a reap root sweeps (and kills in) a foreign directory, and a caller's
+# TORCH_EXTENSIONS_DIR points the command at someone else's build cache.
+WRAPPER_ENV_LEAKS = (
+    "GEAK_MN_STATE", "GEAK_MN_HOP", "GEAK_MN_LEASE_DIR",
+    "GEAK_GPU_LEASE_ACTIVE", "GEAK_GPU_LEASE_IDS", "GEAK_GPU_ALLOWED", "GEAK_GPU_USE_LOG",
+    "GEAK_GPU_REAP_ROOT", "GEAK_GPU_REAP_SIGNATURES", "GEAK_GPU_LOCK_DIR",
+    "GEAK_ENGINEER_ID", "GEAK_RECORDER_INV_ID", "TORCH_EXTENSIONS_DIR",
+)
+
+
+def isolated_env(**extra):
+    """os.environ without WRAPPER_ENV_LEAKS: for gpu_lease.py run as a CLI."""
+    return {**{k: v for k, v in os.environ.items() if k not in WRAPPER_ENV_LEAKS}, **extra}
+
+
 def wrapper_env(tmp_path, **extra):
     return {
-        **os.environ,
+        **isolated_env(),
         "KERNEL_EXTRACT_LOCK_DIR": str(tmp_path / "locks"),
         "GEAK_GPU_REQUIRE_IDLE": "0",
         "GEAK_GPU_POOL_WAIT": "1",
@@ -1143,8 +1163,11 @@ def test_profile_wrapper_accepts_compact_group_spec(tmp_path):
     workspace.mkdir()
     output = tmp_path / "profile-visible"
     profile_dir = tmp_path / "profile"
+    # The interpreter running the tests, not whatever `python` is on PATH: a host may have only
+    # python3, and the profile wrapper runs the benchmark best-effort, so a missing interpreter
+    # surfaces only as a missing output file.
     benchmark = (
-        "python -c \"import os; from pathlib import Path; "
+        f"{shlex.quote(sys.executable)} -c \"import os; from pathlib import Path; "
         f"Path({str(output)!r}).write_text(os.environ['HIP_VISIBLE_DEVICES'])\""
     )
     # A pinned arch skips the rocminfo identity probe, so this runs on CPU-only CI.
@@ -1216,7 +1239,7 @@ def test_cli_signal_terminates_child_process_group_and_releases_locks(tmp_path):
             "time.sleep(60)"
         ),
     ]
-    manager = subprocess.Popen(command)
+    manager = subprocess.Popen(command, env=isolated_env())
     deadline = time.monotonic() + 5
     while not pids_path.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -1261,7 +1284,7 @@ def test_manager_sigkill_does_not_release_locks_while_launcher_survives(tmp_path
             "time.sleep(60)"
         ),
     ]
-    manager = subprocess.Popen(command)
+    manager = subprocess.Popen(command, env=isolated_env())
     deadline = time.monotonic() + 5
     while not child_pid_path.exists() and time.monotonic() < deadline:
         time.sleep(0.02)

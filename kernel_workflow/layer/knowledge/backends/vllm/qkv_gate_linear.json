@@ -1,0 +1,298 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "qkv_gate_linear",
+  "identify": {
+    "layers": [
+      "vllm.models.muse_spark.common.layers.MuseSpark1xQKVOGateParallelLinear (per-rank rows q | k | v | o_gate)",
+      "vllm.model_executor.layers.linear.QKVParallelLinear built with total_num_heads * (1 + attn_output_gate) q heads (per-head [q_h | gate_h] rows, then k, v)"
+    ],
+    "method": "vllm.model_executor.layers.linear.UnquantizedLinearMethod on ROCm (rocm_unquantized_gemm); a quantized projection is out of scope here",
+    "note": "OT B2: a packed attention input projection that also produces the attention output gate. The GEMV is the unquantized ROCm linear (same dispatch rules as unquantized_linear.json, which stays unchanged); what this table adds is out_rows: which weight rows each output port of the Contract's cut reads, from the loaded row layout (row_layout), the per-rank head counts and the cut (out_cut, the Contract's port grouping in op_spec order). Keyed on the projection's class and row layout, not on a model. Source facts only: no checkpoint of a model with this projection was available (no capture); every fact below is source_read and the template's provenance says 'not verified on a real checkpoint'."
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-18"
+  },
+  "ops": {
+    "linear": {
+      "template": "linear",
+      "native_sources": [
+        {
+          "file": "vllm/models/muse_spark/common/layers.py",
+          "symbol": "MuseSpark1xQKVOGateParallelLinear.__init__ / weight_loader",
+          "role": "the per-rank row layout [q | k | v | o_gate] of the packed projection (head-group sharding)"
+        },
+        {
+          "file": "vllm/models/muse_spark/amd/model.py",
+          "symbol": "MuseSpark1xAttention.__init__ / _qk_norm_rope_kv_insert / forward",
+          "role": "the projection's construction and how its packed output is taken apart (qkv.split([q, kv, kv, q]); og per channel)"
+        },
+        {
+          "file": "vllm/model_executor/models/qwen3_next.py",
+          "symbol": "Qwen3NextAttention.__init__ / _project_qkv_gate",
+          "role": "the per-head [q_h | gate_h] layout of a q block with an output gate (view(heads, -1), chunk(2))"
+        },
+        {
+          "file": "vllm/model_executor/layers/utils.py",
+          "symbol": "rocm_unquantized_gemm_impl, dispatch_unquantized_gemm",
+          "role": "per-call kernel choice of the unquantized GEMV"
+        },
+        {
+          "file": "csrc/rocm/skinny_gemms.cu",
+          "symbol": "wvSplitK_*, LLGemm1_kernel",
+          "role": "skinny kernel numerics"
+        }
+      ],
+      "inputs": {
+        "gfx": {
+          "how": "the device arch"
+        },
+        "x_dtype": {
+          "how": "activation / weight dtype as bf16 / fp16"
+        },
+        "n": {
+          "how": "tokens in the call (the decode width)"
+        },
+        "m": {
+          "how": "output features on this rank (weight.shape[0]: the packed rows, 2 (nh + nkv) hd for q|k|v|o_gate)"
+        },
+        "k": {
+          "how": "input features (weight.shape[1])"
+        },
+        "quant_method": {
+          "how": "type(qkv_proj.quant_method).__name__ after load (UnquantizedLinearMethod when the checkpoint leaves the projection unquantized; a Quark scheme wrapper otherwise)"
+        },
+        "row_layout": {
+          "how": "the projection's per-rank row order, from its class: MuseSpark1xQKVOGateParallelLinear -> 'q|k|v|o_gate' (weight_loader: shard offsets 0, q_size, q_size + kv_size, q_size + 2 kv_size); a QKVParallelLinear whose q heads are total_num_heads * (1 + attn_output_gate) with attn_output_gate True -> 'q_gate|k|v' (per q head its hd q rows then its hd gate rows)"
+        },
+        "nh_rank": {
+          "how": "q heads on this rank (the attention module's num_heads = total_num_heads // tp)"
+        },
+        "nkv_rank": {
+          "how": "kv heads on this rank (the attention module's num_kv_heads; the q|k|v|o_gate projection refuses KV-head padding, so nkv % tp == 0)"
+        },
+        "head_dim": {
+          "how": "the attention module's head_dim (q, k, v and the gate share it in both layouts)"
+        },
+        "out_cut": {
+          "how": "the Contract's cut of the projection's output: its output ports in op_spec order, each the parts it holds joined by '|', ports separated by ',' -- 'q|k|v,gate' (a packed q|k|v port for the rope stage + the gate port for the gated attention: contract_recipes/README 'Gated attention output'), 'q,k,v,gate', 'q,gate,k,v' or 'q|k|v|gate' (one port). 'gate' is the o_gate rows of q|k|v|o_gate and the gate runs of q_gate|k|v. Stated in the stage's template deploy by the Contract (never read from a model name)"
+        },
+        "bias": {
+          "how": "the projection has a bias (MuseSpark1xQKVOGateParallelLinear: always False; QKVParallelLinear: config qkv_bias)",
+          "default": "False"
+        },
+        "bias_dtype": {
+          "how": "layer.bias.dtype as bf16",
+          "default": "'bf16'"
+        },
+        "weight_stride": {
+          "how": "layer.weight.stride() ([N, K]), in elements"
+        },
+        "weight_contiguous": {
+          "how": "weight.is_contiguous()",
+          "default": "True"
+        },
+        "skinny": {
+          "how": "envs.VLLM_ROCM_USE_SKINNY_GEMM (default True)",
+          "default": "True"
+        },
+        "use_aiter": {
+          "how": "envs.VLLM_ROCM_USE_AITER",
+          "default": "False"
+        },
+        "use_aiter_linear": {
+          "how": "envs.VLLM_ROCM_USE_AITER_LINEAR (default True)",
+          "default": "True"
+        },
+        "use_aiter_triton_gemm": {
+          "how": "envs.VLLM_ROCM_USE_AITER_TRITON_GEMM (default True)",
+          "default": "True"
+        },
+        "cu_count": {
+          "how": "num_compute_units() of the device (only read on gfx950, by wvsplitkrc_dispatch)",
+          "default": "None"
+        },
+        "batch_invariant": {
+          "how": "envs.VLLM_BATCH_INVARIANT",
+          "default": "False"
+        }
+      },
+      "derived": {
+        "q_rows": "nh_rank * head_dim",
+        "kv_rows": "nkv_rank * head_dim",
+        "interleaved": "row_layout == 'q_gate|k|v'",
+        "seg_q": "{'cols': q_rows, 'off': 0, 'run': head_dim, 'stride': 2 * head_dim} if interleaved else {'cols': q_rows, 'off': 0, 'run': q_rows, 'stride': q_rows}",
+        "seg_gate": "{'cols': q_rows, 'off': head_dim, 'run': head_dim, 'stride': 2 * head_dim} if interleaved else {'cols': q_rows, 'off': q_rows + 2 * kv_rows, 'run': q_rows, 'stride': q_rows}",
+        "seg_k": "{'cols': kv_rows, 'off': 2 * q_rows if interleaved else q_rows, 'run': kv_rows, 'stride': kv_rows}",
+        "seg_v": "{'cols': kv_rows, 'off': 2 * q_rows + kv_rows if interleaved else q_rows + kv_rows, 'run': kv_rows, 'stride': kv_rows}",
+        "rows_by_cut": "{'q|k|v,gate': [[seg_q, seg_k, seg_v], [seg_gate]], 'q,k,v,gate': [[seg_q], [seg_k], [seg_v], [seg_gate]], 'q,gate,k,v': [[seg_q], [seg_gate], [seg_k], [seg_v]], 'q|k|v|gate': [[seg_q, seg_k, seg_v, seg_gate]]}",
+        "skinny_ok": "skinny and gfx[:4] in ['gfx9', 'gfx1'] and x_dtype in ['bf16', 'fp16'] and k % 8 == 0",
+        "aiter_triton_shape": "gfx == 'gfx1250' or (gfx != 'gfx942' and not (n > 2048 and m > 512) and [m, k] in [[5120, 2880], [2880, 4096], [128, 2880], [640, 2880], [2880, 512]])",
+        "wv_n_p2": "16 if n <= 16 else (32 if n <= 32 else (64 if n <= 64 else 128))",
+        "wv_cu_needed": "((m + 63) // 64) * ((k + 511) // 512) * min(wv_n_p2 // 16, 4)",
+        "wv_chunkk": "2 if wv_n_p2 != 16 and cu_count is not None and wv_cu_needed * 2 <= cu_count and (k + 255) // 256 <= 11 else 1",
+        "wv_k_rnd": "(k + 512 // wv_chunkk - 1) // (512 // wv_chunkk)",
+        "fits_wvsplitkrc": "gfx == 'gfx950' and cu_count is not None and 10 <= n <= 128 and wv_n_p2 * m * wv_k_rnd <= 1572864 and wv_cu_needed <= cu_count",
+        "provider": "'batch_invariant' if batch_invariant else ('wvSplitKrc' if skinny and gfx == 'gfx950' and 10 <= n <= 128 and k % 8 == 0 and k > 512 and m % 16 == 0 and fits_wvsplitkrc and weight_contiguous and not bias else ('aiter_triton' if use_aiter and use_aiter_triton_gemm and gfx != 'gfx942' and aiter_triton_shape else ('wvSplitK' if skinny_ok and weight_contiguous and (m == 1 or m > 8) and 0 < n <= 5 else ('LLMM1' if skinny_ok and weight_contiguous and not bias and m % 4 == 0 and n == 1 and k <= 8192 else ('tgemm' if use_aiter and use_aiter_linear and gfx == 'gfx950' else 'hipblaslt')))))"
+      },
+      "op_params": {
+        "weight_fmt": {
+          "expr": "x_dtype",
+          "facts": []
+        },
+        "w_strides": {
+          "expr": "{'row': weight_stride[0], 'col': weight_stride[1]}",
+          "facts": []
+        },
+        "w_preshuffle": {
+          "expr": "False",
+          "facts": [
+            "dispatch"
+          ]
+        },
+        "bias_fmt": {
+          "expr": "''",
+          "facts": [
+            "skinny_bias"
+          ]
+        },
+        "epilogue": {
+          "expr": "''",
+          "facts": [
+            "projection_alone"
+          ]
+        },
+        "out_rows": {
+          "expr": "rows_by_cut.get(out_cut)",
+          "facts": [
+            "row_layout_qkv_ogate",
+            "row_layout_q_gate",
+            "split_consumers"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "quant_method != 'UnquantizedLinearMethod'",
+          "why": "a quantized packed projection: Quark W8A8 FP8 per-tensor / per-channel keeps a transposed [K, N] weight with per-tensor / per-channel scales (the template reads a [N, K] weight with 128-block scales only); Quark per-block fp8 and OCP-MXFP4 W4A4 kernel selection was not read for this projection (quark_scheme fact)"
+        },
+        {
+          "when": "row_layout not in ['q|k|v|o_gate', 'q_gate|k|v']",
+          "why": "a row layout this table does not describe (only the two read layouts give out_rows)"
+        },
+        {
+          "when": "out_cut not in ['q|k|v,gate', 'q,k,v,gate', 'q,gate,k,v', 'q|k|v|gate']",
+          "why": "the Contract's cut of the packed output is not one of the cuts this table maps to row segments (out_cut)"
+        },
+        {
+          "when": "m != 2 * q_rows + 2 * kv_rows",
+          "why": "the projection's rows on this rank are not 2 (nh + nkv) hd: head counts or head_dim do not match the loaded weight"
+        },
+        {
+          "when": "provider == 'LLMM1'",
+          "why": "LLMM1 sums each lane's 8 products with bf16x2 hmul / hfma (a bf16 rounding per step) before the fp32 reduction; the template accumulates in fp32"
+        },
+        {
+          "when": "provider == 'batch_invariant'",
+          "why": "VLLM_BATCH_INVARIANT forces linear_batch_invariant"
+        },
+        {
+          "when": "x_dtype != 'bf16'",
+          "why": "the template reads and stores bf16"
+        },
+        {
+          "when": "bias and provider != 'wvSplitK'",
+          "why": "where hipBLASLt / tgemm / the aiter Triton GEMM add the bias (fp32 epilogue or after the cast) is not readable here"
+        },
+        {
+          "when": "bias and bias_dtype != 'bf16'",
+          "why": "the template reads a bf16 bias"
+        },
+        {
+          "when": "gfx == 'gfx950' and cu_count is None and 10 <= n <= 128",
+          "why": "on gfx950 the wvSplitKrc choice depends on the device's CU count, which the deployment did not record"
+        }
+      ],
+      "facts": [
+        {
+          "id": "row_layout_qkv_ogate",
+          "claim": "MuseSpark1xQKVOGateParallelLinear is a ColumnParallelLinear (gather_output False, bias False) of output_size 2 (total_heads + total_kv_heads) head_size whose weight_loader places the checkpoint's q / k / v / o_gate shards at per-rank row offsets 0, q_size, q_size + kv_size, q_size + 2 kv_size (q_size = num_heads hd, kv_size = num_kv_heads hd per rank; each shard narrowed by tp_rank * shard_size of whole head groups); KV-head padding is refused (total_kv_heads % tp == 0). The loaded rows a rank's GEMV reads are therefore [q | k | v | o_gate], each a contiguous block of whole heads. load_weights re-interleaves the checkpoint's q / k rows per head ([even | odd] -> GPT-J pairs) before the TP slicing, which changes rows inside a head, not the block order",
+          "source": [
+            "vllm/models/muse_spark/common/layers.py:339-400",
+            "vllm/models/muse_spark/amd/model.py:478-496",
+            "vllm/models/muse_spark/amd/model.py:1153-1177",
+            "vllm/model_executor/layers/linear.py:616-635"
+          ],
+          "status": "source_read",
+          "checked": "read; not verified on a real checkpoint (none available). The template bench's packed shapes split the GEMM output with the model's own qkv.split([q, kv, kv, q]) in the float64 reference and through out_rows in the native and the kernel (B2 L1 and gate)"
+        },
+        {
+          "id": "split_consumers",
+          "claim": "the packed output is taken apart by views, not kernels: MuseSpark1xAttention._qk_norm_rope_kv_insert runs the fused qk-norm / rope / KV insert on the packed qkv in place, then qkv.split([q_size, kv_size, kv_size, q_size]); forward reshapes og to (-1, num_heads, head_dim) and applies it per channel (rms_norm_gated(attn, og, ..., 'sigmoid') or og.sigmoid() * attn). Qwen3-Next takes q_gate, k, v = qkv.split([2 q_size, kv_size, kv_size]), q_gate.view(.., num_heads, -1) and torch.chunk(2, -1) into q and gate. So a cut of the output into ports is exactly a set of row segments of the weight",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:598-645",
+            "vllm/models/muse_spark/amd/model.py:653-695",
+            "vllm/model_executor/models/qwen3_next.py:436-445"
+          ],
+          "status": "source_read",
+          "checked": "read; the template bench's reference implements these views (op_model._model_parts) and the counter-proofs flip the map (B2/check_op_model.py: 451-1579x tol)"
+        },
+        {
+          "id": "row_layout_q_gate",
+          "claim": "with attn_output_gate, Qwen3NextAttention builds QKVParallelLinear(hidden, head_dim, total_num_heads * (1 + attn_output_gate), total_num_kv_heads): the q block holds 2 head_dim rows per q head, which the model reads as [q_h | gate_h] (view(.., num_heads, -1).chunk(2, -1)); per rank the rows are [q_gate (nh 2 hd) | k (nkv hd) | v (nkv hd)]",
+          "source": [
+            "vllm/model_executor/models/qwen3_next.py:315-324",
+            "vllm/model_executor/models/qwen3_next.py:436-445"
+          ],
+          "status": "source_read",
+          "checked": "read; not verified on a real checkpoint"
+        },
+        {
+          "id": "projection_alone",
+          "claim": "the packed projection has no activation: its output goes straight to the qk-norm / rope / attention consumers (the gate's sigmoid belongs to the attention stage, decode_attention o_gate)",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:653-695"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "quark_scheme",
+          "claim": "the model's ROCm path accepts Quark W8A8 FP8 or OCP-MXFP4 W4A4 checkpoints only; QuarkW8A8Fp8 (per-tensor / per-channel weight scale, dynamic or static activation scale) replaces the weight by its transpose after load; QuarkW8A8Fp8PerBlock keeps 128-block weight_scale with dynamic per-128 activation quant through init_fp8_linear_kernel. Which scheme (if any) the packed projection gets depends on the checkpoint's quant config, which was not available",
+          "source": [
+            "vllm/models/muse_spark/amd/model.py:998-1001",
+            "vllm/model_executor/layers/quantization/quark/schemes/quark_w8a8_fp8.py:50-140",
+            "vllm/model_executor/layers/quantization/quark/schemes/quark_w8a8_fp8.py:216-320"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "dispatch",
+          "claim": "UnquantizedLinearMethod.apply calls dispatch_unquantized_gemm's ROCm choice, rocm_unquantized_gemm, which picks per call: batch-invariant, else wvSplitKrc (gfx950, 10 <= n <= 128), else the aiter Triton a16w16 GEMM (off-FNUZ, a fixed shape list), else wvSplitK (n <= 5, m == 1 or m > 8), else LLMM1 (n == 1, m % 4 == 0, k <= 8192, no bias), else aiter tgemm (gfx950), else torch.nn.functional.linear (the same rules as unquantized_linear.json)",
+          "source": [
+            "vllm/model_executor/layers/linear.py:166-176",
+            "vllm/model_executor/layers/linear.py:232-242",
+            "vllm/model_executor/layers/utils.py:227-260",
+            "vllm/model_executor/layers/utils.py:331-428",
+            "vllm/model_executor/layers/utils.py:679-683"
+          ],
+          "status": "source_read",
+          "checked": "read (2026-11-18, B2: re-read rocm_unquantized_gemm_impl; same order as unquantized_linear.json's provider rule)"
+        },
+        {
+          "id": "skinny_bias",
+          "claim": "wvSplitK adds the bias (converted to fp32) to the fp32 sum before the single rounding at the store",
+          "source": [
+            "csrc/rocm/skinny_gemms.cu:509-521",
+            "csrc/rocm/skinny_gemms.cu:730-743"
+          ],
+          "status": "source_read",
+          "checked": "read (as cited by unquantized_linear.json)"
+        }
+      ]
+    }
+  }
+}

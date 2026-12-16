@@ -1,0 +1,160 @@
+{
+ "template": "hc_stream",
+ "version": 3,
+ "written": "2026-11-18",
+ "changes": [
+  {
+   "version": 1,
+   "date": "2026-11-18",
+   "item": "OT-A4",
+   "what": "new template: a hyper-connection stream mix (post of the previous sub-block + pre of this one + an optional folded RMSNorm) as NT column tasks (new streams + partial mixes to the stage scratch), one owner task (mixes, Sinkhorn, norm statistic) and NT norm tasks; numerics switches store_round / mix_from / norm_var / norm_fmt, the call scalars and the fn layout as backend facts (aiter_mhc.json op hc_stream)."
+  },
+  {
+   "version": 1,
+   "date": "2026-11-18",
+   "item": "OT-A4 fix round",
+   "what": "review fixes, no numerics change: derive refuses a falsy norm_fmt (None / False / 0) instead of mapping it to '' (new test); the width refusal states the real reason (owner task serial per row, LDS / scratch records grow with the width; GPU-run widths 1 .. 4); the 'why' of aiter_nonorm_hc4_h7168_w3 names the caller's norm_weight=None (vLLM's size gate folds the norm at 7168: vllm/models/deepseek_v4/amd/model.py:851, 946-947) and rne_exact_hc3_h1280_f32w_w4 is marked synthetic (aiter's fused kernels need hc_mult 4 and load the norm weight as the residual's bf16; vLLM gates aiter on hc_mult 4: vllm/model_executor/layers/mhc.py:79-92); aiter_mhc.json facts shared by ops hc_post_pre and hc_stream re-synchronised and pinned identical by tests/test_params.py BackendTableTest; verified_on points at the final gate json."
+  },
+  {
+   "version": 2,
+   "date": "2026-11-27",
+   "item": "W8 (U3) HC: reduction-order switches",
+   "what": "optional op_params post_order ('' | 'x_first' | 's0_first') and collapse_order ('' | 'fma_seq' | 'aiter_dpp4'): the fp32 order of the new stream and of the pre-weighted collapse. '' / absent = not modelled (device: the v1 orders; reference: float64), so every pre-existing shape derives and renders identically and its fill is identical among absent / '' / off values (the template body changed: a pre-W8 fill differs in text and template sha -- re-fill old stage tasks -- but computes the same values); POST_ORDER / COLLAPSE_ORDER rendered after the v1 block only when on (SWITCH_ORDER; off values x_first / fma_seq above the block). s0_first = aiter mhc_fused_post_pre_gemm_sqrsum (fma(x, post, rnd(res0 comb0)), then FMA per stream; mhc_kernels.cu :3041-3050 + gfx942 ISA), aiter_dpp4 = aiter mhc_pre_big_fuse_rmsnorm (fma(s0,pre0,rnd(s1 pre1)) + fma(s2,pre2,rnd(s3 pre3)); :2187-2188, hip_reduce.h :321-336 + gfx942 ISA), n = 4 only (derive refuses other n; the stage module raises on any value it does not build). CANDIDATES gain both keys; ref_stage_lib.hc_post / hc_pre emulate each value exactly in fp32 (fma32) and read the key from stages.json through TemplateParams (no emitter change: drafts byte-identical). Citation scope: gfx942 ISA read for one instance each (K1 <bf16,4,4,16,16,64,0,0,0,0>, K2 <bf16,5,4,1,4096,1024,1024,0>); bf16w / res_shuf / num_rows 2 / H 7168 / gfx950 instances not checked (fit candidates there, not facts).",
+   "tests": "tests/test_orders.py (params identity / refusals / candidates; device helpers under a numeric FlyDSL stand-in vs an exact-rational model; reference emulation vs model and device; stages.json binding); tests/test_orders.py PreW8FillTest (30faf420 fill == off-value fill numerically); tests/test_orders_compile.py (flydsl, CPU COMPILE_ONLY gfx942: the DSv4 shape builds with all 4 order combinations, VGPRs 167 / 199 <= estimate 246); layer/tests/test_fit_hc_order.py (fit-params selects the capture's order bit-exact at the unchanged tol). CPU replay of the d_r1 captures (robust2 w8/hc_order_cpu.py): hc_attn check-refs metric 0.006253 -> 0.001140 with aiter_dpp4, residual1 bit-exact with s0_first. No GPU gate yet (template_gate on GPU 4-7 to be run with the d_r1 acceptance, w8/run_hc_fit.sh)."
+  },
+  {
+   "version": 3,
+   "date": "2026-11-29",
+   "item": "K2",
+   "what": "K2 (self-contained kernel_src): the mk_stage.py header locates kernel_src as this file's own dir when that holds mk_runtime/__init__.py, else MK_TASK_DIR/kernel_src, else ../kernel_src (fuse_gate.KS_LOCATE, the one canonical locator; _kernel_src = _KS kept). Inside <task>/kernel_src the path is the string the old MK_TASK_DIR-or-../kernel_src rule gave and an overlay copy (no mk_runtime/) takes the old branch, so harness runs resolve the same modules; a delivered kernel_src now imports from a dir of any name without MK_TASK_DIR. No params / device / derive change. The template sha changes (mk_stage.py): a stage task of this op built but not yet filled before K2 must be rebuilt (fill: 'template changed since the task was built'); filled and frozen tasks are never re-filled.",
+   "tests": "layer/tests/test_k2_locate.py (every template carries the canonical header; flat / overlay / in-task resolution)"
+  }
+ ],
+ "arch": [
+  "gfx942"
+ ],
+ "arch_untested": [
+  "gfx950",
+  "gfx1250"
+ ],
+ "runtime": {
+  "flydsl": "0.4.0",
+  "note": "Gated against the container's FlyDSL 0.4.0. Uses flydsl.compiler, flydsl.expr (thread_idx / block_idx, SharedAllocator, to_llvm_ptr, gpu.barrier, rocdl.ds_bpermute), flydsl._mlir.dialects {arith, llvm, math, scf}, flydsl.expr.typing and mk_runtime {device, scratch, stage_io} (the stage-scratch protocol decode_attention's split uses).",
+  "recheck_on_upgrade": [
+   "flydsl",
+   "aiter (mhc_kernels.cu numerics, opus fp32 -> bf16 default, MHC_FUSED_POST_PRE_M_UPPER_BOUND) -> aiter_mhc.json",
+   "vllm (MHCFusedPostPreOp dispatch, the DeepSeek-V4 layer's call arguments and fuse_mhc_rmsnorm)"
+  ]
+ },
+ "upstream": [
+  {
+   "source": "this workflow's op templates (v3 tree)",
+   "files": [
+    "knowledge/op_templates/rmsnorm/{stage_rmsnorm.py, mk_stage.py, params.py, op_model.py, tests/test_params.py}",
+    "knowledge/op_templates/decode_attention/{params.py 640-730, stage_decode_attention.py 690-735 and 1340-1380, mk_stage.py 170-215}",
+    "knowledge/op_templates/router_topk/stage_router_topk.py 176-200 (static LDS allocation)"
+   ],
+   "took": [
+    "the template interface (REQUIRED / derive / skeleton_ports / render / fill / template_source, the parameter block, _reserved, the port_* renaming) and the IR helpers (constants, bf16 bit loads / stores, sc1 hand-off loads through io.load, the ds_bpermute XOR butterfly) from rmsnorm",
+    "the stage-scratch split pattern (estimate.scratch declaration, StandaloneCtx in the launcher, scratch + ctl allocated once per width before graph capture, post / wait flags, owner = highest task index) from decode_attention",
+    "the static LDS allocation idiom from router_topk"
+   ],
+   "did_not_take": [
+    "rmsnorm's redundant per-task row reduction: every hc_stream output needs the full-row mix GEMV over n * H fp32 weights (1.5 MB at n 4, H 4096), so redundant per-task GEMVs would read it H / 16 times; the template exchanges partials through the stage scratch instead",
+    "decode_attention's split merge itself (online-softmax records): only the flag protocol"
+   ]
+  },
+  {
+   "source": "workflow runtime and scripts (v3 tree)",
+   "files": [
+    "runtime/mk_runtime/scratch.py, stage_io.py, device.py (grid_stride, wait_until, from_f32)",
+    "scripts/ref_stage_lib.py 929-1016 (sinkhorn, round_to, hc_pre, hc_post)",
+    "scripts/template_gate.py, template_cases.py, stage_io_check.py, stage_templates.py (match, slot_problems), skeleton_spec.py (default_unit, _apply_templates), skeleton_fused.py (bind, body), backend_table.py"
+   ],
+   "took": [
+    "ref64 = ref_stage_lib.hc_post / hc_pre (+ rmsnorm for norm_fmt bf16) with the backend's rounding mode, mix stream and variance source",
+    "the hand-off unit of [rows, n, *] ports = skeleton_spec.default_unit (one stream)"
+   ],
+   "did_not_take": []
+  },
+  {
+   "source": "aiter 0.1.26 (/usr/local/lib/python3.12/dist-packages/aiter, aiter_meta/csrc)",
+   "files": [
+    "aiter/ops/mhc.py:222-226, 991-1230 (mhc_fused_post_pre: M bound per arch, fused vs unfused path, kernel launches)",
+    "aiter_meta/csrc/kernels/mhc_kernels.cu:1940-2066 (mhc_pre_big_fuse_rmsnorm_kernel: sqrsum / mix reduction, rsqrtf(sum / (hidden * hc) + eps), pre = sigmoid + eps)",
+    "aiter_meta/csrc/kernels/mhc_kernels.cu:2160-2310 (collapse sum_h bf16(res_h) * pre_h, opus::cast store, norm sumsq over the fp32 collapse, out = bf16(lay * w * rms))",
+    "aiter_meta/csrc/kernels/mhc_kernels.cu:2329-2366 (post / comb: sigmoid * mult, softmax + eps, column then (iters - 1) x (row, column) normalisations)",
+    "aiter_meta/csrc/kernels/mhc_kernels.cu:2420-2465 (hidden dispatch), 2867-2898 (comb_mix[b][h] = comb[h * hc + j]), 3000-3083 (new residual in fp32, sqrsum and MFMA GEMM over the unrounded value, store_vector)",
+    "aiter_meta/csrc/include/opus/opus.hpp:40-41, 1200-1232 (fp32 -> bf16: truncation by default on gfx94x, hardware RNE on gfx950+)"
+   ],
+   "took": [
+    "the numerics only (as switches and facts): the post order (x * post, then the comb-weighted streams), the mixes over the unrounded fp32 stream, the RMS as sum / (n H), sigmoid / Sinkhorn forms, the collapse of the stored streams, the norm variance over the fp32 collapse, the weight-then-rms output order, truncating stores on gfx942"
+   ],
+   "did_not_take": [
+    "the kernels' structure (split-K MFMA GEMM, two launches, the big-fuse block layout): the template is FlyDSL with its own task decomposition",
+    "rcp-based Sinkhorn normalisations (the template divides; fp32-level difference)"
+   ]
+  },
+  {
+   "source": "vLLM f09d5e30c ($MK/vllm)",
+   "files": [
+    "vllm/model_executor/layers/mhc.py:31-105 (HAS_AITER_MHC*, _aiter_mhc_supported, _apply_mhc_norm), 820-940 (forward_hip / forward_native)",
+    "vllm/model_executor/kernels/mhc/torch.py:1-160 (mhc_pre_delayed_torch, mhc_pre_torch, mhc_post_torch)",
+    "vllm/ir/ops/layernorm.py:10-21 (rms_norm native: x.to(weight.dtype) * weight)",
+    "vllm/models/deepseek_v4/amd/model.py:851, 880-895, 938-950, 990-1057, 1087-1110 (fuse_mhc_rmsnorm, hc_post_alpha, the two fused calls and their arguments)",
+    "vllm/_aiter_ops.py:203-224, 5106-5196"
+   ],
+   "took": [
+    "the torch-fallback numerics of the foreign shape torchref_hc2_h2560_rne_stored_w2 (rne stores, mixes / RMS over the stored streams, a separate norm with norm_fmt bf16 over the stored collapse)",
+    "the call's argument semantics (rms_eps, pre / sinkhorn eps = hc_eps, post multiplier, iterations, norm weight / eps) for aiter_mhc.json"
+   ],
+   "did_not_take": [
+    "the TileLang path and gfx950's delayed-norm seam (not modelled)"
+   ]
+  },
+  {
+   "source": "DeepSeek-V4 artefacts (read for comparison only, nothing copied into the template body)",
+   "files": [
+    "<dev>/o2_dev_v3/gold/gate_og_dsv4/t5b_csa_moe/contract/{stages.json (hc_attn, hc_ffn), ref_stages.py:140-156, 372-382}",
+    "<dev>/o2_dev_v3/gold/fixtures.json and the frozen tasks' meta.json / layer_weights/rank0.json (hc_* shapes, dtypes, strides) / rank0.pt (hc_attn_scale / base and fn statistics, read-only, to give the bench's DeepSeek-V4-like shape a realistic weight distribution)",
+    "<data>/DeepSeek-V4-Flash/config.json (hc_mult, hc_eps, hc_sinkhorn_iters, hidden_size, rms_norm_eps)"
+   ],
+   "took": [
+    "the stage port layout and order; the tolerance derivation of the bench's DeepSeek-V4-like shape reproduces the gold contract's numbers; the real weight statistics (fn std 0.05, scales 0.04 .. 0.29, bases of large magnitude, norm weight ~0.05) for op_model's _DSV4_W"
+   ],
+   "did_not_take": [
+    "the architect's / T5b / T6 hc_attn ref code (the reference is ref_stage_lib's)"
+   ]
+  }
+ ],
+ "verified_on": [
+  {
+   "what": "template_gate check (GPU 4-7, gfx942), 4 shapes: dsv4_hc4_h4096_trunc (from_test_model), torchref_hc2_h2560_rne_stored_w2, aiter_nonorm_hc4_h7168_w3, rne_exact_hc3_h1280_f32w_w4",
+   "result": "TEMPLATE_GATE: PASS over all 4 shapes, foreign_shapes 3: <dev>/op_tpl_dev_v3/A4/logs/tg_final.json (root A4/tg_final); L1: A4/logs/check_op_model_final.log",
+   "status": "bench",
+   "caveat": "baseline (native) and reference are this bench's models of the backend (aiter's fused kernel on gfx942, vLLM's torch fallback); PASS means the template computes what those models say within the derived tolerance, not that it matches a second real backend. The DeepSeek-V4 numerics behind the model (truncating stores, mixes from the fp32 stream, exact norm variance) were matched against real captures by T6 (aiter_mhc.json facts residual_and_norm / fused_mix_from_fp32_residual), not by this template on a real stage yet."
+  },
+  {
+   "what": "the real backend kernel against the bench's model: aiter 0.1.26 mhc_fused_post_pre (m 1, hc 4, H 4096, the folded norm) on the DeepSeek-V4-like shape's synthetic inputs and weights vs op_model.ref64 (trunc stores, mixes from the fp32 streams, exact norm variance)",
+   "result": "err / tol <= 0.003 on every output and context (A4/aiter_time.py, logs/aiter_time.log); aiter 11.5 us per call (graph replay)",
+   "status": "one_model",
+   "caveat": "synthetic inputs and weights, gfx942, one shape; confirms the bench's DeepSeek-V4 numerics model, not the template on a real stage"
+  },
+  {
+   "what": "stage_templates.match on the 16 real hc_attn / hc_ffn stages of the 8 DeepSeek-V4 gold fixtures with the proposed template entry (backend vllm/aiter_mhc, deploy from config / meta / weight index / the captured call)",
+   "result": "derive ok at every width (A4/match_real.py, logs/match_real.log)",
+   "status": "one_model",
+   "caveat": "derive only; the real-stage GPU measurement (stage_gate on a DSv4 stage task) is the integrator's A6 step"
+  }
+ ],
+ "known_limits": [
+  "norm_var (exact vs rounded) and norm_fmt ('' vs bf16) are not separable at the stage tol on the bench (<= 0.22 tol when flipped); they rest on the kernel source and the T6 captures, tol unchanged",
+  "store_round is refuted only where the mixes read the stored streams (torch-fallback shape: post mix 2.9x, comb 6.1x tol); with mixes from the fp32 streams a 1-ulp store difference stays inside the stores' tolerance term",
+  "sinkhorn_iters +-1 is not separable on the DeepSeek-V4-like shape (20 iterations converge for its weight distribution); refuted on the three foreign shapes",
+  "n <= 8 streams; fn fp32 with contiguous columns; sinkhorn_iters >= 1; no pre-shuffled residual / packed bf16 fn; no first-layer bare hc_pre",
+  "the owner task is one block: mixes, Sinkhorn and the norm statistic are serial per launch",
+  "tp 1 only; gfx942 only (gfx950 / gfx1250 out of the backend table's scope)",
+  "width 1 .. 16 accepted (the owner task's serial per-row time and its LDS / scratch records grow linearly with the width); only widths 1 .. 4 ran on a GPU",
+  "shape rne_exact_hc3_h1280_f32w_w4 is a synthetic hidden-axis combination (hc 3, fp32 norm weight, RNE stores) that no modelled backend runs as a whole; it covers the n != 4 / fp32 norm weight / rne + exact-variance branches"
+ ]
+}

@@ -1,0 +1,773 @@
+{
+  "id": "attn_mla_indexed",
+  "about": "Multi-Latent Attention with a token-granular lightning indexer (sparse MLA): a fused q_a | kv_a low-rank projection, q_a / kv_a RMSNorms, an indexer with its own q projection (from the normed q_lora), a fused index-key | head-weight projection (from the layer input), a LayerNorm'd + RoPE'd fp8 index-key cache with per-token scales and a per-row top-k over every cached position; the MLA decode then attends only the selected positions. Cut: the projections are linear stages, the fused norm / rope and query-quant calls are template-less stages, the indexer is a sparse_indexer stage (its top-k is an index set) and the attention is mla_decode with kv_select index_list.",
+  "match": {
+    "require_boundaries": [
+      "self_attn"
+    ],
+    "require_weight_roles": [
+      "self_attn.kv_b_proj",
+      "self_attn.index_k_proj"
+    ],
+    "require_one_of_weight_roles": [
+      [
+        "self_attn.fused_qkv_a_proj"
+      ],
+      [
+        "self_attn.index_q_proj"
+      ],
+      [
+        "self_attn.o_proj"
+      ]
+    ],
+    "forbid_weight_roles": [
+      "self_attn.qkv_proj",
+      "self_attn.q_lora_kv_proj"
+    ]
+  },
+  "frameworks": [
+    "vllm"
+  ],
+  "order": 12,
+  "skip_report": "partial",
+  "stages": [
+    {
+      "id": "input_norm",
+      "when": [
+        "has_input_layernorm",
+        "!input_norm_residual"
+      ],
+      "tp": 1,
+      "native_op": "RMSNorm on the layer input (no residual: the first layer)",
+      "inputs": [
+        {
+          "name": "hidden",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ln1_out",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "input_layernorm.weight"
+      ],
+      "consumes": [
+        "layer_in"
+      ],
+      "produces": [
+        "core_in"
+      ],
+      "template": {
+        "op": "rmsnorm",
+        "backend": "$norm_backend_path",
+        "weight": "input_layernorm"
+      },
+      "native": {
+        "backend": "$norm_backend",
+        "op": "rmsnorm"
+      },
+      "ref": "input_norm"
+    },
+    {
+      "id": "input_norm",
+      "when": [
+        "has_input_layernorm",
+        "input_norm_residual"
+      ],
+      "tp": 1,
+      "native_op": "fused_add_rms_norm on the layer input and the residual stream",
+      "inputs": [
+        {
+          "name": "hidden",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "residual",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ln1_out",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "residual_in",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "input_layernorm.weight"
+      ],
+      "consumes": [
+        "layer_in"
+      ],
+      "produces": [
+        "core_in"
+      ],
+      "template": {
+        "op": "rmsnorm",
+        "backend": "$norm_backend_path",
+        "weight": "input_layernorm"
+      },
+      "native": {
+        "backend": "$norm_backend",
+        "op": "rmsnorm"
+      },
+      "ref": "input_norm"
+    },
+    {
+      "id": "qkv_a",
+      "tp": 1,
+      "native_op": "fused q_a | kv_a low-rank projection (replicated): [q_lora | kv_lora | rope] per token",
+      "inputs": [
+        {
+          "name": "ln1_out",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "qkv_lora",
+          "shape": "[w,$dsa_qkv_a_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "self_attn.fused_qkv_a_proj.weight",
+        "self_attn.fused_qkv_a_proj.weight_scale_inv"
+      ],
+      "consumes": [
+        "core_in"
+      ],
+      "produces": [
+        "mla_lora"
+      ],
+      "template": {
+        "op": "linear",
+        "backend": "$dsa_qkv_a_backend_path",
+        "weight": "self_attn.fused_qkv_a_proj"
+      },
+      "note": "one packed output: the split into q_lora / kv_lora / k_pe is a view where norm_rope reads it.",
+      "native": {
+        "backend": "$dsa_qkv_a_backend",
+        "op": "linear"
+      },
+      "ref": "qkv_a",
+      "ref_helpers": [
+        "L.fp8_block_linear",
+        "L.linear"
+      ],
+      "ref_note": "the fused q_a | kv_a projection of the layer input (its weight format: fp8 block-scaled with dynamic 1x128 activation quant, or bf16): one packed [q_lora | kv_lora | rope] row per token.",
+      "drop_absent_scales": true
+    },
+    {
+      "id": "index_kw",
+      "tp": 1,
+      "native_op": "the indexer's fused index-key | head-weight projection of the layer input (replicated)",
+      "inputs": [
+        {
+          "name": "ln1_out",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "index_kw",
+          "shape": "[w,$dsa_index_kw_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "self_attn.index_k_proj"
+      ],
+      "consumes": [
+        "core_in"
+      ],
+      "produces": [
+        "index_kw"
+      ],
+      "template": {
+        "op": "linear",
+        "backend": "$dsa_index_kw_backend_path",
+        "weight": "self_attn.index_k_proj"
+      },
+      "note": "one packed output [index_head_dim key | index_n_heads raw head weights].",
+      "native": {
+        "backend": "$dsa_index_kw_backend",
+        "op": "linear"
+      },
+      "ref": "index_kw",
+      "ref_helpers": [
+        "L.linear"
+      ],
+      "ref_note": "the indexer's key | head-weight projection of the layer input (bf16 weight: the fp8 checkpoint key weight is dequantised to bf16 at load, the head weights are bf16)."
+    },
+    {
+      "id": "norm_rope",
+      "tp": 1,
+      "native_op": "q_a RMSNorm -> q_c; kv_a RMSNorm -> the current token's latent; interleaved RoPE of the current token's k_pe; index-key LayerNorm (weight + bias) + interleaved RoPE on the first rope dims (fp32, before quantisation)",
+      "inputs": [
+        {
+          "name": "positions",
+          "shape": "[w]",
+          "dtype": "int64",
+          "layout": "row",
+          "rank": "all (replicated)",
+          "draw": "keep"
+        },
+        {
+          "name": "qkv_lora",
+          "shape": "[w,$dsa_qkv_a_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "index_kw",
+          "shape": "[w,$dsa_index_kw_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "q_c",
+          "shape": "[w,$q_lora_rank]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "kv_latent",
+          "shape": "[w,$mla_kv_lora_rank]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "k_pe",
+          "shape": "[w,$mla_rope_dim]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "index_k",
+          "shape": "[w,$index_head_dim]",
+          "dtype": "fp32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "self_attn.q_a_layernorm.weight",
+        "self_attn.kv_a_layernorm.weight",
+        "self_attn.indexer.k_norm.weight",
+        "self_attn.indexer.k_norm.bias",
+        "self_attn.rotary_emb.cos_sin_cache"
+      ],
+      "consumes": [
+        "mla_lora",
+        "index_kw"
+      ],
+      "produces": [
+        "mla_q_c",
+        "mla_kv_new",
+        "index_k_new"
+      ],
+      "template": null,
+      "template_skip": "no template: one fused norm / rope call over three row kinds (q_a and kv_a RMSNorm, the latent's interleaved RoPE, the index key's LayerNorm with bias + interleaved RoPE); rmsnorm has no LayerNorm with bias and no rope, rope_kv has no latent or index-key row layout",
+      "reference_templates": [
+        "rmsnorm",
+        "rope_kv"
+      ],
+      "note": "the native call also writes both caches (latent row and quantised index key); in this cut the attn stage writes the latent row (mla_decode kv_write fold) and the indexer stage quantises and writes the index key (sparse_indexer kv_write fold), so this stage hands off the pre-write rows.",
+      "native": [
+        {
+          "backend": "$indexer_backend",
+          "op": "sparse_indexer"
+        }
+      ],
+      "ref": "norm_rope",
+      "ref_helpers": [
+        "L.rmsnorm",
+        "L.rope_tail(is_neox=False)"
+      ],
+      "ref_note": "split qkv_lora into q_lora | kv_lora | k_pe; q_c = RMSNorm(q_lora) (fp32 math, bf16 out), kv_latent = RMSNorm(kv_lora), k_pe = interleaved (GPT-J) RoPE at the token's position; index_k = LayerNorm(index_kw[:, :index_head_dim]) with weight and bias (fp32), then interleaved RoPE on the first rope dims (fp32, NOT rounded: the indexer stage quantises it). Use the bf16 cos / sin table the layer holds."
+    },
+    {
+      "id": "q_b",
+      "tp": 1,
+      "native_op": "q_b_proj (column-parallel: this rank's heads x (nope + rope))",
+      "inputs": [
+        {
+          "name": "q_c",
+          "shape": "[w,$q_lora_rank]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "q",
+          "shape": "[w,$dsa_q_b_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "weights": [
+        "self_attn.q_b_proj.weight",
+        "self_attn.q_b_proj.weight_scale_inv"
+      ],
+      "consumes": [
+        "mla_q_c"
+      ],
+      "produces": [
+        "mla_q"
+      ],
+      "template": {
+        "op": "linear",
+        "backend": "$dsa_q_b_backend_path",
+        "weight": "self_attn.q_b_proj"
+      },
+      "native": {
+        "backend": "$dsa_q_b_backend",
+        "op": "linear"
+      },
+      "ref": "q_b",
+      "ref_helpers": [
+        "L.fp8_block_linear"
+      ],
+      "ref_note": "q = q_b_proj(q_c) on this rank's heads (fp8 block-scaled, dynamic 1x128 activation quant).",
+      "drop_absent_scales": true
+    },
+    {
+      "id": "index_q",
+      "tp": 1,
+      "native_op": "the indexer's q projection of q_c (replicated: every index head on every rank)",
+      "inputs": [
+        {
+          "name": "q_c",
+          "shape": "[w,$q_lora_rank]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "index_q_raw",
+          "shape": "[w,$dsa_index_q_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "self_attn.indexer.wq_b.weight",
+        "self_attn.indexer.wq_b.weight_scale_inv"
+      ],
+      "consumes": [
+        "mla_q_c"
+      ],
+      "produces": [
+        "index_q_raw"
+      ],
+      "template": {
+        "op": "linear",
+        "backend": "$dsa_index_q_backend_path",
+        "weight": "self_attn.index_q_proj"
+      },
+      "native": {
+        "backend": "$dsa_index_q_backend",
+        "op": "linear"
+      },
+      "ref": "index_q",
+      "ref_helpers": [
+        "L.fp8_block_linear"
+      ],
+      "ref_note": "index_q_raw = wq_b(q_c) (fp8 block-scaled, dynamic 1x128 activation quant), [w, index_n_heads * index_head_dim].",
+      "drop_absent_scales": true
+    },
+    {
+      "id": "q_rope_quant",
+      "tp": 1,
+      "native_op": "split q into nope | rope per head and RoPE the rope part; index q interleaved RoPE + per (token, head) ue8m0 fp8 quantisation; head weights scaled by the q scale, index_head_dim^-0.5 and index_n_heads^-0.5 (fp32)",
+      "inputs": [
+        {
+          "name": "positions",
+          "shape": "[w]",
+          "dtype": "int64",
+          "layout": "row",
+          "rank": "all (replicated)",
+          "draw": "keep"
+        },
+        {
+          "name": "q",
+          "shape": "[w,$dsa_q_b_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "index_q_raw",
+          "shape": "[w,$dsa_index_q_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "index_kw",
+          "shape": "[w,$dsa_index_kw_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "q_nope",
+          "shape": "[w,$nh,$mla_nope_dim]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "q_pe",
+          "shape": "[w,$nh,$mla_rope_dim]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "index_q",
+          "shape": "[w,$index_n_heads,$index_head_dim]",
+          "dtype": "$index_q_fmt",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "index_weights",
+          "shape": "[w,$index_n_heads]",
+          "dtype": "fp32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [
+        "self_attn.rotary_emb.cos_sin_cache"
+      ],
+      "consumes": [
+        "mla_q",
+        "index_q_raw",
+        "index_kw"
+      ],
+      "produces": [
+        "mla_q_rot",
+        "index_q_fp8",
+        "index_w"
+      ],
+      "template": null,
+      "template_skip": "no template: the per (token, head) ue8m0 fp8 quantisation of the index query with its scale folded into fp32 head weights is in no library template (rope_kv rotates and rounds to bf16, linear quantises per 1x128 activation group)",
+      "reference_templates": [
+        "rope_kv"
+      ],
+      "native": [
+        {
+          "backend": "$indexer_backend",
+          "op": "sparse_indexer"
+        }
+      ],
+      "ref": "q_rope_quant",
+      "ref_helpers": [
+        "L.rope_tail(is_neox=False)",
+        "L.ue8m0_quant"
+      ],
+      "ref_note": "q.view(w, NH, nope + rope): q_nope = [..., :nope], q_pe = interleaved RoPE of [..., nope:] (bf16 out). index q: view [w, index_n_heads, index_head_dim], interleaved RoPE on the first rope dims in fp32, then per (token, head) s = 2^ceil(log2(max(amax, 1e-4) / FP8_MAX)) and q = fp8(x / s) (FP8_MAX 224 for e4m3fnuz, 448 for e4m3); index_weights = ((float(index_kw[:, index_head_dim:]) * s) * index_head_dim^-0.5) * index_n_heads^-0.5 in fp32."
+    },
+    {
+      "id": "indexer",
+      "tp": 1,
+      "native_op": "index-key ue8m0 fp8 quantisation + write into the indexer cache at the slot mapping; per row fp32 logits sum_h w_h relu(k_scale_p q_h . k_p) over every cached position; the top-$index_topk positions (an unordered index set)",
+      "inputs": [
+        {
+          "name": "index_q",
+          "shape": "[w,$index_n_heads,$index_head_dim]",
+          "dtype": "$index_q_fmt",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "index_weights",
+          "shape": "[w,$index_n_heads]",
+          "dtype": "fp32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "index_k",
+          "shape": "[w,$index_head_dim]",
+          "dtype": "fp32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "topk_indices",
+          "shape": "[w,$index_set_width]",
+          "dtype": "int32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "weights": [],
+      "kv": true,
+      "cache": "$indexer_kv_cache_rel",
+      "kv_write_skip": "no kv_write form declares this write (the kv_write layout describes paged K / V caches of bf16 / fp8 elements; the indexer cache is packed fp8 values in 16-token shuffled groups followed by one fp32 scale per token): this stage quantises and writes the current token's index key into $indexer_kv_cache_rel. The write is checked by the layer unittest's sequence cases (the next step's scores read it), not by the stage gate.",
+      "consumes": [
+        "index_q_fp8",
+        "index_w",
+        "index_k_new"
+      ],
+      "produces": [
+        "index_set",
+        "kv_written"
+      ],
+      "template": {
+        "op": "sparse_indexer",
+        "backend": "$indexer_backend_path",
+        "deploy": {
+          "k_write_in_stage": true
+        }
+      },
+      "numerics": {
+        "topk_indices": {
+          "index_set": {
+            "rule": "$index_set_rule",
+            "buffer": "$index_set_name",
+            "width": "$index_set_width"
+          },
+          "tol": 1.0,
+          "derivation": [
+            "an unordered index set (meta.index_sets $index_set_name): judged as a set against the float64 scores of every candidate with their bands (ref_stage_lib.index_set_violations; contract_stage.compare numerics index_set), the count of offending places must be 0; the reference returns ref_stage_lib.index_set_ref(scores, band) [rows, 3, N], not a selection"
+          ]
+        }
+      },
+      "note": "stage cut: the index-key cache write is folded into this stage (template deploy k_write_in_stage true -> sparse_indexer kv_write fold, k_quant ue8m0): norm_rope hands off the fp32 pre-quantisation key and this stage quantises it, writes it at the slot mapping and scores the current position from the bits it wrote. The output is the top-k buffer Freeze canonicalised (sorted ascending, -1 last; meta.index_sets), which the sparse_indexer template emits in that order.",
+      "native": [
+        {
+          "backend": "$indexer_backend",
+          "op": "sparse_indexer"
+        }
+      ],
+      "reference_templates": [
+        "sparse_indexer"
+      ],
+      "ref": "indexer",
+      "ref_helpers": [
+        "L.ue8m0_quant",
+        "L.indexer_scores",
+        "L.index_set_ref",
+        "L.index_set_select"
+      ],
+      "ref_note": "quantise index_k with the ue8m0 rule and write it (with its fp32 scale) into the step's indexer cache page at the slot; read every position 0 .. L-1 of the row from the cache (fp8 values x per-token scale, exact in float64); scores s_p = sum_h w_h relu(q_h . k_p) with q dequantised exactly from its fp8 bits; return L.index_set_ref(scores, band, None) [rows, 3, max_len] with the band of the native fp32 chain (template op_model / router_topk style random-sum bound), candidates p >= L at -inf."
+    },
+    {
+      "id": "attn",
+      "tp": 1,
+      "native_op": "latent cache write of the current token (kv_latent | k_pe); q_nope absorbed through W_UK_T; MLA decode over the positions the indexer selected (the first min(L, topk) entries of the row); o_lat projected through W_UV",
+      "inputs": [
+        {
+          "name": "q_pe",
+          "shape": "[w,$nh,$mla_rope_dim]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "q_nope",
+          "shape": "[w,$nh,$mla_nope_dim]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        },
+        {
+          "name": "kv_latent",
+          "shape": "[w,$mla_kv_lora_rank]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "k_pe",
+          "shape": "[w,$mla_rope_dim]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated)"
+        },
+        {
+          "name": "topk_indices",
+          "shape": "[w,$index_set_width]",
+          "dtype": "int32",
+          "layout": "row",
+          "rank": "all (replicated)"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "attn",
+          "shape": "[w,$attn_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "weights": "$mla_absorb_weights",
+      "kv": true,
+      "cache": "$sparse_attn_kv_cache_rel",
+      "consumes": [
+        "mla_q_rot",
+        "mla_kv_new",
+        "index_set"
+      ],
+      "produces": [
+        "attn_partial",
+        "kv_written"
+      ],
+      "template": {
+        "op": "mla_decode",
+        "backend": "$sparse_mla_backend_path"
+      },
+      "note": "mla_decode with kv_select index_list (the indexer's topk_indices hand-off, logical positions in canonical order), kv_write fold and W_UV in the kernel ([w, heads * v] output). W_UK_T / W_UV are the views the attention module registers after loading.",
+      "native": {
+        "backend": "$sparse_mla_backend",
+        "op": "mla_decode"
+      },
+      "reference_templates": [
+        "mla_decode"
+      ],
+      "ref": "attn",
+      "ref_helpers": [
+        "L.decode_attention"
+      ],
+      "ref_note": "write cat(kv_latent, k_pe) into the latent cache at the slot; q_lat = q_nope @ W_UK_T (bf16 bmm); attend the first min(L, topk) entries of topk_indices (position -> block_table -> row) with scores (q_lat . c + q_pe . k_pe) * scale, softmax in fp32, out = (P @ c_latent) @ W_UV per head (bf16 out)."
+    },
+    {
+      "id": "o_proj_ar",
+      "tp": "$tp",
+      "native_op": "RowParallelLinear o_proj + tensor-parallel all-reduce",
+      "inputs": [
+        {
+          "name": "attn",
+          "shape": "[w,$attn_out]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "sharded"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "attn_out",
+          "shape": "[w,$hidden]",
+          "dtype": "bf16",
+          "layout": "row",
+          "rank": "all (replicated after all-reduce)"
+        }
+      ],
+      "weights": [
+        "self_attn.o_proj.weight",
+        "self_attn.o_proj.weight_scale_inv"
+      ],
+      "consumes": [
+        "attn_partial"
+      ],
+      "produces": [
+        "core_out"
+      ],
+      "allreduce": {
+        "round": "$ar_round"
+      },
+      "template": {
+        "op": "linear",
+        "backend": "$o_proj_backend_path",
+        "weight": "self_attn.o_proj"
+      },
+      "native": {
+        "backend": "$o_proj_backend",
+        "op": "linear"
+      },
+      "native_ar": {
+        "backend": "$ar_backend_table",
+        "op": "all_reduce"
+      },
+      "ref": "o_proj_ar",
+      "ref_helpers": [
+        "L.fp8_block_linear",
+        "L.allreduce"
+      ],
+      "ref_note": "o_proj on this rank's heads (fp8 block-scaled) and the tensor-parallel all-reduce (AR_ROUND).",
+      "drop_absent_scales": true
+    }
+  ],
+  "checks": [
+    {
+      "name": "input_layernorm",
+      "when": "has_input_layernorm",
+      "stages": [
+        "input_norm"
+      ],
+      "boundary": "input_layernorm"
+    },
+    {
+      "name": "self_attn",
+      "stages": [
+        "qkv_a",
+        "index_kw",
+        "norm_rope",
+        "q_b",
+        "index_q",
+        "q_rope_quant",
+        "indexer",
+        "attn",
+        "o_proj_ar"
+      ],
+      "boundary": "self_attn"
+    }
+  ]
+}

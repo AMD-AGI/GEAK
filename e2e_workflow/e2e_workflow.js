@@ -2,7 +2,7 @@ export const meta = {
   name: 'e2e-workflow',
 
   description: 'End-to-end LLM inference-throughput optimizer for AMD Instinct MI-series GPUs (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201, vLLM or SGLang only), RDNA 3.5 gfx115x (Strix Halo; validated only on a gfx1151 Radeon 8060S; vLLM only), and the RDNA3 Radeon Pro W7900 (gfx1100, vLLM or SGLang only, no FP8 WMMA). Generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. The serving stack is pluggable via scripts/adapters/<backend>.sh (sglang + vllm + ATOM shipped on Instinct; R9700 and W7900 are vLLM or SGLang only; gfx115x is vLLM-only). A system layer (e2e Director / System Architect / Profiler / Config Tuner / Kernel Extractor / e2e Integrator) wraps the UNCHANGED single-kernel kernel_workflow: it preflights the env, profiles a running server, triages hot kernels by Amdahl, tunes config/backends, extracts hot editable kernels into standalone unittests, recursively optimizes them with kernel_workflow.js, overlays them back, and re-validates serving throughput. Also still optimizes a single kernel (pass-through).',
-  whenToUse: 'Optimize the serving throughput of an LLM on AMD Instinct MI GPUs, on Radeon AI PRO R9700 or Radeon Pro W7900 with vLLM or SGLang, or on gfx115x (Strix Halo) with vLLM. Use interface/run_e2e.py for structured auto-detection; a direct model-mode call must pass expected_gfx and expected_target before backend/knowledge policy is selected. Pass args.model_path (required) + optional args.backend (sglang|vllm|atom on Instinct, default sglang; vllm or sglang only on confirmed R9700 or W7900; vllm only on gfx115x) + args.launch_script (optional). For a single kernel, pass args.kernel_path instead and it delegates straight to the kernel layer.',
+  whenToUse: 'Optimize the serving throughput of an LLM on AMD Instinct MI GPUs, on Radeon AI PRO R9700 or Radeon Pro W7900 with vLLM or SGLang, or on gfx115x (Strix Halo) with vLLM. Use interface/run_e2e.py for structured auto-detection; a direct model-mode call must pass expected_gfx and expected_target before backend/knowledge policy is selected. Pass args.model_path (required) + optional args.backend (sglang|vllm|atom on Instinct, default sglang; vllm or sglang only on confirmed R9700 or W7900; vllm only on gfx115x) + args.launch_script (optional). For a single kernel, pass args.kernel_path instead and it delegates straight to the kernel layer. For a frozen layer task pass args.mode=layer + task_dir + gpu_ids (+ layer_mode): it runs layer/layer_author.js nested (direct, no Optimize).',
 
   phases: [
     { title: 'Setup', detail: 'e2e Director builds the isolated eval dir + records baseline throughput' },
@@ -298,8 +298,13 @@ if (TL && Object.keys(TL).length) log(`TraceLens prior present: ${Object.keys(TL
 // ---- single-kernel pass-through: if kernel_path (and no model_path), just run the kernel layer ----
 const KERNEL_PATH = A.kernel_path || '';
 const MODEL_PATH = A.model_path || '';
-if (!MODEL_PATH && !KERNEL_PATH) {
-  throw new Error('Provide args.model_path (e2e mode) OR args.kernel_path (single-kernel pass-through).');
+// args.mode=layer: layer pass-through (other values ignored, as before)
+const E2E_LAYER_MODE = String(A.mode != null ? A.mode : '').trim().toLowerCase() === 'layer';
+if (E2E_LAYER_MODE && (MODEL_PATH || KERNEL_PATH)) {
+  throw new Error('args.mode=layer takes a frozen layer task (args.task_dir), not model_path / kernel_path.');
+}
+if (!MODEL_PATH && !KERNEL_PATH && !E2E_LAYER_MODE) {
+  throw new Error('Provide args.model_path (e2e mode) OR args.kernel_path (single-kernel pass-through) OR args.mode=layer + args.task_dir.');
 }
 if (MODEL_PATH && (!EXPECTED_GFX || !EXPECTED_TARGET)) {
   throw new Error(
@@ -3575,6 +3580,83 @@ if (!MODEL_PATH && KERNEL_PATH) {
   }
   log(`Single-kernel done. geomean=${passthru ? passthru.final_geomean : '?'}x`);
   return { mode: 'single_kernel', kernel_path: KERNEL_PATH, ...(passthru || {}) };
+}
+
+// ---- LAYER PASS-THROUGH (args.mode=layer): layer_author.js nested, called DIRECTLY (via the dispatcher: level 2) ----
+// <<LAYER-MODE-ARGS-START>>
+// layer_author.js args mode=layer forwards (all it reads but workflow_dir/mode/nested, set below); others stay.
+const LAYER_MODE_FORWARD = ['task_dir', 'gpu_ids', 'eval_dir', 'route', 'direct_minutes', 'direct_fixes',
+  'direct_speed_refines', 'direct_speed_target', 'direct_speed_minutes', 'direct_fallback', 'direct_resume',
+  'probe_steps', 'probe_repeats', 'contract_draft', 'fit_params', 'fit_params_hints', 'fit_params_ar_probe',
+  'reuse_refs', 'fresh_contract', 'stage_budget', 'stage_refines', 'stage_parallel', 'stage_ids', 'gate_lock_retries',
+  'fuse_gate_fixes', 'budget', 'optimize_walkback', 'candidate_floor', 'progress_delta', 'deep_cost',
+  'workload_spec_path', 'expected_gfx', 'use_learned_kb', 'llm_stats', 'agent_timeout_ms', 'agent_retries',
+  'agent_stall_ms', 'prune_cache', 'exec_wrap', 'run_tag', 'framework_src', 'start_from', 'stop_after', 'task', 'exp_root',
+  'old_kernel_src', 'old_task_dir', 'old_contract'];
+// kernel-lane args: mode=layer nests no kernel_lane
+const LAYER_MODE_REFUSED = ['optimizer', 'backends', 'gpus_per_job', 'job_gpu_ids', 'kernel_lane_script'];
+const LAYER_MODE_SPEED_DEFAULTS = { direct_speed_refines: 3, direct_speed_target: 1.0, direct_speed_minutes: 60 };
+const layerModeGiven = (v) => v != null && v !== '' && !(Array.isArray(v) && !v.length);
+// The args of workflow(<kernelWfDir>/layer/layer_author.js) for the caller's args `src`; throws on a conflict.
+function layerModeArgs(src, kernelWfDir) {
+  const a = src || {};
+  const kdir = String(kernelWfDir || '').replace(/\/+$/, '');
+  if (!kdir) throw new Error('mode=layer: the kernel_workflow dir is required');
+  const bad = LAYER_MODE_REFUSED.filter((k) => layerModeGiven(a[k]));
+  if (bad.length) throw new Error(`mode=layer does not take args.${bad.join(', args.')} (it nests no kernel_lane)`);
+  if (layerModeGiven(a.budget) && Number(a.budget) !== 0) {
+    throw new Error(`mode=layer runs no Optimize (args.budget must be 0 or absent, got '${a.budget}'): ` +
+      'the KF flow runs it later (top-level layer_author.js start_from=optimize)');
+  }
+  if (!layerModeGiven(a.task_dir)) throw new Error('mode=layer needs args.task_dir (a frozen layer task)');
+  if (!layerModeGiven(a.gpu_ids)) throw new Error('mode=layer needs args.gpu_ids (frozen TP groups of the task)');
+  const lm = String(layerModeGiven(a.layer_mode) ? a.layer_mode : 'author').trim().toLowerCase();
+  if (lm !== 'author' && lm !== 'requalify') throw new Error(`args.layer_mode must be author or requalify, got '${a.layer_mode}'`);
+  const out = {};
+  for (const k of LAYER_MODE_FORWARD) if (layerModeGiven(a[k])) out[k] = a[k];
+  for (const [k, v] of Object.entries(LAYER_MODE_SPEED_DEFAULTS)) if (out[k] == null) out[k] = v;
+  if (out.route == null) out.route = 'direct';
+  if (out.direct_fallback == null) out.direct_fallback = 'none';
+  return Object.assign(out, { budget: 0, mode: lm, workflow_dir: kdir, nested: true });
+}
+// <<LAYER-MODE-ARGS-END>>
+if (E2E_LAYER_MODE) {
+  const layerArgs = layerModeArgs(A, KERNEL_WF_DIR);
+  phase('Setup');
+  log(`mode=layer: nested layer_author.js (${layerArgs.mode}) on ${layerArgs.task_dir}, GPUs ${layerArgs.gpu_ids}`);
+  let lr = null, lerr = '';
+  try {
+    lr = await workflow({ scriptPath: `${KERNEL_WF_DIR}/layer/layer_author.js` }, layerArgs);
+  } catch (e) {
+    lerr = String(e && e.message ? e.message : e);
+  }
+  // the nested run leaves its run report to this level (as nestedRunReport in kernel_workflow.js)
+  if (LLM_STATS && lr && lr.eval_dir && lr.llm_timeline) {
+    const tp = `${lr.eval_dir}/reports/trace/agent_timeline.json`;
+    try {
+      await agent(`You are the file_writer. PHASE=persist_llm_stats.\n1. Use the Write tool to create "${tp}" with EXACTLY ` +
+        `this JSON, verbatim (create parent directories):\n\n\`\`\`json\n${JSON.stringify({ ...lr.llm_timeline, instance: lr.eval_dir })}` +
+        `\n\`\`\`\n\n2. Run (best-effort): python3 -B "${WORKFLOW_DIR}/../interface/geak_report.py" --eval-dir "${lr.eval_dir}"\n\n` +
+        `Return {"written": true, "path": "${tp}", "ok": <true if it exited 0>}.`, { phase: 'Setup',
+        label: 'file_writer:persist_llm_stats', schema: obj({ written: { type: 'boolean' }, path: { type: 'string' }, ok: { type: 'boolean' } }, []) });
+    } catch (e) { log(`mode=layer run report failed (non-fatal): ${e}`); }
+  }
+  const lst = lr ? String(lr.status || '') : 'error';
+  const adopted = !!lr && ['delivered', 'requalified', 'repaired'].includes(lst) && !!lr.handback && lr.handback.status === 'ok';
+  const lsp = lr && lr.optimize && lr.optimize.final_speedup != null ? lr.optimize.final_speedup
+    : (lr && lr.fuse && lr.fuse.seed_speedup != null ? lr.fuse.seed_speedup : null);
+  log(`mode=layer: ${lst} ${lsp}x${adopted ? '' : `; fallback native ${lerr.slice(0, 400)}`}`);
+  return {
+    mode: 'layer', task_dir: layerArgs.task_dir, layer_mode: layerArgs.mode,
+    validation_status: lr ? (lr.validation_status || lst) : 'error', status: lst,
+    adopted, fallback: adopted ? null : 'native',
+    speedup: lsp, direct_speed: lr && lr.direct ? lr.direct.speed || null : null,
+    guard: lr && lr.fuse ? { gate: lr.fuse.gate || null, gate_warnings: lr.fuse.gate_warnings || [] } : null,
+    handback: lr && lr.handback ? { status: lr.handback.status, dir: lr.handback.dir,
+      required_gpu_count: lr.handback.required_gpu_count ?? null, check: lr.handback.check || null } : null,
+    reason: lr ? lr.reason || '' : lerr, eval_dir: lr ? lr.eval_dir || '' : '',
+    layer_args: layerArgs, layer_result: lr,
+  };
 }
 
 // OP-IDENTITY GUARD: a fused-MoE / grouped-expert GEMM is optimized AS the fused op at its live

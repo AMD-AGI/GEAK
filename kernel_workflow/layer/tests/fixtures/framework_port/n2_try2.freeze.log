@@ -1,0 +1,40 @@
+[freeze_layer] scaffold: running
+[freeze_layer] scaffold: ok vendored; baseline_ref/model.py.orig; stub generated
+[freeze_layer] capture: running
+[freeze_layer] capture: FAIL prefix capture failed: ['synth_ref build exit 1: see /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/capture_csa_moe.out']
+$ bash /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/freeze_snap/kernel_workflow/scripts/gpu_lock.sh 4 /usr/bin/python3 /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py build --task /nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task
+Traceback (most recent call last):
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py", line 563, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py", line 547, in main
+    r = build(task, force=getattr(a, "force", False), timeout=a.timeout)
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/synth_ref.py", line 271, in build
+    pool.wait_ready()
+    ~~~~~~~~~~~~~~~^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/mp_harness.py", line 393, in wait_ready
+    self.ready = self._wait(names, "setup")
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/mp_harness.py", line 378, in _wait
+    self._fail(what)
+    ~~~~~~~~~~^^^^^^
+  File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/mp_harness.py", line 371, in _fail
+    raise RuntimeError(f"pool {self.label}: {what}; rank {r} exited {self.procs[r].returncode}:\n{tail}")
+RuntimeError: pool synth_ref: setup; rank 3 exited 1:
+~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank3]:                               engine=dict((meta.get("regime") or {}).get("engine") or {}))
+[rank3]:                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank3]:   File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/cases_vllm.py", line 765, in build
+[rank3]:     ref, pl_payload, pctor, self.prefix_info = pl.generate_for(task_dir, lmeta, rank, self.device)
+[rank3]:                                                ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank3]:   File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/prefix_live.py", line 486, in generate_for
+[rank3]:     ref = generate(veh, meta, man)
+[rank3]:   File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/prefix_live.py", line 864, in generate
+[rank3]:     eng = Engine(veh)
+[rank3]:   File "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/ver_robust/runs/n2_freeze/eval/layers/DeepSeek-V4-Flash_csa_moe_tp4_task/prefix_live.py", line 554, in __init__
+[rank3]:     from vllm.v1.worker.gpu.attn_utils import get_kv_cache_spec
+[rank3]: ImportError: cannot import name 'get_kv_cache_spec' from 'vllm.v1.worker.gpu.attn_utils' (/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/attn_utils.py)
+
+[freeze_layer] run records: failed
+FREEZE_EXIT 1 wall_s 102
+UT_FREEZE_DONE 2026-11-26T10:34:25Z

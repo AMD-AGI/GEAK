@@ -1,0 +1,807 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "triton_unfused_mxfp4_moe",
+  "identify": {
+    "log": "Using 'TRITON_UNFUSED' Mxfp4 MoE backend.",
+    "experts": "vllm.model_executor.layers.fused_moe.experts.gpt_oss_triton_kernels_moe.UnfusedOAITritonExperts (log 'Using UnfusedOAITritonExperts')",
+    "router": "vllm.model_executor.layers.fused_moe.router.fused_topk_bias_router.FusedTopKBiasRouter (sqrtsoftplus scoring, e_score_correction_bias or a token-id hash table)",
+    "note": "an MXFP4-weight (W4A16) MoE with sqrtsoftplus / hash routing on ROCm. Template-less knowledge ops router / experts (native_sources, facts and the ref block the O2 ref draft reads; recipes name them as native_fallback through contract_aliases.MOE_BACKEND_TO_KNOWLEDGE_TABLE) and, since OT-A2 / A3, the template-rule ops router_topk / moe_experts (deploy_map tables.triton_unfused_mxfp4_moe). The log token TRITON_UNFUSED is mapped in contract_aliases.MOE_BACKEND_TO_TABLE (OT integration), so the router / experts_ar template requests resolve against this table"
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-16",
+    "installed": "0.32.1rc1.dev602+g5d35ce393.rocm100 (the cited vllm/ files are byte-identical to the checkout; third_party/triton_kernels exists only in the installed package)"
+  },
+  "ops": {
+    "router": {
+      "template": null,
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/gate_linear.py",
+          "symbol": "GateLinear.forward",
+          "role": "the router GEMM tier: on gfx942 with a bf16 gate weight and fp32 out_dtype, torch.mm(x, W.T, out_dtype=float32)"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/router_factory.py",
+          "symbol": "create_fused_moe_router",
+          "role": "FusedTopKBiasRouter whenever e_score_correction_bias or hash_indices_table is set"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py",
+          "symbol": "fused_topk_bias, vllm_topk_softplus_sqrt, FusedTopKBiasRouter._compute_routing",
+          "role": "which top-k implementation sqrtsoftplus / hash routing takes (the torch fallback at the end serves softmax / sigmoid only)"
+        },
+        {
+          "file": "vllm/models/deepseek_v4/amd/model.py",
+          "symbol": "DeepseekV4MoE.__init__, DeepseekV4MoE.forward",
+          "role": "hash layers (layer index < num_hash_layers) get gate.tid2eid [vocab, top_k] int32 and no correction bias; the others get e_score_correction_bias (noaux_tc); routed_scaling_factor, renormalize = norm_topk_prob"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/dsv4_topk.py",
+          "symbol": "can_use_dsv4_topk, dsv4_topk",
+          "role": "the non-hash top-k used only when aiter MoE is off"
+        }
+      ],
+      "inputs": {},
+      "derived": {},
+      "op_params": {},
+      "ref": {
+        "note": "O2 (contract_ref_emit_moe): the float64 reference's parameters of this op, each from the facts it cites. The renormalisation (norm_topk_prob), the routed scale (moe_routed_scaling_factor) and top_k come from the config facts; requires_env names the deployment environment the path facts hold for (another value leaves the stage a stub).",
+        "requires_env": {"value": {"VLLM_ROCM_USE_AITER": "1"}, "facts": ["topk_path"]},
+        "logits_fmt": {"value": "fp32", "facts": ["gate_gemm"]},
+        "scoring": {"value": "sqrtsoftplus", "facts": ["score_routing", "hash_routing"]},
+        "tie": {"value": "lower_id", "facts": ["score_routing"]},
+        "unbias": {"value": "fp32_sub", "facts": ["score_routing"]},
+        "id_order": {"value": "score_desc", "facts": ["score_routing"]},
+        "hash_ids": {"value": "table_at_input_ids", "facts": ["hash_routing"]},
+        "weights_fmt": {"value": "fp32", "facts": ["score_routing", "hash_routing"]},
+        "routed_scale_on": {"value": "weights", "facts": ["scale_once"]},
+        "softplus_threshold": {"value": 20, "facts": ["score_routing"]}
+      },
+      "out_of_scope": [],
+      "facts": [
+        {
+          "id": "gate_gemm",
+          "claim": "The router logits are fp32: GateLinear (out_dtype float32) with a bf16 weight on gfx942 takes the 'cuBLAS' tier, torch.mm(x_bf16, W_bf16.T, out_dtype=float32) (hipBLASLt); the fp32-weight tiers (ROCm bf16x3, fp32 router GEMM) need an fp32 gate weight and the cuteDSL tiers need SM90+",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/router/gate_linear.py:116-176",
+            "vllm/model_executor/layers/fused_moe/router/gate_linear.py:279-353",
+            "vllm/models/deepseek_v4/amd/model.py:612-618"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen DeepSeek-V4-Flash tasks hold ffn.gate.weight as bf16 [256, 4096]"
+        },
+        {
+          "id": "topk_path",
+          "claim": "With VLLM_ROCM_USE_AITER=1 and VLLM_ROCM_USE_AITER_MOE (default True) is_fused_moe_enabled() holds, so sqrtsoftplus routing (hash or not) runs ops.topk_hash_softplus_sqrt = torch.ops._moe_C.topk_softplus_sqrt (csrc/moe/topk_softplus_sqrt_kernels.cu); with aiter MoE off a non-hash layer takes dsv4_topk when can_use_dsv4_topk holds, and a hash layer the same C++ op",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/router/router_factory.py:229-243",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:74-103",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:168-251",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:280-305",
+            "vllm/_aiter_ops.py:2321-2322",
+            "vllm/envs.py:1300-1302",
+            "vllm/_custom_ops.py:2429-2456"
+          ],
+          "status": "source_read",
+          "checked": "read; the T6 r3 regime sets VLLM_ROCM_USE_AITER=1 only"
+        },
+        {
+          "id": "score_routing",
+          "claim": "topk_softplus_sqrt, score layers: s_e = sqrt(softplus(logit_e)) in fp32 with softplus = logit for logit > 20 else __logf(1 + __expf(logit)), NaN -> 0; selection by s_e + bias_e, top_k iterations of an argmax whose ties go to the lower expert index; each weight is the selected (s + bias) - bias in fp32 (not s itself), renormalised by the sum of the selected weights (when norm_topk_prob) and multiplied by routed_scaling_factor",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:495-626"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "hash_routing",
+          "claim": "topk_softplus_sqrt, hash layers: the expert ids are tid2eid[input_id] (int32 [vocab, top_k]; input_ids cast to the table dtype); weights = sqrt(softplus(logit)) of those experts (same softplus as score_routing, no bias), renormalised by their sum and multiplied by routed_scaling_factor; ids keep the table's column order",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:412-494",
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:897-930",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:154-160",
+            "vllm/models/deepseek_v4/amd/model.py:626-643"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen swa_hash / csa_hash tasks hold ffn.gate.tid2eid and pass input_ids (int32) as a layer argument"
+        },
+        {
+          "id": "scale_once",
+          "claim": "routed_scaling_factor is applied once, in the router weights: FusedMoEFactory's apply_routed_scale_to_output defaults to False, so the MoE runner's own output scale is 1.0",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/layer.py:136",
+            "vllm/model_executor/layers/fused_moe/layer.py:316-325",
+            "vllm/model_executor/layers/fused_moe/layer.py:455-465",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:403-420"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    },
+    "router_topk": {
+      "template": "router_topk",
+      "note": "OT-A2 (2026-11-18): the template rules of the router stage on this backend (score-routed and hash-routed sqrtsoftplus layers). The knowledge op 'router' above stays as it is: recipes cite it as native_fallback. The facts below repeat the ones of 'router' that these rules rest on (a rule cites facts of its own op). config.topk_method is deliberately not an input: on the topk_softplus_sqrt path vLLM never reads it for routing; it only decides whether the model creates e_score_correction_bias (deepseek_v4/amd/model.py:644-651, noaux_tc on a non-hash layer), and that bias's presence is read straight from the Freeze weight index (input correction_bias). Review fix (2026-11-18): the router GEMM is in scope only on gfx942 with a bf16 gate weight (input gfx; fact gate_gemm), and the backend's zero-sum renormalisation guard is stated (renorm_guard).",
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/gate_linear.py",
+          "symbol": "GateLinear.forward",
+          "role": "the router GEMM: on gfx942 with a bf16 gate weight and fp32 out_dtype, torch.mm(x, W.T, out_dtype=float32)"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/router_factory.py",
+          "symbol": "create_fused_moe_router",
+          "role": "FusedTopKBiasRouter whenever e_score_correction_bias or hash_indices_table is set"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py",
+          "symbol": "fused_topk_bias, vllm_topk_softplus_sqrt, FusedTopKBiasRouter._compute_routing",
+          "role": "sqrtsoftplus routing (hash or not) with aiter's fused MoE on: the C++ op topk_softplus_sqrt (kernel topkGatingSoftplusSqrt in the vLLM source tree's csrc/moe/topk_softplus_sqrt_kernels.cu -- ROCm: the generic kernel, launchDsv4HashTopk is CUDA-only; sqrt(softplus) scores, the biased argmax top-k or the tid2eid lookup, renormalisation and routed scale; not an installed file, so cited in the facts' source lines, not as a native source)"
+        }
+      ],
+      "inputs": {
+        "scoring_func": {
+          "how": "the scoring_func the model passes to FusedMoE (collect_facts router_scoring: the MoE call's keyword, else config.scoring_func)"
+        },
+        "renormalize": {
+          "how": "the renormalize the model passes to FusedMoE (collect_facts router_renormalize; typically config.norm_topk_prob)"
+        },
+        "topk": {
+          "how": "moe_config.experts_per_token (collect_facts topk)"
+        },
+        "n_experts": {
+          "how": "global_num_experts = router_logits.shape[-1] (collect_facts n_experts)"
+        },
+        "logits_dtype": {
+          "how": "router_logits.dtype at the call as fp32 / bf16 / fp16 (collect_facts router_logits_dtype: the MoE call's router_logits_dtype keyword, else the gate's output dtype)"
+        },
+        "gate_weight_dtype": {
+          "how": "the dtype of the router's gate weight in the Freeze weight index (role $weight, tensor 'weight') as bf16 / fp32; the gate GEMM is model code (GateLinear), not this backend"
+        },
+        "gfx": {
+          "how": "the device arch the golden ran on (meta.gfx / collect_facts gfx), e.g. gfx942: GateLinear picks its GEMM tier by it (gfx950 routes bf16 and fp32 gate weights to other kernels)"
+        },
+        "correction_bias": {
+          "how": "the layer holds an e_score_correction_bias next to the gate weight (weight_present, role $weight, tensor 'e_score_correction_bias')",
+          "default": "False"
+        },
+        "bias_dtype": {
+          "how": "the correction bias's dtype in the Freeze weight index (weight_dtype, role $weight, tensor 'e_score_correction_bias'); only read with a bias",
+          "default": "None"
+        },
+        "hash_routing": {
+          "how": "the layer passes a token-id -> expert-ids table as hash_indices_table (collect_facts has_hash_router: a tensor of weight role mlp.router_hash_table)",
+          "default": "False"
+        },
+        "hash_table_dtype": {
+          "how": "the table's dtype in the Freeze weight index (weight_dtype of the tensor of role mlp.router_hash_table, e.g. role $weight tensor 'tid2eid') as int32 / int64; only read with hash routing",
+          "default": "None"
+        },
+        "routed_scaling_factor": {
+          "how": "routed_scaling_factor the model passes to FusedMoE (collect_facts moe_routed_scaling_factor: the keyword resolved against the config, 1.0 when absent)"
+        },
+        "apply_routed_scale_to_output": {
+          "how": "apply_routed_scale_to_output the model passes to FusedMoE (collect_facts moe_apply_routed_scale_to_output; FusedMoEFactory's default False); None = not known",
+          "default": "None"
+        },
+        "use_aiter": {
+          "how": "envs.VLLM_ROCM_USE_AITER of the process that produced the golden (meta.regime.env)",
+          "default": "False"
+        },
+        "use_aiter_moe": {
+          "how": "envs.VLLM_ROCM_USE_AITER_MOE of that process (meta.regime.env; vLLM's default True)",
+          "default": "True"
+        },
+        "vision_layers": {
+          "how": "config.vision_n_layers (absent: 0): with vision layers the router also takes bias_vl and routes image sentinel tokens with it",
+          "default": "0"
+        },
+        "fused_shared_experts": {
+          "how": "the router appends fused shared-expert slots (num_fused_shared_experts > 0: VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS on and the shared expert fuse-compatible); the frozen router output then has topk + n_shared columns",
+          "default": "False"
+        }
+      },
+      "derived": {
+        "aiter_moe": "use_aiter and use_aiter_moe",
+        "rsf": "1.0 if routed_scaling_factor is None else float(routed_scaling_factor)",
+        "router_scale": "rsf if apply_routed_scale_to_output == False else 1.0",
+        "score_bias": "bool(correction_bias) and not hash_routing"
+      },
+      "op_params": {
+        "n_experts": {
+          "expr": "n_experts",
+          "facts": []
+        },
+        "scoring": {
+          "expr": "'sqrtsoftplus'",
+          "facts": [
+            "topk_path",
+            "score_routing",
+            "hash_routing"
+          ]
+        },
+        "logits_fmt": {
+          "expr": "'' if logits_dtype == 'fp32' else 'bf16'",
+          "facts": [
+            "gate_gemm",
+            "logits_input"
+          ]
+        },
+        "weight_fmt": {
+          "expr": "gate_weight_dtype",
+          "facts": [
+            "gate_gemm"
+          ]
+        },
+        "bias_fmt": {
+          "expr": "'fp32' if score_bias else ''",
+          "facts": [
+            "score_routing",
+            "bias_fp32"
+          ]
+        },
+        "n_group": {
+          "expr": "1",
+          "facts": [
+            "score_routing"
+          ]
+        },
+        "topk_group": {
+          "expr": "1",
+          "facts": [
+            "score_routing"
+          ]
+        },
+        "group_score": {
+          "expr": "''",
+          "facts": [
+            "score_routing"
+          ]
+        },
+        "renormalize": {
+          "expr": "bool(renormalize)",
+          "facts": [
+            "score_routing",
+            "hash_routing"
+          ]
+        },
+        "routed_scale": {
+          "expr": "router_scale",
+          "facts": [
+            "scale_once"
+          ]
+        },
+        "tie_break": {
+          "expr": "'lower_id'",
+          "facts": [
+            "score_routing"
+          ]
+        },
+        "id_order": {
+          "expr": "'table' if hash_routing else 'score_desc'",
+          "facts": [
+            "score_routing",
+            "hash_routing"
+          ]
+        },
+        "unbias": {
+          "expr": "'fp32_sub' if score_bias else ''",
+          "facts": [
+            "score_routing"
+          ]
+        },
+        "renorm_eps": {
+          "expr": "0.0",
+          "facts": [
+            "score_routing",
+            "hash_routing"
+          ]
+        },
+        "weight_out_fmt": {
+          "expr": "'fp32'",
+          "facts": [
+            "weights_fp32"
+          ]
+        },
+        "selection": {
+          "expr": "'table' if hash_routing else 'topk'",
+          "facts": [
+            "hash_routing"
+          ]
+        },
+        "table_fmt": {
+          "expr": "(hash_table_dtype or '') if hash_routing else ''",
+          "facts": [
+            "hash_routing"
+          ]
+        },
+        "renorm_guard": {
+          "expr": "'nonpos_one'",
+          "facts": [
+            "renorm_guard"
+          ]
+        }
+      },
+      "out_of_scope": [
+        {
+          "when": "scoring_func != 'sqrtsoftplus'",
+          "why": "only the sqrtsoftplus path (topk_softplus_sqrt) of FusedTopKBiasRouter is read here; its softmax / sigmoid paths (aiter biased_grouped_topk, the torch fallback) are not"
+        },
+        {
+          "when": "not aiter_moe and not hash_routing",
+          "why": "with aiter's fused MoE off a score-routed sqrtsoftplus layer may take dsv4_topk (can_use_dsv4_topk), which is not read"
+        },
+        {
+          "when": "(vision_layers or 0) > 0",
+          "why": "vision layers route image sentinel tokens with bias_vl (topk_softplus_sqrt use_vl_bias rows), not modelled"
+        },
+        {
+          "when": "fused_shared_experts",
+          "why": "fused shared-expert slots appended to the routed top-k are not this template's output"
+        },
+        {
+          "when": "rsf != 1.0 and apply_routed_scale_to_output is None",
+          "why": "whether the router or the runner applies routed_scaling_factor (apply_routed_scale_to_output) is not known"
+        },
+        {
+          "when": "logits_dtype not in ['fp32', 'bf16']",
+          "why": "router logits are fp32 or bf16 here (the kernel also reads fp16, not modelled)"
+        },
+        {
+          "when": "gate_weight_dtype != 'bf16'",
+          "why": "only a bf16 gate weight's router GEMM is read (GateLinear tier 6 on gfx942: torch.mm out_dtype fp32); an fp32 gate weight takes another tier (ROCm bf16x3 / fp32_router_gemm on gfx950, F.linear in fp32 on gfx942), which is not read"
+        },
+        {
+          "when": "gfx != 'gfx942'",
+          "why": "only gfx942's router GEMM is read; on gfx950 a bf16 gate weight goes to fp32_router_gemm_dispatch and an fp32 one to the bf16x3 / fp32 router GEMMs (gate_linear.py:115-128, :160-171, :296-357), not read; other archs not read"
+        },
+        {
+          "when": "score_bias and bias_dtype != 'fp32'",
+          "why": "topk_softplus_sqrt reads the correction bias as fp32 (const float*); another dtype is not a deployment it runs"
+        },
+        {
+          "when": "hash_routing and hash_table_dtype not in ['int32', 'int64']",
+          "why": "the hash table is int32 or int64 (topk_softplus_sqrt dispatches on those two)"
+        },
+        {
+          "when": "n_experts not in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 192, 320, 384, 448, 576]",
+          "why": "topk_softplus_sqrt has no kernel for that expert count (TORCH_CHECK 'Unsupported expert number')"
+        }
+      ],
+      "facts": [
+        {
+          "id": "gate_gemm",
+          "claim": "The router logits are fp32: GateLinear (out_dtype float32) with a bf16 weight on gfx942 takes tier 6, torch.mm(x_bf16, W_bf16.T, out_dtype=float32) (hipBLASLt). Not read, and out of scope here: on gfx950 the same bf16 weight goes to fp32_router_gemm_dispatch (tier 6's gfx950 branch, gate_linear.py:347-349), and an fp32 weight to tier 5 (rocm_bf16x3_router_gemm, gfx950 only: bf16x3_router_gemm_rocm.platform_supported) or tier 2 (fp32_router_gemm_dispatch, gfx950); an fp32 weight on gfx942 has no specialised tier and falls to tier 7 (x cast to fp32, F.linear in fp32); the cuteDSL tiers need SM90+",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/router/gate_linear.py:100-176",
+            "vllm/model_executor/layers/fused_moe/router/gate_linear.py:279-370",
+            "vllm/model_executor/layers/fused_moe/router/bf16x3_router_gemm_rocm.py:66-75",
+            "vllm/models/deepseek_v4/amd/model.py:612-618",
+            "vllm/models/deepseek_v4/amd/model.py:760-775"
+          ],
+          "status": "source_read",
+          "checked": "read (review fix 2026-11-18: the gfx950 and fp32-weight tiers re-read and put out of scope); the frozen DeepSeek-V4-Flash tasks hold ffn.gate.weight as bf16 [256, 4096] and ran on gfx942; collect_facts router_logits_dtype fp32"
+        },
+        {
+          "id": "topk_path",
+          "claim": "With VLLM_ROCM_USE_AITER=1 and VLLM_ROCM_USE_AITER_MOE (default True) is_fused_moe_enabled() holds, so sqrtsoftplus routing (hash or not) runs ops.topk_hash_softplus_sqrt = torch.ops._moe_C.topk_softplus_sqrt; with aiter MoE off a non-hash layer takes dsv4_topk when can_use_dsv4_topk holds (not read), a hash layer the same C++ op",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/router/router_factory.py:229-243",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:74-103",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:141-251",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:280-305",
+            "vllm/_aiter_ops.py:2321-2322",
+            "vllm/envs.py:1300-1302",
+            "vllm/_custom_ops.py:2429-2456"
+          ],
+          "status": "source_read",
+          "checked": "read; the T5b / T6 regime sets VLLM_ROCM_USE_AITER=1 only"
+        },
+        {
+          "id": "score_routing",
+          "claim": "topk_softplus_sqrt, score rows: s_e = sqrt(softplus(logit_e)) in fp32 with softplus = logit for logit > 20 else __logf(1 + __expf(logit)) (the 1 + e^l add in fp32, not log1p), NaN -> 0; selection by s_e + bias_e (fp32), top_k rounds of an argmax whose ties go to the lower expert index (lane-local '>' then the butterfly's lower id), picks written in pick order; each weight is the selected (s + bias) - bias in fp32, renormalised by the sum of the selected weights (when renormalize; denominator sum > 0 ? sum : 1, no epsilon) as w * (routed_scaling_factor / sum); no expert groups",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:412-414",
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:495-626"
+          ],
+          "status": "one_model",
+          "checked": "read, and run: the real op (installed vLLM, gfx942) vs the router_topk bench native's arithmetic on the same fp32 logits -- ids equal (with exact ties from duplicated columns: lower id; logits over [-30, 30]), weights 1.4e-7 - 2.4e-7 relative (<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.json)"
+        },
+        {
+          "id": "hash_routing",
+          "claim": "topk_softplus_sqrt, hash rows: the expert ids are tid2eid[input_id] (int32 or int64 [vocab, top_k], input_ids cast to the table dtype by fused_topk_bias), written in the table's column order; weights = sqrt(softplus(logit)) of those experts (same form as score_routing, no bias; a repeated expert is counted twice), renormalised by their sum (when renormalize; sum > 0 ? sum : 1) and multiplied by routed_scaling_factor",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:412-494",
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:897-930",
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:154-160",
+            "vllm/models/deepseek_v4/amd/model.py:626-643"
+          ],
+          "status": "one_model",
+          "checked": "read, and run: the real op vs the bench native's table arithmetic -- ids equal, weights 2.8e-7 - 7.6e-7 relative (int32 and int64 tables, a repeated expert, logits over [-30, 30]); all-NaN logits give 0 weights (<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.json). The frozen swa_hash / csa_hash tasks hold ffn.gate.tid2eid int32 [129280, 6] and pass input_ids (int32) as a layer argument"
+        },
+        {
+          "id": "renorm_guard",
+          "claim": "topk_softplus_sqrt renormalises (when renormalize) by denom = selected_sum > 0 ? selected_sum : 1 and multiplies each weight by routed_scaling_factor / denom, no epsilon, on both the hash rows and the score rows: a row whose selected scores are all 0 (every selected logit NaN, or below about -104 where expf underflows) gets weights 0, not NaN. Template op_params renorm_guard 'nonpos_one'",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:457-470",
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:612-621"
+          ],
+          "status": "one_model",
+          "checked": "read, and run: the real op with renormalize on and all-NaN logits gives weights 0 on the hash and the score path, and router_topk's op_model.native with renorm_guard 'nonpos_one' gives the same; without the guard the native gives NaN (<dev>/op_tpl_dev_v3/A2/probe/probe_real_op.json)"
+        },
+        {
+          "id": "logits_input",
+          "claim": "topk_softplus_sqrt reads fp32, fp16 or bf16 logits and converts each to float before scoring; a bf16 router output is therefore scored as bf16-rounded logits",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:355-410",
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:999-1019"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "bias_fp32",
+          "claim": "the correction bias is read as a float pointer (correction_bias.value().const_data_ptr<float>()); DeepseekV4MoE creates it as an fp32 parameter",
+          "source": [
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:860-864",
+            "vllm/models/deepseek_v4/amd/model.py:644-651"
+          ],
+          "status": "source_read",
+          "checked": "read; the frozen score-routed tasks hold ffn.gate.e_score_correction_bias fp32 [256]"
+        },
+        {
+          "id": "weights_fp32",
+          "claim": "topk_weights is allocated float32 and written as float by the kernel; ids int32 (indices_type None)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/router/fused_topk_bias_router.py:280-305",
+            "csrc/moe/topk_softplus_sqrt_kernels.cu:897-930"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "scale_once",
+          "claim": "routed_scaling_factor is applied once, in the router weights: FusedMoEFactory's apply_routed_scale_to_output defaults to False, so the router gets the factor and the MoE runner's own output scale is 1.0",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/layer.py:136",
+            "vllm/model_executor/layers/fused_moe/layer.py:316-325",
+            "vllm/model_executor/layers/fused_moe/layer.py:455-465",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:403-420"
+          ],
+          "status": "source_read",
+          "checked": "read; collect_facts moe_apply_routed_scale_to_output False on the T5b tasks"
+        }
+      ]
+    },
+    "experts": {
+      "template": null,
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py",
+          "symbol": "UnfusedOAITritonExperts.apply, UnfusedOAITritonExperts.activation, make_routing_data, _tk38_routing_data",
+          "role": "the triton_kernels 3.8 branch: w13 matmul, separate activation, w2 matmul with the router weights as gammas, fp32 index_add over the top-k"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py",
+          "symbol": "select_deepseek_v4_mxfp4_moe_backend, backend_to_kernel_cls, convert_weight_to_mxfp4_moe_kernel_format, make_mxfp4_moe_quant_config",
+          "role": "ROCm DSv4 priority [AITER_MXFP4_BF16, TRITON_UNFUSED], the W4A16 quant config with gemm1_clamp_limit = swiglu_limit, and no gate/up interleave for TRITON_UNFUSED"
+        },
+        {
+          "file": "vllm/model_executor/layers/quantization/utils/mxfp4_utils.py",
+          "symbol": "_swizzle_mxfp4",
+          "role": "the stored weight / scale layout (transposed, StridedLayout on gfx942)"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/utils.py",
+          "symbol": "swiglu_limit_func, _swiglu_limit_torch",
+          "role": "the routed experts' clamped SwiGLU on ROCm"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/runner/moe_runner.py",
+          "symbol": "MoERunner._maybe_reduce_final_output",
+          "role": "shared + routed output added in bf16, then one TP all-reduce"
+        },
+        {
+          "external": "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul.py",
+          "symbol": "matmul",
+          "role": "the triton_kernels 3.8 matmul (bf16 activations x MXFP4 weights, output in the activation dtype)"
+        },
+        {
+          "external": "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul_details/_matmul.py",
+          "symbol": "_matmul",
+          "role": "the matmul epilogue: fp32 accumulator times gammas before the store"
+        }
+      ],
+      "inputs": {},
+      "derived": {},
+      "op_params": {},
+      "ref": {
+        "note": "O2 (contract_ref_emit_moe): the float64 reference's parameters of this op, each from the facts it cites. Per-gfx values are keyed by gfx prefix; a gfx not listed has no reference parameters (the stage stays a stub). act_clamp 'swiglu_limit': gate clamped above and up both ways at the config's swiglu limit (fact moe_act_limit); act_inner_round '': the activation is not rounded inside (one rounding to act_fmt).",
+        "w_storage": {"value": {"gfx942": "mxfp4_strided"}, "facts": ["weight_layout"]},
+        "experts_per_rank": {"value": "all", "facts": ["weight_layout"]},
+        "gate_up": {"value": "concat", "facts": ["weight_layout"]},
+        "act": {"value": "silu", "facts": ["activation", "backend_choice"]},
+        "act_clamp": {"value": "swiglu_limit", "facts": ["activation", "backend_choice"]},
+        "act_inner_round": {"value": "", "facts": ["activation"]},
+        "gu_fmt": {"value": "bf16", "facts": ["kernels_version"]},
+        "act_fmt": {"value": "bf16", "facts": ["activation", "kernels_version"]},
+        "gamma": {"value": "before_store", "facts": ["kernels_version"]},
+        "down_fmt": {"value": "bf16", "facts": ["kernels_version"]},
+        "sum_acc": {"value": "fp32", "facts": ["kernels_version"]},
+        "sum_fmt": {"value": "bf16", "facts": ["kernels_version"]},
+        "combine_fmt": {"value": "bf16", "facts": ["combine"]}
+      },
+      "out_of_scope": [],
+      "facts": [
+        {
+          "id": "backend_choice",
+          "claim": "For a DeepseekV4 routing method on ROCm the MXFP4 MoE backend is the first supported of [AITER_MXFP4_BF16, TRITON_UNFUSED] and the choice is logged as \"Using '<backend>' Mxfp4 MoE backend.\"; TRITON_UNFUSED maps to UnfusedOAITritonExperts and a W4A16 config (bf16 activations, MXFP4 weights, gemm1_clamp_limit = swiglu_limit)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:255-260",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:538-539",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:763-829",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:2180-2202"
+          ],
+          "status": "one_model",
+          "checked": "read; the T5 and T6 r3 DeepSeek-V4-Flash gfx942 server logs print \"Using 'TRITON_UNFUSED' Mxfp4 MoE backend.\" and 'Using UnfusedOAITritonExperts'"
+        },
+        {
+          "id": "weight_layout",
+          "claim": "TRITON_UNFUSED keeps the checkpoint's gate/up order (no interleave): w13 rows are [gate (w1) | up (w3)] of the TP shard; _swizzle_mxfp4 transposes values and scales so K is dim 1 and, on gfx942 with triton_kernels 3.8, uses StridedLayout(-2) values and StridedLayout scales (no swizzle). Stored per rank: w13 uint8 [E, K/2, 2N] (strides (K/2 * 2N, 1, K/2)), w13 scales uint8 E8M0 [E, K/32, 2N]; w2 [E, N/2, H], scales [E, N/32, H]; all experts on every rank (TP, no EP)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:1876-1940",
+            "vllm/model_executor/layers/quantization/utils/mxfp4_utils.py:65-171"
+          ],
+          "status": "one_model",
+          "checked": "verified on the csa_tp4 r3 frozen task (rank0, experts 0 / 7 / 255) against the checkpoint: w13 == cat(w1[:512], w3[:512])^T, its scales likewise, w2 == w2[:, :256]^T byte for byte (T6/c_work/c2_scripts/check_mxfp4_layout.py)"
+        },
+        {
+          "id": "kernels_version",
+          "claim": "The installed triton_kernels is vllm.third_party.triton_kernels without matmul_ogs, i.e. API generation '3.8', so UnfusedOAITritonExperts.apply takes its 3.8 branch: inter = matmul(x, w13) stored bf16 (output dtype = activation dtype, fp32 accumulation), activation into a bf16 buffer, down = matmul(act, w2, gammas = router weights in fp32: no bf16 rounding of the weights on this branch) stored bf16, then out = bf16(fp32 index_add of the top_k down rows per token, in expert-sorted order)",
+          "source": [
+            "vllm/utils/import_utils.py:560-587",
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:850-881",
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:1304-1386"
+          ],
+          "external": [
+            "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul.py:316-321",
+            "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul.py:393-394",
+            "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul_details/_matmul.py:535-559"
+          ],
+          "status": "source_read",
+          "checked": "read; vllm/third_party/triton_kernels has matmul.py and no matmul_ogs.py in the installed package"
+        },
+        {
+          "id": "activation",
+          "claim": "The routed experts' activation is SILU with gemm1_clamp_limit = swiglu_limit: swiglu_limit_func without topk_ids on ROCm runs _swiglu_limit_torch, gate = clamp(g, max=L), up = clamp(u, -L, L), out = silu(gate) * up on the first / second half of the bf16 w13 output. _swiglu_limit_torch is wrapped in torch.compile(dynamic=True, backend='inductor'), whose generated kernel computes the bf16 chain in fp32 and rounds once to bf16 (inductor's default upcast; not read in the inductor source)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:1220-1263",
+            "vllm/model_executor/layers/fused_moe/utils.py:584-599",
+            "vllm/model_executor/layers/fused_moe/utils.py:687-702",
+            "vllm/platforms/interface.py:172"
+          ],
+          "status": "source_read",
+          "checked": "read; the single rounding is measured, not read: the mlp check on t5b_csa_moe steps 0-5 (o2_dev_v3/rev_moe_num_ablate, check.json per variant) gives 0.0034 with one bf16 rounding of the activation and 0.0164 with silu(gate) stored bf16 before the product; interleaved gate | up gives 2.94 (FAIL)"
+        },
+        {
+          "id": "combine",
+          "claim": "The shared expert (DeepseekV4MLP, reduce_results=False) runs beside the routed experts; the runner adds shared_output + routed_output in bf16 and all-reduces the sum once over TP",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:698-711",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:770-800",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:483-517"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        }
+      ]
+    },
+    "moe_experts": {
+      "template": "moe_experts",
+      "native_sources": [
+        {
+          "file": "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py",
+          "symbol": "UnfusedOAITritonExperts.apply, UnfusedOAITritonExperts.activation, make_routing_data, _tk38_routing_data",
+          "role": "the triton_kernels 3.8 branch: w13 matmul (bf16 out), the clamped SwiGLU into a bf16 buffer, the w2 matmul with the fp32 router weights as gammas (bf16 out), fp32 index_add over the top-k, bf16 output"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py",
+          "symbol": "select_deepseek_v4_mxfp4_moe_backend, convert_weight_to_mxfp4_moe_kernel_format, make_mxfp4_moe_quant_config, make_mxfp4_moe_kernel",
+          "role": "TRITON_UNFUSED backend choice, no gate/up interleave, W4A16 quant config with gemm1_clamp_limit = swiglu_limit, the prepare/finalize class"
+        },
+        {
+          "file": "vllm/model_executor/layers/quantization/utils/mxfp4_utils.py",
+          "symbol": "_swizzle_mxfp4",
+          "role": "the stored weight / scale layout (transposed, StridedLayout on gfx942)"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/utils.py",
+          "symbol": "swiglu_limit_func, _swiglu_limit_torch",
+          "role": "the routed experts' clamped SwiGLU on ROCm (torch.compile inductor)"
+        },
+        {
+          "file": "vllm/model_executor/layers/fused_moe/runner/moe_runner.py",
+          "symbol": "MoERunner._fused_output_is_reduced, _maybe_reduce_shared_expert_output, _maybe_reduce_final_output",
+          "role": "shared + routed output added in bf16, then one TP all-reduce of the sum (the fused output is not reduced by the no-DP/EP finalize)"
+        },
+        {
+          "external": "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul_details/_matmul.py",
+          "symbol": "_matmul",
+          "role": "the matmul epilogue: fp32 accumulator times the gammas before the store in the output dtype"
+        }
+      ],
+      "inputs": {
+        "gfx": {"how": "the device arch"},
+        "tp": {"how": "tensor-parallel size"},
+        "triton_kernels_version": {"how": "the triton_kernels MoE-API generation importable in the serving process: vllm.utils.import_utils.get_triton_kernels_version() ('3.8' when triton_kernels.matmul_ogs does not import; vllm/utils/import_utils.py:570-587). Freeze fact triton_kernels_version (SHARED_REQUESTS OT-A3 R3)"},
+        "prepare_finalize": {"how": "the MoE prepare/finalize class the server logged ('Using <X>' at oracle/mxfp4.py:2303, e.g. MoEPrepareAndFinalizeNoDPEPModular). Freeze fact moe_prepare_finalize read off server.log (SHARED_REQUESTS OT-A3 R3)"},
+        "activation": {"how": "the layer's MoEActivation (FusedMoE / FusedMoEFactory activation keyword; silu when not passed)"},
+        "gemm1_clamp_limit": {"how": "quant_config.gemm1_clamp_limit = the swiglu_limit the model passes to FusedMoEFactory (oracle/mxfp4.py:2181-2201; DeepseekV4MoE passes config.swiglu_limit); None when the model passes none", "default": "None"},
+        "has_bias": {"how": "the experts have w13 / w2 biases (quant_config.w1_bias / w2_bias)", "default": "False"},
+        "apply_router_weight_on_input": {"how": "apply_router_weight_on_input of the call (then the gammas go to the w13 matmul)", "default": "False"},
+        "expert_parallel": {"how": "an expert_map is passed (EP)", "default": "False"},
+        "fuse_shared_into_routed": {"how": "the model fuses the shared expert into the routed experts (DeepseekV4MoE is_fused_shared_expert_enabled / fuse_heterogeneous_shared_expert); then no separate shared stage exists", "default": "False"},
+        "hidden_dtype": {"how": "hidden_states.dtype", "default": "'bf16'"},
+        "w13_stride": {"how": "w13_weight.storage.data.stride() as [e, k, n] ([E, H/2, 2I] uint8, k contiguous)"},
+        "w13_scale_stride": {"how": "quant_method.moe_quant_config._w1.scale.b_mx_scale.storage.data.stride() as [e, k, n] ([E, H/32, 2I] uint8 e8m0)"},
+        "w2_stride": {"how": "w2_weight.storage.data.stride() as [e, k, n] ([E, I/2, H])"},
+        "w2_scale_stride": {"how": "quant_method.moe_quant_config._w2.scale.b_mx_scale.storage.data.stride() as [e, k, n] ([E, I/32, H])"},
+        "local_experts": {"how": "the experts this rank holds: w13_weight.storage.data.shape[0] (all experts under TP without EP)"},
+        "inter_per_rank": {"how": "the intermediate columns this rank holds (as allocated, padding included): w2_weight.storage.data.shape[1] * 2"},
+        "shared_in_stage": {"how": "the recipe feeds the shared experts' output into this stage as an addend port (V9; the stage has an input marked role 'addend')", "default": "False"},
+        "routed_scaling_factor": {"how": "routed_scaling_factor the model passes to FusedMoE (None if the model sets none)", "default": "None"},
+        "apply_routed_scale_to_output": {"how": "apply_routed_scale_to_output the model passes to FusedMoE (then the runner, not the router, scales the experts' output)", "default": "False"}
+      },
+      "derived": {
+        "runner_scale": "float(routed_scaling_factor) if (apply_routed_scale_to_output and routed_scaling_factor is not None) else 1.0",
+        "fused_reduced": "prepare_finalize not in ['MoEPrepareAndFinalizeNoDPEPModular']"
+      },
+      "op_params": {
+        "w_fmt": {"expr": "'mxfp4'", "facts": ["backend_choice"]},
+        "w_group": {"expr": "32", "facts": ["weight_layout"]},
+        "scale_fmt": {"expr": "'e8m0'", "facts": ["weight_layout"]},
+        "scale_swizzle": {"expr": "''", "facts": ["weight_layout"]},
+        "w13_strides": {"expr": "{'e': w13_stride[0], 'k': w13_stride[1], 'n': w13_stride[2]}", "facts": ["weight_layout"]},
+        "w13_scale_strides": {"expr": "{'e': w13_scale_stride[0], 'k': w13_scale_stride[1], 'n': w13_scale_stride[2]}", "facts": ["weight_layout"]},
+        "w2_strides": {"expr": "{'e': w2_stride[0], 'k': w2_stride[1], 'n': w2_stride[2]}", "facts": ["weight_layout"]},
+        "w2_scale_strides": {"expr": "{'e': w2_scale_stride[0], 'k': w2_scale_stride[1], 'n': w2_scale_stride[2]}", "facts": ["weight_layout"]},
+        "gate_up": {"expr": "'concat'", "facts": ["weight_layout"]},
+        "act": {"expr": "activation", "facts": ["activation"]},
+        "act_alpha": {"expr": "1.0", "facts": ["activation"]},
+        "act_limit": {"expr": "float(gemm1_clamp_limit) if gemm1_clamp_limit is not None else None", "facts": ["activation", "act_rounding"]},
+        "act_residual": {"expr": "False", "facts": ["activation"]},
+        "gu_fmt": {"expr": "'bf16'", "facts": ["kernels_version"]},
+        "gate_act_fmt": {"expr": "''", "facts": ["activation", "act_rounding"]},
+        "acc": {"expr": "'fp32'", "facts": ["kernels_version"]},
+        "bias_fmt": {"expr": "''", "facts": ["kernels_version"]},
+        "inter_fmt": {"expr": "'bf16'", "facts": ["kernels_version", "act_rounding"]},
+        "gamma_at": {"expr": "'gemm2_out'", "facts": ["kernels_version", "gammas"]},
+        "expert_out_fmt": {"expr": "'bf16'", "facts": ["kernels_version", "gammas"]},
+        "combine_fmt": {"expr": "'fp32'", "facts": ["kernels_version"]},
+        "out_fmt": {"expr": "'bf16'", "facts": ["kernels_version"]},
+        "n_experts": {"expr": "local_experts", "facts": ["weight_layout"]},
+        "inter": {"expr": "inter_per_rank", "facts": ["weight_layout"]},
+        "out_scale": {"expr": "runner_scale", "facts": ["combine"]},
+        "addend": {"expr": "'bf16' if shared_in_stage else ''", "facts": ["combine"]},
+        "addend_at": {"expr": "'partial'", "facts": ["combine", "prepare_finalize"]},
+        "act_beta": {"expr": "0.0", "facts": ["activation"]},
+        "act_linear_beta": {"expr": "None", "facts": ["activation"]}
+      },
+      "out_of_scope": [
+        {"when": "gfx != 'gfx942'", "why": "the StridedLayout (unswizzled) values and scales are read on gfx942 with triton_kernels 3.8 only; other archs swizzle (_swizzle_mxfp4)"},
+        {"when": "triton_kernels_version != '3.8'", "why": "only the 3.8 branch (unfused matmuls, external fp32 index_add) is read; the older matmul_ogs branch rounds the router weights to bf16 and reduces in-kernel"},
+        {"when": "activation != 'silu'", "why": "only SILU with gemm1_clamp_limit (swiglu_limit_func) is read; swigluoai and SWIGLUOAI_UNINTERLEAVE take other _C kernels"},
+        {"when": "gemm1_clamp_limit is None", "why": "an unclamped SILU goes to the base class activation (silu_and_mul), whose rounding of silu(g) is not read for this backend"},
+        {"when": "has_bias", "why": "the matmul bias (dtype, betas) is not read for this backend"},
+        {"when": "apply_router_weight_on_input", "why": "the gammas would multiply the w13 matmul's output; not read"},
+        {"when": "expert_parallel", "why": "EP (-1 / non-local slots sent to expert 0 with zero weight) is not covered"},
+        {"when": "fuse_shared_into_routed", "why": "a shared expert fused into the routed experts (heterogeneous shared expert) is not an addend"},
+        {"when": "hidden_dtype != 'bf16'", "why": "W4A16 with bf16 activations"},
+        {"when": "fused_reduced", "why": "only MoEPrepareAndFinalizeNoDPEPModular (output not reduced: the runner adds shared + routed in bf16, then one all-reduce) is read; a prepare/finalize that reduces or dispatches (DP / EP all2all, passthrough) changes where the shared output is added"}
+      ],
+      "facts": [
+        {
+          "id": "backend_choice",
+          "claim": "For a DeepseekV4 routing method on ROCm the MXFP4 MoE backend is the first supported of [AITER_MXFP4_BF16, TRITON_UNFUSED], logged \"Using '<backend>' Mxfp4 MoE backend.\"; TRITON_UNFUSED maps to UnfusedOAITritonExperts and a W4A16 config (bf16 activations, MXFP4 weights, gemm1_clamp_limit = swiglu_limit)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:255-260",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:538-539",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:763-829",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:2181-2201"
+          ],
+          "status": "one_model",
+          "checked": "read; the T5b / T6 DeepSeek-V4-Flash gfx942 server logs print \"Using 'TRITON_UNFUSED' Mxfp4 MoE backend.\" and 'Using UnfusedOAITritonExperts' (8 fixtures, OT-A3 grep)"
+        },
+        {
+          "id": "weight_layout",
+          "claim": "TRITON_UNFUSED keeps the checkpoint's gate/up order (no interleave): w13 rows are [gate (w1) | up (w3)] of the TP shard; _swizzle_mxfp4 transposes values and scales so K is dim 1 and, on gfx942 with triton_kernels 3.8, uses StridedLayout values and scales (no swizzle). Per rank: w13 uint8 [E, K/2, 2N] strides (K/2 * 2N, 1, K/2), w13 scales uint8 e8m0 [E, K/32, 2N] strides (K/32 * 2N, 2N, 1); w2 [E, N/2, H], scales [E, N/32, H]; all experts on every rank (TP, no EP)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:1876-1940",
+            "vllm/model_executor/layers/quantization/utils/mxfp4_utils.py:65-171"
+          ],
+          "status": "one_model",
+          "checked": "verified on the csa_tp4 r3 frozen task against the checkpoint (T6/c_work/c2_scripts/check_mxfp4_layout.py); OT-A3: the t5b_csa_moe layer_weights/rank0.json deep index holds exactly these shapes and strides ([256,2048,1024] (2097152,1,2048); [256,128,1024] (131072,1024,1); [256,256,4096] (1048576,1,256); [256,16,4096] (65536,4096,1))"
+        },
+        {
+          "id": "kernels_version",
+          "claim": "With the triton_kernels API generation '3.8' UnfusedOAITritonExperts.apply takes its 3.8 branch: inter = matmul(x, w13) stored in the activation dtype (bf16; fp32 accumulation, no bias), activation into a bf16 buffer, down = matmul(act, w2, gammas = router weights in fp32) stored bf16, out = bf16(fp32 index_add of the top-k down rows per token, in expert-sorted order)",
+          "source": [
+            "vllm/utils/import_utils.py:570-587",
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:850-881",
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:1304-1386",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:1921-1926"
+          ],
+          "external": [
+            "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul.py:316-321",
+            "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul.py:393-394"
+          ],
+          "status": "one_model",
+          "checked": "read; OT-A3: get_triton_kernels_version() returns '3.8' in the container image whose vLLM build (0.32.1rc1.dev602+g5d35ce393) the frozen DeepSeek-V4 tasks name (meta.framework.version); PrecisionConfig is built without out_dtype, so out_dtype = a.dtype (bf16)"
+        },
+        {
+          "id": "gammas",
+          "claim": "The w2 matmul's epilogue multiplies the fp32 accumulator (times the flex x / w scales, plus the bias) by the fp32 gammas loaded per row, then stores in the output dtype: one bf16 rounding of (acc * w); the router weights are cast to fp32 (topk_weights.reshape(-1).to(float32)) and permuted to expert order",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:870-881"
+          ],
+          "external": [
+            "vllm 0.32.1rc1.dev602+g5d35ce393:third_party/triton_kernels/matmul_details/_matmul.py:535-559"
+          ],
+          "status": "source_read",
+          "checked": "read (OT-A3)"
+        },
+        {
+          "id": "activation",
+          "claim": "The routed experts' activation is SILU with gemm1_clamp_limit = swiglu_limit: swiglu_limit_func without topk_ids on ROCm runs _swiglu_limit_torch, gate = clamp(g, max=L), up = clamp(u, -L, L), out = silu(gate) * up on the first / second half of the bf16 w13 output (no alpha, no +1)",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/experts/gpt_oss_triton_kernels_moe.py:1220-1263",
+            "vllm/model_executor/layers/fused_moe/utils.py:584-599",
+            "vllm/model_executor/layers/fused_moe/utils.py:687-702",
+            "vllm/platforms/interface.py:172",
+            "vllm/models/deepseek_v4/amd/model.py:608",
+            "vllm/models/deepseek_v4/amd/model.py:748-770"
+          ],
+          "status": "source_read",
+          "checked": "read"
+        },
+        {
+          "id": "act_rounding",
+          "claim": "_swiglu_limit_torch is compiled by inductor (simple_compile_backend 'inductor'): the generated kernel computes the clamp, silu and product in fp32 and rounds once to bf16 -- silu(gate) is NOT stored in bf16 before the product (gate_act_fmt '')",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/utils.py:584-599",
+            "vllm/platforms/interface.py:172"
+          ],
+          "status": "one_model",
+          "checked": "OT-A3 probe ($SCR/A3/probe_act.py, probe_act.json): the real compiled function on gfx942 (GPU 4-7) over 66560 random bf16 elements (4 shapes, 0-20 % clamped): 1 element differs from bf16(silu(min(g,L)) * clamp(u)) in fp32 (an fp32-level exp difference), 15308 differ from the two-rounding form; on DeepSeek-V4 t5b_csa_moe the O2 ablation measured 0.0034 (one rounding) vs 0.0164 (two)"
+        },
+        {
+          "id": "combine",
+          "claim": "The shared expert (DeepseekV4MLP, reduce_results=False) runs beside the routed experts and returns this rank's un-reduced partial; the runner adds shared_output + routed_output in bf16 and all-reduces the sum once over TP, because the routed output is not reduced (_fused_output_is_reduced False); the routed scale is applied by the router (apply_routed_scale_to_output not passed)",
+          "source": [
+            "vllm/models/deepseek_v4/amd/model.py:698-711",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:423-451",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:483-517",
+            "vllm/model_executor/layers/fused_moe/runner/moe_runner.py:765-800"
+          ],
+          "status": "source_read",
+          "checked": "read (OT-A3)"
+        },
+        {
+          "id": "prepare_finalize",
+          "claim": "Without passthrough all2all, EP all2all kernels or DP, maybe_make_prepare_finalize returns the no-DP/EP prepare/finalize (MoEPrepareAndFinalizeNoDPEPModular for the modular UnfusedOAITritonExperts), whose output_is_reduced() is False; make_mxfp4_moe_kernel logs its class",
+          "source": [
+            "vllm/model_executor/layers/fused_moe/all2all_utils.py:190-231",
+            "vllm/model_executor/layers/fused_moe/prepare_finalize/no_dp_ep.py:41-61",
+            "vllm/model_executor/layers/fused_moe/oracle/mxfp4.py:2294-2304"
+          ],
+          "status": "one_model",
+          "checked": "read; every DeepSeek-V4 fixture server.log (T5b / T6, 8 fixtures) prints 'Using MoEPrepareAndFinalizeNoDPEPModular' (OT-A3 grep)"
+        }
+      ]
+    }
+  }
+}

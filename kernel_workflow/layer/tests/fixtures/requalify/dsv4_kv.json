@@ -1,0 +1,32 @@
+{
+ "schema": "mk.facts/1",
+ "multi_cache": true,
+ "caches": [
+  {
+   "key": "model.layers.4.attn",
+   "path": "attn",
+   "block_size": 256,
+   "tokens_per_entry": 4,
+   "page_shape": [
+    64,
+    584
+   ],
+   "page_dtype": "uint8",
+   "kv_cache_dtype": "torch.uint8",
+   "value_format": "bytes:fp8_ds_mla"
+  },
+  {
+   "key": "model.layers.4.attn.indexer.k_cache",
+   "path": "attn.indexer.k_cache",
+   "block_size": 256,
+   "tokens_per_entry": 4,
+   "page_shape": [
+    64,
+    132
+   ],
+   "page_dtype": "uint8",
+   "kv_cache_dtype": "torch.uint8",
+   "value_format": "fp8_e4m3fnuz"
+  }
+ ]
+}

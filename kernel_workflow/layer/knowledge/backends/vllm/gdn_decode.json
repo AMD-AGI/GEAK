@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "framework": "vllm",
+  "backend": "gdn_decode",
+  "identify": {
+    "layers": [
+      "vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn.QwenGatedDeltaNetAttention",
+      "vllm.model_executor.layers.mamba.gdn.kimi_gdn_linear_attn.KimiGatedDeltaNetAttention"
+    ],
+    "attention_backend": "vllm.v1.attention.backends.gdn_attn.GDNAttentionBackend (MambaAttentionBackendEnum.GDN_ATTN)",
+    "note": "The single-token (non-speculative) decode of a gated-delta-rule layer: after the in-projections and the causal conv1d update (a separate kernel in every decode path), one recurrence kernel updates the per-sequence state in place and writes core_attn_out (bf16); the gated RMSNorm is the layer's norm module (or o_norm) applied to it; out_proj / o_proj follows. The recurrence kernel is chosen at run time: aiter's fused_rearrange_sigmoid_gated_delta_rule (ROCm, AITER on, its Triton GDN kernels importable, conv state not dim-first), FLA's packed recurrent decode (VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE, default on) or FLA's fused_sigmoid_gating_delta_rule_update; the KDA layer calls its platform vendor package's fused_recurrent_kda_packed_decode."
+  },
+  "source": {
+    "repo": "vllm",
+    "commit": "f09d5e30c",
+    "read_on": "2026-11-14"
+  },
+  "ops": {
+    "delta_rule_decode": {
+      "template": "delta_rule_decode",
+      "native_sources": [
+        {"file": "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py", "symbol": "QwenGatedDeltaNetAttention.forward_hip / forward_cuda / _forward_core_rocm / _forward_core_decode_aiter / _forward_core / _forward_core_decode_non_spec / _output_projection", "role": "which decode kernel runs, its arguments (scale, l2 norm, state indices), the norm module and the output flatten"},
+        {"file": "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py", "symbol": "KimiGatedDeltaNetAttention.__init__ / forward / _forward", "role": "the KDA layer: per-channel gate g1, beta, gate lower bound, o_norm (sigmoid) and the decode call"},
+        {"file": "vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py", "symbol": "fused_sigmoid_gating_delta_rule_update_kernel", "role": "FLA recurrence numerics: gate, beta, l2 norm, update order, state layout, padding"},
+        {"file": "vllm/third_party/flash_linear_attention/ops/fused_recurrent.py", "symbol": "fused_recurrent_gated_delta_rule_packed_decode_kernel", "role": "FLA packed decode numerics (the default non-spec decode path)"},
+        {"file": "vllm/third_party/flash_linear_attention/ops/kda.py", "symbol": "kda_gate_fwd_kernel / FusedRMSNormGated", "role": "KDA gate forms (softplus / lower-bounded sigmoid) and the KDA output norm"},
+        {"file": "vllm/third_party/flash_linear_attention/ops/layernorm_guard.py", "symbol": "layer_norm_fwd_kernel", "role": "RMSNormGated's kernel: fp32 norm, gate activation, one rounding at the store"},
+        {"file": "vllm/v1/attention/backends/gdn_attn.py", "symbol": "GDNAttentionMetadataBuilder.build", "role": "per-row state indices (block_table[:, 0]) and the padding value of graph-padded rows"},
+        {"file": "vllm/model_executor/layers/mamba/mamba_utils.py", "symbol": "MambaStateDtypeCalculator / MambaStateShapeCalculator", "role": "the recurrent state's dtype and shape"},
+        {"external": "aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_rearrange_sigmoid_gdr.py", "symbol": "fused_rearrange_sigmoid_gated_delta_rule_update_kernel", "role": "the aiter GDN decode numerics and padding rule"},
+        {"external": "aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_conv_recurrent_norm.py", "symbol": "KDA fused decode", "role": "aiter's KDA decode numerics (gate lower bound, beta sigmoid, o rounded to bf16 before the sigmoid-gated norm)"}
+      ],
+      "inputs": {
+        "layer_class": {"how": "the decoder layer's linear-attention module class name: QwenGatedDeltaNetAttention (GatedDeltaNet; also models whose layer subclasses it without overriding the decode path) or KimiGatedDeltaNetAttention (KDA)"},
+        "model_dtype": {"how": "model_config.dtype as bf16 / fp16 / fp32 (the activations, q / k / v / z / a / b and core_attn_out)"},
+        "spec_decode": {"how": "speculative_config is not None for the deployment (multi-token verify kernels then run instead)"},
+        "use_aiter": {"how": "envs.VLLM_ROCM_USE_AITER (default False)", "default": "False"},
+        "aiter_gdn_kernels": {"how": "rocm_aiter_ops._gdn_triton_kernels_importable() in the serving process: aiter.ops.triton.causal_conv1d_update_single_token, aiter.ops.triton.gated_delta_net and aiter.ops.triton.quant.fused_rms_gated_fp8_group_quant all import (read it off the server log / a probe in the container; do not assume)"},
+        "conv_state_dim_first": {"how": "mamba_utils.is_conv_state_dim_first(): envs.VLLM_SSM_CONV_STATE_LAYOUT == 'DS' (unset -> 'SD', False)", "default": "False"},
+        "packed_decode": {"how": "envs.VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE (default True)", "default": "True"},
+        "kda_decode_kernel": {"how": "KDA layers only (else 'n/a'): the module that defines the fused_recurrent_kda_packed_decode the KDA layer imported on this platform; this table's KDA rules are read off aiter's fused_kda_decode ('aiter_fused_kda_decode') and FLA's gate / recurrence ('fla_recurrent'); anything else is out of scope until compared against a capture"},
+        "state_dtype": {"how": "the layer's recurrent state tensor dtype as fp32 / bf16: layer.kv_cache[1].dtype (mamba_ssm_cache_dtype after the model config's update; GDN auto = the model dtype, KDA auto = fp32)"},
+        "state_stride": {"how": "list(layer.kv_cache[1].stride()) -- 4 element strides [slot, head, row (v index), col (k index)] of the [num_blocks, Hv, dv, dk] state view (the slot stride includes whatever else the block's page holds)"},
+        "scale": {"how": "the q scale the decode kernel uses: head_k_dim ** -0.5 (the FLA default when none is passed, and what the packed decode passes); KDA: head_dim ** -0.5"},
+        "norm_eps": {"how": "the gated norm module's eps: GDN layer.norm.eps (= config.rms_norm_eps); KDA layer.o_norm.eps (FusedRMSNormGated default 1e-5, the layer passes none)"},
+        "norm_activation": {"how": "the gated norm module's activation: GDN layer.norm.activation (config.output_gate_type, 'swish' read as 'silu'); KDA layer.o_norm.activation ('sigmoid')"},
+        "norm_weight_dtype": {"how": "layer.norm.weight.dtype / layer.o_norm.weight.dtype as bf16 / fp32"},
+        "dt_bias_dtype": {"how": "layer.dt_bias.dtype as bf16 / fp32 (GDN: created under the default dtype; KDA: explicit fp32)"},
+        "gate_lower_bound": {"how": "KDA: layer.gate_lower_bound (linear_attn_config['gate_lower_bound'], None when absent); GDN layers: None"}
+      },
+      "derived": {
+        "kda": "layer_class == 'KimiGatedDeltaNetAttention'",
+        "aiter_decode": "(not kda) and use_aiter and aiter_gdn_kernels and not conv_state_dim_first",
+        "kernel": "('kda_' + kda_decode_kernel) if kda else ('aiter_fused_rearrange_sigmoid_gdr' if aiter_decode else ('fla_packed_decode' if packed_decode else 'fla_fused_sigmoid_gating'))"
+      },
+      "op_params": {
+        "gate_granularity": {"expr": "'channel' if kda else 'head'", "facts": ["gdn_gate", "kda_gate"]},
+        "gate_fn": {"expr": "'lower_bound_sigmoid' if kda and gate_lower_bound is not None else 'softplus'", "facts": ["gdn_gate", "kda_gate"]},
+        "softplus_threshold": {"expr": "20.0", "facts": ["gdn_gate", "kda_gate"]},
+        "gate_lower_bound": {"expr": "gate_lower_bound", "facts": ["kda_gate"]},
+        "beta_fn": {"expr": "'sigmoid'", "facts": ["gdn_gate", "kda_gate"]},
+        "qk_norm": {"expr": "'l2'", "facts": ["qk_l2norm"]},
+        "l2norm_eps": {"expr": "1e-06", "facts": ["qk_l2norm"]},
+        "scale": {"expr": "scale", "facts": ["qk_l2norm"]},
+        "state_fmt": {"expr": "state_dtype", "facts": ["state_layout", "state_dtype"]},
+        "state_strides": {"expr": "{'slot': state_stride[0], 'head': state_stride[1], 'row': state_stride[2], 'col': state_stride[3]}", "facts": ["state_layout"]},
+        "pad_index_max": {"expr": "-1 if aiter_decode or kernel == 'kda_aiter_fused_kda_decode' else 0", "facts": ["padding_fla", "padding_aiter", "padding_fill"]},
+        "o_fmt": {"expr": "model_dtype", "facts": ["o_rounding"]},
+        "norm_eps": {"expr": "norm_eps", "facts": ["gated_norm"]},
+        "norm_act": {"expr": "'silu' if norm_activation in ['silu', 'swish'] else norm_activation", "facts": ["gated_norm"]},
+        "norm_weight_fmt": {"expr": "norm_weight_dtype", "facts": ["gated_norm"]},
+        "dt_bias_fmt": {"expr": "dt_bias_dtype", "facts": ["gdn_gate", "kda_gate"]},
+        "head_map": {"expr": "'block'", "facts": ["head_map"]},
+        "conv": {"expr": "'separate'", "facts": ["conv_separate"]}
+      },
+      "out_of_scope": [
+        {"when": "spec_decode", "why": "speculative decode runs the multi-token verify kernels (num_accepted_tokens, 2-D state indices, one state write per draft token); the template is one token per row"},
+        {"when": "model_dtype != 'bf16'", "why": "the template reads and writes bf16 hand-offs"},
+        {"when": "state_dtype not in ['fp32', 'bf16']", "why": "the template keeps an fp32 or bf16 state"},
+        {"when": "norm_weight_dtype not in ['fp32', 'bf16'] or dt_bias_dtype not in ['fp32', 'bf16']", "why": "the template reads bf16 / fp32 parameters"},
+        {"when": "len(state_stride) != 4", "why": "the state must be a [num_blocks, Hv, dv, dk] view"},
+        {"when": "kda and kda_decode_kernel not in ['aiter_fused_kda_decode', 'fla_recurrent']", "why": "the platform's vendor KDA decode kernel was not read for this table; compare it against a capture (gate form, padding rule, o rounding) before using the template"},
+        {"when": "norm_activation not in ['silu', 'swish', 'sigmoid']", "why": "the template's output gate is silu or sigmoid"}
+      ],
+      "facts": [
+        {"id": "gdn_gate", "claim": "GDN decode: x = a + dt_bias in fp32, g = -exp(A_log) * (log(1 + exp(x)) if x <= 20 else x) (softplus beta 1, threshold 20), beta = sigmoid(b); A_log is an fp32 parameter, dt_bias a parameter of the default dtype; per value head", "source": ["vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:128-136", "vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:189-190", "vllm/third_party/flash_linear_attention/ops/fused_recurrent.py:322-330", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:646-653"], "external": ["aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_rearrange_sigmoid_gdr.py:124-131"], "status": "source_read", "checked": "read the three decode kernels' gate lines; the template's L1 bench reproduces them (op_model.native)"},
+        {"id": "kda_gate", "claim": "KDA: the decay is per k channel, x = g1[h, j] + dt_bias[h * dk + j] (dt_bias fp32 [H * dk], A_log fp32 [H]); with gate_lower_bound LB: g = LB * sigmoid(exp(A_log) * x), else g = -exp(A_log) * softplus(x) (threshold 20); beta = sigmoid(raw beta)", "source": ["vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:237-239", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:265-277", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:355-361", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:618-628", "vllm/third_party/flash_linear_attention/ops/kda.py:1508-1524"], "external": ["aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_conv_recurrent_norm.py:378-385"], "status": "source_read", "checked": "read the FLA KDA gate kernel and aiter's fused KDA decode; the KDA layer's own decode import (platform vendor package) was not read"},
+        {"id": "qk_l2norm", "claim": "every decode path normalises q and k in kernel: x * rsqrt(sum(x^2) + 1e-6) (aiter / fused_sigmoid_gating) or x / sqrt(sum(x^2) + 1e-6) (packed decode), fp32, then q *= scale with scale = head_k_dim ** -0.5", "source": ["vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:138-141", "vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:220-221", "vllm/third_party/flash_linear_attention/ops/fused_recurrent.py:316-320", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:2020-2031", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1880-1898"], "external": ["aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_rearrange_sigmoid_gdr.py:133-136"], "status": "source_read", "checked": "read; rsqrt vs 1/sqrt differ by an fp32 ulp (inside the template's tolerance)"},
+        {"id": "state_layout", "claim": "the recurrent state of a row is h0[state_idx, hv, v, k] (k contiguous: o_v * K + o_k), updated in fp32 as S = exp(g) S; u = beta (v - S k); S += u k^T; o = S q; stored back to the state's dtype in place", "source": ["vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:116-170", "vllm/third_party/flash_linear_attention/ops/fused_recurrent.py:303-341", "vllm/model_executor/layers/mamba/mamba_utils.py:272-293"], "status": "source_read", "checked": "read; the template addresses it by the tensor's strides (state_strides)"},
+        {"id": "state_dtype", "claim": "GDN state dtype: mamba_ssm_cache_dtype, 'auto' = the conv state dtype (the model dtype), a config's mamba_ssm_dtype overrides auto for the configs that declare it; KDA: auto = fp32", "source": ["vllm/model_executor/layers/mamba/mamba_utils.py:98-149", "vllm/model_executor/layers/mamba/gdn/base.py:52-58", "vllm/model_executor/models/config.py:953-978"], "status": "source_read", "checked": "read; take the dtype off the allocated tensor (state_dtype input)"},
+        {"id": "padding_fla", "claim": "FLA decode kernels treat a state index <= 0 (NULL_BLOCK_ID) as padding: no state read or write; the packed decode stores 0 to the output, fused_sigmoid_gating leaves it unwritten", "source": ["vllm/third_party/flash_linear_attention/ops/fused_recurrent.py:294-304","vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:109-115", "vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:157-166"], "status": "source_read", "checked": "read"},
+        {"id": "padding_aiter", "claim": "aiter's GDN decode (and its KDA fused decode in normal decode) treat only a negative state index as padding: index 0 is read and written", "source": ["vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1914-1979"], "external": ["aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_rearrange_sigmoid_gdr.py:108-112","aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_conv_recurrent_norm.py:146-153"], "status": "source_read", "checked": "read"},
+        {"id": "padding_fill", "claim": "the metadata builder fills the state indices of graph-padded decode rows with NULL_BLOCK_ID (0); a row's state index is block_table[:, 0] (int32)", "source": ["vllm/v1/attention/backends/gdn_attn.py:384-392", "vllm/v1/attention/backends/gdn_attn.py:656-664", "vllm/v1/attention/backends/utils.py:55"], "status": "source_read", "checked": "read"},
+        {"id": "o_rounding", "claim": "the recurrence writes core_attn_out in the activation dtype (bf16), and the gated norm reads that rounded value", "source": ["vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1084-1096", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1110-1121", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:363-367", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:646"], "external": ["aiter 0.1.26:ops/triton/_triton_kernels/gated_delta_net/decode/fused_conv_recurrent_norm.py:414-421"], "status": "source_read", "checked": "read"},
+        {"id": "gated_norm", "claim": "out = x * rsqrt(mean(x^2) + eps) * w * act(z) in fp32 with one rounding at the store; GDN: RMSNormGated(head_v_dim, eps=rms_norm_eps, norm_before_gate=True, activation=output_gate_type) on the FLA layernorm_guard kernel; KDA: FusedRMSNormGated(head_dim, activation='sigmoid'), eps default 1e-5", "source": ["vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:659-673", "vllm/model_executor/layers/layernorm.py:413-454", "vllm/third_party/flash_linear_attention/ops/layernorm_guard.py:119-176", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:304", "vllm/third_party/flash_linear_attention/ops/kda.py:457-470", "vllm/model_executor/layers/mamba/gdn/base.py:38"], "status": "source_read", "checked": "read"},
+        {"id": "head_map", "claim": "value head hv reads q / k head hv // (HV // H)", "source": ["vllm/third_party/flash_linear_attention/ops/fused_sigmoid_gating.py:62-64", "vllm/third_party/flash_linear_attention/ops/fused_recurrent.py:284-289"], "status": "source_read", "checked": "read"},
+        {"id": "conv_separate", "claim": "in every non-speculative decode path the causal conv1d update runs as its own kernel before the recurrence (FLA causal_conv1d_update; aiter fused_reshape_causal_conv1d_update_single_token; the KDA layer's causal_conv1d_update), so the recurrence reads post-conv q / k / v", "source": ["vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1939-1960", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:2009-2017", "vllm/model_executor/layers/mamba/gdn/kimi_gdn_linear_attn.py:600-617"], "status": "source_read", "checked": "read"},
+        {"id": "dispatch", "claim": "ROCm: forward_hip takes the aiter path when the aiter GDN Triton kernels are available (VLLM_ROCM_USE_AITER and importable) and runs _forward_core_decode_aiter for decode-only batches without spec decode when the conv state is not dim-first; otherwise forward_cuda -> _forward_core, whose decode-only batches run the packed decode when VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE (default 1), else fused_sigmoid_gating_delta_rule_update", "source": ["vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:94-105", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1098-1132", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1528-1542", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1584-1596", "vllm/_aiter_ops.py:2682-2721", "vllm/envs.py:132-133", "vllm/model_executor/layers/mamba/mamba_utils.py:29-50"], "status": "source_read", "checked": "read"}
+      ]
+    }
+  }
+}

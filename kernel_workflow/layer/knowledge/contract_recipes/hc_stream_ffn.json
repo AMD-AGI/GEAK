@@ -1,0 +1,45 @@
+{
+  "id": "hc_stream_ffn",
+  "about": "Stream-mixing residual between attention and the MLP: the second fused hc call of the layer step applies the attention's post mix to the streams and computes the MLP's pre mix and the folded MLP-input RMSNorm. See hc_stream_attn.",
+  "match": {
+    "require_boundaries": ["hc_post_pre"],
+    "require_boundary_calls": {"hc_post_pre": 2},
+    "require_weight_roles": ["hc.ffn_fn", "hc.ffn_base", "hc.ffn_scale"]
+  },
+  "frameworks": ["vllm"],
+  "order": 15,
+  "skip_report": "partial",
+  "stages": [
+    {
+      "id": "hc_ffn",
+      "tp": 1,
+      "native_op": "fused stream mix: the attention's hc post (streams' = comb^T streams + post_mix * attn_out) + the MLP's hc pre (mix projection, sigmoid pre / post, Sinkhorn comb) + the folded MLP-input RMSNorm of the pre-mixed row",
+      "inputs": [
+        {"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual1", "shape": "[w,$hc_mult,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "post_mix1", "shape": "[w,$hc_mult,1]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "res_mix1", "shape": "[w,$hc_mult,$hc_mult]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "residual2", "shape": "[w,$hc_mult,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "post_mix2", "shape": "[w,$hc_mult,1]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "res_mix2", "shape": "[w,$hc_mult,$hc_mult]", "dtype": "fp32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["hc.ffn_fn", "hc.ffn_base", "hc.ffn_scale", "post_attention_layernorm.weight"],
+      "consumes": ["core_out", "stream"],
+      "produces": ["mlp_in", "stream"],
+      "template": {"op": "hc_stream", "backend": "vllm/aiter_mhc", "weight": "hc.ffn_fn", "norm": "post_attention_layernorm"},
+      "reference_templates": ["rmsnorm"],
+      "note": "outputs in the captured call's order (streams, post mix, comb, normed row); residual2 / post_mix2 / res_mix2 are layer outputs. Scalars and the norm weight / eps: the captured boundary's args / kwargs.",
+      "native": {"backend": "aiter_mhc", "op": "hc_post_pre"},
+      "ref_helpers": ["L.hc_post", "L.hc_pre", "L.sinkhorn", "L.rmsnorm"],
+      "ref_note": "as hc_attn (same rounding: round_mode='trunc', mix_stream=<unrounded hc_post>, norm_var='exact'), with attn_out as the post input and hc_ffn_fn / hc_ffn_scale / hc_ffn_base and the MLP-input norm weight.",
+      "ref_weights": {"fn": "hc.ffn_fn", "base": "hc.ffn_base", "scale": "hc.ffn_scale", "norm_weight": "post_attention_layernorm"},
+      "ref": "hc_ffn"
+    }
+  ],
+  "checks": [
+    {"name": "hc_ffn", "stages": ["hc_ffn"], "boundary": "hc_post_pre", "call": 1}
+  ]
+}

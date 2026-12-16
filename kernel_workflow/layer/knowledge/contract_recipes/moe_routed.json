@@ -1,0 +1,240 @@
+{
+  "id": "moe_routed",
+  "about": "Routed MoE after post-attn RMSNorm: router top-k, then the experts with TP all-reduce. Split at the router / experts boundary even when the backend runs both in one call, so each half can request its template (router_topk, moe_experts) and be verified on its own. A layer with shared-expert weights adds the shared expert as two linear stages (shared_gate_up with the act-and-mul epilogue, shared_down) whose output enters the experts stage as its addend input (V9); a shared expert with an output gate keeps the gate in shared_down (no template), one with separate gate / up weights stays one stage without a template. A post-norm MoE block (a post-expert norm handed to the runner, pooler / unpooler around the experts) is not this cut: see README 'Post-norm MoE blocks'. T6c: a hash-routed MoE (a token-id -> expert-ids table, role mlp.router_hash_table) drafts the router with an input_ids port (OT-A2: it requests router_topk's table selection); a shared gate_up weight repacked after load (shared_gate_up_repacked) points its native and (OT-A1) its linear template request at the B-preshuffled linear table; a MoE backend with a knowledge table (contract_aliases.MOE_BACKEND_TO_KNOWLEDGE_TABLE) gives router / experts their native sources (native_fallback: the knowledge ops whose ref block the ref draft reads, also when the backend's table carries template rules); the mlp check covers the shared-expert stages.",
+  "match": {
+    "require_boundaries": ["mlp"],
+    "require_weight_roles": ["mlp.router"],
+    "forbid_weight_roles": ["mlp.gate_up_proj", "mlp.post_expert_norm"]
+  },
+  "order": 20,
+  "stages": [
+    {
+      "id": "post_norm",
+      "when": "has_post_layernorm",
+      "tp": 1,
+      "native_op": "fused add + RMSNorm after attention (residual stream)",
+      "inputs": [
+        {"name": "attn_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "residual_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["post_attention_layernorm.weight"],
+      "consumes": ["core_out"],
+      "produces": ["mlp_in"],
+      "template": {"op": "rmsnorm", "backend": "$norm_backend_path", "weight": "post_attention_layernorm"},
+      "native": {"backend": "$norm_backend", "op": "rmsnorm"},
+      "ref": "post_norm"
+    },
+    {
+      "id": "router",
+      "when": "!has_hash_router",
+      "tp": 1,
+      "native_op": "MoE router logits + top-k (scoring / bias / renormalize from the backend table)",
+      "inputs": [{"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [
+        {"name": "topk_ids", "shape": "[w,$topk]", "dtype": "int32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_weights", "shape": "[w,$topk]", "dtype": "$router_logits_dtype", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["mlp.gate.weight", "mlp.gate.e_score_correction_bias"],
+      "consumes": ["mlp_in"],
+      "produces": ["route"],
+      "template": {"op": "router_topk", "backend": "$moe_backend_path", "weight": "mlp.router"},
+      "note": "topk_weights has the router logits' dtype (the backend returns the weights in it).",
+      "native": {"backend": "$moe_backend", "op": "router_topk"},
+      "native_fallback": {"backend": "$moe_knowledge_backend", "op": "router"},
+      "ref_helpers": ["L.router_scores", "L.topk_route(bias=, routed_scale=)"],
+      "ref_note": "logits in the router's logits dtype ($router_logits_dtype); scoring $router_scoring, renormalize $norm_topk_prob, routed scaling $moe_routed_scaling_factor (applied to the weights unless the MoE applies it to the output: $moe_apply_routed_scale_to_output). Selection is discrete: near-tied scores may swap (layer_compare's router tie rule).",
+      "ref_weights": {"gate": "mlp.router", "bias": "mlp.router|e_score_correction_bias"},
+      "ref": "router"
+    },
+    {
+      "id": "router",
+      "when": "has_hash_router",
+      "tp": 1,
+      "native_op": "hash MoE routing: expert ids = the token-id -> expert-ids table at input_ids (no score top-k); weights = the router scores gathered at those ids, renormalised and scaled by routed_scaling_factor",
+      "inputs": [
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "input_ids", "shape": "[w]", "dtype": "int32", "layout": "row", "rank": "all (replicated)", "draw": "keep"}
+      ],
+      "outputs": [
+        {"name": "topk_ids", "shape": "[w,$topk]", "dtype": "int32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_weights", "shape": "[w,$topk]", "dtype": "$router_logits_dtype", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "weights": ["mlp.router", "mlp.router_hash_table"],
+      "consumes": ["mlp_in"],
+      "produces": ["route"],
+      "template": {"op": "router_topk", "backend": "$moe_backend_path", "weight": "mlp.router"},
+      "note": "selection = table[input_ids] (the layer's token-id -> expert-ids table): router_topk's table selection (op_params selection 'table'); input_ids is the layer input of that name (kept, never redrawn).",
+      "native": {"backend": "$moe_backend", "op": "router_topk"},
+      "native_fallback": {"backend": "$moe_knowledge_backend", "op": "router"},
+      "ref_helpers": ["L.router_scores", "L.topk_route(fixed_ids=)"],
+      "ref_note": "ids = table[input_ids] exactly; weights = scores ($router_scoring) gathered at the ids, renormalised ($norm_topk_prob) and scaled by $moe_routed_scaling_factor. No ties (the ids are given).",
+      "ref_weights": {"gate": "mlp.router", "table": "mlp.router_hash_table"},
+      "ref": "router"
+    },
+    {
+      "id": "shared_gate_up",
+      "when": ["has_shared_expert", "has_shared_gate_up", "!shared_gate_up_repacked"],
+      "tp": 1,
+      "native_op": "Shared (always-on) expert: merged gate_up projection + its act-and-mul (shared expert's act_fn) as the linear epilogue (V9)",
+      "inputs": [{"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "shared_act", "shape": "[w,$shared_inter]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["mlp.shared_experts.gate_up_proj", "mlp.shared_experts.gate_up_proj.weight_scale_inv"],
+      "consumes": ["mlp_in"],
+      "produces": ["shared_act"],
+      "template": {"op": "linear", "backend": "$shared_linear_backend_path", "weight": "mlp.shared_experts.gate_up_proj", "act": "mlp.shared_experts"},
+      "native": {"backend": "$shared_linear_backend", "op": "linear"},
+      "ref_helpers": ["L.fp8_block_linear", "L.linear"],
+      "ref": "shared_gate_up"
+    },
+    {
+      "id": "shared_gate_up",
+      "when": ["has_shared_expert", "has_shared_gate_up", "shared_gate_up_repacked"],
+      "tp": 1,
+      "native_op": "Shared expert merged gate_up projection whose fp8 weight was repacked after load (B-preshuffled block-fp8 GEMM; the block scale sits on the shared-expert module) + its act-and-mul (shared expert's act_fn) epilogue",
+      "inputs": [{"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "shared_act", "shape": "[w,$shared_inter]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["mlp.shared_experts.gate_up_proj", "$shared_gate_up_scale"],
+      "consumes": ["mlp_in"],
+      "produces": ["shared_act"],
+      "template": {"op": "linear", "backend": "vllm/fp8_bpreshuffle_linear", "weight": "mlp.shared_experts.gate_up_proj", "act": "mlp.shared_experts"},
+      "note": "the weight is in a post-load layout (B-preshuffled) with its block scale $shared_gate_up_scale; the activation may clamp (act limit $moe_act_limit).",
+      "native": [{"backend": "fp8_bpreshuffle_linear", "op": "linear"}],
+      "ref_helpers": ["L.unshuffle_bpreshuffle", "L.fp8_block_linear", "L.moe(act_limit=) activation"],
+      "ref_note": "un-shuffle the weight (unshuffle_bpreshuffle), fp8 block GEMM with the module's block scale, then silu(min(g, limit)) * clamp(u, -limit, limit) for an act limit of $moe_act_limit (plain silu * u when None). Rounding points follow the backend table's call_sites fact: a kernel whose activation returns the element type stores silu(.) in bf16 before the product and the product in bf16 again (L._gated_act(inner_round='bf16') / L.moe(act_inner_round='bf16')); the activation quant of the GEMM is scale_op / q_op 'mul_recip'.",
+      "ref_weights": {"weight": "mlp.shared_experts.gate_up_proj", "scale": "$shared_gate_up_scale"},
+      "ref": "shared_gate_up"
+    },
+    {
+      "id": "shared_down",
+      "when": ["has_shared_expert", "has_shared_gate_up", "!has_shared_expert_gate"],
+      "tp": 1,
+      "native_op": "Shared expert down projection (no all-reduce here: under TP its partial sum is added to the routed output before the experts' all-reduce)",
+      "inputs": [{"name": "shared_act", "shape": "[w,$shared_inter]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "outputs": [{"name": "shared_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["mlp.shared_experts.down_proj", "mlp.shared_experts.down_proj.weight_scale_inv"],
+      "consumes": ["shared_act"],
+      "produces": ["shared"],
+      "template": {"op": "linear", "backend": "$shared_linear_backend_path", "weight": "mlp.shared_experts.down_proj"},
+      "native": {"backend": "$shared_linear_backend", "op": "linear"},
+      "ref_helpers": ["L.fp8_block_linear", "L.linear"],
+      "ref_weights": {"weight": "mlp.shared_experts.down_proj", "scale": "mlp.shared_experts.down_proj|weight_scale_inv"},
+      "ref": "shared_down"
+    },
+    {
+      "id": "shared_down",
+      "when": ["has_shared_expert", "has_shared_gate_up", "has_shared_expert_gate"],
+      "tp": 1,
+      "native_op": "Shared expert down projection times its sigmoid output gate: sigmoid(x @ w_gate^T) * down(act), inside the shared-expert module (before the runner adds it to the routed output)",
+      "inputs": [
+        {"name": "shared_act", "shape": "[w,$shared_inter]", "dtype": "bf16", "layout": "row", "rank": "sharded"},
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [{"name": "shared_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["mlp.shared_experts.down_proj", "mlp.shared_experts.down_proj.weight_scale_inv", "mlp.shared_expert_gate"],
+      "consumes": ["shared_act", "mlp_in"],
+      "produces": ["shared"],
+      "template": null,
+      "note": "the shared expert's sigmoid output gate (a [1, hidden] projection of the block input, sigmoid, multiplied into the down projection's output) is not a linear-template epilogue: the down projection is a linear, the gate is written by hand in this stage (V9: the gate stays in the shared stage, never in the experts stage).",
+      "ref": "shared_down",
+      "ref_helpers": ["L.fp8_block_linear", "L.linear"],
+      "reference_templates": ["linear"]
+    },
+    {
+      "id": "shared_experts",
+      "when": ["has_shared_expert", "!has_shared_gate_up"],
+      "tp": 1,
+      "native_op": "Shared (always-on) expert MLP with separate gate / up weights, added to the routed expert output before all-reduce",
+      "inputs": [{"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"}],
+      "outputs": [{"name": "shared_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "sharded"}],
+      "weights": ["mlp.shared_experts"],
+      "consumes": ["mlp_in"],
+      "produces": ["shared"],
+      "template": null,
+      "note": "separate gate / up shared-expert weights: the linear epilogue needs one merged gate | up weight (as dense_mlp_split), so this stage has no template; cut it as gate / up / act-and-mul / down by hand if needed.",
+      "ref": "shared_experts",
+      "ref_helpers": ["L.linear", "L.fp8_block_linear"],
+      "reference_templates": ["linear"]
+    },
+    {
+      "id": "experts_ar",
+      "when": "has_shared_expert",
+      "unless": "ffn_output_owed",
+      "tp": "$tp",
+      "native_op": "Routed experts GEMM + weighted combine + the shared expert's output (the runner's shared_output + fused_output, V9 addend) + tensor-parallel all-reduce",
+      "inputs": [
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_ids", "shape": "[w,$topk]", "dtype": "int32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_weights", "shape": "[w,$topk]", "dtype": "$router_logits_dtype", "layout": "row", "rank": "all (replicated)"},
+        {"name": "shared_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "sharded", "role": "addend"}
+      ],
+      "outputs": [{"name": "mlp_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": "$experts_weights",
+      "consumes": ["route", "mlp_in", "shared"],
+      "produces": ["layer_out"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "moe_experts", "backend": "$moe_backend_path", "experts": "mlp.experts"},
+      "note": "the shared expert's output arrives as the input marked role addend (deploy shared_in_stage).",
+      "native": {"backend": "$moe_backend", "op": "moe_experts"},
+      "native_fallback": {"backend": "$moe_knowledge_backend", "op": "experts"},
+      "ref_helpers": ["L.dequant_mxfp4", "L.moe(act_limit=)", "L.allreduce"],
+      "ref_note": "routed experts of this rank's intermediate shard (MOE_INTER per rank), weighted combine, + the shared addend when present, then the all-reduce; act limit $moe_act_limit (None: plain silu * up); W4A16 experts: dequant_mxfp4 the packed weights and scales (check the gate / up order of the native experts).",
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref_weights": {"w13": "mlp.experts|w13_weight.storage.data", "w13_scale": "mlp.experts|_w1.scale.b_mx_scale.storage.data", "w2": "mlp.experts|w2_weight.storage.data", "w2_scale": "mlp.experts|_w2.scale.b_mx_scale.storage.data"},
+      "ref": "experts_ar"
+    },
+    {
+      "id": "experts_ar",
+      "when": "!has_shared_expert",
+      "unless": "ffn_output_owed",
+      "tp": "$tp",
+      "native_op": "Routed experts GEMM + weighted combine (+ shared) + tensor-parallel all-reduce",
+      "inputs": [
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_ids", "shape": "[w,$topk]", "dtype": "int32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_weights", "shape": "[w,$topk]", "dtype": "$router_logits_dtype", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [{"name": "mlp_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated after all-reduce)"}],
+      "weights": "$experts_weights",
+      "consumes": ["route", "mlp_in", "shared"],
+      "produces": ["layer_out"],
+      "allreduce": {"round": "$ar_round"},
+      "template": {"op": "moe_experts", "backend": "$moe_backend_path", "experts": "mlp.experts"},
+      "native": {"backend": "$moe_backend", "op": "moe_experts"},
+      "native_fallback": {"backend": "$moe_knowledge_backend", "op": "experts"},
+      "ref_helpers": ["L.dequant_mxfp4", "L.moe(act_limit=)", "L.allreduce"],
+      "ref_note": "routed experts of this rank's intermediate shard (MOE_INTER per rank), weighted combine, + the shared addend when present, then the all-reduce; act limit $moe_act_limit (None: plain silu * up); W4A16 experts: dequant_mxfp4 the packed weights and scales (check the gate / up order of the native experts).",
+      "native_ar": {"backend": "$ar_backend_table", "op": "all_reduce"},
+      "ref_weights": {"w13": "mlp.experts|w13_weight.storage.data", "w13_scale": "mlp.experts|_w1.scale.b_mx_scale.storage.data", "w2": "mlp.experts|w2_weight.storage.data", "w2_scale": "mlp.experts|_w2.scale.b_mx_scale.storage.data"},
+      "ref": "experts_ar"
+    },
+    {
+      "id": "experts",
+      "when": ["!has_shared_expert", "ffn_output_owed"],
+      "tp": 1,
+      "native_op": "Routed experts GEMM + weighted combine; the FFN output stays this rank's partial sum (SGLang defers its all-reduce to the next layer)",
+      "inputs": [
+        {"name": "ln2_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_ids", "shape": "[w,$topk]", "dtype": "int32", "layout": "row", "rank": "all (replicated)"},
+        {"name": "topk_weights", "shape": "[w,$topk]", "dtype": "$router_logits_dtype", "layout": "row", "rank": "all (replicated)"}
+      ],
+      "outputs": [{"name": "mlp_out", "shape": "[w,$hidden]", "dtype": "bf16", "layout": "row", "rank": "per rank (partial sum, all-reduced by the next layer)"}],
+      "weights": ["mlp.experts"],
+      "consumes": ["route", "mlp_in", "shared"],
+      "produces": ["layer_out"],
+      "template": {"op": "moe_experts", "backend": "$moe_backend_path", "experts": "mlp.experts"},
+      "native": {"backend": "$moe_backend", "op": "moe_experts"},
+      "ref": "experts"
+    }
+  ],
+  "checks": [
+    {"name": "post_attention_layernorm", "when": "has_post_layernorm", "stages": ["post_norm"], "boundary": "post_attention_layernorm"},
+    {"name": "mlp", "when": ["!ffn_output_owed", "!has_shared_expert"], "stages": ["router", "experts_ar"], "boundary": "mlp"},
+    {"name": "mlp", "when": ["!ffn_output_owed", "has_shared_expert", "has_shared_gate_up"], "stages": ["router", "shared_gate_up", "shared_down", "experts_ar"], "boundary": "mlp"},
+    {"name": "mlp", "when": ["!ffn_output_owed", "has_shared_expert", "!has_shared_gate_up"], "stages": ["router", "shared_experts", "experts_ar"], "boundary": "mlp"},
+    {"name": "mlp", "when": ["ffn_output_owed", "!has_shared_expert"], "stages": ["router", "experts"], "boundary": "mlp"}
+  ]
+}

@@ -1,0 +1,304 @@
+{
+ "schema": "mk.facts/1",
+ "layer": "vllm.models.deepseek_v4.amd.model:DeepseekV4DecoderLayer",
+ "layer_index": 4,
+ "boundaries": [
+  "attn",
+  "ffn",
+  "attn_norm",
+  "ffn_norm",
+  "mhc_pre",
+  "mhc_post",
+  "mhc_fused_post_pre"
+ ],
+ "call_names": null,
+ "top_keys": [
+  "boundaries",
+  "framework",
+  "layer",
+  "layer_index",
+  "skipped",
+  "steps"
+ ],
+ "step_keys": [
+  "args",
+  "boundaries",
+  "extra",
+  "kwargs",
+  "out"
+ ],
+ "args": [
+  {
+   "shape": [
+    1,
+    4096
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int64"
+  },
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int32"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    1
+   ],
+   "dtype": "float32"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    4
+   ],
+   "dtype": "float32"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    4096
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "kwargs": {},
+ "out": [
+  {
+   "shape": [
+    1,
+    4096
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    4096
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    1
+   ],
+   "dtype": "float32"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    4
+   ],
+   "dtype": "float32"
+  }
+ ],
+ "arg_roles": [
+  "act",
+  "positions",
+  "ids",
+  "act",
+  "act",
+  "act"
+ ],
+ "boundary_args": {
+  "attn": [
+   {
+    "args": [
+     {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     null
+    ],
+    "kwargs": {}
+   }
+  ],
+  "ffn": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1
+      ],
+      "dtype": "int32"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "attn_norm": [],
+  "ffn_norm": [],
+  "mhc_pre": [],
+  "mhc_post": [],
+  "mhc_fused_post_pre": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       4,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       4,
+       1
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       1,
+       4,
+       4
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       24,
+       16384
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       3
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       24
+      ],
+      "dtype": "float32"
+     },
+     1e-06,
+     1e-06,
+     1e-06,
+     2.0,
+     20
+    ],
+    "kwargs": {
+     "norm_weight": {
+      "shape": [
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     "norm_eps": 1e-06
+    }
+   },
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       4,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       4,
+       1
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       1,
+       4,
+       4
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       24,
+       16384
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       3
+      ],
+      "dtype": "float32"
+     },
+     {
+      "shape": [
+       24
+      ],
+      "dtype": "float32"
+     },
+     1e-06,
+     1e-06,
+     1e-06,
+     2.0,
+     20
+    ],
+    "kwargs": {
+     "norm_weight": {
+      "shape": [
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     "norm_eps": 1e-06
+    }
+   }
+  ]
+ },
+ "stream_in": null,
+ "stream_out": null
+}
