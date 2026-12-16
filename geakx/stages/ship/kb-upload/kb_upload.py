@@ -28,10 +28,21 @@ def _seg(value):
     return re.sub(r"[^a-z0-9.-]+", "-", str(value).lower()).strip("-")
 
 
+POINT = ("tp", "ep", "dp", "conc")
+
+
 def make_key(meta):
+    # One key per stock serving point: tp/ep/dp/conc plus at most the draft method and its
+    # steps (e.g. "mtp": 2). Other knobs belong in kb.json and launch/, not in the key.
     cfg = meta["config"]
-    order = ["tp", "ep", "dp", "conc"] + sorted(set(cfg) - {"tp", "ep", "dp", "conc"})
-    config = "-".join(_seg(k) + _seg(cfg[k]) for k in order)
+    if not isinstance(cfg, dict) or not set(POINT) <= set(cfg):
+        raise SystemExit("kb.json config must be one object with %s; upload each point separately"
+                         % "/".join(POINT))
+    spec = sorted(set(cfg) - set(POINT))
+    if len(spec) > 1 or (spec and not re.fullmatch(r"[a-z0-9]+", spec[0])):
+        raise SystemExit("config beyond %s may only be one draft method such as mtp: %s"
+                         % ("/".join(POINT), spec))
+    config = "-".join(_seg(k) + _seg(cfg[k]) for k in POINT + tuple(spec))
     fields = [meta["workload"], meta["docker_image"], meta["framework"], meta["harness"]]
     return "geak_v5_" + "_".join(map(_seg, fields)) + "_" + config
 

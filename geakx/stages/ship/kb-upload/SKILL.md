@@ -9,7 +9,10 @@ Run once after Brain stops. Publish only the candidate Evaluate admitted over th
 reference; if none was admitted, skip the upload and say so.
 
 `kb_upload.py` derives the key from `kb.json`:
-`geak:geak_v5_{workload}_{docker_image}_{framework}_{harness}_tp<N>-ep<N>-dp<N>-conc<N>[-other knobs]`.
+`geak:geak_v5_{workload}_{docker_image}_{framework}_{harness}_tp<N>-ep<N>-dp<N>-conc<N>[-<draft><steps>]`.
+`config` is the stock serving point, not the optimized settings: `tp`, `ep`, `dp`, `conc` and
+at most one draft method with its steps (e.g. `"mtp": 2`). Other knobs go in `kb.json` and
+`launch/`. A campaign with several points uploads one bundle per point.
 
 ## Bundle
 
