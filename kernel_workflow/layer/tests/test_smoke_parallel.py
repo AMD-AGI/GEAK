@@ -348,9 +348,10 @@ class SmokeLegsTest(_Env, unittest.TestCase):
         self.assertEqual([(x["kind"], x["id"]) for x in log if x["id"] == "s1"], [("corr", "s1"), ("whole", "s1")])
 
     def test_wrong_leg_without_verdict_is_rerun_whole_and_alone(self):
-        # Qwen3.8 QSA indexer: the native leg passed, the wrong candidate's leg died in parallel (exit 1, no
-        # CORRECTNESS line: "fetching the checkpoint weights failed (rank exit codes [1, 1, 1, 0])"). Nobody judged
-        # the wrong candidate, so "was not rejected" is not a verdict: the stage is smoked again alone
+        # A parallel smoke in which a stage's native leg passed and the process of its wrong-candidate leg exited
+        # (non-zero) without giving a correctness verdict (no CORRECTNESS line). Nobody judged the wrong candidate,
+        # so "was not rejected" is not a verdict: the stage is smoked again alone. The `incomplete` text below is
+        # this test's own example of such a leg's last error, not a line of a log.
         dead = {"exit": 1, "correctness": None,
                 "incomplete": "PrefixError: fetching the checkpoint weights failed (rank exit codes [1, 1, 1, 0])"}
 
