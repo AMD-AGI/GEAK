@@ -176,6 +176,15 @@ class BuildTests(unittest.TestCase):
             thread["body"] = thread["body"].replace("[ ] @ALICE", "[x] @ALICE")
             self.assertEqual(list(build.thread_members()), [])
 
+    def test_mention_required_members_are_checked_in_their_own_section_of_the_thread(self):
+        body = ("## Confirmed members\n- [x] @Alice\n- [x] @Bob\n## GEAK mention required\n- [x] @Bob\n"
+                "- [ ] @Carol\n- [X] @Dave\n## Archive\n- [x] @Erin")
+        issues = [{"number": 7, "body": "## GEAK mention required\n- [x] @Frank"},
+                  {"number": build.REGISTRATION_ISSUE, "body": body}]
+        self.assertEqual(build.mention_required_members(issues), {"bob", "dave"})
+        self.assertEqual(build.confirmed_members(body), {"alice", "bob"})
+        self.assertEqual(build.mention_required_members(issues[:1]), set())
+
     def test_approved_issue_authors_enroll_once_and_can_be_removed(self):
         def issue(login, label="dashboard-member", **fields):
             return {"number": 690, "user": {"login": login, "type": "User"}, "labels": [{"name": label}], **fields}

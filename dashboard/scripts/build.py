@@ -34,8 +34,8 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
                     r"(?:/(?:files|changes|commits|checks))?/?(?:[?#][^\s]*)?", re.I)
-# PRs submitted from this UTC time on, and PRs by members listed in geak-mention-required.json, count only when
-# the description or an author's comment names GEAK.
+# PRs submitted from this UTC time on, and PRs by members checked under "GEAK mention required" in the registration
+# issue, count only when the description or an author's comment names GEAK.
 GEAK_MENTION = re.compile(r"(?<![a-z])geak(?![a-z])", re.I)
 GEAK_MENTION_REQUIRED_FROM = "2026-12-16T00:00:00Z"
 
@@ -90,13 +90,13 @@ def items(path, **params):
         yield from batch
 
 
-def confirmed_members(body):
+def confirmed_members(body, heading="## confirmed members"):
     members = set()
     in_checklist = False
     for line in body.splitlines():
         line = line.strip()
         if line.startswith("#"):
-            in_checklist = line.casefold() == "## confirmed members"
+            in_checklist = line.casefold() == heading
         elif in_checklist and (match := CONFIRMED_MEMBER.fullmatch(line)):
             members.add(match[1].casefold())
     return members
@@ -120,6 +120,12 @@ def thread_members(comments=None):
             requested = (comment.get("body") or "").strip().removeprefix("@")
             if login.casefold() in confirmed and requested.casefold() == login.casefold():
                 yield login
+
+
+def mention_required_members(issues):
+    """Members a maintainer checked under "GEAK mention required" in the registration issue body."""
+    body = next((i.get("body") or "" for i in issues if i["number"] == REGISTRATION_ISSUE), "")
+    return confirmed_members(body, "## geak mention required")
 
 
 def registered_members(comments=None, issues=None):
@@ -466,7 +472,7 @@ def main():
     # Read directly from the repository so a newly opened issue is available before search indexing.
     issues = [i for i in items(f"/repos/{REGISTRY_REPO}/issues", state="all") if "pull_request" not in i]
     members = read_members(args.members) if args.members else registered_members(comments, issues)
-    mention_required = {m.casefold() for m in read_members(ROOT / "geak-mention-required.json")}
+    mention_required = mention_required_members(issues)
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
