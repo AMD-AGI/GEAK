@@ -2585,8 +2585,7 @@ const NUM_N = { type: ['number', 'null'] };
 const BOOL = { type: 'boolean' };
 const STRS = { type: 'array', items: STR };
 const ROWS = { type: 'array', items: { type: 'object', additionalProperties: true } };
-const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(','))
-  .map((s) => String(s).trim()).filter(Boolean);
+const argList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean);
 const TARGET_GUARDS = argList(A.target_guards);
 const MEGA_FLOORS = A.regression_floor_by_guard && typeof A.regression_floor_by_guard === 'object'
   ? { ...A.regression_floor_by_guard } : {};   // region_ut may fill it (below the block)
@@ -2642,7 +2641,8 @@ const megaMedian = (v) => {
   const s = [...v].sort((a, b) => a - b), m = s.length >> 1;
   return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : null;
 };
-const megaLane = (id) => megaLanes.find((x) => x.id === id), MEGA_KD = `${WORKFLOW_DIR}/knowledge/mega`;
+const megaLane = (id) => megaLanes.find((x) => x.id === id);
+const MEGA_KD = `${WORKFLOW_DIR}/knowledge/mega`;
 const megaStored = (l) => !!l && (l.parent === 'experience store' || megaStored(megaLane(l.parent)));
 const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, author_score, score, launches, closed,
   note, next, valid, valid_n }) => ({ lane_id: id, parent, tree, head, attempts, author_score,
@@ -2714,7 +2714,6 @@ function megaCalibrated(pc) {
   const inBand = med >= Number(MEGA_CONTROL.expected_pct_lo) && med <= Number(MEGA_CONTROL.expected_pct_hi);
   return ctrl.length >= 4 && nul.length >= 4 && inBand && ctrl.filter((x) => x < q1).length >= 0.75 * ctrl.length;
 }
-
 // Precision in code, from errors the script read (mega_ab.py --err): per case and output the candidate's error may
 // exceed the baseline's by mega_error_ratio or 5% of the task's tolerance, the wider (agents judged it both ways).
 const MEGA_ERR_RATIO = Math.max(1, Number(A.mega_error_ratio || 1.25));
@@ -2761,7 +2760,6 @@ function megaGate(ver, pairsNeeded) {
   }
   return { ...v, pass: true, why: '', noise };
 }
-
 const MEGA_PLAN_SCHEMA = obj({ lanes: { type: 'array', items: obj({ lane_id: STR, parent: STR, from_rung: NUM_N,
   goal: STR, rewind_to: STR }, ['lane_id', 'goal']) }, close: STRS, stop: BOOL, reasoning: STR,
   floor: obj({ case: STR, memory_us: NUM_N, compute_us: NUM_N, comm_us: NUM_N, basis: STR }) }, ['lanes']);
