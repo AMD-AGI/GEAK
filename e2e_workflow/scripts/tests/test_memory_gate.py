@@ -100,3 +100,43 @@ def test_handback_memory_gate_rejects_over_budget_passes_within_and_warns_unmeas
             assert res["ok"] is ok, res
             if needle:
                 assert any(needle in m for m in res["problems"] + res["warnings"]), res
+
+
+def test_measure_call_memory_reads_the_allocator_and_device_deltas(monkeypatch):
+    class Cuda:
+        def __init__(self, on):
+            self.on, self.free, self.alloc, self.peak = on, 10 * 2 ** 30, 2 ** 30, 0
+
+        def is_available(self):
+            return self.on
+
+        def synchronize(self):
+            pass
+
+        def mem_get_info(self):
+            return self.free, 64 * 2 ** 30
+
+        def memory_allocated(self):
+            return self.alloc
+
+        def reset_peak_memory_stats(self):
+            self.peak = self.alloc
+
+        def max_memory_allocated(self):
+            return self.peak
+
+    class Torch:
+        def __init__(self, on):
+            self.cuda = Cuda(on)
+
+    off = Torch(False)
+    monkeypatch.setattr(h, "_torch", lambda: off)
+    assert h.measure_call_memory(lambda: None) == {}
+    on = Torch(True)
+    monkeypatch.setattr(h, "_torch", lambda: on)
+
+    def call():                       # 256 MB through the allocator, 512 MB of device memory in all
+        on.cuda.peak += 256 * 2 ** 20
+        on.cuda.free -= 512 * 2 ** 20
+        return object()
+    assert h.measure_call_memory(call) == {"peak_mb": 256.0, "device_mb": 512.0}

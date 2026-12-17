@@ -326,3 +326,41 @@ def test_a_record_without_accepted_overlay_counts_by_short_name_and_cand_tag(tmp
     # an explicit accepted_overlay still decides, even when short_name/cand_tag would match
     rec.write_text(json.dumps({**d, "accepted_overlay": str(run_dir / "overlay" / "cand_other")}))
     assert any("no integrate_result.json" in p for p in foc.validate_overlay(str(ov), "", run_dir)["problems"])
+
+
+def test_definition_helpers_cover_every_binding_form(tmp_path, monkeypatch):
+    import ast
+    src = ("try:\n    import fast as f\nexcept ImportError:\n    f = None\n"
+           "a, (b, c) = 1, (2, 3)\nn: int = 1\nn += 1\nfrom pkg.sub import g\n")
+    body = ast.parse(src).body
+    scoped = foc._scope(body)
+    assert any(isinstance(n, ast.Assign) and foc._binds(n, "f") for n in scoped)   # the except handler's body
+    assert foc._names(ast.parse("a, [b, c] = x").body[0].targets[0]) == ["a", "b", "c"]
+    assert foc._names(ast.parse("x[0] = 1").body[0].targets[0]) == []
+    assert [foc._binds(n, "n") for n in body if isinstance(n, (ast.AnnAssign, ast.AugAssign))] == [True, True]
+    assert foc._binds(body[-1], "g") and not foc._binds(body[-1], "pkg")
+    assert not foc._binds(ast.parse("pass").body[0], "x")
+    assert foc._dotted(ast.parse("f().x").body[0].value) is None
+    # _installed_source: an unimportable name, an excluded search base, and a plain (non-package) module.
+    assert foc._installed_source("no_such_mod_kf_xyz", []) is None
+    monkeypatch.setattr(foc.importlib.util, "find_spec", lambda name: (_ for _ in ()).throw(ValueError()))
+    assert foc._installed_source("json", [Path(p).resolve() for p in sys.path if p]) is None
+    monkeypatch.undo()
+    _write(tmp_path / "plain", {"kf_plain_mod.py": "def f():\n    return 1\n"})
+    monkeypatch.syspath_prepend(str(tmp_path / "plain"))
+    assert foc._installed_source("kf_plain_mod", []) == tmp_path / "plain" / "kf_plain_mod.py"
+
+
+def test_a_rebind_site_that_cannot_be_compared_and_a_malformed_initial_manifest(tmp_path, monkeypatch):
+    _stock_pkg(tmp_path, monkeypatch, "kfpkg_bad", "m", "def f():\n    return 1\n")
+    root = tmp_path / "ov"
+    _write(root, {"m.py": "def f(:\n"})
+    why = foc._unchanged_rebind_site("kfpkg_bad.m:f", {"module": "kfpkg_bad.m", "file": "m.py"}, root, [root])
+    assert why == "cannot compare f: SyntaxError"
+    init, new = tmp_path / "init.json", tmp_path / "new.json"
+    init.write_text("[1, 2]")
+    new.write_text(json.dumps(EMPTY))
+    assert "initial _overlay_manifest.json" in foc._manifest_superset_problems(new, init, tmp_path)[0]
+    init.write_text(json.dumps({**EMPTY, "modules": {"not": "a list"}}))
+    assert any("'modules' is not a list" in p and "initial" in p
+               for p in foc._manifest_superset_problems(new, init, tmp_path))

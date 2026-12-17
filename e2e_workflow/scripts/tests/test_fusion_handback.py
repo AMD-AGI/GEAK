@@ -195,5 +195,130 @@ class HandbackTest(unittest.TestCase):
         self.assertTrue(json.loads(p.stdout)["ok"])
 
 
+
+class HandbackEdgeTest(unittest.TestCase):
+    """The CLI in-process and the refusal branches the end-to-end cases above do not reach."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.task = _task(self.root)
+        self.out = os.path.join(self.root, "handback")
+
+    def _outside(self, ut=None):
+        _wr(os.path.join(self.out, "kernel_src", "fused.py"), STOCK)
+        _wr(os.path.join(self.out, "support.json"), SUPPORT)
+        _wr(os.path.join(self.out, "notes.md"), "outside team\n")
+        if ut is not None:
+            _wr(os.path.join(self.out, "ut_result.json"), ut)
+
+    def test_ranks_and_lane_result_parsing_fall_back_on_bad_input(self):
+        self.assertEqual(fh._ranks({"required_gpu_count": "four"}), 1)
+        self.assertEqual(fh._ranks({"required_gpu_count": "x", "mega": True}), 2)
+        self.assertEqual(fh._loads("{not json", {"d": 1}), {"d": 1})
+
+    def test_the_digest_covers_a_symlink_by_its_target(self):
+        ks = os.path.join(self.root, "ks")
+        _wr(os.path.join(ks, "a.py"), "x = 1\n")
+        os.symlink("a.py", os.path.join(ks, "b.py"))
+        d1 = fh.candidate_digest(ks)
+        os.remove(os.path.join(ks, "b.py"))
+        os.symlink("missing.py", os.path.join(ks, "b.py"))
+        self.assertNotEqual(fh.candidate_digest(ks), d1)
+
+    def test_assemble_refuses_a_task_without_kernel_src_and_a_patch_that_does_not_apply(self):
+        bare = os.path.join(self.root, "bare")
+        os.makedirs(bare)
+        res = fh.assemble(bare, "", LANE, self.out)
+        self.assertFalse(res["ok"])
+        self.assertIn("no kernel_src/", res["problems"][0])
+        bad = os.path.join(self.root, "bad.diff")
+        _wr(bad, "--- a/kernel_src/nope.py\n+++ b/kernel_src/nope.py\n@@ -1 +1 @@\n-a\n+b\n")
+        res = fh.assemble(self.task, bad, LANE, self.out)
+        self.assertFalse(res["ok"])
+        self.assertIn("does not apply", " ".join(res["problems"]))
+
+    def test_notes_are_taken_from_the_lane_report(self):
+        report = os.path.join(self.root, "report.md")
+        _wr(report, "# Lane report\nfused the epilogue\n")
+        fh.assemble(self.task, "", {**LANE, "report_path": report}, self.out)
+        self.assertIn("fused the epilogue", _rd(os.path.join(self.out, "notes.md")))
+
+    def test_check_names_every_missing_piece(self):
+        empty_task = os.path.join(self.root, "empty_task")
+        os.makedirs(empty_task)
+        os.makedirs(self.out)
+        probs = " | ".join(fh.check(empty_task, self.out)["problems"])
+        for needle in ("no readable meta.json", "kernel_src/ is missing", "notes.md is missing",
+                       "ut_result.json is missing or not a JSON object"):
+            self.assertIn(needle, probs)
+        self.assertIn("no controls/controls.json", " ".join(fh.check(empty_task, self.out)["warnings"]))
+
+    def test_a_flagged_ut_is_a_warning_and_no_speedup_a_problem(self):
+        self._outside()
+        digest = fh.candidate_digest(os.path.join(self.out, "kernel_src"))
+        _wr(os.path.join(self.out, "ut_result.json"), {"correctness": "flagged", "candidate_digest": digest})
+        chk = fh.check(self.task, self.out)
+        self.assertIn("flagged", " ".join(chk["warnings"]))
+        self.assertIn("no speedup", " ".join(chk["problems"]))
+
+    def test_a_rerun_over_the_memory_budget_or_far_from_the_claimed_speedup(self):
+        self.task = _task(os.path.join(self.root, "mem"), meta_extra={"acceptance": {"max_extra_mem_mb": 100}},
+                          unittest_src="print('GEAK_WEIGHTED_SPEEDUP=2.0')\nprint('GEAK_EXTRA_MEM_MB=512')\n")
+        self._outside()
+        digest = fh.candidate_digest(os.path.join(self.out, "kernel_src"))
+        _wr(os.path.join(self.out, "ut_result.json"), {"correctness": "pass", "speedup": 1.2, "extra_mem_mb": 10,
+                                                       "candidate_digest": digest})
+        chk = fh.check(self.task, self.out, run=True)
+        self.assertIn("re-run: extra device memory 512 MB", " ".join(chk["problems"]))
+        self.assertIn("differs from ut_result.json", " ".join(chk["warnings"]))
+
+    def test_a_hung_unittest_is_a_failed_rerun(self):
+        self.task = _task(os.path.join(self.root, "hang"), unittest_src="import time\ntime.sleep(30)\n")
+        self._outside()
+        res = fh._run_unittest(self.task, self.out, "", 1)
+        self.assertEqual((res["exit_code"], res["correctness"], res["speedup"]), (-1, "fail", 0.0))
+
+    def test_a_gpu_spec_runs_the_unittest_under_the_gpu_lock(self):
+        calls = []
+        real = fh.subprocess.run
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            return real([sys.executable, "-c", "print('GEAK_GEOMEAN_SPEEDUP=1.5')"], **kw)
+        self._outside()
+        fh.subprocess.run = fake
+        try:
+            res = fh._run_unittest(self.task, self.out, "3", 60)
+        finally:
+            fh.subprocess.run = real
+        lock = os.path.join(os.path.dirname(HERE), "..", "..", "kernel_workflow", "scripts", "gpu_lock.sh")
+        if os.path.isfile(lock):
+            self.assertEqual(calls[0][:3], ["bash", lock, "3"])
+        self.assertEqual(res["speedup"], 1.5)
+
+    def test_main_assemble_check_and_check_in_process(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fh.main(["assemble", "--task-dir", self.task, "--final-patch", _lane_patch(self.root, self.task),
+                          "--out", self.out, "--check", "--lane-result", json.dumps(LANE)])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertTrue(json.loads(buf.getvalue())["ok"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fh.main(["check", "--task-dir", self.task, "--handback", self.out])
+        self.assertEqual((rc, json.loads(buf.getvalue())["ok"]), (0, True))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fh.main(["assemble", "--task-dir", self.task, "--out-root", os.path.join(self.root, "r"),
+                          "--region", json.dumps({"phases": ["decode"], "m_range": "1-64"})])
+        self.assertEqual(rc, 0, buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fh.main(["check", "--task-dir", self.task, "--handback", os.path.join(self.root, "nope")])
+        self.assertEqual(rc, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
