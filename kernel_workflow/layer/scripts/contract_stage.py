@@ -427,6 +427,63 @@ class Session:
         return id(t) in self._ids[rank]
 
 
+class ProbeSession(Session):
+    """``Session`` with extra, synthetic steps: a probe call's key maps to
+    ``{rank: {"extra": ..., "args": ..., "kwargs": ..., "out": ...}}``. Weights, ranks and captured steps
+    are the layer task's. A reference that reads a captured boundary of a probe call fails: on probed data
+    a stage's reference may only use its inputs, its weights and the call's extra (KV window, scales).
+    ``stage_probe.py`` judges a layer kernel's probed ports with it; ``check_stage_io`` (check-refs) runs every
+    stage reference under the same rule on the captured steps (:meth:`view`, :meth:`add_captured`)."""
+
+    # A probe call's step index: past every captured step (a reference may take its step argument as the
+    # captured step's index, e.g. ``int(i)`` in a memo tag; an index that missed this session's override would
+    # raise instead of reading a captured step).
+    KEY_BASE = 1 << 30
+
+    def __init__(self, task):
+        super().__init__(task)
+        self.calls = {}
+        self.keys = {}
+
+    @classmethod
+    def view(cls, base):
+        """A ProbeSession over the open Session ``base``: the same task, and the capture and weights ``base`` has
+        loaded or loads later (the caches are shared, nothing is read twice); no probe call yet."""
+        P = cls.__new__(cls)
+        P.__dict__.update(vars(base))
+        P.calls, P.keys = {}, {}
+        return P
+
+    def add(self, key, per_rank):
+        """Register a probe call (``key``: the judge's hashable ident) as a new synthetic step; returns its int index
+        (``keys`` maps the ident to its latest index)."""
+        i = self.KEY_BASE + len(self.calls)
+        self.keys[key] = i
+        self.calls[i] = per_rank
+        return i
+
+    def add_captured(self, i):
+        """Captured step ``i`` as a probe call: on every rank its ``extra`` and nothing else of the capture (no
+        args, kwargs, out or boundaries), which is all a probe call gives a reference besides its inputs. Returns
+        the call's index (one per captured step)."""
+        key = ("captured", int(i))
+        if key not in self.keys:
+            self.add(key, {r: {"extra": super(ProbeSession, self).extra(r, i), "args": [], "kwargs": {}, "out": None}
+                           for r in self.ranks})
+        return self.keys[key]
+
+    def step(self, rank, i):
+        if i in self.calls:
+            return self.calls[i][rank]
+        return super().step(rank, i)
+
+    def boundary(self, rank, i, name, call=0):
+        if i in self.calls:
+            raise KeyError(f"probe call: the reference reads captured boundary {name!r}; on probed data a stage "
+                           f"reference may only use its inputs, weights and the call's extra")
+        return super().boundary(rank, i, name, call)
+
+
 # ---------------------------------------------------------------------------
 # comparison
 # ---------------------------------------------------------------------------
@@ -1305,16 +1362,47 @@ def kv_write_problems(st, io, S, i, X, r, torch):
     return out
 
 
+INPUTS_ONLY_FIX = ("the reference uses a value that is not one of its declared inputs: declare it as an input in "
+                   "stages.json (and return it from STAGE_IO inputs), or change the reference to compute from its "
+                   "inputs, the weights and the step's extra only")
+
+
+def inputs_only_problem(st, io, sealed, i, X, r, torch):
+    """Why stage ``st``'s ``ref`` (and ``kv_ref`` of a ``kv_write`` stage) cannot run on its declared inputs alone, or
+    None. ``sealed``: a :class:`ProbeSession` view of the check's Session; ``X`` the inputs ``STAGE_IO inputs`` gave
+    for captured step ``i``. The reference is called once more, as ``stage_probe.py`` calls it on a layer kernel's
+    probed ports (route=direct gate): with the same inputs and weights and the step's ``extra``, at a probe call's
+    step index, where the captured step's args / kwargs / out are absent and reading a captured boundary raises. A
+    reference that reads anything else of the capture passes every check on captured data and fails the direct gate
+    with category contract; here it fails check-refs."""
+    key = sealed.add_captured(i)
+    for name in ("ref", "kv_ref") if st.get("kv_write") else ("ref",):
+        if not callable(io.get(name)):
+            continue
+        try:
+            with torch.no_grad():
+                io[name](sealed, key, X, r)
+        except Exception as exc:  # the agent's code
+            return (f"{name} runs on the captured step but not on its declared inputs alone (what stage_probe gives "
+                    f"it on probed data: no captured boundary, args, kwargs or out): {type(exc).__name__}: {exc} -- "
+                    f"{INPUTS_ONLY_FIX}")
+    return None
+
+
 def check_stage_io(S, stages, stage_io, steps):
     """``STAGE_IO`` (stage_cases.py) on the CPU: every stage has one; on the first steps and every rank its
     ``inputs`` are tensors named in stages.json and its ``ref`` returns one finite float64 tensor per
-    output; along every same-name data edge the consumer's input is the producer's ref output
-    (``check_edges``). The native side is the stage smoke's (GPU) to check."""
+    output, also when it is given nothing of the capture but those inputs, the weights and the step's extra
+    (``inputs_only_problem``: the rule stage_probe.py applies on probed data); along every same-name data edge
+    the consumer's input is the producer's ref output (``check_edges``). The native side is the stage smoke's
+    (GPU) to check."""
     torch = _torch()
     problems, per, got = [], {}, {}
     if not isinstance(stage_io, dict):
         return {"problems": ["ref_stages.py defines no STAGE_IO (the stage task dirs are built from it)"], "stages": {},
                 "warnings": [], "edges": []}
+    # the probe's rule (ProbeSession), here on the captured steps: see inputs_only_problem
+    sealed = ProbeSession.view(S) if isinstance(S, Session) else None
     for st in stages:
         sid = st["id"]
         io = stage_io.get(sid)
@@ -1346,6 +1434,10 @@ def check_stage_io(S, stages, stage_io, steps):
                         got.setdefault(sid, {})[(i, r)] = {
                             "in": x, "out": dict(zip((o.get("name") for o in st.get("outputs") or []), out))}
                     bad += kv_write_problems(st, io, S, i, X if ranks else {r: x}, r, torch)
+                    if sealed is not None and not bad:
+                        why = inputs_only_problem(st, io, sealed, i, X if ranks else {r: x}, r, torch)
+                        if why:
+                            bad.append(f"step {i} rank {r}: {why}")
             except Exception as exc:  # the agent's code
                 bad.append(f"step {i}: {type(exc).__name__}: {exc}")
             if bad:

@@ -93,6 +93,9 @@ function roles(over) {
     'fuse_gate:': { ok: true, problems: [], warnings: [], speedup: 0.37, launches_per_layer: 1, native_launches_per_layer: 18 },
     'fuse_install:': { ok: true, problems: [] },
     'fuse_keep:': null,   // nothing kept: no direct speed refine unless a test sets it
+    'fuse_tree:': null,   // kernel_src hash not read: a contract-category gate is followed by the usual gate unless a test sets it
+    'resume_tree:': null,   // direct_resume: the workspace's git status not read (= no uncommitted change) unless a test sets it
+    'timeout_tree:': null,  // a timed-out direct author: its workspace's commits not read unless a test sets it
     'optimize_task:': { ok: true, task: '/eval/optimize/moe_swa/task', seed_sha256: 'feed',
       perf_baseline: { kind: 'kernel_src', dir: 'seed_src' } },
     'optimize_accept:': { ok: true, walked_back: 0, reached_seed: false,
@@ -117,6 +120,15 @@ const authorLanes = (t) => t.lanes.filter(l => l.args.mode === 'author');
 const optLanes = (t) => t.lanes.filter(l => l.args.mode === 'optimize');
 const uniq = (xs) => xs.filter((x, i, a) => a.indexOf(x) === i);
 const SKEL_FLAG = new RegExp('--' + 'skel' + 'eton\\b');
+
+// Runs fn with the hung-agent guard's timer (agent_timeout_ms, hours) cut to a few ms; an agent stubbed with
+// HANG never returns, so the guard resolves it to null as it does for an author that ran out of time.
+const HANG = () => new Promise(() => {});
+async function fastGuard(fn) {
+  const real = global.setTimeout;
+  global.setTimeout = (f, ms, ...rest) => real(f, ms >= 60000 ? 5 : ms, ...rest);
+  try { return await fn(); } finally { global.setTimeout = real; }
+}
 
 async function throws(a, stubs) {
   try { await build(a, stubs || { agent: roles() }).run(); } catch (e) { return String(e.message || e); }
@@ -516,6 +528,292 @@ async function throws(a, stubs) {
     const b = dRun({ direct_fixes: 0 }, { 'fuse_gate:': failing });
     const r2 = await b.run();
     ok(r2.status === 'direct_failed' && b.trace.lanes.length === 0, 'direct_fallback=none: direct_failed', r2.status);
+  }
+
+  console.log('F1) route=direct: category contract and a fix turn that left kernel_src unchanged is not gated again');
+  {
+    const CON = { ok: false, category: 'contract', kernel_src_sha: 'k1',
+      feedback: ['category: contract', 'stage indexer: the reference raised RuntimeError on probed data'],
+      first_failure: { stage: 'indexer', check: 'contract' }, problems: ['probe: indexer reference raised'] };
+    const PASS = { ok: true, problems: [], warnings: [], speedup: 1.2, launches_per_layer: 1, native_launches_per_layer: 18,
+      kernel_src_sha: 'k2' };
+    const NOTE = 'the kernel is not changed: ref_stages.indexer raises at positions 0..2 (no complete block); fix the Contract';
+    const turn = (label) => (label.includes(':fix')
+      ? { fused: true, milestone: 'D3', correctness: 'pass', notes: NOTE }
+      : { fused: true, milestone: 'D3', correctness: 'pass', speedup: 0.3 });
+    const gates = (t) => t.labels.filter(l => l.startsWith('fuse_gate:'));
+    const turns = (t) => t.labels.filter(l => l.startsWith('fusion_engineer:'));
+    const trees = (t) => t.labels.filter(l => l.startsWith('fuse_tree:'));
+    const sha = (v) => ({ ok: true, kernel_src_sha: v, problems: [] });
+    // resumed workspace (the Qwen3.8 QSA runs): first gate contract, the turn changes nothing -> one gate only
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2, stop_after: 'fuse' },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === true, 'contract + unchanged kernel_src: direct_failed with contract_problem', [r.status, r.contract_problem]);
+      ok(turns(trace).join() === 'fusion_engineer:direct:moe_swa:fix1', 'the fix turn after the contract gate still runs, once', turns(trace));
+      ok(gates(trace).join() === 'fuse_gate:direct:moe_swa', 'the unchanged kernel is not gated a second time', gates(trace));
+      ok(trees(trace).join() === 'fuse_tree:direct:moe_swa:fix1', 'kernel_src is hashed once, after the fix turn', trees(trace));
+      const tp = unq(trace.prompts['fuse_tree:direct:moe_swa:fix1']);
+      ok(tp.includes('fuse_gate.tree_sha(') && tp.includes("'/eval/direct/moe_swa/workspace'") && tp.includes(`'${KWF}/layer/scripts'`)
+        && !/fuse_gate\.py (check|keep|install)/.test(tp) && !tp.includes('GPU_LOCK='),
+      'the hash is fuse_gate.tree_sha of the workspace (no gate, no keep, no GPU lock)', tp.slice(tp.indexOf('python3'), tp.indexOf('python3') + 400));
+      ok(r.contract_notes === NOTE && r.direct.agent.notes === NOTE, 'the fix turn\'s notes are returned', [r.contract_notes, r.direct.agent]);
+      ok(r.reason === 'fuse_gate --phase direct: ' + CON.feedback.concat(CON.problems).join('; '), 'reason: the gate feedback, format unchanged', r.reason);
+      ok(r.direct.fix_rounds === 1 && r.direct.gates.length === 1 && r.direct.gates[0].category === 'contract'
+        && r.direct.contract_problem === true && r.direct.categories.join() === 'contract', 'summary: one gate, one fix round', r.direct);
+      ok(!trace.labels.some(l => l.startsWith('fuse_install:') || l.startsWith('fuse_keep:')), 'nothing installed', trace.labels);
+    }
+    // a from-scratch run: the same after the author's own first gate
+    {
+      const { run, trace } = dRun({ direct_fixes: 2 }, { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === true && gates(trace).length === 1
+        && turns(trace).join() === 'fusion_engineer:direct:moe_swa,fusion_engineer:direct:moe_swa:fix1',
+      'from scratch: author, gate (contract), one fix turn, no second gate', [r.status, trace.labels]);
+    }
+    // the turn changed kernel_src (a kernel-side cause, e.g. a port shape): gated again as before
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2, stop_after: 'fuse' },
+        { 'fuse_gate:': (l) => (l.includes(':fix1') ? PASS : CON), 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k2') });
+      const r = await run();
+      ok(r.status === 'stopped_after_fuse' && r.contract_problem === undefined && r.direct.contract_problem === undefined
+        && gates(trace).join() === 'fuse_gate:direct:moe_swa,fuse_gate:direct:moe_swa:fix1',
+      'contract + a changed kernel_src: the second gate runs (and passes here)', [r.status, gates(trace)]);
+    }
+    // changed every time, contract every time: all fix rounds as before, a hash per fix turn
+    {
+      let n = 0;
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2 },
+        { 'fuse_gate:': (l) => ({ ...CON, kernel_src_sha: `g${(l.match(/:fix(\d)/) || [])[1] || 0}` }),
+          'fusion_engineer:direct': turn, 'fuse_tree:': () => sha(`t${n++}`) });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && gates(trace).length === 3 && trees(trace).length === 2
+        && turns(trace).length === 2, 'a kernel that changes each turn keeps its fix rounds and gates', [r.status, trace.labels]);
+    }
+    // the hash cannot be read (nothing / ok false / no hash in the gate): not "unchanged", the gate runs
+    for (const [what, over] of [['the hash reader returned nothing', { 'fuse_tree:': null }],
+      ['the hash reader failed', { 'fuse_tree:': { ok: false, problems: [], notes: 'Traceback' } }],
+      ['the gate recorded no kernel_src_sha', { 'fuse_gate:': { ...CON, kernel_src_sha: undefined }, 'fuse_tree:': sha('k1') }]]) {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1 },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, ...over });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && gates(trace).length === 2,
+        `${what}: gated again as before`, [r.status, trace.labels]);
+    }
+    // another category: no hash, the usual fix rounds
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1 },
+        { 'fuse_gate:': { ...CON, category: 'probe_ports' }, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && trees(trace).length === 0 && gates(trace).length === 2,
+        'category probe_ports with an unchanged kernel: no hash, gated again', [r.status, trace.labels]);
+    }
+    // a turn that gives up (fused false) ends the run as before, with no hash
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2 },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': { fused: false, correctness: 'fail', notes: 'gave up' }, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === undefined && trees(trace).length === 0 && gates(trace).length === 1
+        && r.reason === 'fusion_engineer PHASE=direct: gave up', 'contract + a turn that returns fused:false: unchanged behaviour', [r.status, r.reason]);
+    }
+    // direct_fallback=stages: a Contract problem is not handed to StageAuthor
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fallback: 'stages', direct_fixes: 2, stop_after: 'fuse' },
+        { 'fuse_gate:': CON, 'fusion_engineer:direct': turn, 'fuse_tree:': sha('k1') });
+      const r = await run();
+      ok(r.status === 'direct_failed' && r.contract_problem === true && r.route === 'direct' && trace.lanes.length === 0
+        && !trace.labels.some(l => l.startsWith('fuse_extract:')) && r.direct.fallback === undefined,
+      'direct_fallback=stages + contract_problem: no hybrid fallback', [r.status, r.route, trace.labels]);
+      // ... while a contract gate with no fix round left (no unchanged-kernel finding) falls back as before
+      const b = dRun({ direct_resume: 'true', direct_fallback: 'stages', direct_fixes: 0, stop_after: 'fuse' },
+        { 'fuse_gate:': (l) => (l.startsWith('fuse_gate:direct') ? CON : { ok: true, speedup: 0.4 }), 'fuse_tree:': sha('k1') });
+      const r2 = await b.run();
+      ok(r2.contract_problem === undefined && r2.direct.fallback !== undefined && trees(b.trace).length === 0,
+        'direct_fixes=0: no fix turn, no hash, the fallback decides as before', [r2.status, r2.direct.fallback]);
+    }
+  }
+
+  console.log('F1b) direct_resume: uncommitted changes of the resumed workspace are named, never dropped');
+  {
+    const FAIL = { ok: false, category: 'compile', feedback: ['category: compile'], problems: ['kernel_src/mk_adapter.py: torch.save in the hot path'] };
+    const PASS = { ok: true, problems: [], warnings: [], speedup: 1.2, launches_per_layer: 1, native_launches_per_layer: 18 };
+    const DIRTY = { ok: true, dirty: ['M kernel_src/mk_adapter.py', '?? kernel_src/dbg.py'], problems: [] };
+    const SAID = 'already had uncommitted changes (git status: M kernel_src/mk_adapter.py, ?? kernel_src/dbg.py)';
+    const gateSeq = (l) => (l.includes(':fix') ? PASS : FAIL);
+    const FIX = 'fusion_engineer:direct:moe_swa:fix1';
+    // dirty + the first gate fails: the fix turn's feedback says so, the summary records the files
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq, 'resume_tree:': DIRTY });
+      const r = await run();
+      const at = (l) => trace.labels.indexOf(l);
+      ok(r.status === 'stopped_after_fuse' && at('resume_tree:direct:moe_swa') >= 0
+        && at('resume_tree:direct:moe_swa') < at('fuse_gate:direct:moe_swa')
+        && trace.labels.filter(l => l.startsWith('resume_tree:')).length === 1,
+      'direct_resume: git status of the workspace is read once, before the first gate', trace.labels);
+      const sp = unq(trace.prompts['resume_tree:direct:moe_swa']);
+      ok(sp.includes('"status","--porcelain"') && sp.includes('["git","--no-optional-locks","-C",ws]') && !sp.includes('["git","-C"')
+        && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/resume_tree_run')
+        && !/git[", ]+(stash|checkout|reset|clean|add|commit)/.test(sp) && !sp.includes('GPU_LOCK=') && !/fuse_gate\.py/.test(sp),
+      'the read is git status only (nothing reverted, stashed or committed; no gate, no GPU lock)', sp.slice(sp.indexOf('python3'), sp.indexOf('python3') + 300));
+      const fp = trace.prompts[FIX] || '';
+      ok(fp.includes(SAID) && fp.includes('interrupted') && fp.includes('git checkout -- <file>') && fp.includes('category: compile'),
+        'dirty + a failing first gate: the first fix turn is told which files were uncommitted, after the gate feedback', fp.slice(fp.indexOf('GATE_FEEDBACK'), fp.indexOf('GATE_FEEDBACK') + 900));
+      ok(JSON.stringify(r.direct.resume_dirty) === JSON.stringify(DIRTY.dirty), 'summary.resume_dirty lists them', r.direct.resume_dirty);
+      ok(trace.logs.some(l => l.includes('direct_resume:') && l.includes('2 uncommitted change(s)') && l.includes('M kernel_src/mk_adapter.py')),
+        'the log names the uncommitted files', trace.logs.filter(l => l.includes('direct_resume')));
+    }
+    // dirty, two failing gates: only the first fix turn carries the note (the second gate ran on that turn's work)
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 2 }, { 'fuse_gate:': FAIL, 'resume_tree:': DIRTY });
+      const r = await run();
+      ok(r.status === 'direct_failed' && (trace.prompts[FIX] || '').includes(SAID)
+        && !(trace.prompts['fusion_engineer:direct:moe_swa:fix2'] || '').includes('uncommitted')
+        && r.reason === 'fuse_gate --phase direct: ' + FAIL.feedback.concat(FAIL.problems).join('; '),
+      'the note is in the first fix turn only; the final reason is the last gate\'s', r.reason);
+    }
+    // dirty + the first gate passes: recorded, nothing else changes
+    {
+      const { run, trace } = dRun({ direct_resume: 'true', stop_after: 'fuse' }, { 'resume_tree:': DIRTY });
+      const r = await run();
+      ok(r.status === 'stopped_after_fuse' && r.direct.resume_dirty.length === 2 && !trace.labels.some(l => l.startsWith('fusion_engineer:')),
+        'dirty + a passing first gate: recorded in the summary, no fix turn', [r.status, trace.labels]);
+    }
+    // clean, not a git repo, failed read, no answer: as before
+    const base = dRun({ direct_resume: 'true', direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq });
+    const rb = await base.run();
+    for (const [what, st] of [['a clean workspace', { ok: true, dirty: [], problems: [] }],
+      ['a workspace that is not a git repo', { ok: false, dirty: [], problems: ['not the top of a git repo: /w'] }],
+      ['a failed read that still lists files', { ok: false, dirty: ['M kernel_src/x.py'], problems: [], notes: 'Traceback' }],
+      ['no answer', null]]) {
+      const { run, trace } = dRun({ direct_resume: 'true', direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq, 'resume_tree:': st });
+      const r = await run();
+      ok(r.status === rb.status && r.direct.resume_dirty === undefined && trace.prompts[FIX] === base.trace.prompts[FIX]
+        && JSON.stringify(r.direct) === JSON.stringify(rb.direct) && !trace.logs.some(l => l.includes('uncommitted')),
+      `${what}: same fix prompt and summary as with no status, no resume_dirty`, [r.status, r.direct]);
+    }
+    // not a resume: no status read at all
+    {
+      const { run, trace } = dRun({ direct_fixes: 1, stop_after: 'fuse' }, { 'fuse_gate:': gateSeq, 'resume_tree:': DIRTY });
+      const r = await run();
+      ok(r.status === 'stopped_after_fuse' && !trace.labels.some(l => l.startsWith('resume_tree:')) && r.direct.resume_dirty === undefined
+        && !(trace.prompts[FIX] || '').includes('uncommitted'), 'no direct_resume: git status is not read, nothing is added', trace.labels);
+    }
+  }
+
+  console.log('F1c) a direct author that never returns (hung-agent guard): the reason says what its workspace holds');
+  {
+    const AUTHOR = 'fusion_engineer:direct:moe_swa';
+    const TREE = { ok: true, commits: 3, kernel_changed: true, head: 'abc1234', subject: 'D2 resources',
+      dirty: ['M kernel_src/mk_adapter.py'], problems: [] };
+    const hangOn = (label) => (l) => (l === label ? HANG() : { fused: true, milestone: 'D3', correctness: 'pass', speedup: 0.3 });
+    const OLD = 'fusion_engineer PHASE=direct: returned nothing';
+    // timed out, commits in the workspace
+    {
+      const { run, trace } = dRun({}, { 'fusion_engineer:direct': hangOn(AUTHOR), 'timeout_tree:': TREE });
+      const r = await fastGuard(run);
+      const at = (l) => trace.labels.indexOf(l);
+      ok(r.status === 'direct_failed' && at('timeout_tree:direct:moe_swa') > at(AUTHOR)
+        && trace.labels.filter(l => l.startsWith('timeout_tree:')).length === 1
+        && !trace.labels.some(l => l.startsWith('fuse_gate:') || l.startsWith('fuse_install:')),
+      'timed out: the workspace is read once after the author; no gate, no install (the author may still be editing it)', trace.labels);
+      ok(r.reason.startsWith(OLD + ' (') && r.reason.includes('did not return within 240 min') && r.reason.includes('nothing it wrote was gated')
+        && r.reason.includes('/eval/direct/moe_swa/workspace holds 3 commit(s) after prepare (last: abc1234 D2 resources) and 1 uncommitted change(s)')
+        && r.reason.includes('direct_resume: true'), 'the reason names the timeout, the commits and direct_resume', r.reason);
+      ok(JSON.stringify(r.direct.author_timeout) === JSON.stringify({ round: 0, minutes: 240, workspace: '/eval/direct/moe_swa/workspace',
+        commits: 3, kernel_changed: true, head: 'abc1234', dirty: ['M kernel_src/mk_adapter.py'], resumable: true }),
+      'summary.author_timeout records it', r.direct.author_timeout);
+      ok(trace.logs.some(l => l.includes('timed out') && l.includes('3 commit(s)') && l.includes('direct_resume: true'))
+        && trace.logs.some(l => l.includes('[hung-agent guard] ' + AUTHOR)), 'the log says so', trace.logs.slice(-3));
+      const sp = unq(trace.prompts['timeout_tree:direct:moe_swa']);
+      ok(sp.includes('"rev-list","--count","HEAD"') && sp.includes('["git","--no-optional-locks","-C",ws]') && !sp.includes('["git","-C"')
+        && sp.includes("'/eval/direct/moe_swa/workspace'") && sp.includes('/eval/direct/moe_swa/timeout_tree_run')
+        && !/"(stash|checkout|reset|clean|add|commit|archive|clone)"/.test(sp) && !sp.includes('GPU_LOCK=') && !/fuse_gate\.py/.test(sp),
+      'the read is git rev-list / log / diff / status only (nothing changed; no gate, no GPU lock)', sp.slice(sp.indexOf('python3'), sp.indexOf('python3') + 300));
+    }
+    // timed out, nothing committed / kernel_src as prepared / unreadable: fails as before, the reason says which
+    for (const [what, tree, says, resumable] of [
+      ['no commit', { ok: true, commits: 0, kernel_changed: false, head: 'p0', subject: 'layer task', dirty: ['M kernel_src/mk_moe_swa.py'], problems: [] },
+        'has no commit after prepare, only 1 uncommitted change(s): no committed kernel to gate', false],
+      ['commits that leave kernel_src as prepared', { ok: true, commits: 2, kernel_changed: false, head: 'p2', subject: 'notes', dirty: [], problems: [] },
+        'has no kernel_src change after prepare: no committed kernel to gate', false],
+      ['a workspace that is not a git repo', { ok: false, problems: ['not the top of a git repo: /w'] }, 'could not be read', false],
+      ['no answer of the reader', null, 'could not be read', false]]) {
+      const { run, trace } = dRun({ direct_fallback: 'stages' }, { 'fusion_engineer:direct': hangOn(AUTHOR), 'timeout_tree:': tree });
+      const r = await fastGuard(run);
+      ok(r.status === 'direct_failed' && r.reason.startsWith(OLD + ' (') && r.reason.includes(says)
+        && (says === 'could not be read') === r.reason.includes('direct_resume: true')
+        && r.direct.author_timeout.resumable === resumable && !trace.labels.some(l => l.startsWith('fuse_gate:') || l.startsWith('fuse_extract:')),
+      `timed out, ${what}: direct_failed, no gate, no fallback; the reason says so`, r.reason);
+    }
+    // a fix turn that times out: the earlier gate stays the last gate. The commits in the workspace may all be ones
+    // that gate (or an earlier one) judged, so the reason goes by kernel_src's hash now against the gate's, and says
+    // "nothing it wrote was gated" in no case
+    {
+      const GATED = 'aaaaaaaaaaaa1111';
+      const FAILG = { ok: false, category: 'compile', feedback: ['category: compile'], problems: ['x'], kernel_src_sha: GATED };
+      const SHA_LABEL = 'fuse_tree:direct:moe_swa:fix1:timeout';
+      const WS = '/eval/direct/moe_swa/workspace';
+      for (const [what, gateRes, shaRes, says, not, changed, shaRead] of [
+        ['kernel_src changed after the last gate', FAILG, { ok: true, kernel_src_sha: 'bbbbbbbbbbbb2222', problems: [] },
+          [`kernel_src in FUSE_WORKSPACE ${WS} is no longer the tree that gate judged (kernel_src_sha bbbbbbbbbbbb, gated aaaaaaaaaaaa; ` +
+            'the workspace holds 3 commit(s) after prepare (last: abc1234 D2 resources) and 1 uncommitted change(s))', 'direct_resume: true'],
+          ['gate the same kernel again', 'could not be read'], true, true],
+        ['kernel_src as the last gate judged it', FAILG, { ok: true, kernel_src_sha: GATED, problems: [] },
+          [`kernel_src in FUSE_WORKSPACE ${WS} is still the tree that gate judged (kernel_src_sha aaaaaaaaaaaa`,
+            'none of which changes it', 'this turn left no kernel that has not been gated', 'a direct_resume run would gate the same kernel again'],
+          ['direct_resume: true', 'could not be read'], false, true],
+        ['a hash that cannot be read', FAILG, null,
+          [`whether kernel_src in FUSE_WORKSPACE ${WS} changed after that gate could not be read`,
+            'they may all be from turns whose kernel a gate already judged', 'if it did, a new run with direct_resume: true'],
+          ['no longer the tree', 'still the tree'], null, true],
+        ['a reader that fails', FAILG, { ok: false, problems: ['import failed'] },
+          ['changed after that gate could not be read', 'if it did, a new run with direct_resume: true'], ['no longer the tree', 'still the tree'], null, true],
+        ['a last gate without kernel_src_sha', { ...FAILG, kernel_src_sha: undefined }, { ok: true, kernel_src_sha: 'bbbbbbbbbbbb2222', problems: [] },
+          ['changed after that gate could not be read', 'if it did, a new run with direct_resume: true'], ['no longer the tree', 'still the tree'], null, false]]) {
+        const { run, trace } = dRun({ direct_fixes: 2 }, { 'fusion_engineer:direct': hangOn(AUTHOR + ':fix1'), 'fuse_gate:': gateRes,
+          'timeout_tree:': TREE, 'fuse_tree:': shaRes });
+        const r = await fastGuard(run);
+        const t = r.direct.author_timeout || {};
+        ok(r.status === 'direct_failed' && r.reason.startsWith(OLD + ' (') && r.reason.includes('did not return within 240 min (agent_timeout_ms) in fix turn 1')
+          && r.reason.includes('the last gate (/eval/direct/moe_swa/gate.json, category compile) judged the kernel as it was before this turn and failed')
+          && !r.reason.includes('nothing it wrote was gated')
+          && says.every(x => r.reason.includes(x)) && !not.some(x => r.reason.includes(x)),
+        `a fix turn that times out, ${what}: the reason says what the last gate judged and what is known since`, r.reason);
+        ok(t.round === 1 && t.commits === 3 && t.last_gate === '/eval/direct/moe_swa/gate.json' && t.changed_since_gate === changed && t.resumable === changed,
+          `a fix turn that times out, ${what}: author_timeout.changed_since_gate / resumable = ${changed}`, t);
+        ok(trace.labels.includes('timeout_tree:direct:moe_swa:fix1') && trace.labels.includes(SHA_LABEL) === shaRead
+          && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 1
+          && unq(trace.prompts['timeout_tree:direct:moe_swa:fix1']).includes('/eval/direct/moe_swa/timeout_tree_r1_run')
+          && (!shaRead || (unq(trace.prompts[SHA_LABEL]).includes('fuse_gate.tree_sha') && unq(trace.prompts[SHA_LABEL]).includes('/eval/direct/moe_swa/timeout_sha_r1_run')
+            && !unq(trace.prompts[SHA_LABEL]).includes('GPU_LOCK=') && !/fuse_gate\.py/.test(unq(trace.prompts[SHA_LABEL])))),
+        `a fix turn that times out, ${what}: no second gate; kernel_src's hash is read ${shaRead ? 'once (no gate, no GPU lock)' : 'not at all'}`, trace.labels);
+      }
+      // the workspace itself unreadable: the hash still decides
+      const { run } = dRun({ direct_fixes: 2 }, { 'fusion_engineer:direct': hangOn(AUTHOR + ':fix1'), 'fuse_gate:': FAILG,
+        'timeout_tree:': null, 'fuse_tree:': { ok: true, kernel_src_sha: 'bbbbbbbbbbbb2222', problems: [] } });
+      const r = await fastGuard(run);
+      ok(r.reason.includes('is no longer the tree that gate judged (kernel_src_sha bbbbbbbbbbbb, gated aaaaaaaaaaaa)') && !r.reason.includes('commit(s)')
+        && r.direct.author_timeout.resumable === true && r.direct.author_timeout.commits === null,
+      'a fix turn that times out, git unreadable: the hash decides, no commit count is given', r.reason);
+    }
+    // not a timeout: an author that returns nothing (API fault), fused:false, or a normal return -> exactly as before
+    {
+      const none = dRun({}, { 'fusion_engineer:direct': null, 'timeout_tree:': TREE });
+      const rn = await fastGuard(none.run);
+      ok(rn.status === 'direct_failed' && rn.reason === OLD && rn.direct.author_timeout === undefined
+        && !none.trace.labels.some(l => l.startsWith('timeout_tree:')), 'null without a timeout: the old reason, nothing read', rn.reason);
+      const ff = dRun({}, { 'fusion_engineer:direct': { fused: false, notes: 'D1 not reached' }, 'timeout_tree:': TREE });
+      const rf = await fastGuard(ff.run);
+      ok(rf.status === 'direct_failed' && rf.reason === 'fusion_engineer PHASE=direct: D1 not reached'
+        && !ff.trace.labels.some(l => l.startsWith('timeout_tree:')), 'fused:false: the old reason, nothing read', rf.reason);
+      const good = dRun({ stop_after: 'fuse' }, { 'timeout_tree:': TREE });
+      const rg = await fastGuard(good.run);
+      const plain = dRun({ stop_after: 'fuse' });
+      const rp = await plain.run();
+      ok(rg.status === 'stopped_after_fuse' && JSON.stringify(rg) === JSON.stringify(rp)
+        && JSON.stringify(good.trace.labels) === JSON.stringify(plain.trace.labels), 'an author that returns: same run, same result', rg.status);
+    }
   }
 
   console.log('F2) route=direct speed refines (below direct_speed_target: the author again, each round gated)');
@@ -1260,6 +1558,26 @@ async function throws(a, stubs) {
         && /Do not rewrite it from scratch/.test(fp), 'the repair turn: REQUALIFY inputs, seed commit, renames, gate feedback');
       ok(r.requalify.gates.map(g => g.ok).join() === 'false,true' && r.requalify.gates[0].category === 'compile', 'gates recorded', r.requalify.gates);
       ok(!trace.labels.some(l => l.startsWith('fuse_keep:')), 'requalify: no speed refines', trace.labels);
+    }
+    // category contract in mode=requalify: every repair turn is gated, kernel_src is never hashed to skip a gate
+    {
+      const CON = { ok: false, category: 'contract', kernel_src_sha: 'k1', feedback: ['category: contract'], problems: ['probe: reference raised'] };
+      const { run, trace } = rqRun({ stop_after: 'fuse', direct_fixes: 2 }, { 'fuse_tree:': { ok: true, kernel_src_sha: 'k1', problems: [] } },
+        { 'fuse_gate:': CON });
+      const r = await run();
+      ok(r.status === 'requalify_failed' && r.contract_problem === undefined && r.requalify.fix_rounds === 2
+        && trace.labels.filter(l => l.startsWith('fuse_gate:')).length === 3 && !trace.labels.some(l => l.startsWith('fuse_tree:')),
+      'requalify + category contract + unchanged kernel: all repair turns gated (no contract short-cut)', [r.status, trace.labels]);
+    }
+    // mode=requalify (no direct_resume): a repair turn that times out ends as before, its workspace is not read
+    {
+      const hang = (l) => (l.endsWith(':fix1') ? HANG() : { fused: true, correctness: 'pass' });
+      const { run, trace } = rqRun({ stop_after: 'fuse', direct_fixes: 2 }, {},
+        { 'fuse_gate:': FAIL, 'fusion_engineer:direct': hang, 'timeout_tree:': { ok: true, commits: 3, kernel_changed: true, head: 'h', subject: 's', dirty: [], problems: [] } });
+      const r = await fastGuard(run);
+      ok(r.status === 'requalify_failed' && r.reason === 'fusion_engineer PHASE=direct: returned nothing'
+        && !trace.labels.some(l => l.startsWith('timeout_tree:')) && r.direct.author_timeout === undefined,
+      'requalify: a timed-out repair turn keeps the old reason, no workspace read', [r.status, r.reason]);
     }
     // every round fails: requalify_failed with the gate category
     {

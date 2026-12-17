@@ -399,6 +399,14 @@ CPU part:
 - **Flat import** (K2): item 3b again in this env (the GPU container: torch, flydsl, the framework present), nothing stubbed:
   any module that does not import fails (`gpu.flat_import`), including the adapter or a kernel module whose local import
   (`mk_runtime`, `stage_*`, ...) is not found because nothing put the delivered dir on `sys.path` before it.
+- **File size cap** (`MK_RANK_MAX_FILE_MB`, default 8192, 0 = no cap; `mp_harness._cap_file_size` sets it as each
+  rank's RLIMIT_FSIZE): the fallback copy's native leg writes one reference file per rank
+  (`_baseline_random.refs.rank<N>.pt`), and at a width above 1 or a large context it is far larger than at width 1.
+  Measured on a Qwen3.8 QSA layer, TP 4, width-2 fallback: 48,535,403,839 bytes (about 46,287 MB) per rank. Under
+  `MK_RANK_MAX_FILE_MB=32768` all four files were cut at exactly 32 GiB and the check failed (`gpu fallback: width 2
+  ... is not native byte for byte ...`); with `MK_RANK_MAX_FILE_MB=131072` they were written whole. The rank's error
+  now starts with `MK_RANK_MAX_FILE_MB cap reached: ...` and names the file; before, it was torch's
+  `inline_container.cc ... unexpected pos`. Raise the variable in the shell that runs `check --gpu`.
 - Copies go in `--work` (default: `handback_gpu/` next to the handback directory).
 - **Variant-only harness fixes** (`refresh_harness`, `VARIANT_FIXES`): both copies may run a replay fix the frozen task's
   vendored harness does not have, from `scripts/variant_harness/` (never vendored: `task_scaffold`, `verify_freeze`,

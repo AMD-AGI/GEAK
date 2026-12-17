@@ -283,7 +283,8 @@ class ContractStageTest(unittest.TestCase):
         stages = CS.stage_list(json.load(open(os.path.join(self.contract, "stages.json"))))
         r = CS.check_stage_io(CS.Session(self.task), stages, io, [0])
         self.assertEqual(r["problems"], [])
-        self.assertEqual(seen, [("norm", [0]), ("norm", [1]), ("proj", [0, 1]), ("proj", [0, 1])])
+        # every call twice: on the captured step, then on the declared inputs alone (inputs_only_problem)
+        self.assertEqual(seen, [("norm", [0])] * 2 + [("norm", [1])] * 2 + [("proj", [0, 1])] * 4)
 
     def test_stage_io_data_edges(self):
         stages = [{"id": "norm", "numerics": {"tol": 0.01}, "inputs": [{"name": "x"}], "outputs": [{"name": "n"}]},
@@ -330,6 +331,120 @@ class ContractStageTest(unittest.TestCase):
         p = " ".join(r["problems"])
         self.assertIn("layer input 'x': norm.x and proj.x have the same name but other data", p)
         self.assertIn("it holds norm.n: name the input after it", p)
+
+    # -- the probe's rule in check-refs: a reference runs on its declared inputs, the weights and the extra alone --
+    def _io_pair(self, proj_ref, norm_ref=None):
+        return {"norm": {"inputs": lambda S, i, r: {"x": S.boundary(r, i, "norm")["args"][0]},
+                         "ref": norm_ref or (lambda S, i, X, r: CS._lib().rmsnorm(X[r]["x"], S.w(r, "norm.weight"), EPS)),
+                         "native": len},
+                "proj": {"inputs": lambda S, i, r: {"n": S.boundary(r, i, "proj")["args"][0]},
+                         "ref": proj_ref, "native": len}}
+
+    def _stage_rows(self):
+        return CS.stage_list(json.load(open(os.path.join(self.contract, "stages.json"))))
+
+    def test_a_ref_that_reads_an_undeclared_captured_value_fails_check_refs(self):
+        # the Qwen3.8 QSA attn case: the value is right on captured data (every old check passes), but the
+        # reference takes it from a captured boundary instead of a declared input
+        bad = GOOD_STAGE_IO.replace('L.linear(X[q]["n"], S.w(q, "proj.weight")) for q in X)',
+                                    'L.linear(S.boundary(q, i, "proj")["args"][0], S.w(q, "proj.weight")) for q in X)')
+        self.assertNotEqual(bad, GOOD_STAGE_IO)
+        self.refs(stage_io=bad)
+        r = CS.cmd_check_refs(self.task, self.contract)
+        self.assertFalse(r["ok"])
+        self.assertEqual({k: v["ok"] for k, v in r["checks"].items()}, {"norm": True, "proj": True})
+        self.assertTrue(r["layer"]["ok"])
+        self.assertEqual({k: v["ok"] for k, v in r["stage_io"]["stages"].items()}, {"norm": True, "proj": False})
+        p = [x for x in r["problems"] if "declared inputs alone" in x]
+        self.assertEqual(len(p), 1, r["problems"])
+        self.assertTrue(p[0].startswith("STAGE_IO['proj'] step 0 rank 0: ref runs on the captured step but not"), p[0])
+        self.assertIn("reads captured boundary 'proj'", p[0])
+        self.assertIn("declare it as an input in stages.json", p[0])
+        self.assertIn("or change the reference", p[0])
+        self.assertFalse(json.load(open(os.path.join(self.contract, "ref_check.json")))["ok"])
+        # the same reference under the check before this rule: nothing wrong on captured data
+        with mock.patch.object(CS, "inputs_only_problem", lambda *a, **k: None):
+            self.assertTrue(CS.cmd_check_refs(self.task, self.contract, write=False)["ok"])
+
+    def test_a_ref_that_reads_the_captured_step_args_or_out_fails(self):
+        S = CS.Session(self.task)
+        for what, ref in (("args", lambda S, i, X, r: S.step(r, i)["args"][0].double() * 0 + X[r]["n"].double()),
+                          ("out", lambda S, i, X, r: S.step(r, i)["out"].double() * 0 + X[r]["n"].double()),
+                          ("boundaries", lambda S, i, X, r: S.step(r, i)["boundaries"]["proj"][0]["args"][0].double())):
+            stages = self._stage_rows()
+            stages[1].pop("tp")
+            r = CS.check_stage_io(S, stages, self._io_pair(ref), [0, 1])
+            self.assertEqual(r["stages"]["norm"], {"ok": True, "problems": []}, what)
+            self.assertFalse(r["stages"]["proj"]["ok"], what)
+            self.assertEqual(len(r["problems"]), 1, r["problems"])
+            self.assertIn("STAGE_IO['proj'] step 0 rank 0: ref runs on the captured step but not on its declared "
+                          "inputs alone", r["problems"][0])
+
+    def test_refs_that_use_inputs_weights_extra_and_declared_state_pass(self):
+        S = CS.Session(self.task)
+        for r in S.ranks:               # a KV window and a scale in the captured extra (the state a stage declares)
+            for i in range(STEPS):
+                S.io(r)["steps"][i]["extra"] = {"scale": 2.0, "kv_window": [{"seq_len": 5 + i, "first_block": 0,
+                                                                              "pages": torch.ones(1, H)}]}
+        seen = []
+
+        def proj_ref(S, i, X, r):      # inputs of every rank + weights + extra (both spellings) + the step index
+            ex = S.extra(r, i)
+            win = S.step(r, i)["extra"]["kv_window"][0]
+            seen.append((int(i) >= CS.ProbeSession.KEY_BASE, win["seq_len"]))
+            return sum(CS._lib().linear(X[q]["n"], S.w(q, "proj.weight")) for q in X) * ex["scale"] + win["pages"].double()
+
+        out = CS.check_stage_io(S, self._stage_rows(), self._io_pair(proj_ref), [0, 1])
+        self.assertEqual((out["problems"], out["stages"]["proj"]), ([], {"ok": True, "problems": []}))
+        # per step and rank: once on the captured step, once as a probe call with the same extra
+        self.assertEqual(seen, [(False, 5), (True, 5)] * TP + [(False, 6), (True, 6)] * TP)
+        # the good contract of this file, whole check-refs
+        self.assertTrue(CS.cmd_check_refs(self.task, self.contract)["ok"])
+
+    def test_inputs_only_kv_ref_of_a_kv_write_stage(self):
+        kw = dict(KVWriteDeclTest.KW)
+        kw["layout"] = dict(kw["layout"], kv_heads=1, qk=H, v=0, kv_strides={"page": 16 * H, "head": 16 * H, "pos": H, "v_offset": H})
+        S = CS.Session(self.task)
+        stages = self._stage_rows()
+        stages[1].pop("tp")
+        stages[1].update(kv=True, kv_write=kw)
+
+        def io(kv_ref):
+            d = self._io_pair(lambda S, i, X, r: X[r]["n"].double())
+            d["proj"].update(kv=True, kv_ref=kv_ref)
+            return d
+        good = CS.check_stage_io(S, stages, io(lambda S, i, X, r: (X[r]["n"].double()[:, None, :], None)), [0])
+        self.assertEqual(good["problems"], [])
+        bad = CS.check_stage_io(S, stages, io(lambda S, i, X, r: (S.boundary(r, i, "proj")["args"][0].double()[:, None, :], None)), [0])
+        self.assertEqual(len(bad["problems"]), 1, bad["problems"])
+        self.assertIn("STAGE_IO['proj'] step 0 rank 0: kv_ref runs on the captured step but not", bad["problems"][0])
+        self.assertIn("reads captured boundary 'proj'", bad["problems"][0])
+
+    def test_a_ref_that_fails_on_the_capture_is_reported_once(self):
+        r = CS.check_stage_io(CS.Session(self.task), self._stage_rows(),
+                              self._io_pair(lambda S, i, X, r: S.boundary(r, i, "nope")["out"]), [0])
+        self.assertEqual(len(r["problems"]), 1, r["problems"])
+        self.assertIn("boundary 'nope' not captured", r["problems"][0])
+        self.assertNotIn("declared inputs alone", r["problems"][0])
+
+    def test_probe_session_view_shares_what_the_session_loaded(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "scripts"))
+        import stage_probe as SP
+        self.assertIs(SP.ProbeSession, CS.ProbeSession)
+        S = CS.Session(self.task)
+        S.w(0, "norm.weight")
+        P = CS.ProbeSession.view(S)
+        self.assertIs(P.weights(1), S.weights(1))            # loaded through the view, seen by the session
+        self.assertIs(P.io(0), S.io(0))
+        self.assertEqual((P.task, P.ranks, P.calls), (S.task, S.ranks, {}))
+        k = P.add_captured(1)
+        self.assertEqual((k, P.add_captured(1)), (CS.ProbeSession.KEY_BASE, CS.ProbeSession.KEY_BASE))
+        self.assertEqual(P.step(1, k), {"extra": S.extra(1, 1), "args": [], "kwargs": {}, "out": None})
+        self.assertIs(P.step(0, 1), S.step(0, 1))            # a captured step stays readable
+        self.assertIs(P.boundary(0, 1, "norm"), S.boundary(0, 1, "norm"))
+        with self.assertRaisesRegex(KeyError, "probe call: the reference reads captured boundary 'norm'"):
+            P.boundary(0, k, "norm")
+        self.assertFalse(hasattr(S, "calls"))
 
     def test_inspect(self):
         d = CS.cmd_inspect(self.task)

@@ -68,7 +68,12 @@ class PrefillEachTest(unittest.TestCase):
             self.rows = rows
             self.shape = (len(rows), len(rows[0]))
 
+        def __len__(self):
+            return len(self.rows)
+
         def __getitem__(self, k):
+            if isinstance(k, slice):        # a row range (``sequences``)
+                return PrefillEachTest._Arr(self.rows[k])
             r, sl = k
             return tuple(self.rows[r][sl])
 
@@ -80,9 +85,11 @@ class PrefillEachTest(unittest.TestCase):
         def __init__(self, n):
             self.caches = [PrefillEachTest._Cache("a", [[i] for i in range(n)])]
             self.calls = []
+            self.seqs = []
 
-        def run(self, toks, starts):
+        def run(self, toks, starts, accepted=None, *, sequences=None):
             self.calls.append((self.caches[0].bt, [len(t) for t in toks], list(starts)))
+            self.seqs.append((toks, list(starts), sequences))
 
     def test_one_sequence_is_unchanged(self):
         eng = self._Eng(1)
@@ -95,6 +102,18 @@ class PrefillEachTest(unittest.TestCase):
         PL._prefill_each(eng, self._Arr([list(range(10)), list(range(10))]), 8, 4)
         self.assertEqual(eng.calls, [([[0]], [4], [0]), ([[0]], [4], [4]), ([[1]], [4], [0]), ([[1]], [4], [4])])
         self.assertEqual(eng.caches[0].bt, [[0], [1]])      # restored
+
+    def test_sequences_rows_align_with_the_call(self):
+        # a PLE model reads each call's n-gram history from ``sequences``: row i = the sequence of toks[i]
+        for rows in ([list(range(10))], [list(range(10)), list(range(100, 110))]):
+            eng = self._Eng(len(rows))
+            PL._prefill_each(eng, self._Arr(rows), 8, 4)
+            self.assertEqual(len(eng.seqs), 2 * len(rows))
+            for toks, starts, seqs in eng.seqs:
+                self.assertIsNotNone(seqs)
+                self.assertEqual(len(seqs), len(toks))
+                for t, s, row in zip(toks, starts, seqs.rows):
+                    self.assertEqual(tuple(row[s:s + len(t)]), t)
 
 
 class TokenTest(unittest.TestCase):

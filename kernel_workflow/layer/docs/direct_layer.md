@@ -180,6 +180,19 @@ Milestones (`git commit` after each passes; fix rounds continue from the last co
 | D3 seed | Measure per-stage time per `stage_timeline.md`, tackle the stage with the largest share first (typically MoE and long-context attention), and re-run the D1 self-checks after every change | `unittest.py --benchmark`; timeline |
 
 D3 has no hard bar; it is cut off by the agent's time budget (`direct_minutes`, default 120), at which point the last commit that passed both D1 and D2 is handed in.
+
+An author that has not returned when `agent_timeout_ms` runs out is not waited for any longer, and the run ends
+`direct_failed` without a gate: the guard only stops waiting, so the author may still be editing `FUSE_WORKSPACE`, and
+a gate of files that change under it would prove nothing. The workspace is read once, read only (an agent-run
+`git rev-list / log / diff --quiet / status`, label `timeout_tree:`): the failure `reason` and
+`direct.author_timeout` (`commits` after prepare, `kernel_changed`, `head`, `dirty`, `resumable`) say whether it holds
+a committed kernel, and when it does, that a new run with `direct_resume: true` gates it. Not in `mode=requalify`.
+When it is a fix turn that timed out, the commits may all be ones an earlier gate judged and failed, so the reason
+does not go by their number: `kernel_src`'s hash now is compared with the last gate's `kernel_src_sha` (an agent-run
+read, label `fuse_tree:...:timeout`) and `direct.author_timeout` also has `last_gate` and `changed_since_gate`.
+`resumable` is then `true` (the tree differs from the gated one: `direct_resume` gates it), `false` (it is the tree
+that gate judged: a resume would gate the same kernel again) or `null` (one of the two hashes is missing: not known).
+
 Lesson from task C: handed-back code must pass resource and static checks first, which is why D2 comes before D3.
 
 ## 5. New tool: `scripts/stage_probe.py`
@@ -378,12 +391,12 @@ Optimize: no kernel_lane, no candidate floor, the full direct gate (L1, resource
 |---|---|---|
 | `route` | `direct` | `direct` = this doc (default; vLLM and SGLang); `stages` = the stage-by-stage flow. Without `route`, `stop_after=stageauthor` takes `stages`. (In JS) |
 | `direct_minutes` | 120 | Time budget for one layer_author call (D3 cutoff) |
-| `direct_fixes` | 2 | Number of times a failing gate is handed back to layer_author (no_verdict does not count) |
+| `direct_fixes` | 2 | Number of times a failing gate is handed back to layer_author (no_verdict does not count). After a gate of category `contract` the fix turn still runs; when it leaves `kernel_src` as that gate saw it (same `kernel_src_sha`), the kernel is not gated again and the run ends `direct_failed` with `contract_problem: true` and the turn's notes (`contract_notes`), without the `direct_fallback=stages` fallback (not in `mode=requalify`) |
 | `direct_speed_refines` | 3 | Speed rounds for a kernel that passed the gate below `direct_speed_target` (section 6.1); 0 = off |
 | `direct_speed_target` | 1.0 | Gate speedup (x native) under which the speed rounds run |
 | `direct_speed_minutes` | 60 | Time budget of one speed round |
 | `direct_fallback` | `none` (implemented) | hybrid: `stages` = stages failing the probe go to StageAuthor, then Fuse; `none` = `direct_failed`. Both implemented; JS default is `none` (hybrid is opt-in) |
-| `direct_resume` | `false` (added during implementation) | No prepare and no initial author call; directly gate the workspace already in FUSE_DIR (resume after interruption; the §11.6 fallback validation also uses it to plant a known-failing kernel) |
+| `direct_resume` | `false` (added during implementation) | No prepare and no initial author call; directly gate the workspace already in FUSE_DIR (resume after interruption; the §11.6 fallback validation also uses it to plant a known-failing kernel). Before the first gate, `git status` of the workspace is read (an agent-run read-only command, label `resume_tree:`): uncommitted changes an interrupted run left are gated as they are, never reverted or stashed, and are named in the log, in `direct.resume_dirty` and, when that first gate fails, in the first fix turn's `GATE_FEEDBACK`. A workspace that is not a git repo, or a failed read, reports nothing |
 | `probe_steps` | 4 | Number of steps for multi-step in section 5.3 |
 | `probe_repeats` | 3 | Re-runs per configuration in section 5.4 |
 | `mode` | `author` | `requalify` (fw_port D, `docs/requalify.md`): re-gate an installed kernel (`old_kernel_src`, `old_task_dir`, `old_contract`: absolute paths) on this task refrozen on a new framework image: `requalify.py precheck`, the old Contract copied and re-checked, the old kernel as the seed gated before any author turn, `direct_fixes` repair turns from it; status `requalified` / `repaired` / `requalify_failed`. route=direct, start_from=contract, direct_fallback=none; no speed refines, no Optimize |

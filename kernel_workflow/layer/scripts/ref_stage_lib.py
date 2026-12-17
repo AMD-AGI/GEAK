@@ -1291,6 +1291,12 @@ def topk_ties(scores, k: int, *, tie_rel: float = 0.0, native_ids=None, nan: str
         raise ValueError(f"nan {nan!r}: 'first', 'last' or 'native'")
     raw = f64(scores).cpu()
     lead, n = raw.shape[:-1], raw.shape[-1]
+    if n == 0:
+        # no candidate at all (e.g. an indexer before its first complete block): nothing to rank, and
+        # reshape(-1, 0) below cannot infer the row count of an empty tensor
+        if nan == "native" and native_ids is None:
+            raise ValueError('nan="native" needs native_ids')
+        return torch.zeros(*lead, 0, dtype=torch.int64), torch.zeros(lead, dtype=torch.int64)
     raw = raw.reshape(-1, n)
     nat = None if native_ids is None else native_ids.detach().cpu().to(torch.int64).reshape(raw.shape[0], -1)
     isnan = torch.isnan(raw)

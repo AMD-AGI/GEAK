@@ -308,3 +308,23 @@ injection), `tests/test_freeze_docker_patches.py` (overlay, patch records, `git 
 library, agent hook), `tests/test_freeze_docker_exec.py` (docker / in-place commands, dry run, prefix inference, the
 whole loop on a fake harness: the fault-injected start to `FREEZE_VERIFY: PASS`, a library code repair, the caps,
 the report). The loop tests set `FREEZE_DOCKER_NO_VLLM=1` so the prefix inference never imports vLLM.
+
+## 9. Troubleshooting: host faults no repair fixes
+
+### 9.1 `SYNTH_REF_TIMEOUT` with one rank that never gets ready
+
+- **Symptom.** The capture preflight (or any later synth_ref build) ends with `SYNTH_REF_TIMEOUT: ... pool
+  synth_ref: setup exceeded <limit>s`, and the rank list at the end of that message shows one rank alone not done
+  while the others were ready long before the limit, in the form `; done: rank 1 after <n> s, rank 2 after <n> s,
+  rank 3 after <n> s; not done: rank 0 (log <n> bytes, last written <n> s ago)`. The slow rank is not hung: its
+  log keeps growing and it is loading its weights, many times slower than the other ranks. Raising the timeout
+  (the `synth_ref_timeout` repair above) only helps if it is raised past that load.
+- **Workaround.** Export `GPU_PINNED_MIN_XFER_SIZE=128` (a HIP runtime variable, in MiB: host-to-GPU copies below
+  that size go through HIP's staging buffer instead of pinning the host pages) in the shell that starts the freeze
+  / the workflow; every rank inherits it. The bytes on the GPU are the same. Where this was seen, the slow rank
+  then loaded as fast as the others and the preflight passed.
+- **Scope.** Observed on one MI300X host with amdgpu-dkms 6.19.13; not seen, and not tried, elsewhere. The cause
+  was not established: it is presumably in how that driver version pins pageable host memory for a copy, which is
+  the path the variable avoids. GEAK does not set the variable by default, and it does not belong in
+  `freeze_spec.json`'s `env` (the frozen deploy regime). Another cause of the same symptom is not ruled out: when
+  the variable changes nothing, look at what the slow rank's log says it is doing.

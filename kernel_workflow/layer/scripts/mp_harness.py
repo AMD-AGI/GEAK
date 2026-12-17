@@ -217,6 +217,40 @@ def _cap_file_size():
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
 
 
+def _file_cap_note(path):
+    """Why a write of ``path`` failed, when the file stands at this process's RLIMIT_FSIZE (``_cap_file_size``); else "".
+
+    torch.save past the cap fails with ``RuntimeError: [enforce fail at inline_container.cc] . unexpected pos N vs M``
+    (the write is cut at the cap), which names neither the cap nor its setting.
+    """
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
+        if soft == resource.RLIM_INFINITY:
+            return ""
+        size = os.path.getsize(path)
+        if size < soft:
+            return ""
+        return (f"{RANK_MAX_FILE_ENV} cap reached: the per-file size cap of this rank is {soft / (1024 * 1024):g} MB "
+                f"({RANK_MAX_FILE_ENV}={os.environ.get(RANK_MAX_FILE_ENV) or f'unset, default {RANK_MAX_FILE_MB}'}; "
+                f"RLIMIT_FSIZE {soft} bytes) and the write of {path} stopped there ({size} bytes written): the file "
+                f"needs more. Raise {RANK_MAX_FILE_ENV} (MB; 0 = no cap) and rerun")
+    except (OSError, ValueError, ImportError):
+        return ""
+
+
+def _save_capped(torch, obj, path):
+    """``torch.save(obj, path)``; a failure that left ``path`` at the file size cap is raised with the cap named
+    (``_file_cap_note``), any other failure as it is."""
+    try:
+        torch.save(obj, path)
+    except Exception as exc:
+        note = _file_cap_note(path)
+        if not note:
+            raise
+        raise RuntimeError(f"{note} ({type(exc).__name__}: {' '.join(str(exc).split())[:300]})") from exc
+
+
 _TB_START = "Traceback (most recent call last):"
 _RANK_PREFIX_RE = re.compile(r"^\[rank\d+\]: ?")
 _EXC_LINE_RE = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt)\b")
@@ -465,6 +499,28 @@ class RankPool:
         self.close(kill=True)
         raise RuntimeError(f"pool {self.label}: {what}; rank {r} exited {self.procs[r].returncode}:\n{tail}")
 
+    def _rank_state(self, paths, what):
+        """Which ranks answered and which did not when ``what`` timed out, as one line to append to the timeout
+        message: ``; done: rank 1 after 118 s, ...; not done: rank 0 (log 5310 bytes, last written 2 s ago)``
+        (``after`` = since the spawn, for setup only). One slow rank among fast ones (a host fault on that rank's
+        load path, docs/freeze_docker.md section 9) then reads differently from a setup that is slow on every rank.
+        Numbers only, no log text: the message is matched by freeze_docker/signatures.py. "" on any error."""
+        try:
+            done, late, now = [], [], time.time()
+            for r, p in enumerate(paths):
+                try:
+                    t = os.path.getmtime(p)
+                    done.append(f"rank {r}" + (f" after {max(0.0, t - self.t_spawn_wall):.0f} s" if what == "setup" else ""))
+                except OSError:
+                    try:
+                        st = os.stat(os.path.join(self.dir, f"rank{r}.log"))
+                        late.append(f"rank {r} (log {st.st_size} bytes, last written {max(0.0, now - st.st_mtime):.0f} s ago)")
+                    except OSError:
+                        late.append(f"rank {r}")
+            return f"; done: {', '.join(done) or 'no rank'}; not done: {', '.join(late) or 'no rank'}"
+        except Exception:        # a report must never replace the timeout
+            return ""
+
     def _wait(self, names, what):
         deadline = time.monotonic() + self.timeout
         paths = [os.path.join(self.dir, n) for n in names]
@@ -472,8 +528,9 @@ class RankPool:
             if any(p.poll() is not None for p in self.procs):
                 self._fail(what)
             if time.monotonic() >= deadline:
+                state = self._rank_state(paths, what)        # before close(): it removes the rank files
                 self.close(kill=True)
-                raise TimeoutError(f"pool {self.label}: {what} exceeded {self.timeout}s")
+                raise TimeoutError(f"pool {self.label}: {what} exceeded {self.timeout}s{state}")
             time.sleep(0.05)
         out = []
         for p in paths:
@@ -1257,7 +1314,7 @@ class _Rank:
                 seeds["screened"] = pick.screened
             seeds["screen_stats"], seeds["screen_log"] = pick.stats, pick.log
             path = f"{a.baseline_blob}.rank{rank}.pt"
-            torch.save(blob, path)
+            _save_capped(torch, blob, path)
             with open(_seeds_path(a.baseline_blob, rank), "w") as fh:
                 json.dump(seeds, fh)
             if rank == 0 and (seeds["random"] or seeds["replay"]):
@@ -1269,7 +1326,7 @@ class _Rank:
         elif mode == "refs":
             book = RefBook(h)
             result.update(_correct(h, cases, meta, a, rank, torch, book))
-            torch.save(book.dump(), _refs_path(a.baseline_blob, rank))
+            _save_capped(torch, book.dump(), _refs_path(a.baseline_blob, rank))
         elif mode == "correct":
             path = _refs_path(a.baseline_blob, rank)
             if not os.path.isfile(path):

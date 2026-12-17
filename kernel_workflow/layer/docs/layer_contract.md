@@ -461,6 +461,16 @@ STAGE_IO = {
   `"draw": "keep"` in `stages.json` keep their original values; inputs whose `rank` starts with `all` draw the same values on every rank.
 - check-refs checks `STAGE_IO` entry by entry on the CPU (first 2 captured steps, every rank): every stage has an entry, all input names are in `stages.json`,
   and `ref` returns the right number of outputs, all finite float64. The native side is checked on the GPU by smoke.
+  Each `ref` (and the `kv_ref` of a `kv_write` stage) is then called once more on the same inputs under the rule
+  `stage_probe.py` applies to a layer kernel's probed ports in the direct gate (`contract_stage.ProbeSession`, the
+  class the probe uses): at a probe call's step index, where the step has its `extra` and nothing else of the
+  capture, and reading a captured boundary raises. A reference that takes a value from the capture instead of a
+  declared input (e.g. `positions` from `S.boundary(r, i, "self_attn")`) passes every check on captured data and
+  fails the direct gate with category `contract`; here check-refs fails and names the stage:
+  `STAGE_IO['<id>'] step <i> rank <r>: ref runs on the captured step but not on its declared inputs alone ...`.
+  Weights (`S.w`), the step's `extra` (`S.extra(r, i)`: KV window, caches, scales) and the inputs stay allowed.
+  Not covered: data the capture does not hold (the first positions of a sequence, an empty cache); the probe's
+  fresh sequences are still the first to run a reference there.
 
 ### 8.2 Generated directories
 

@@ -1436,11 +1436,26 @@ def _native_died(part):
     return nat.get("correctness") is None and (nat.get("exit") not in (0, None) or bool(nat.get("incomplete")))
 
 
+def _reject_leg_died(part):
+    """Phase A's native leg PASSED, but a leg that has to be rejected (the wrong candidate, the skipped KV write)
+    ended WITHOUT a correctness verdict and a non-zero exit (the leg process died next to its neighbours' legs: no
+    CORRECTNESS line): -> (the leg's name, the leg), else None. Such a stage was not judged either; it is smoked
+    again whole and alone, where the serial rules decide (alone and still no verdict: the stage fails as before).
+    Not the wrong leg that was skipped because the native one did not pass (no exit code), and never a leg with a
+    verdict: a wrong candidate that PASSED is a real failure and is not re-run."""
+    if (part.get("native") or {}).get("correctness") != "PASS":
+        return None
+    for name, leg in (("wrong", part.get("wrong")), ("skip_kv_write", part.get("skip_kv"))):
+        if leg and leg.get("correctness") is None and leg.get("exit") not in (0, None):
+            return name, leg
+    return None
+
+
 def smoke_legs(root, only, par, share, out):
     """Inside the held lease (HIP_VISIBLE_DEVICES = the group): the legs of every stage, C / D as configured.
     C, N > 1: phase A runs the correctness legs (stage_correctness) of up to N tp=1 stages at once; phase B then
     times them one after another with nothing else on the group (stage_timing); phase C smokes every other stage
-    (tp > 1, and a phase-A stage that failed with a GPU out-of-memory or whose native leg ended without a verdict)
+    (tp > 1, and a phase-A stage that failed with a GPU out-of-memory or one of whose legs ended without a verdict)
     whole and alone (smoke_stage). N = 1: every
     stage whole, one after another (smoke_stage). Writes {rows, schedule} to ``out``."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1554,6 +1569,13 @@ def smoke_legs(root, only, par, share, out):
                     # prefix_live.fetch_weights next to its neighbours' legs): smoked again whole and alone
                     again.append((s, f"native leg ended without a verdict in parallel (exit "
                                      f"{part['native'].get('exit')}): {str(part['native'].get('incomplete'))[-600:]}"))
+                    continue
+                died = _reject_leg_died(part) if _part_failed(part) else None
+                if died:
+                    # the native leg passed, the leg that must be rejected died without a verdict in parallel:
+                    # "not rejected" would be a verdict nobody gave -- smoked again whole and alone
+                    again.append((s, f"{died[0]} leg ended without a verdict in parallel (exit "
+                                     f"{died[1].get('exit')}): {str(died[1].get('incomplete'))[-600:]}"))
                     continue
                 tb = time.monotonic() - t0
                 try:

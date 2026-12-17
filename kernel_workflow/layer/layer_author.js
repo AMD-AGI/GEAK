@@ -1256,6 +1256,84 @@ const DIRECT_GATE_SCHEMA = obj({
 }, ['ok']);
 const KEEP_SCHEMA = obj({ ok: { type: 'boolean' }, commit: { type: ['string', 'null'] }, kernel_src_sha: { type: 'string' },
   problems: arrStr, notes: { type: 'string' } }, ['ok']);
+// A small Python program (argv: the workspace, MK_SCRIPTS): fuse_gate.py's own tree_sha of WS/kernel_src, i.e. what
+// a gate of the workspace as it is now would record as kernel_src_sha. Reads only; no GPU, no lock.
+const KERNEL_SHA_PY = [
+  'import json,os,sys',
+  'sys.path.insert(0,sys.argv[2])',
+  'import fuse_gate',
+  'print(json.dumps({"ok":True,"kernel_src_sha":fuse_gate.tree_sha(os.path.join(os.path.abspath(sys.argv[1]),"kernel_src")),"problems":[]}))',
+].join('\n');
+const KERNEL_SHA_SCHEMA = obj({ ok: { type: 'boolean' }, kernel_src_sha: { type: 'string' }, problems: arrStr,
+  notes: { type: 'string' } }, ['ok']);
+// direct_resume: the uncommitted changes of the resumed workspace (a git repo fuse_gate prepare made; kernel_src/ is
+// inside it), read only: `git status --porcelain` of FUSE_WORKSPACE, as ["<XY> <path>", ...]. ok false when the
+// workspace is not the top of its own git repo or git fails; then nothing is reported and the run is as before.
+// Every git call of this script and of TIMEOUT_TREE_PY is `git --no-optional-locks` (git >= 2.15): a plain
+// `git status` refreshes .git/index when it can (it takes .git/index.lock and rewrites the file), which is a write
+// to the workspace and can make a `git add` / `git commit` running there at that moment fail on the lock.
+// rev-parse, rev-list, log and a diff of two commits never touch the index; they take the option all the same.
+// tests/test_layer_author_git_read_only.py runs both scripts on a real repo.
+const RESUME_DIRTY_PY = [
+  'import json,os,subprocess,sys',
+  'ws=os.path.abspath(sys.argv[1])',
+  'def git(*a):',
+  '    return subprocess.run(["git","--no-optional-locks","-C",ws]+list(a),capture_output=True,text=True)',
+  'out={"ok":False,"dirty":[],"problems":[]}',
+  'try:',
+  '    top=git("rev-parse","--show-toplevel")',
+  '    st=git("status","--porcelain","--untracked-files=all")',
+  '    if top.returncode or os.path.realpath(top.stdout.strip())!=os.path.realpath(ws):',
+  '        out["problems"].append("not the top of a git repo: "+ws)',
+  '    elif st.returncode:',
+  '        out["problems"].append("git status failed: "+st.stderr.strip()[-300:])',
+  '    else:',
+  '        out["ok"]=True',
+  '        out["dirty"]=[(l[:2].strip()+" "+l[3:]).strip() for l in st.stdout.splitlines() if l.strip()][:200]',
+  'except Exception as e:',
+  '    out["problems"].append(repr(e)[:300])',
+  'print(json.dumps(out))',
+].join('\n');
+const RESUME_DIRTY_SCHEMA = obj({ ok: { type: 'boolean' }, dirty: arrStr, problems: arrStr, notes: { type: 'string' } }, ['ok']);
+// The author did not return before the hung-agent guard stopped waiting (timedOut): what its workspace holds, read
+// only (git rev-list / log / diff --quiet / status of FUSE_WORKSPACE; no gate, no GPU lock). commits = the commits
+// after the first one (fuse_gate prepare's); kernel_changed = kernel_src/ of HEAD differs from prepare's. The author
+// may still be running and editing that workspace (the guard only stops waiting), so nothing here gates it: the
+// numbers go into the failure reason, which names direct_resume as the way to have that kernel gated. In a fix
+// turn the commits may all be from turns a gate already judged: there the reason goes by kernel_src's hash now
+// against the last gate's kernel_src_sha (changed / unchanged / not known), not by the number of commits.
+const TIMEOUT_TREE_PY = [
+  'import json,os,subprocess,sys',
+  'ws=os.path.abspath(sys.argv[1])',
+  'def git(*a):',
+  '    return subprocess.run(["git","--no-optional-locks","-C",ws]+list(a),capture_output=True,text=True)',
+  'out={"ok":False,"commits":0,"kernel_changed":False,"head":"","subject":"","dirty":[],"problems":[]}',
+  'try:',
+  '    top=git("rev-parse","--show-toplevel")',
+  '    if top.returncode or os.path.realpath(top.stdout.strip())!=os.path.realpath(ws):',
+  '        out["problems"].append("not the top of a git repo: "+ws)',
+  '    else:',
+  '        n=git("rev-list","--count","HEAD")',
+  '        root=git("rev-list","--max-parents=0","HEAD")',
+  '        head=git("log","-1","--format=%h %s")',
+  '        st=git("status","--porcelain","--untracked-files=all")',
+  '        if n.returncode or root.returncode or head.returncode or not root.stdout.split():',
+  '            out["problems"].append("git failed: "+(n.stderr+root.stderr+head.stderr).strip()[-300:])',
+  '        else:',
+  '            out["ok"]=True',
+  '            out["commits"]=max(0,int(n.stdout.strip())-1)',
+  '            out["kernel_changed"]=git("diff","--quiet",root.stdout.split()[-1],"HEAD","--","kernel_src").returncode==1',
+  '            out["head"],_,out["subject"]=head.stdout.strip().partition(" ")',
+  '            out["subject"]=out["subject"][:120]',
+  '            if not st.returncode:',
+  '                out["dirty"]=[(l[:2].strip()+" "+l[3:]).strip() for l in st.stdout.splitlines() if l.strip()][:200]',
+  'except Exception as e:',
+  '    out["ok"]=False',
+  '    out["problems"].append(repr(e)[:300])',
+  'print(json.dumps(out))',
+].join('\n');
+const TIMEOUT_TREE_SCHEMA = obj({ ok: { type: 'boolean' }, commits: { type: 'number' }, kernel_changed: { type: 'boolean' },
+  head: { type: 'string' }, subject: { type: 'string' }, dirty: arrStr, problems: arrStr, notes: { type: 'string' } }, ['ok']);
 const speedOf = (g) => (g && g.speedup != null && Number.isFinite(Number(g.speedup)) ? Number(g.speedup) : null);
 
 // direct speed refines (docs/direct_layer.md): `first` passed the direct gate below DIRECT_SPEED_TARGET. Each round
@@ -1405,6 +1483,28 @@ async function directInCopy(layer, contract, rq) {
     return { ok: false, summary, ...(REQUALIFY ? { rqCategory: 'prepare' } : {}),
       reason: `fuse_gate prepare --direct: ${problemsOf(prep, 'fuse_prepare').join('; ')}` };
   }
+  // direct_resume gates the workspace files AS THEY ARE, also changes an interrupted run never committed (e.g. an
+  // author stopped by its timeout mid-edit: a half-made change, a debug torch.save). They are the author's work and
+  // are neither dropped nor stashed here; they are named in the log, in summary.resume_dirty and, when the first
+  // gate fails, in the first fix turn's GATE_FEEDBACK, so that failure is not read as the committed kernel's.
+  let resumeDirty = [];
+  if (DIRECT_RESUME) {
+    const st = await runScript(`resumed workspace status reader for ${kind}`, `resume_tree:direct:${kind}`, 'Direct',
+      `python3 -c ${shq(RESUME_DIRTY_PY)} ${shq(prep.workspace)}`, `${FUSE_DIR}/resume_tree_run`, RESUME_DIRTY_SCHEMA);
+    resumeDirty = st && st.ok === true && Array.isArray(st.dirty)
+      ? st.dirty.filter(x => typeof x === 'string' && x.trim()).slice(0, 50) : [];
+    if (resumeDirty.length) {
+      summary.resume_dirty = resumeDirty;
+      log(`[${kind}] direct_resume: ${prep.workspace} has ${resumeDirty.length} uncommitted change(s) an earlier run left ` +
+        `(git status: ${resumeDirty.join(', ').slice(0, 1200)}). They are gated as they are (nothing is reverted or stashed); ` +
+        `a failure of the first gate may come from them, not from the last commit.`);
+    }
+  }
+  const resumeDirtyNote = () => `direct_resume: when this run started, FUSE_WORKSPACE already had uncommitted changes ` +
+    `(git status: ${resumeDirty.slice(0, 20).join(', ')}${resumeDirty.length > 20 ? `, ... ${resumeDirty.length} in all` : ''}). ` +
+    `An earlier run that was interrupted left them and the gate above ran on them; they may be half-made (e.g. a debug ` +
+    `torch.save). Look at them first (git status, git diff): keep and finish what is useful, or go back to the last ` +
+    `commit (git checkout -- <file>, git stash).`;
   let seed = null;
   if (REQUALIFY) {
     seed = await runScript(`requalify seed runner for ${kind}`, `requalify_seed:${kind}`, 'Direct',
@@ -1457,6 +1557,7 @@ async function directInCopy(layer, contract, rq) {
   };
   let fuse = null; let gate = null; let gatePath = ''; let feedback = null;
   let lastCl = null;   // W6: the classification of the last failing gate (value-mismatch categories only)
+  let contractProblem = false;   // the last gate said category contract and the fix turn left kernel_src as gated
   if (REQUALIFY) summary.numerics = [];
   const rqRound = (i) => (REQUALIFY && i > 0 ? {
     NUMERICS_EVIDENCE: `${FUSE_DIR}/requalify_numerics/round${i}.json`,
@@ -1505,6 +1606,67 @@ async function directInCopy(layer, contract, rq) {
         `(official gate) before classifying.`);
     }
     if (!rqClaim && (!fuse || !fuse.fused || !says(fuse.correctness, 'pass'))) {
+      // The author did not return and the hung-agent guard stopped waiting: its commits in FUSE_WORKSPACE are not
+      // gated here (it may still be running and editing that workspace; a gate of files that change under it proves
+      // nothing). The run fails as before; the reason and summary.author_timeout say what the workspace holds and
+      // that direct_resume gates it. Not in mode=requalify (it has no direct_resume).
+      let timeoutNote = '';
+      const authorLabel = `fusion_engineer:direct:${kind}${sfx}`;
+      if (!fuse && !REQUALIFY && timedOut.has(authorLabel)) {
+        const mins = Math.round(AGENT_TIMEOUT_MS / 60000);
+        const tt = await runScript(`timed-out author workspace reader for ${kind}`, `timeout_tree:direct:${kind}${sfx}`, 'Direct',
+          `python3 -c ${shq(TIMEOUT_TREE_PY)} ${shq(prep.workspace)}`, `${FUSE_DIR}/timeout_tree${i ? '_r' + i : ''}_run`, TIMEOUT_TREE_SCHEMA);
+        const read = !!(tt && tt.ok === true);
+        const commits = read && Number.isFinite(Number(tt.commits)) ? Number(tt.commits) : null;
+        const dirty = read && Array.isArray(tt.dirty) ? tt.dirty.filter(x => typeof x === 'string' && x.trim()).slice(0, 50) : [];
+        const has = read && commits > 0 && tt.kernel_changed === true;
+        summary.author_timeout = { round: i, minutes: mins, workspace: prep.workspace, commits,
+          kernel_changed: read ? tt.kernel_changed === true : null, head: read ? String(tt.head || '') : '', dirty, resumable: has };
+        const resume = `a new run with direct_resume: true gates that workspace as it is (docs/direct_layer.md), ` +
+          `once this run and the author it stopped waiting for have ended`;
+        const holds = read
+          ? `${commits} commit(s) after prepare${commits ? ` (last: ${tt.head} ${String(tt.subject || '').slice(0, 120)})` : ''}` +
+            `${dirty.length ? ` and ${dirty.length} uncommitted change(s)` : ''}`
+          : '';
+        if (i === 0) {
+          timeoutNote = ` (the author did not return within ${mins} min (agent_timeout_ms) and the run stopped waiting; ` +
+            `nothing it wrote was gated. ` + (has
+            ? `FUSE_WORKSPACE ${prep.workspace} holds ${holds}: ${resume})`
+            : read
+            ? `FUSE_WORKSPACE ${prep.workspace} has ${commits ? 'no kernel_src change' : 'no commit'} after prepare` +
+              `${dirty.length ? `, only ${dirty.length} uncommitted change(s)` : ''}: no committed kernel to gate)`
+            : `what FUSE_WORKSPACE ${prep.workspace} holds could not be read (git -C <it> log shows the author's commits); ` +
+              `if it has any, ${resume})`);
+        } else {
+          // A fix turn: the commits in the workspace may all be ones earlier gates judged and failed, so their
+          // number says nothing about this turn. What a direct_resume run would gate is kernel_src as it stands
+          // (committed or not); the last gate recorded the tree it judged (kernel_src_sha), so the same hash of
+          // the tree now (KERNEL_SHA_PY, as for a contract-category gate) says whether there is anything it has
+          // not judged. No hash on either side: not known, and the reason does not say either way.
+          const gated = gate && gate.kernel_src_sha ? String(gate.kernel_src_sha) : '';
+          const now = gated ? await runScript(`kernel_src hash reader for ${kind} (timed-out fix turn)`,
+            `fuse_tree:direct:${kind}${sfx}:timeout`, 'Direct',
+            `python3 -c ${shq(KERNEL_SHA_PY)} ${shq(prep.workspace)} ${shq(MK_SCRIPTS)}`,
+            `${FUSE_DIR}/timeout_sha_r${i}_run`, KERNEL_SHA_SCHEMA) : null;
+          const sha = now && now.ok === true && now.kernel_src_sha ? String(now.kernel_src_sha) : '';
+          const changed = gated && sha ? sha !== gated : null;
+          Object.assign(summary.author_timeout, { last_gate: gatePath, changed_since_gate: changed, resumable: changed });
+          const cat = gate && gate.category ? `, category ${gate.category}` : '';
+          timeoutNote = ` (the author did not return within ${mins} min (agent_timeout_ms) in fix turn ${i} and the run stopped ` +
+            `waiting; the last gate (${gatePath}${cat}) judged the kernel as it was before this turn and failed, and nothing was ` +
+            `gated after it. ` + (changed === true
+            ? `kernel_src in FUSE_WORKSPACE ${prep.workspace} is no longer the tree that gate judged (kernel_src_sha ` +
+              `${sha.slice(0, 12)}, gated ${gated.slice(0, 12)}${holds ? `; the workspace holds ${holds}` : ''}): ${resume})`
+            : changed === false
+            ? `kernel_src in FUSE_WORKSPACE ${prep.workspace} is still the tree that gate judged (kernel_src_sha ` +
+              `${gated.slice(0, 12)}${holds ? `; the workspace holds ${holds}, none of which changes it` : ''}): this turn left ` +
+              `no kernel that has not been gated, and a direct_resume run would gate the same kernel again)`
+            : `whether kernel_src in FUSE_WORKSPACE ${prep.workspace} changed after that gate could not be read` +
+              `${holds ? ` (the workspace holds ${holds}; they may all be from turns whose kernel a gate already judged)` : ''}: ` +
+              `if it did, ${resume})`);
+        }
+        log(`[${kind}] direct: fusion_engineer${sfx} timed out${timeoutNote}`);
+      }
       // no gate this round; a fallback (direct_fallback=stages) uses the stages the previous round's gate named
       return { ok: false, summary, fuse, gate, ...(gate ? { workspace: prep.workspace, fuseDir: FUSE_DIR } : {}),
         // mode=requalify: the run ends on the repair turn, not on the gate before it (kept as last_gate_category);
@@ -1512,7 +1674,27 @@ async function directInCopy(layer, contract, rq) {
         // gate ends with the recommendation when that class is numerics)
         ...(REQUALIFY ? { rqCategory: 'agent', lastGateCategory: (gate && gate.category) || null,
           ...(lastCl ? { numerics: lastCl } : {}) } : {}),
-        reason: `fusion_engineer PHASE=direct: ${fuse ? fuse.notes || fuse.correctness || 'fused false' : 'returned nothing'}` };
+        reason: `fusion_engineer PHASE=direct: ${fuse ? fuse.notes || fuse.correctness || 'fused false' : 'returned nothing'}${timeoutNote}` };
+    }
+    // Category contract = a stage reference raised on probed data. The fix turn above still ran: a kernel-side cause
+    // (e.g. an exported port of the wrong shape) is repaired there, and for a Contract defect its notes say what to
+    // change in the Contract. When that turn left kernel_src exactly as the failing gate saw it (same
+    // kernel_src_sha), gating it again gives the same verdict: the run ends here with that gate, its feedback and
+    // the turn's notes, and no fix round is left to burn on it. Not in mode=requalify (its fix turns repair the old
+    // kernel and every repair is judged on an official gate). A hash that cannot be read is not "unchanged": the
+    // gate runs as before.
+    if (!REQUALIFY && i > 0 && gate && gate.category === 'contract' && gate.kernel_src_sha) {
+      const now = await runScript(`kernel_src hash reader for ${kind}`, `fuse_tree:direct:${kind}${sfx}`, 'Direct',
+        `python3 -c ${shq(KERNEL_SHA_PY)} ${shq(prep.workspace)} ${shq(MK_SCRIPTS)}`,
+        `${FUSE_DIR}/tree_r${i}_run`, KERNEL_SHA_SCHEMA);
+      if (now && now.ok === true && now.kernel_src_sha && now.kernel_src_sha === gate.kernel_src_sha) {
+        contractProblem = true;
+        summary.contract_problem = true;
+        log(`[${kind}] direct: the last gate (${gatePath}) failed with category contract and fix turn ${i} left kernel_src ` +
+          `unchanged (kernel_src_sha ${String(gate.kernel_src_sha).slice(0, 12)}): not gated again. The Contract needs the ` +
+          `repair: ${String(fuse.notes || '').slice(0, 800)}`);
+        break;
+      }
     }
     gatePath = `${FUSE_DIR}/gate${i ? '_r' + i : ''}.json`;
     const gp = gatePath;
@@ -1556,6 +1738,8 @@ async function directInCopy(layer, contract, rq) {
       feedback = feedback.concat([`repair turn ${i} returned fused:false naming numerics ` +
         `(${String(fuse.notes || fuse.correctness || '').slice(0, 600)})`]);
     }
+    // the resumed workspace's first gate ran on uncommitted changes: the first fix turn is told so
+    if (i === 0 && resumeDirty.length) feedback = feedback.concat([resumeDirtyNote()]);
     if (noVerdictOf(gate)) {
       log(`[${kind}] direct: fuse_gate got NO VERDICT (GPU lock / IPC fault); not a fix round: ${feedback.join('; ').slice(0, 800)}`);
       break;
@@ -1565,6 +1749,8 @@ async function directInCopy(layer, contract, rq) {
   if (!gate || gate.ok !== true) {
     return { ok: false, summary, fuse, gate, workspace: prep.workspace, fuseDir: FUSE_DIR,
       ...(lastCl ? { numerics: lastCl } : {}),
+      // the fix turn's notes: what it found about the Contract (the reason keeps the gate's own feedback)
+      ...(contractProblem ? { contract_problem: true, contract_notes: String((fuse && fuse.notes) || '').slice(0, 4000) } : {}),
       reason: `fuse_gate --phase direct: ${(feedback || []).join('; ')}`, ...(noVerdictOf(gate) ? { no_verdict: true } : {}) };
   }
   // mode=requalify: no speed refines (the requalified kernel is the old one, or its repair)
@@ -1664,7 +1850,8 @@ async function runLayer(layer) {
     phase('Direct');
     const dz = await directInCopy(layer, contract);
     out.direct = dz.summary;
-    if (!dz.ok && DIRECT_FALLBACK === 'stages' && !dz.no_verdict && dz.workspace) {
+    // contract_problem: the Contract itself is what failed, so re-authoring its stages (the hybrid fallback) cannot pass
+    if (!dz.ok && DIRECT_FALLBACK === 'stages' && !dz.no_verdict && dz.workspace && !dz.contract_problem) {
       const fb = await directFallback(layer, contract, dz);
       out.direct.fallback = fb.summary;
       if (fb.ok) {
@@ -1674,7 +1861,8 @@ async function runLayer(layer) {
         return Object.assign(out, { status: 'direct_failed', reason: `${dz.reason}; fallback: ${fb.reason}` });
       }
     } else if (!dz.ok) {
-      return Object.assign(out, { status: 'direct_failed', reason: dz.reason, ...(dz.no_verdict ? { no_verdict: true } : {}) });
+      return Object.assign(out, { status: 'direct_failed', reason: dz.reason, ...(dz.no_verdict ? { no_verdict: true } : {}),
+        ...(dz.contract_problem ? { contract_problem: true, contract_notes: dz.contract_notes } : {}) });
     } else {
       out.fuse = { route: 'direct', seed_speedup: dz.gate.speedup, launches_per_layer: dz.gate.launches_per_layer,
         native_launches_per_layer: dz.gate.native_launches_per_layer, gate: dz.gatePath,

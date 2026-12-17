@@ -181,6 +181,19 @@ fi
 # process holds the GPU, i.e. it fails exactly when we need it. Set GEAK_GPU_REQUIRE_IDLE=0 to skip
 # (e.g. deliberately co-tenanted screening runs). The default is 1 on BOTH paths: pool mode steps to
 # another GPU when one is busy, single-GPU mode has nowhere to step and so fails loudly instead.
+#
+# Environment of the idle check and of the wait for a GPU (all optional):
+#   GEAK_GPU_MAX_BUSY_PCT    a GPU is idle when gpu_busy_percent is at most this (default 5).
+#   GEAK_GPU_MAX_VRAM_MB     ... and mem_info_vram_used is at most this many MB (default 1024).
+#   GEAK_GPU_SETTLE_S        seconds a GPU whose lock was just taken may need to show idle (default 5 in pool
+#                            mode, 30 for a single id).
+#   GEAK_GPU_POOL_WAIT       seconds a pool or a multi-GPU lease waits for a free and idle GPU (default 1200).
+#   GEAK_GPU_WAIT_REPORT_S   seconds between the reports of such a wait on stderr (default 300): which GPUs are
+#                            locked by another command and which are free but not idle, with what the idle check
+#                            read for those against the two limits above (_gpu_idle_report; gpu_lease.py prints
+#                            the same for a group / pool:<n> lease, where the value is at least 1). The report is
+#                            also printed once when the wait runs out, whatever this is set to. It only reports;
+#                            it changes neither the wait nor the decision.
 _gpu_is_idle() {
     local id="$1" dev busy vram
     dev="$(readlink -f "/sys/class/drm/renderD$((128 + 8 * id))/device" 2>/dev/null)" || return 0
@@ -199,6 +212,30 @@ _gpu_settle_idle() {
         [ "$(( SECONDS - t0 ))" -ge "$timeout" ] && return 1
         sleep 0.25
     done
+}
+
+# What _gpu_is_idle reads for each GPU of $@, against its limits: one line per GPU on stdout, then where to look.
+# Printed when a wait for an idle card runs out (and now and then while a pool waits). A load from outside this
+# container or from a system service (e.g. a GPU stress test run by systemd) shows in these counters, but as no
+# process in `amd-smi process`, so a wait that ends here was read as GEAK hanging. Reports only: the decision is
+# _gpu_is_idle's, and the values are read again here, a moment after it.
+_gpu_idle_report() {
+    local id dev busy vram b v
+    local max_busy="${GEAK_GPU_MAX_BUSY_PCT:-5}" max_vram="${GEAK_GPU_MAX_VRAM_MB:-1024}"
+    for id in "$@"; do
+        dev="$(readlink -f "/sys/class/drm/renderD$((128 + 8 * id))/device" 2>/dev/null)" || dev=""
+        if [ -z "$dev" ] || [ ! -r "$dev/gpu_busy_percent" ]; then
+            echo "  GPU $id idle check: no gpu_busy_percent in sysfs for it; counted as idle"
+            continue
+        fi
+        busy="$(cat "$dev/gpu_busy_percent" 2>/dev/null || echo 0)"
+        vram="$(( $(cat "$dev/mem_info_vram_used" 2>/dev/null || echo 0) / 1048576 ))"
+        b="ok"; [ "${busy:-0}" -le "$max_busy" ] 2>/dev/null || b="NOT MET"
+        v="ok"; [ "$vram" -le "$max_vram" ] 2>/dev/null || v="NOT MET"
+        echo "  GPU $id idle check now: busy ${busy:-0}% (limit ${max_busy}%: $b), VRAM used ${vram}MB (limit ${max_vram}MB: $v)"
+    done
+    echo "  A card that stays over a limit with no process on it (amd-smi process shows none) is loaded from outside" \
+         "this container: look for a system service (systemctl list-units | grep -i gpu) or another container."
 }
 
 # Name the processes that have GPU $1's lock file open: the holder and any other waiter. flock is
@@ -237,7 +274,7 @@ case "$GPU_SPEC" in
     _deadline=$(( _wait_t0 + ${GEAK_GPU_POOL_WAIT:-1200} ))
     GPU_ID=""
     while [ -z "$GPU_ID" ]; do
-        _locked=""
+        _locked="" _not_idle=""
         for _g in $POOL; do
             # (1) flock: exclusive lane. Held until this process exits.
             exec {_fd}>"${LOCK_DIR}/${LOCK_PREFIX}${_g}.lock"
@@ -246,6 +283,7 @@ case "$GPU_SPEC" in
                 if [ "${GEAK_GPU_REQUIRE_IDLE:-1}" = "1" ] \
                    && ! _gpu_settle_idle "$_g" "${GEAK_GPU_SETTLE_S:-5}"; then
                     flock -u "$_fd"; exec {_fd}>&-   # foreign job on this GPU: try the next lane
+                    _not_idle="$_not_idle $_g"
                     continue
                 fi
                 GPU_ID="$_g"; POOL_FD="$_fd"
@@ -268,6 +306,17 @@ case "$GPU_SPEC" in
             exec {_fd}>&-
         done
         if [ -z "$GPU_ID" ]; then
+            # Why the last pass took none (before the ERROR line, which stays the last line): at the deadline, and
+            # every GEAK_GPU_WAIT_REPORT_S (default 300) seconds of the wait.
+            if [ "$SECONDS" -ge "$_deadline" ] || [ "$SECONDS" -ge "${_next_report:=$(( _wait_t0 + ${GEAK_GPU_WAIT_REPORT_S:-300} ))}" ]; then
+                _next_report=$(( SECONDS + ${GEAK_GPU_WAIT_REPORT_S:-300} ))
+                {
+                    echo "NOTE: pool [$GPU_SPEC] after $(( SECONDS - _wait_t0 ))s: lock held by another command on GPU(s) [${_locked# }]," \
+                         "lock free but not idle on GPU(s) [${_not_idle# }]"
+                    # shellcheck disable=SC2086
+                    [ -n "$_not_idle" ] && _gpu_idle_report $_not_idle
+                } >&2 || true
+            fi
             [ "$SECONDS" -ge "$_deadline" ] && { echo "ERROR: no free+idle GPU in pool [$GPU_SPEC] after ${GEAK_GPU_POOL_WAIT:-1200}s" >&2; exit 1; }
             if [ -z "${_announced:-}" ]; then
                 _announced=1
@@ -399,6 +448,7 @@ else
         # restore the old behavior for deliberately co-tenanted runs.
         if [ "${GEAK_GPU_REQUIRE_IDLE:-1}" = "1" ] \
            && ! _gpu_settle_idle "$GPU_ID" "${GEAK_GPU_SETTLE_S:-30}"; then
+            _gpu_idle_report "$GPU_ID" >&2 || true
             echo "ERROR: GPU $GPU_ID still shows foreign work after ${GEAK_GPU_SETTLE_S:-30}s" \
                  "(busy>${GEAK_GPU_MAX_BUSY_PCT:-5}% or VRAM>${GEAK_GPU_MAX_VRAM_MB:-1024}MB); refusing to measure on it." >&2
             echo "       This is a real co-tenant, not our own decaying tail -- that clears in ~3s." >&2

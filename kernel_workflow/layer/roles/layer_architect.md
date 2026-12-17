@@ -558,6 +558,10 @@ per stage of `stages.json`:
   references and cast to the deployed dtype. Never return a value computed by the native op.
 - `ref` gets `X = {rank: inputs}`: every rank's inputs when the stage's `tp` > 1 (a reduction such as
   `L.allreduce` over the per-rank partials), else only rank r's. Weights come from `S.w(rank, name)`.
+  `ref` (and `kv_ref`) may use only `X`, the weights and `S.extra(r, i)`: never `S.boundary(...)` or the
+  step's args / kwargs / out. A value the reference needs from the capture (e.g. `positions`) is a declared
+  input in `stages.json`, returned by `inputs`. check-refs calls every `ref` a second time with nothing
+  else of the capture, as the direct gate's probe does on a kernel's ports, and fails the stage otherwise.
 - `native` gets the stage task's layer (the layer task's class with its weights, on this rank, in the
   framework's TP group) and returns the outputs the deployed layer computes: e.g.
   `layer.self_attn.o_proj(attn)[0]`, `layer.post_attention_layernorm(x, residual)`. The stage task

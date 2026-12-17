@@ -188,6 +188,7 @@ Fields are taken from `layer_author.js`'s result object (numbers are only exampl
 ```json
 {"status": "delivered | load_failed | contract_failed | no_feasible_width | direct_failed | stage_author_failed | stage_author_partial | fuse_failed | handback_failed | crashed | stopped_after_<phase>",
  "validation_status": "same as status", "reason": "failure reason", "no_verdict": true,
+ "contract_problem": true, "contract_notes": "the fix turn's notes: what to change in the Contract (direct_failed only)",
  "layer_kind": "swa_moe", "task_dir": "...", "eval_dir": "...", "route": "stages | direct | hybrid",
  "draft": {}, "finish": {}, "refresh": {}, "resumed_contract": true, "recovered_from_disk": true,
  "version_mismatch": [{"table": "<fw>/<table>", "op": "...", "stages": []}],
@@ -196,7 +197,11 @@ Fields are taken from `layer_author.js`'s result object (numbers are only exampl
               "fit_params": {"ran": true, "file": "<eval_dir>/contracts/<kind>/fit_params.json", "table_delta": "...",
                              "stages": {"<sid>": {"status": "confirmed | changed | uncovered | unbound | skipped_refs_pass | ...", "changed": {}}},
                              "consistent": true, "warnings": []}},
- "direct": {"...": "route=direct only: fix_rounds, gates, categories, template_fills, template_drift, probe, agent, resumed, fallback"},
+ "direct": {"...": "route=direct only: fix_rounds, gates, categories, template_fills, template_drift, probe, agent, resumed, fallback",
+            "contract_problem": true, "resume_dirty": ["M kernel_src/mk_adapter.py", "?? kernel_src/dbg.pt"],
+            "author_timeout": {"round": 0, "minutes": 240, "workspace": "<eval_dir>/direct/<kind>/workspace", "commits": 3,
+                               "kernel_changed": true, "head": "abc1234", "dirty": [], "resumable": true,
+                               "last_gate": "<gate.json> (fix turn only)", "changed_since_gate": "true | false | null (fix turn only)"}},
  "stages": [{"id": "...", "eval_dir": "...", "speedup": 1.0, "validation_status": "...", "tries": 1}],
  "failed_stages": [{"id": "...", "tries": 3, "reason": "..."}],
  "fuse": {"seed_speedup": 0.37, "launches_per_layer": 1, "native_launches_per_layer": 40, "gate": "<gate.json>",
@@ -228,6 +233,20 @@ whose `guard.engagement` field is the guard engagement record. e2e renders the r
 `version_mismatch` appears only when the draft reported a backend table read at another framework / package version than the
 task was frozen on (V1); `contract.fit_params` is finish's record of fit-params (null when finish has none; `skipped_refs_pass`:
 a template stage `fit_params=auto` kept because its old op_params pass check-refs, named once in `warnings`).
+`contract_problem` / `contract_notes` appear only on a route=direct run that ends `direct_failed` because the last gate
+failed with category `contract` (a stage reference raised on probed data) and the fix turn after it left `kernel_src` as that
+gate saw it: the kernel is not gated again, `direct_fallback=stages` is not tried (re-authoring the stages of that Contract
+cannot pass), `reason` keeps the gate's feedback and `contract_notes` (at most 4000 characters) is what the fix turn said
+has to change in the Contract; `direct.contract_problem` is the same flag.
+`direct.resume_dirty` appears only with `direct_resume: true` when the resumed workspace had uncommitted changes: its
+`git status --porcelain` lines (`"<XY> <path>"`, at most 50). They are gated as they are, nothing is reverted or stashed.
+`direct.author_timeout` appears only when the direct author did not return within `agent_timeout_ms` (not in `mode=requalify`):
+`round` (0 = the first turn, n = fix turn n), `minutes`, `workspace`, `commits` after prepare's commit (null when the workspace
+could not be read), `kernel_changed` (`kernel_src` of HEAD differs from prepare's; null when not read), `head`, `dirty` (as
+`resume_dirty`) and `resumable`: whether a new run with `direct_resume: true` has a kernel to gate that no gate has judged.
+In the first turn that is a boolean (a commit that changes `kernel_src`). In a fix turn it is `changed_since_gate`: `kernel_src`
+now against the `kernel_src_sha` of `last_gate`, `true` / `false`, or `null` when one of the two hashes is missing (not known).
+See `docs/direct_layer.md`.
 `draft`/`finish`/`refresh`/`direct`/`stages`/`fuse`/`optimize`/`handback` appear only when the run reaches the corresponding phase;
 when Optimize did not run successfully (`skipped`, `optimize_task_failed`), `final_speedup` equals `seed_speedup` and `lane_speedup` is null.
 

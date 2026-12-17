@@ -516,7 +516,8 @@ class VllmMetadataTest(unittest.TestCase):
                 kv_uses_slot_mapping=lambda s, c: log.append(("uses_slot_mapping", _r(s), _r(c))) or True,
                 create_group_builders=lambda g, cfg, dev, kernel_block_size=None, kv_cache_group=None: log.append(
                     ("create_group_builders", _r(g), _r(cfg), _r(dev), kernel_block_size, _r(kv_cache_group))),
-                one_layer_kv_group=lambda n, c: log.append(("one_layer_kv_group", n, _r(c))) or f"kvg:{n}")
+                one_layer_kv_group=lambda n, c: log.append(("one_layer_kv_group", n, _r(c))) or f"kvg:{n}",
+                is_qsa_ring=lambda m: False)
             found = [("a", "p.a", Magic(log, "ma")), ("b", "p.b", Magic(log, "mb")), ("c", "p.c", Magic(log, "mc"))]
             specs = {"a": AttnSpec("sa", 16), "b": "plain-spec", "c": AttnSpec("sc", 64)}
             env.cache_records = lambda extra: {"a": {}, "b": {}, "c": {}}

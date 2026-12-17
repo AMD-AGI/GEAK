@@ -347,6 +347,80 @@ class SmokeLegsTest(_Env, unittest.TestCase):
         self.assertEqual(res["schedule"]["rerun_alone"], ["s1"])
         self.assertEqual([(x["kind"], x["id"]) for x in log if x["id"] == "s1"], [("corr", "s1"), ("whole", "s1")])
 
+    def test_wrong_leg_without_verdict_is_rerun_whole_and_alone(self):
+        # A parallel smoke in which a stage's native leg passed and the process of its wrong-candidate leg exited
+        # (non-zero) without giving a correctness verdict (no CORRECTNESS line). Nobody judged the wrong candidate,
+        # so "was not rejected" is not a verdict: the stage is smoked again alone. The `incomplete` text below is
+        # this test's own example of such a leg's last error, not a line of a log.
+        dead = {"exit": 1, "correctness": None,
+                "incomplete": "PrefixError: fetching the checkpoint weights failed (rank exit codes [1, 1, 1, 0])"}
+
+        def corr(stage_dir, work):
+            sid = os.path.basename(stage_dir)
+            if sid == "s1":
+                return {"native": {"exit": 0, "correctness": "PASS"}, "wrong": dict(dead), "skip_kv": None}
+            if sid == "s2":      # the KV-write leg died, the wrong candidate was rejected
+                return {"native": {"exit": 0, "correctness": "PASS"}, "wrong": {"exit": 1, "correctness": "FAIL"},
+                        "skip_kv": dict(dead)}
+            return {"native": {"correctness": "PASS"}, "wrong": {"correctness": "FAIL"}, "skip_kv": None}
+        res, log, _ = self.run_legs((1, 1, 1), "auto", corr=corr, delay=0.01)
+        rows = {r["id"]: r for r in res["rows"]}
+        self.assertTrue(rows["s1"]["ok"] and rows["s2"]["ok"])
+        self.assertIn("wrong leg ended without a verdict", rows["s1"]["schedule"]["rerun_alone"])
+        self.assertIn("rank exit codes [1, 1, 1, 0]", rows["s1"]["schedule"]["rerun_alone"])
+        self.assertIn("skip_kv_write leg ended without a verdict", rows["s2"]["schedule"]["rerun_alone"])
+        self.assertEqual(res["schedule"]["rerun_alone"], ["s1", "s2"])
+        self.assertEqual([(x["kind"], x["id"]) for x in log if x["id"] == "s1"], [("corr", "s1"), ("whole", "s1")])
+        self.assertEqual([(x["kind"], x["id"]) for x in log if x["id"] == "s0"], [("corr", "s0"), ("timing", "s0")])
+        self.assertEqual([r["id"] for r in res["rows"]], ["s0", "s1", "s2"])
+
+    def test_wrong_leg_still_without_verdict_alone_fails(self):
+        # the re-run decides: a stage whose smoke alone fails too stays failed (never turned into a pass)
+        dead = {"exit": 1, "correctness": None, "incomplete": "died"}
+
+        def corr(stage_dir, work):
+            return {"native": {"exit": 0, "correctness": "PASS"}, "wrong": dict(dead), "skip_kv": None}
+        bad = dict(_row("s0"), ok=False, problems=["s0: the wrong candidate was not rejected (died)"])
+        root, layer, stages = self.make_root(tps=(1, 1))
+        os.environ["HIP_VISIBLE_DEVICES"] = "4,5,6,7"
+        out = os.path.join(self.tmp, "held.json")
+        whole = []
+        with mock.patch.object(SS, "mem_cap", lambda g: None), \
+                mock.patch.object(SS, "stage_correctness", lambda d, e, w, t="": corr(d, w)), \
+                mock.patch.object(SS, "stage_timing", lambda d, *a, **k: _row(os.path.basename(d))), \
+                mock.patch.object(SS, "smoke_stage", lambda d, *a, **k: whole.append(os.path.basename(d)) or
+                                  dict(bad, id=os.path.basename(d))):
+            SS.smoke_legs(root, "", "auto", False, out)
+        res = json.load(open(out))
+        self.assertEqual(sorted(whole), ["s0", "s1"], "each smoked again once, alone")
+        self.assertEqual(res["schedule"]["rerun_alone"], ["s0", "s1"])
+        self.assertTrue(all(not r["ok"] and "was not rejected" in r["problems"][0] for r in res["rows"]))
+
+    def test_wrong_candidate_that_passed_is_not_rerun(self):
+        # verdicts are never re-run: a wrong candidate that PASSED (not rejected), a wrong leg that exited non-zero
+        # WITH a verdict, and the wrong leg skipped because the native one failed (no exit code)
+        def corr(stage_dir, work):
+            sid = os.path.basename(stage_dir)
+            if sid == "s0":
+                return {"native": {"exit": 0, "correctness": "PASS"}, "wrong": {"exit": 0, "correctness": "PASS"},
+                        "skip_kv": None}
+            if sid == "s1":
+                return {"native": {"exit": 0, "correctness": "PASS"}, "wrong": {"exit": 1, "correctness": "PASS"},
+                        "skip_kv": None}
+            return {"native": {"exit": 1, "correctness": "FAIL"},
+                    "wrong": {"correctness": None, "incomplete": "skipped: the native candidate did not pass"},
+                    "skip_kv": None}
+        res, log, _ = self.run_legs((1, 1, 1), "auto", corr=corr, delay=0.01)
+        self.assertEqual(res["schedule"]["rerun_alone"], [])
+        self.assertEqual([x["kind"] for x in log if x["kind"] == "whole"], [])
+        parts = {"s0": corr("s0", ""), "s1": corr("s1", ""), "s2": corr("s2", "")}
+        self.assertTrue(all(SS._part_failed(p) and SS._reject_leg_died(p) is None for p in parts.values()))
+        # ... and it is reported as before
+        row = SS.judge_stage("s0", "/x/s0", {"correctness": "PASS", "speedup": 1.0, "native_ms": 1.0},
+                             parts["s0"]["wrong"], None, [1.0], False)
+        self.assertFalse(row["ok"])
+        self.assertIn("the wrong candidate was not rejected", row["problems"][0])
+
     def test_share_off_states(self):
         res, _, _ = self.run_legs((1, 1), "auto", share=True, prefix=False, delay=0.0)
         self.assertIn("not a live-prefix", res["schedule"]["share"]["state"])

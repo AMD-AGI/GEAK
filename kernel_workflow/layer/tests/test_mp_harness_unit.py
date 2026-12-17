@@ -557,6 +557,66 @@ class SupervisionTest(unittest.TestCase):
                 if mb == "1":
                     self.assertEqual(r.stdout.strip(), "27", "EFBIG past the cap, not a killed child")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "RLIMIT_FSIZE")
+    def test_a_save_cut_at_the_file_size_cap_names_the_cap_and_its_setting(self):
+        # handback check --gpu, width-2 fallback: each rank's refs file needed 48.5 GB under MK_RANK_MAX_FILE_MB=32768;
+        # torch.save failed with "inline_container.cc ... unexpected pos" and nothing named the cap.
+        scripts = str(Path(mp.__file__).resolve().parent)
+        body = textwrap.dedent(f'''
+            import os, sys, types
+            sys.path.insert(0, {scripts!r})
+            import mp_harness as mp
+            mp._cap_file_size()
+            def save(obj, path):                      # torch.save's shape of failure: a RuntimeError, the file cut
+                with open(path, "wb") as fh:
+                    try:
+                        fh.write(obj); fh.flush()
+                    except OSError:
+                        raise RuntimeError("[enforce fail at inline_container.cc:672] . unexpected pos 1048000 vs 1047896")
+            def missing(obj, path):
+                raise RuntimeError("Parent directory does not exist")
+            for fn, arg in ((save, sys.argv[1]), (missing, sys.argv[1] + ".none"), (missing, sys.argv[2])):
+                try:
+                    mp._save_capped(types.SimpleNamespace(save=fn), b"x" * int(sys.argv[3]), arg)
+                    print("SAVED")
+                except Exception as e:
+                    print(f"{{type(e).__name__}}: {{e}} | cause={{type(e.__cause__).__name__}}")
+            ''')
+        with tempfile.TemporaryDirectory() as tmp:
+            path, small = os.path.join(tmp, "_baseline_random.refs.rank0.pt"), os.path.join(tmp, "small.pt")
+            with open(small, "wb") as fh:
+                fh.write(b"y" * 10)
+
+            def lines(mb, nbytes):
+                env = {k: v for k, v in os.environ.items() if k != mp.RANK_MAX_FILE_ENV}
+                if mb is not None:
+                    env[mp.RANK_MAX_FILE_ENV] = mb
+                r = subprocess.run([sys.executable, "-c", body, path, small, str(nbytes)], capture_output=True,
+                                   text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return r.stdout.splitlines()
+
+            cut, gone, other = lines("1", 3 << 20)
+            self.assertEqual(os.path.getsize(path), 1 << 20, "the cap is what it was")
+            self.assertTrue(cut.startswith("RuntimeError: MK_RANK_MAX_FILE_MB cap reached: the per-file size cap of this "
+                                           "rank is 1 MB (MK_RANK_MAX_FILE_MB=1; RLIMIT_FSIZE 1048576 bytes)"), cut)
+            for part in (f"the write of {path} stopped there (1048576 bytes written)", "Raise MK_RANK_MAX_FILE_MB (MB; "
+                         "0 = no cap) and rerun", "(RuntimeError: [enforce fail at inline_container.cc:672] . unexpected "
+                         "pos 1048000 vs 1047896)", "cause=RuntimeError"):
+                self.assertIn(part, cut)
+            self.assertNotIn("\n", cut)
+            self.assertEqual(mp._rank_error(f"Traceback (most recent call last):\n  File x\n{cut.split(' | ')[0]}\n"),
+                             cut.split(" | ")[0][:800], "the driver's rank-error line leads with the cap")
+            # another failure, of a missing file or of a file below the cap, is raised as it is
+            for line in (gone, other):
+                self.assertEqual(line, "RuntimeError: Parent directory does not exist | cause=NoneType")
+            # a write that fits, a cap of 0 (none) and the default cap: saved, nothing raised
+            for mb, nbytes in (("1", 1000), ("0", 3 << 20), (None, 3 << 20)):
+                self.assertEqual(lines(mb, nbytes)[0], "SAVED", f"cap {mb}")
+                self.assertEqual(os.path.getsize(path), nbytes)
+        note = mp._file_cap_note(os.path.join(tempfile.gettempdir(), "no_such_file_for_the_cap_note"))
+        self.assertEqual(note, "")
+
     def test_log_tail_reads_only_the_end_and_flags_a_capped_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "rank0.log")
@@ -639,6 +699,67 @@ class SupervisionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "out of memory"):
                 pool.wait_ready()
             self.assertLessEqual(len((Path(task) / "spawned").read_text().split()), 2, "spawned once")
+
+    def test_pool_setup_timeout_names_the_ranks_that_were_ready_and_the_one_that_was_not(self):
+        # Qwen3.8 QSA freeze preflight: ranks 1-3 were ready in two minutes, rank 0 never (a host driver fault on
+        # its weight copies); "setup exceeded 1800s" alone did not say so.
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp)
+            (task / "meta.json").write_text(json.dumps({"tp": 3}))
+            (task / "mp_harness.py").write_text(textwrap.dedent('''
+                import json, os, sys, time
+                a = sys.argv
+                ctl, rank = a[a.index("--ctl") + 1], int(os.environ["RANK"])
+                print(f"rank {rank}: loading weights, exceeded 99s", flush=True)
+                if rank != 0:
+                    json.dump({"rank": rank}, open(os.path.join(ctl, f"rank{rank}.ready.json"), "w"))
+                sys.stdin.read()
+                '''))
+            pool = mp.RankPool(str(task), "/ovl", label="synth_ref", timeout=3, devices=["0", "1", "2"])
+            with self.assertRaises(TimeoutError) as cm:
+                pool.wait_ready()
+            m = str(cm.exception)
+            self.assertRegex(m, r"^pool synth_ref: setup exceeded 3s; done: rank 1 after \d+ s, rank 2 after \d+ s; "
+                                r"not done: rank 0 \(log \d+ bytes, last written \d+ s ago\)$")
+            self.assertFalse(os.path.exists(pool.dir), "the pool is closed as before")
+            self.assertTrue(all(p.poll() is not None for p in pool.procs), "every rank is killed as before")
+            # what reads this text is not misled: one line, the limit is still the pool's
+            import importlib.util
+            scripts_dir = Path(mp.__file__).resolve().parent
+
+            def load(name, path):       # by path: scripts/freeze_docker.py shadows the freeze_docker package
+                spec = importlib.util.spec_from_file_location(name, path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+
+            SR = load("_t_synth_ref", scripts_dir / "synth_ref.py")
+            S = load("_t_fd_signatures", scripts_dir.parent / "freeze_docker" / "signatures.py")
+            line = SR.timeout_message(3.2, 3, "explicit --timeout", m)
+            self.assertNotIn("\n", line)
+            self.assertIn("not done: rank 0 (log ", line)
+            self.assertEqual(S.synth_ref_limit(line), (3.0, 3.0))
+            self.assertEqual(S.synth_ref_limit("TimeoutError: " + m), (3.0, None))
+
+    def test_pool_command_timeout_names_the_ranks_without_a_spawn_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp)
+            (task / "meta.json").write_text(json.dumps({"tp": 2}))
+            (task / "mp_harness.py").write_text(textwrap.dedent('''
+                import json, os, sys
+                a = sys.argv
+                ctl, rank = a[a.index("--ctl") + 1], int(os.environ["RANK"])
+                json.dump({"rank": rank}, open(os.path.join(ctl, f"rank{rank}.ready.json"), "w"))
+                for line in sys.stdin:
+                    cmd = json.loads(line)
+                    if rank == 0:
+                        json.dump({"rank": rank}, open(os.path.join(ctl, f"rank{rank}.{cmd['seq']}.json"), "w"))
+                '''))
+            pool = mp.RankPool(str(task), "/ovl", label="p", timeout=3, devices=["0", "1"])
+            with self.assertRaises(TimeoutError) as cm:
+                pool.run("oracle")
+            self.assertRegex(str(cm.exception), r"^pool p: oracle exceeded 3s; done: rank 0; "
+                                                r"not done: rank 1 \(log \d+ bytes, last written \d+ s ago\)$")
 
     def test_is_oom(self):
         self.assertTrue(mp.is_oom(RuntimeError("pool p: setup; rank 0 exited 1:\ntorch.OutOfMemoryError: HIP out of memory.")))
