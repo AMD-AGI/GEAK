@@ -202,6 +202,10 @@ jobs:
             e2e_workflow/scripts/tests/test_adapter_hip_ep.py \
             geak/test_bootstrap.py
 
+      - name: kernel_workflow lane golden replay (no GPU)
+        run: |
+          python -m pytest -q kernel_workflow/scripts/tests/test_lane_golden.py
+
       - name: expert skill static validation
         run: |
           for skill in \
@@ -472,6 +476,10 @@ jobs:
         run: |
           set -e
           for t in perf_knowledge/expert_skills/expert_workflows/*/tests/test_*.js; do node "$t"; done
+      - name: kernel_workflow mode=mega regression tests
+        run: |
+          set -e
+          for t in kernel_workflow/tests/test_*.js; do node "$t"; done
       # Extraction smoke must be exactly "pass"/"fail": a prose "PASS (exit 0) ..." once read as a
       # failed extraction and silently dropped heads whose unittest had passed.
       - name: extraction smoke status contract
