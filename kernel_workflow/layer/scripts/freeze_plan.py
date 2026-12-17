@@ -314,6 +314,12 @@ def kf_init_args(pack, a):
     serve_flags = shlex.split(serve_flags) if isinstance(serve_flags, str) else [str(x) for x in serve_flags]
     deploy_env = {str(k): str(v) for k, v in (regime.get("env") or {}).items()}
     fw = dict(meta.get("framework") or {})
+    if not fw.get("commit"):
+        # a pack that records the version only (kf_mono handoff): the commit its +g<hash> names, as framework_info
+        # records it on the plan path (verify_freeze checks meta.framework.commit against the installed build)
+        m = re.search(r"\+g([0-9a-f]{7,40})", str(fw.get("version") or ""))
+        if m:
+            fw["commit"] = m.group(1)
     name = regime.get("framework") or fw.get("name")
     if not name:
         raise SystemExit("KF pack names no framework (meta.regime.framework / meta.framework.name)")

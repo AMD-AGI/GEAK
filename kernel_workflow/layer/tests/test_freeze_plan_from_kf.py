@@ -107,6 +107,13 @@ class FromKfTest(unittest.TestCase):
         self.assertEqual(kf["live_call_path"], self.meta["live_call_path"])
         self.assertEqual(kf["target_callable"], spec["target"])
 
+    def test_commit_from_the_version_when_the_pack_records_none(self):
+        # kf_mono's pack records {name, version}: the commit is the version's +g<hash> (verify_freeze needs it)
+        self._edit(lambda m: m["framework"].pop("commit"))
+        self.assertEqual(self._run()["framework"]["commit"], "6be0d75ae0")
+        self._edit(lambda m: m["framework"].update(version="0.5.23"))
+        self.assertNotIn("commit", self._run()["framework"])
+
     def test_flags_pass_through(self):
         spec = self._run("--steps", "4", "--tol", "0.05", "--compress-ratios", "4", "--random-draws", "3")
         spec.pop("kf")

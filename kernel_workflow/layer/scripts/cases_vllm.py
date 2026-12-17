@@ -454,7 +454,15 @@ def sorted_moe_topk(environ=None):
     the order of the same expert set varies from call to call on ROCm, so the routed experts' outputs (and the
     renormalisation) are summed in a run-dependent order: a 1-ulp run-to-run flip in the layer output that alone
     exceeds the BASELINE_NOISE bar (tol / 10). Same expert set and weights; only the order becomes canonical
-    (the index-set canonicalisation rule). Returns True when applied."""
+    (the index-set canonicalisation rule).
+
+    The selection itself is made tie-deterministic too: ``torch.topk`` (sorted or not) on ROCm returns either index
+    of an exact tie at the k-th place, run to run, and each TP rank routes on its own, so a token whose k-th and
+    (k+1)-th biased scores are equal in float32 got a different expert on different ranks and calls, and the
+    all-reduced MoE output was a run-dependent mix (GLM-5.3-Flash MTP verify draw, BASELINE_NOISE 0.81-1.11).
+    The module's ``torch.topk`` becomes ``stable_topk`` (a stable descending sort: ties go to the lower expert id, as
+    vLLM's fused topk_sigmoid kernel breaks them); without a tie its experts, order and weights are those of
+    ``torch.topk(sorted=True)``. Returns True when applied."""
     env = os.environ if environ is None else environ
     if str(env.get(SORTED_MOE_TOPK_ENV) or "") != "1":
         return False
@@ -472,8 +480,30 @@ def sorted_moe_topk(environ=None):
                 return True
             return getattr(real, name)
     G.envs = _SortedTopkEnvs()
+    G.torch = stable_topk_torch(G.torch)
     G._mk_sorted_topk = True
     return True
+
+
+def stable_topk(torch):
+    """``torch.topk`` whose ties are broken towards the lower index, deterministically: the first ``k`` of a stable
+    sort (descending for ``largest``). Always sorted (what ``sorted=True`` returns); ``out=`` goes to ``torch.topk``."""
+    def topk(input, k, dim=-1, largest=True, sorted=True, *, out=None):
+        if out is not None:
+            return torch.topk(input, k, dim=dim, largest=largest, sorted=sorted, out=out)
+        v, i = torch.sort(input, dim=dim, descending=largest, stable=True)
+        return torch.return_types.topk((v.narrow(dim, 0, k).contiguous(), i.narrow(dim, 0, k).contiguous()))
+    return topk
+
+
+def stable_topk_torch(torch):
+    """A module standing in for ``torch`` in a module's globals: every attribute is torch's own object (so
+    torch.compile resolves them as before) except ``topk`` = ``stable_topk``."""
+    import types
+    mod = types.ModuleType(torch.__name__)
+    mod.__dict__.update(torch.__dict__)
+    mod.topk = stable_topk(torch)
+    return mod
 
 
 def configure_quant_for_model(vllm_config):

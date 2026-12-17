@@ -298,5 +298,59 @@ class LiteOnlyTest(unittest.TestCase):
         self.assertIn("development tree", self._build({"ut_mode": "lite"}, source="capture"))
 
 
+@unittest.skipUnless(HAVE_TORCH, "needs torch")
+class SortedMoeTopkTest(unittest.TestCase):
+    """MK_SORTED_MOE_TOPK=1: vLLM's grouped_topk router sorts its top-k and breaks an exact tie at the k-th place
+    towards the lower expert id (torch.topk on ROCm returns either tied index run to run; GLM-5.3-Flash verify draw
+    with two biased scores equal in float32: each TP rank routed the token on its own, BASELINE_NOISE 0.81)."""
+
+    def test_stable_topk_breaks_ties_to_the_lower_index(self):
+        topk = CV.stable_topk(torch)
+        x = torch.tensor([[0.5, 2.0, 1.0, 2.0, 1.0, 0.1]])
+        v, i = topk(x, 3, dim=-1)
+        self.assertEqual(i.tolist(), [[1, 3, 2]])
+        self.assertEqual(v.tolist(), [[2.0, 2.0, 1.0]])
+        self.assertEqual(topk(x, 3, dim=-1, largest=False)[1].tolist(), [[5, 0, 2]])
+        self.assertEqual(topk(x, 2, sorted=False).indices.tolist(), [[1, 3]])
+
+    def test_stable_topk_is_torch_topk_without_ties(self):
+        g = torch.Generator().manual_seed(0)
+        x = torch.randn(30, 288, generator=g)
+        for k, dim, largest in ((8, -1, True), (8, 1, False), (3, 0, True)):
+            ref = torch.topk(x, k, dim=dim, largest=largest, sorted=True)
+            got = CV.stable_topk(torch)(x, k, dim=dim, largest=largest)
+            self.assertTrue(torch.equal(got.values, ref.values) and torch.equal(got.indices, ref.indices))
+            self.assertTrue(got.indices.is_contiguous())
+
+    def _fake_router(self):
+        import types
+        G = types.ModuleType("vllm.model_executor.layers.fused_moe.router.grouped_topk_router")
+        G.torch = torch
+        G.envs = types.SimpleNamespace(VLLM_BATCH_INVARIANT=False, OTHER=7)
+        mods = {n: types.ModuleType(n) for n in ("vllm", "vllm.model_executor", "vllm.model_executor.layers",
+                                                  "vllm.model_executor.layers.fused_moe",
+                                                  "vllm.model_executor.layers.fused_moe.router")}
+        mods["vllm.model_executor.layers.fused_moe.router"].grouped_topk_router = G
+        mods[G.__name__] = G
+        return G, mods
+
+    def test_patch_sorts_and_breaks_ties(self):
+        from unittest import mock
+        G, mods = self._fake_router()
+        with mock.patch.dict(sys.modules, mods):
+            self.assertFalse(CV.sorted_moe_topk({}))
+            self.assertIs(G.torch, torch)
+            self.assertTrue(CV.sorted_moe_topk({"MK_SORTED_MOE_TOPK": "1"}))
+            self.assertTrue(G.envs.VLLM_BATCH_INVARIANT)
+            self.assertEqual(G.envs.OTHER, 7)
+            self.assertIs(G.torch.sigmoid, torch.sigmoid)
+            self.assertIs(G.torch.Tensor, torch.Tensor)
+            tie = torch.tensor([[1.0, 3.0, 3.0, 2.0]])
+            self.assertEqual(G.torch.topk(tie, k=1, dim=-1, sorted=True)[1].tolist(), [[1]])
+            patched = G.torch
+            self.assertTrue(CV.sorted_moe_topk({"MK_SORTED_MOE_TOPK": "1"}))     # idempotent
+            self.assertIs(G.torch, patched)
+
+
 if __name__ == "__main__":
     unittest.main()

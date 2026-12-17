@@ -134,6 +134,10 @@ Columns: **fw / src** = installed framework version and the source commit the ta
     capture command is accepted.
 - known issues:
   - the AITER MoE / linear kernels accumulate atomically (run-to-run nondeterministic): not usable as the oracle.
+  - `torch.topk` (sorted or not) returns either index of an exact float32 tie at the k-th place, run to run, and
+    every TP rank routes on its own: a token with tied 8th / 9th biased router scores got a per-rank, per-call mix
+    of experts (MTP verify freeze: BASELINE_NOISE 0.81-1.11 from one draw). `MK_SORTED_MOE_TOPK=1` also breaks that
+    tie to the lower expert id (`cases_vllm.stable_topk`).
   - prefix caching on a hybrid model stores a state checkpoint per 1152-token block and copies states at block
     boundaries in the model runner (`precopy_mamba_align_fused_kernel`), which the prefix engine does not model: deploy
     with `--no-enable-prefix-caching` for a freeze.
