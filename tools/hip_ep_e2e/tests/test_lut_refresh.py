@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pure-logic coverage for tools/hip_ep_e2e/lut_refresh.py: the decoder-only
 model view handed to extract_shapes.py, the attention geometry and hip-ep's gqa
-sweep grid, and the private source copy at the tag. The sweeps and the build need
+sweep grid, and the private source copy at the tag with an overlay. The sweeps and the build need
 a GPU.
 
     python3 -m pytest tools/hip_ep_e2e/tests/test_lut_refresh.py
@@ -92,7 +92,7 @@ def test_private_tree_starts_from_the_tag(tmp_path):
     src = _src(tmp_path)
     lut = src / "lib" / "Runtime" / "Kernels" / "hip" / "autotune" / "matmul_nbits" / "lut" / "gfx1151.json"
     lut.write_text('{"left": "by the last build"}')
-    root = lut_refresh.private_tree(str(src), str(tmp_path / "out"))
+    root = lut_refresh.private_tree(str(src), None, str(tmp_path / "out"))
     with open(os.path.join(root, lut_refresh.hipep_env.autotune("matmul_nbits"), "lut", "gfx1151.json")) as f:
         assert f.read() == "{}"
 
@@ -106,7 +106,7 @@ def _model(tmp_path, heads, kv, d):
 
 
 def test_gqa_sweeps_the_models_geometry(tmp_path):
-    root = lut_refresh.private_tree(str(_src(tmp_path)), str(tmp_path / "out"))
+    root = lut_refresh.private_tree(str(_src(tmp_path)), None, str(tmp_path / "out"))
     (measure, build), _, _ = lut_refresh.Gqa.plan(root, _model(tmp_path, 24, 4, 256), str(tmp_path), "log")
     assert measure == ["--geometry", "24:4:256"] and build == ["--merge-existing", "--geometry", "24:4:256"]
     assert "--data" not in measure + build, \
@@ -115,7 +115,7 @@ def test_gqa_sweeps_the_models_geometry(tmp_path):
 
 
 def test_gqa_skips_a_geometry_its_sweep_grid_lacks(tmp_path):
-    root = lut_refresh.private_tree(str(_src(tmp_path)), str(tmp_path / "out"))
+    root = lut_refresh.private_tree(str(_src(tmp_path)), None, str(tmp_path / "out"))
     args, reason, points = lut_refresh.Gqa.plan(root, _model(tmp_path, 32, 8, 128), str(tmp_path), "log")
     assert args is None and "32:8:128" in reason
     # points is "how many this sweep measured", and a skipped op measures none: recording 1 here
@@ -140,7 +140,7 @@ class _FakeOp:
         return "sweep"
 
 
-def _main(tmp_path, monkeypatch, ops, arch="gfx1151"):
+def _main(tmp_path, monkeypatch, ops, arch="gfx1151", overlay=None):
     root = tmp_path / "out" / "src"
     calls = []
     for op in ops:
@@ -156,7 +156,7 @@ def _main(tmp_path, monkeypatch, ops, arch="gfx1151"):
             (root / lut_refresh.hipep_env.autotune(op.name) / "lut" / "gfx1151.json").write_text(op.new)
 
     monkeypatch.setattr(lut_refresh, "OPS", {o.name: o for o in ops})
-    monkeypatch.setattr(lut_refresh, "private_tree", lambda src, out: str(root))
+    monkeypatch.setattr(lut_refresh, "private_tree", lambda src, overlay, out: str(root))
     monkeypatch.setattr(lut_refresh, "_run", run)
     monkeypatch.setattr(lut_refresh.hipep_env, "require", lambda k: "/" + k)
     monkeypatch.setattr(lut_refresh.hipep_env.Env, "from_environ",
@@ -167,16 +167,17 @@ def _main(tmp_path, monkeypatch, ops, arch="gfx1151"):
     (tmp_path / "out" / "overlay" / "lib").mkdir(parents=True)  # an earlier run's overlay
     (tmp_path / "out" / "overlay" / "lib" / "old.fb").write_text("old")
     monkeypatch.setattr(sys, "argv", ["lut_refresh.py", "--model", "m", "--out", str(tmp_path / "out"),
-                                      "--arch", arch, "--ops", ",".join(o.name for o in ops)])
+                                      "--arch", arch, "--ops", ",".join(o.name for o in ops)]
+                        + (["--overlay", overlay] if overlay else []))
     lut_refresh.main()
     with open(tmp_path / "out" / "lut_refresh.json") as f:
-        return json.load(f)["ops"], calls
+        return json.load(f), calls   # the whole record: ops, and overlay when given
 
 
 def test_only_changed_tables_are_built(tmp_path, monkeypatch):
     res, calls = _main(tmp_path, monkeypatch, [_FakeOp("matmul_nbits", '{"rows": 2}'), _FakeOp("gqa", None)])
-    assert res == {"matmul_nbits": {"changed": True, "skipped": "", "points": 1},
-                   "gqa": {"changed": False, "skipped": "", "points": 1}}
+    assert res["ops"] == {"matmul_nbits": {"changed": True, "skipped": "", "points": 1},
+                          "gqa": {"changed": False, "skipped": "", "points": 1}}
     build = [c for c in calls if c[1].endswith("build_kernels.sh")]
     assert len(build) == 1
     overlay = tmp_path / "out" / "overlay"
@@ -186,14 +187,15 @@ def test_only_changed_tables_are_built(tmp_path, monkeypatch):
 
 def test_no_change_builds_nothing(tmp_path, monkeypatch):
     res, calls = _main(tmp_path, monkeypatch, [_FakeOp("matmul_nbits", '{"rows": 1}')])
-    assert res == {"matmul_nbits": {"changed": False, "skipped": "", "points": 1}}
+    assert res["ops"] == {"matmul_nbits": {"changed": False, "skipped": "", "points": 1}}
+    assert "overlay" not in res, "no overlay was given, so nothing explains a build"
     assert not any(c[1].endswith("build_kernels.sh") for c in calls)
     assert not (tmp_path / "out" / "overlay").exists()
 
 
 def test_an_arch_hip_ep_ships_no_table_for_is_skipped(tmp_path, monkeypatch):
     res, calls = _main(tmp_path, monkeypatch, [_FakeOp("matmul_nbits", '{"rows": 2}')], arch="gfx1036")
-    assert res == {"matmul_nbits": {"changed": False, "skipped": "hip-ep ships no matmul_nbits table for gfx1036 (it ships: gfx1151)"}}
+    assert res["ops"] == {"matmul_nbits": {"changed": False, "skipped": "hip-ep ships no matmul_nbits table for gfx1036 (it ships: gfx1151)"}}
     assert calls == []
 
 
@@ -265,7 +267,7 @@ def test_a_checkout_off_the_release_tag_is_refused(tmp_path):
     subprocess.run(["git", "tag", "-d", "v0.5.3"], cwd=src, check=True,
                    capture_output=True)
     try:
-        lut_refresh.private_tree(str(src), str(tmp_path / "out"))
+        lut_refresh.private_tree(str(src), None, str(tmp_path / "out"))
         assert False, "it must refuse a checkout that is not at the tag"
     except SystemExit as e:
         assert "v0.5.3" in str(e)
@@ -329,3 +331,46 @@ def test_the_record_names_what_the_table_does_not_govern(tmp_path, monkeypatch):
     row = res["ops"]["matmul_nbits"]
     assert row["phase_share"] == 0.27
     assert row["out_of_reach"]["share"] == 0.428
+def test_private_tree_applies_overlay(tmp_path):
+    src = _src(tmp_path)
+    ov = tmp_path / "ov" / "lib" / "Runtime" / "Kernels" / "include"
+    ov.mkdir(parents=True)
+    (ov / "a.h").write_text("edited")
+    root = lut_refresh.private_tree(str(src), str(tmp_path / "ov"), str(tmp_path / "out"))
+    with open(os.path.join(root, "lib/Runtime/Kernels/include/a.h")) as f:
+        assert f.read() == "edited"
+    assert (src / "lib" / "Runtime" / "Kernels" / "include" / "a.h").read_text() == "orig"
+
+
+def test_the_output_overlay_keeps_the_input_overlay(tmp_path):
+    root = tmp_path / "src"
+    lut = root / lut_refresh.hipep_env.autotune("matmul_nbits") / "lut"
+    lut.mkdir(parents=True)
+    for ext in ("json", "fb"):
+        (lut / f"gfx1151.{ext}").write_text(f"new {ext}")
+    kin = tmp_path / "overlay_k" / "lib" / "Runtime" / "Kernels" / "hip" / "matmul_nbits_kernel.hip"
+    kin.parent.mkdir(parents=True)
+    kin.write_text("edited kernel")
+    old = tmp_path / "overlay_k" / lut_refresh.hipep_env.autotune("matmul_nbits") / "lut"  # the tuning lane's table
+    old.mkdir(parents=True)
+    (old / "gfx1151.fb").write_text("tuning lane's table")
+    out = tmp_path / "overlay"
+    lut_refresh.write_overlay(str(tmp_path / "overlay_k"), str(root), [str(lut / "gfx1151")], str(out))
+    assert (out / "lib/Runtime/Kernels/hip/matmul_nbits_kernel.hip").read_text() == "edited kernel"
+    assert (out / lut_refresh.hipep_env.autotune("matmul_nbits") / "lut" / "gfx1151.fb").read_text() == "new fb", \
+        "the re-swept table replaces the one the input overlay carried"
+
+
+def test_a_kernel_overlay_is_built_even_when_no_table_changes(tmp_path, monkeypatch):
+    kin = tmp_path / "overlay_k" / "lib" / "Runtime" / "Kernels" / "hip" / "matmul_nbits_kernel.hip"
+    kin.parent.mkdir(parents=True)
+    kin.write_text("edited kernel")
+    res, calls = _main(tmp_path, monkeypatch, [_FakeOp("matmul_nbits", '{"rows": 1}')],
+                       overlay=str(tmp_path / "overlay_k"))
+    assert res["ops"] == {"matmul_nbits": {"changed": False, "skipped": "", "points": 1}}
+    # The record has to say why a package was built with every op unchanged, or a reader
+    # following the fragment throws the kernel gain away.
+    assert res["overlay"].endswith("overlay_k")
+    assert any(c[1].endswith("build_kernels.sh") for c in calls), "the kernel patch was dropped"
+    kout = tmp_path / "out" / "overlay" / "lib/Runtime/Kernels/hip/matmul_nbits_kernel.hip"
+    assert kout.read_text() == "edited kernel"

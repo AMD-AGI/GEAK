@@ -1769,7 +1769,7 @@ function mnRoleBlock(role) {
 // hip-ep is a batch ONNX Runtime EP, not a Python serving stack: no server to attach to, no import
 // seam to patch, and its kernels live in one shared library. The roles that would otherwise reach
 // for those get the fragment that names the tools under tools/hip_ep_e2e/ instead.
-const HIP_EP_ROLES = new Set(['director', 'profiler', 'e2e_integrator', 'tuning_specialist']);
+const HIP_EP_ROLES = new Set(['director', 'profiler', 'kernel_extractor', 'e2e_integrator', 'tuning_specialist']);
 function hipEpBlock(role) {
   if (!HIP_EP_BACKEND || !HIP_EP_ROLES.has(role)) return '';
   return `\n\nThis run serves on hip-ep: also Read ${WORKFLOW_DIR}/roles/_fragments/hip_ep.md and follow it.`;
