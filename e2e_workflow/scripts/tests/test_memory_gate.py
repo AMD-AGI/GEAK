@@ -86,6 +86,9 @@ def _handback(root, ut):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(data if isinstance(data, str) else json.dumps(data))
+    # The hand-back's UT evidence counts only when bound to this candidate's kernel_src/ digest.
+    with open(f"{hb}/ut_result.json", "w") as f:
+        json.dump({**ut, "candidate_digest": fh.candidate_digest(f"{hb}/kernel_src")}, f)
     return t, hb
 
 
