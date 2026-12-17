@@ -1,29 +1,15 @@
 #!/usr/bin/env python3
-"""Offline knowledge for mode=mega: verified code, addressed by the operator's signature.
+"""Stored versions for mode=mega, cleaned before they enter the experience store.
 
-An entry is one verified version of a multi-rank operator at one launch count (a rung of the fusion ladder):
+mode=mega keeps verified versions of an operator in the lane's experience store (on disk, and in the shared KB Store
+when a token is present), one entry per launch count. Before a deliverable is stored, `clean` drops the branches a
+knob's default decides (dev arms, dead ends) from its kernel sources, keeping knobs the case's build sets, and keeps
+a file only if its preprocessed text is unchanged on the host and device passes; any other file stays as it was.
 
-    <root>/<gfx>/<op>/<signature slug>/<n>L/patch.diff     the deliverable diff against the case's stock tree
-                                             /report.md      optional: what the version is (read only by a lane that ports it)
-                                             /meta.json      {signature, model, launches, speedup, max_error, source, ...}
+    mega_kb.py clean --case DIR --gfx G --patch P --out FILE
 
-The signature is the operator, not the task's name: op (attn | moe) + shape (hidden, heads / experts, inter, top-k, dtype
-flags, context) + split (tp<n> | ep<n>). A case states it in meta.json `case`, e.g.
-`mega_moe_ep8:h=4096,inter=1536,E=128,topk=8,fp8_blockscale`. Two uses:
-
-    exact    same op, shape and split, same gfx: the patch is a seed lane, applied and verified in the run;
-    related  same op, shape and gfx at another split (e.g. EP8 -> EP4): listed to the lead, never applied (a lane may
-             port it); other shapes (other models) only with --related-any.
-
-    mega_kb.py index    --root R --out FILE      (the repo's kb_index.json: what exists, where, how fast)
-    mega_kb.py sig      --case DIR
-    mega_kb.py resolve  --root R --case DIR --gfx G --out DIR [--related-only] [--top 3]
-    mega_kb.py promote  --root R --case DIR --gfx G --patch P --launches N --speedup X [--report F] [--max-error E]
-                        [--source TEXT]
-Curation (promote, by hand or in CI): one entry per rung that earns its bytes -- the fusion target (1L) always, a
-multi-launch rung only when it is clearly faster (>3%) than the 1L entry; --clean drops branches decided by a knob's
-default (dev arms, dead ends), keeping knobs the case's build sets, and keeps a file only if its preprocessed text is
-unchanged on host and device passes. Each prints one JSON line. stdlib only (cpp for --clean).
+Prints one JSON line: {written, reason, out, pruned: {file: [lines before, lines after]}}; nothing is written when no
+file could be pruned. stdlib only (cpp to verify).
 """
 import argparse
 import json
@@ -32,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+
 
 
 # ---- dead-knob pruning: branches decided by a knob's default are dropped, knobs the build sets are kept ----
@@ -104,138 +91,14 @@ def emit_parent(stack):
 
 
 
-def parse_case(case, meta=None):
-    """`mega_<op>[_ep|_tp<n>]:k=v,...,flag` (+ meta tp/ep) -> {op, shape, split}."""
-    meta = meta or {}
-    head, _, body = str(case or '').partition(':')
-    m = re.match(r'(?:mega_)?(attn|moe)(?:_(ep|tp)(\d+))?$', head.strip())
-    if not m:
-        return None
-    op = m.group(1)
-    shape, split = {}, None
-    for tok in [t.strip() for t in body.split(',') if t.strip()]:
-        k, eq, v = tok.partition('=')
-        if k in ('tp', 'ep'):
-            split = f'{k}{v}'
-        else:
-            shape[k] = v if eq else True
-    if m.group(2):
-        split = f'{m.group(2)}{m.group(3)}'
-    for k in ('tp', 'ep'):
-        if not split and meta.get(k):
-            split = f'{k}{meta[k]}'
-    return {'op': op, 'shape': shape, 'split': split or ''}
-
-
-def case_signature(case_dir):
-    p = os.path.join(case_dir, 'meta.json')
-    if not os.path.isfile(p):
-        return None, {}
-    meta = json.load(open(p))
-    sig = parse_case(meta.get('case'), meta)
-    return sig, meta
-
-
-def slug(sig):
-    shape = '_'.join(f'{k}{v}' if v is not True else k for k, v in sorted(sig['shape'].items()))
-    return re.sub(r'[^A-Za-z0-9._-]', '_', f"{shape}__{sig['split']}")
-
-
-def entries(root, gfx, op):
-    base = os.path.join(root, gfx, op)
-    if not os.path.isdir(base):
-        return
-    for s in sorted(os.listdir(base)):
-        for rung in sorted(os.listdir(os.path.join(base, s))):
-            d = os.path.join(base, s, rung)
-            mp, pp = os.path.join(d, 'meta.json'), os.path.join(d, 'patch.diff')
-            if os.path.isfile(mp) and os.path.isfile(pp) and os.path.getsize(pp):
-                e = json.load(open(mp))
-                e['dir'], e['patch'] = d, pp
-                yield e
-
-
-def closeness(a, b):
-    """Higher is closer: same shape (other split) > same model family keys > same op."""
-    if a['shape'] == b['shape']:
-        return 3
-    common = [k for k in a['shape'] if k in b['shape'] and a['shape'][k] == b['shape'][k]]
-    return 1 + (len(common) >= max(1, len(a['shape']) // 2))
-
-
-def cmd_sig(a):
-    sig, meta = case_signature(a.case)
-    return {'signature': sig, 'slug': slug(sig) if sig else '', 'model': meta.get('model', '')}
-
-
-def cmd_resolve(a):
-    parts = a.parts if a.parts and os.path.isfile(os.path.join(a.parts, 'README.md')) else ''
-    facts = a.facts if a.facts and os.path.isfile(a.facts) else ''
-    sig, _ = case_signature(a.case)
-    if not sig or a.parts_only:
-        return {'reason': 'parts_only' if sig else 'no_signature', 'exact': [], 'related': [], 'parts': parts,
-                'facts': facts}
-    exact, related = [], []
-    for e in entries(a.root, a.gfx, sig['op']):
-        if e.get('signature') == sig:
-            exact.append(e)
-        else:
-            e['closeness'] = closeness(sig, e['signature'])
-            if not a.no_related and (a.related_any or e['closeness'] == 3):   # same shape, another split
-                related.append(e)
-    exact.sort(key=lambda e: -float(e.get('speedup', 0)))
-    # Related: per other case, its fastest version and its fewest-launch version; closest cases first.
-    by_case = {}
-    for e in related:
-        by_case.setdefault(slug(e['signature']), []).append(e)
-    picked = []
-    for es in sorted(by_case.values(), key=lambda es: (-es[0]['closeness'], -max(float(x['speedup']) for x in es))):
-        fast = max(es, key=lambda x: float(x['speedup']))
-        few = min(es, key=lambda x: (int(x['launches']), -float(x['speedup'])))
-        picked += [fast] + ([few] if few is not fast else [])
-    picked = picked[:a.top]
-    out_rel = []
-    for i, e in enumerate(picked):
-        d = os.path.join(a.out, 'related', f'r{i + 1}_{e["launches"]}L')
-        os.makedirs(d, exist_ok=True)
-        for f in ('patch.diff', 'report.md', 'meta.json'):
-            if os.path.isfile(os.path.join(e['dir'], f)):
-                shutil.copy(os.path.join(e['dir'], f), os.path.join(d, f))
-        out_rel.append({'id': f'r{i + 1}', 'dir': d, 'model': e.get('model', ''), 'signature': e['signature'],
-                        'launches': int(e['launches']), 'speedup': float(e['speedup'])})
-    return {'reason': 'ok', 'signature': sig,
-            'exact': [{'rung': int(e['launches']), 'speedup': float(e['speedup']), 'patch': e['patch'],
-                       'model': e.get('model', ''), 'dir': e['dir']} for e in ([] if a.related_only else exact)],
-            'related': out_rel, 'parts': parts, 'facts': facts}
-
-
-def cmd_promote(a):
-    sig, meta = case_signature(a.case)
-    if not sig:
-        return {'reason': 'no_signature', 'written': False}
-    d = os.path.join(a.root, a.gfx, sig['op'], slug(sig), f'{a.launches}L')
-    old = os.path.join(d, 'meta.json')
-    if os.path.isfile(old) and float(json.load(open(old)).get('speedup', 0)) >= a.speedup:
-        return {'reason': 'not_better', 'written': False, 'dir': d}
-    os.makedirs(d, exist_ok=True)
-    patch, pruned = (clean_patch(a.case, a.patch, a.gfx) if a.clean else (open(a.patch).read(), {}))
-    open(os.path.join(d, 'patch.diff'), 'w').write(patch)
-    if a.report and os.path.isfile(a.report):
-        shutil.copy(a.report, os.path.join(d, 'report.md'))
-    m = {'signature': sig, 'model': meta.get('model', ''), 'case': meta.get('case', ''), 'gfx': a.gfx,
-         'launches': a.launches, 'speedup': a.speedup, 'max_error': a.max_error, 'source': a.source,
-         'pruned': pruned}
-    json.dump(m, open(old, 'w'), indent=1, sort_keys=True)
-    return {'reason': 'ok', 'written': True, 'dir': d, 'pruned': pruned}
-
-
 SRC = ('.hip', '.cu', '.cuh', '.h', '.hpp', '.cpp', '.cc')
 
 
 def build_defines(tree):
     """Knobs the case's build may set: NAME=value strings in its Python build code (kept, never pruned)."""
     keep = set()
-    for root, _, files in os.walk(os.path.join(tree, 'kernel_src')):
+    for root, dirs, files in os.walk(tree):
+        dirs[:] = [d for d in dirs if d != '.git']
         for f in files:
             if f.endswith('.py'):
                 keep |= set(re.findall(r'[\"\',\s\[]-?D?([A-Z][A-Z0-9_]{1,})=', open(os.path.join(root, f)).read()))
@@ -263,91 +126,67 @@ def preprocess(path, defs, gfx):
 
 
 def clean_patch(case_dir, patch, gfx):
-    """Apply the patch to a copy of the case, drop dead-knob branches from its kernel sources, and keep each file
-    only if its preprocessed device code is unchanged with and without the build's own defines."""
+    """Apply the patch to a copy of the files it touches and of the case's Python build code (which sets the knobs to
+    keep), drop dead-knob branches from the kernel sources it touches, and keep each file only if its preprocessed
+    code is unchanged on the host and device passes, with and without the build's own defines."""
     import tempfile
-    t = tempfile.mkdtemp()
-    shutil.copytree(case_dir, os.path.join(t, 'a'))
-    shutil.copytree(case_dir, os.path.join(t, 'b'))
-    git = lambda *x, cwd: subprocess.run(['git', *x], cwd=cwd, capture_output=True, text=True, check=True)
-    for side in ('a', 'b'):
-        git('init', '-q', cwd=os.path.join(t, side))
-        git('add', '-A', cwd=os.path.join(t, side))
-        git('-c', 'user.name=kb', '-c', 'user.email=kb@local', 'commit', '-qm', 'stock', cwd=os.path.join(t, side))
-    git('apply', os.path.abspath(patch), cwd=os.path.join(t, 'b'))
-    b = os.path.join(t, 'b')
-    keep, report = build_defines(b), {}
-    for root, _, files in os.walk(os.path.join(b, 'kernel_src')):
+    b = tempfile.mkdtemp()
+    git = lambda *x: subprocess.run(['git', *x], cwd=b, capture_output=True, text=True, check=True)
+    paths = {p for pair in re.findall(r'^diff --git a/(\S+) b/(\S+)$', open(patch).read(), re.M) for p in pair}
+    for root, dirs, files in os.walk(case_dir):
+        dirs[:] = [d for d in dirs if d != '.git']
         for f in files:
-            if not f.endswith(SRC):
-                continue
-            p = os.path.join(root, f)
-            lines = open(p).read().split('\n')
-            out = prune(lines, defaults(lines, keep))
-            if len(out) == len(lines):
-                continue
-            q = p + '.pruned'
-            open(q, 'w').write('\n'.join(out))
-            sets = [[]] + [[f'{k}=1' for k in sorted(keep)]]
-            same = all(preprocess(p, s_, gfx) is not None and preprocess(p, s_, gfx) == preprocess(q, s_, gfx) for s_ in sets)
-            if same:
-                shutil.move(q, p)
-                report[os.path.relpath(p, b)] = [len(lines), len(out)]
-            else:
-                os.remove(q)
-    git('add', '-A', cwd=b)
-    diff = git('diff', '--cached', '--binary', 'HEAD', cwd=b).stdout
-    shutil.rmtree(t, ignore_errors=True)
+            rel = os.path.relpath(os.path.join(root, f), case_dir)
+            if rel in paths or f.endswith('.py'):
+                os.makedirs(os.path.dirname(os.path.join(b, rel)), exist_ok=True)
+                shutil.copy2(os.path.join(root, f), os.path.join(b, rel))
+    git('init', '-q')
+    git('add', '-A')
+    git('-c', 'user.name=kb', '-c', 'user.email=kb@local', 'commit', '-q', '--allow-empty', '-m', 'stock')
+    git('apply', os.path.abspath(patch))
+    keep, report = build_defines(b), {}
+    for rel in sorted(paths):
+        p = os.path.join(b, rel)
+        if not rel.endswith(SRC) or not os.path.isfile(p):
+            continue
+        lines = open(p).read().split('\n')
+        out = prune(lines, defaults(lines, keep))
+        if len(out) == len(lines):
+            continue
+        q = p + '.pruned'
+        open(q, 'w').write('\n'.join(out))
+        sets = [[]] + [[f'{k}=1' for k in sorted(keep)]]
+        if all(preprocess(p, s_, gfx) is not None and preprocess(p, s_, gfx) == preprocess(q, s_, gfx) for s_ in sets):
+            shutil.move(q, p)
+            report[rel] = [len(lines), len(out)]
+        else:
+            os.remove(q)
+    git('add', '-A')
+    diff = git('diff', '--cached', '--binary', 'HEAD').stdout
+    shutil.rmtree(b, ignore_errors=True)
     return diff, report
 
 
-def cmd_index(a):
-    """One line per stored version (signature, rung, result, patch digest): what exists and where, no prose."""
-    import hashlib
-    rows = []
-    for gfx in sorted(os.listdir(a.root)) if os.path.isdir(a.root) else []:
-        for op in ('attn', 'moe'):
-            for e in entries(a.root, gfx, op):
-                rows.append({'gfx': gfx, 'op': op, 'signature': slug(e['signature']), 'model': e.get('model', ''),
-                             'launches': int(e['launches']), 'speedup': float(e['speedup']),
-                             'sha256': hashlib.sha256(open(e['patch'], 'rb').read()).hexdigest()[:16],
-                             'source': e.get('source', '')})
-    json.dump(rows, open(a.out, 'w'), indent=1, sort_keys=True)
-    return {'reason': 'ok', 'entries': len(rows), 'out': a.out}
+def cmd_clean(a):
+    try:
+        diff, pruned = clean_patch(a.case, a.patch, a.gfx)
+    except (subprocess.CalledProcessError, OSError) as e:
+        return {'written': False, 'reason': f'error: {str(e)[:200]}'}
+    if not pruned:
+        return {'written': False, 'reason': 'nothing_pruned'}
+    with open(a.out, 'w') as f:
+        f.write(diff)
+    return {'written': True, 'reason': 'ok', 'out': a.out, 'pruned': pruned}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('sig')
-    s.add_argument('--case', required=True)
-    r = sub.add_parser('resolve')
-    for k in ('--root', '--case', '--gfx', '--out'):
-        r.add_argument(k, required=True)
-    r.add_argument('--related-only', action='store_true')
-    r.add_argument('--no-related', action='store_true', help='exact versions and parts only (the mode=mega default)')
-    r.add_argument('--related-any', action='store_true',
-                   help='also list other shapes (other models); off by default: on Qwen3-30B TP2 two runs given '
-                        'Qwen3-32B TP4 code ended 0.15-0.17x below cold runs, while EP8 -> EP4 of one model gained +0.23x')
-    r.add_argument('--top', type=int, default=3)
-    r.add_argument('--parts', default='', help='verified device parts for this gfx (listed when it has a README.md)')
-    r.add_argument('--parts-only', action='store_true', help='list the parts only (no exact or related versions)')
-    r.add_argument('--facts', default='', help='verified facts about this gfx (one file, listed when it exists)')
-    x = sub.add_parser('index')
-    x.add_argument('--root', required=True)
-    x.add_argument('--out', required=True)
-    p = sub.add_parser('promote')
-    for k in ('--root', '--case', '--gfx', '--patch'):
-        p.add_argument(k, required=True)
-    p.add_argument('--launches', type=int, required=True)
-    p.add_argument('--speedup', type=float, required=True)
-    p.add_argument('--report', default='')
-    p.add_argument('--max-error', type=float, default=None)
-    p.add_argument('--source', default='')
-    p.add_argument('--clean', action='store_true', help='drop dead-knob branches, verified by preprocessed equality')
+    c = sub.add_parser('clean', help='drop dead-knob branches from a patch, verified by preprocessed equality')
+    for k in ('--case', '--gfx', '--patch', '--out'):
+        c.add_argument(k, required=True)
     a = ap.parse_args()
-    res = {'sig': cmd_sig, 'resolve': cmd_resolve, 'promote': cmd_promote, 'index': cmd_index}[a.cmd](a)
-    print(json.dumps(res, separators=(',', ':')))
+    print(json.dumps({'clean': cmd_clean}[a.cmd](a), separators=(',', ':')))
     return 0
 
 

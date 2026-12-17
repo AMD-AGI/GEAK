@@ -210,9 +210,14 @@ the lane's own multi-GPU phases. Design and evidence: `docs/mega/LEAN.md`.
 - **Experience store.** mega uses the lane's store like `optimize` does. WarmStart reads stored versions of this
   operator (`target_language` defaults to `mega`); each becomes a seed lane `kb_*` verified in the run like any head,
   so a repeated task starts at its best known version and cannot deliver below it. At the end both deliverables are
-  written back, labelled by launch count (`mega-<n>-launch`), and update_experience curates a card (`SCOPE=mega`).
-  Prose knowledge (learned and method cards) is not passed: across four cases on two GPUs it showed no measured gain.
-  `warm_start=off` gives a cold run.
+  written back, labelled by launch count (`mega-<n>-launch`), dead-knob branches pruned (`scripts/mega_kb.py clean`),
+  and update_experience curates a card (`SCOPE=mega`). With a KB Store token (`~/.geak_kb_token` or
+  `GEAK_KB_STORE_TOKEN`) the store is also the shared KB Store, read first and written with every delivery; without
+  one it stays on disk. Entries are keyed by GPU and task directory name. Prose knowledge (learned and method cards) is
+  not passed: across four cases on two GPUs it showed no measured gain. `warm_start=off` gives a cold run.
+- **Device knowledge.** Authors get the device parts (`knowledge/mega/device_parts/<gfx>/INDEX.md`, header-only parts
+  from verified one-launch kernels with GPU tests) and the measured facts (`knowledge/mega/facts/<gfx>.md`) of their
+  GPU to look up; the lead and, in round 1, one new lane (a control) get none. `mega_kb=off` turns them off.
 - **Region UT.** A caller with a fixed UT task dir (KernelFusion, the e2e kernel track) passes `region_ut` (it is also
   the `kernel_path` when none is given). One agent reads the UT before Setup and fills the task text, target and
   floors the caller did not pass (`knowledge/mega/mega_region_ut.md`); the UT itself is never changed. The result

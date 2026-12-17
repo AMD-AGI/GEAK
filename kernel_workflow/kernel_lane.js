@@ -2649,33 +2649,26 @@ const megaTable = () => megaLanes.map(({ id, parent, tree, head, attempts, autho
   verified_score: score, launches, closed: !!closed, note, next,
   best_valid: valid ? { score: valid, launches: valid_n } : null }));
 let megaKbSeeds = [], megaSeedChecks = [], megaDelivered = {};
-// Offline knowledge by signature (mega_kb.py): exact match -> seed lane; authors, not the lead, get PARTS/FACTS to look
-// up; related/parts/off vary it. Round 1: new lanes start from the baseline, one with nothing (anchoring).
-const MEGA_KB = ['off', 'related', 'parts'].includes(String(A.mega_kb || '')) ? String(A.mega_kb) : 'on';
-const MEGA_KB_DIR = String(A.mega_kb_dir || (KB_ARTIFACTS_DIR ? `${KB_ARTIFACTS_DIR}/mega` : ''));
-const MEGA_KB_WRITE = MEGA_KB !== 'off' && String(A.mega_kb_write || 'on') !== 'off' && !!MEGA_KB_DIR;
-let megaRelated = [], megaKbRead = false, megaParts = '', megaFacts = '';
+// Knowledge: stored versions of this operator come only from the experience store (WarmStart: on disk, and the shared
+// KB Store with a token) as seed lanes. Authors, not the lead, get the repo's device parts and facts for their GPU to
+// look up (mega_kb=off: none). Round 1: new lanes start from the baseline, one with nothing (anchoring).
+const MEGA_KB = String(A.mega_kb || 'on') === 'off' ? 'off' : 'on';
+let megaKbRead = false, megaParts = '', megaFacts = '';
 async function megaReadKb() {
-  if (megaKbRead || MEGA_KB === 'off' || !KERNEL_PATH_ORIG) return; megaKbRead = true;
-  const gfx = GFX || 'gfx942';
-  const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_kb.py resolve ` +
-    `--root ${shq(MEGA_KB_DIR || '/none')} --case ${shq(KERNEL_PATH_ORIG)} --gfx ${gfx} --out ${EVAL_DIR}/kb_mega ` +
-    `--parts ${shq(`${MEGA_KD}/device_parts/${gfx}`)} --facts ${shq(`${MEGA_KD}/facts/${gfx}.md`)}` +
-    `${MEGA_KB === 'on' ? ' --no-related' : MEGA_KB === 'parts' ? ' --parts-only' : ''}` +
-    `${String(A.mega_kb_related_any) === 'true' ? ' --related-any' : ''}`, 'mega:kb');
-  let j = {};
-  try { j = JSON.parse(String((r && r.out) || '').trim().split('\n').pop()); } catch (e) { return; }
-  for (const e of j.exact || []) {
-    const dir = `mega-${e.rung}-launch`, have = megaKbSeeds.find((k) => k.direction === dir);
-    if (have && Number(have.speedup) >= e.speedup) continue;
-    if (have) megaKbSeeds.splice(megaKbSeeds.indexOf(have), 1);
-    megaKbSeeds.push({ id: `kb_${e.rung}l`, patch: e.patch, speedup: e.speedup, direction: dir, exp_dir: '' });
-  }
-  megaRelated = (j.exact || []).length ? [] : (j.related || []);
-  megaParts = String(j.parts || ''); megaFacts = String(j.facts || '');
-  log(`Mega: offline knowledge ${j.reason || '?'}: ${(j.exact || []).length} exact, ${megaRelated.length} related` +
-    `${megaParts ? ', parts' : ''}.`);
+  if (megaKbRead || MEGA_KB === 'off') return; megaKbRead = true;
+  const p = `${MEGA_KD}/device_parts/${GFX || 'gfx942'}`, f = `${MEGA_KD}/facts/${GFX || 'gfx942'}.md`;
+  const r = await megaRun(`test -f ${shq(`${p}/README.md`)} && echo PARTS; test -f ${shq(f)} && echo FACTS; true`,
+    'mega:kb'), out = String((r && r.out) || '');
+  megaParts = /PARTS/.test(out) ? p : ''; megaFacts = /FACTS/.test(out) ? f : '';
+  log(`Mega: knowledge for ${GFX || 'gfx942'}: parts ${megaParts ? 'yes' : 'no'}, facts ${megaFacts ? 'yes' : 'no'}.`);
 }
+// A stored version drops the branches a knob's default decides, where preprocessing shows nothing else changed.
+const megaClean = async (p) => {
+  if (!p || !KERNEL_PATH_ORIG) return p;
+  const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_kb.py clean --case ${shq(KERNEL_PATH_ORIG)} --gfx ` +
+    `${GFX || 'gfx942'} --patch ${shq(p)} --out ${shq(`${p}.clean`)}`, 'mega:kb clean');
+  return /"written":true/.test(String((r && r.out) || '')) ? `${p}.clean` : p;
+};
 // Headroom: each verified speedup as the share it reaches of the lead's lower bound for the target case.
 let megaFloor = null;
 const megaFloorPct = (score) => {
@@ -2980,7 +2973,6 @@ const MEGA_STRATEGY = {
       TURN_S: megaTurn(round),
       BEST: megaBest && { lane_id: megaBest.id, score: megaBest.score, per_case: megaBest.per_case },
       FLOOR: megaFloor && { ...megaFloor, best_pct: megaBest ? megaFloorPct(megaBest.score) : null },
-      ...(round === 1 && megaRelated.length ? { RELATED: megaRelated } : {}),
       BASELINE_PER_CASE, TARGET_GUARDS, REGRESSION_FLOORS: MEGA_FLOORS, LANE_MIN_ATTEMPTS: MEGA_MIN_ATTEMPTS,
       MINUTES_LEFT: Number.isFinite(pre.left) ? Math.round(pre.left / 60) : null, COMMANDMENT,
       SKILL_DIR: WORKFLOW_DIR,
@@ -4938,20 +4930,11 @@ ${OP_SPEC.dtype ? ` \\\n  --precision ${JSON.stringify(String(OP_SPEC.dtype))}` 
 ${warm_start.exp_dir ? ` \\\n  --parent ${JSON.stringify(warm_start.exp_dir)}` : ''}
 \`\`\``,
     { phase: 'Validate', label: 'kb:write', schema: WARMSTART_WRITE_SCHEMA });
-  kb_written = await kbWrite(finalPatch, finalPrimary, winnerDirection);
+  // mode=mega stores each deliverable with its dead-knob branches pruned (megaClean).
+  kb_written = await kbWrite(MEGA ? await megaClean(finalPatch) : finalPatch, finalPrimary, winnerDirection);
   const fz = MEGA && megaDelivered.fused;   // mode=mega: the most fused version that beats the baseline, its own entry
   if (fz && fz.score > 1.0) {
-    log(`[kb] fused entry: ${JSON.stringify(await kbWrite(fz.patch, fz.score, megaDirection(fz.n)))}`);
-  }
-  // mode=mega: the deliverables enter the signature-keyed tree (best per rung, dead knobs pruned and verified).
-  const fast = MEGA && megaDelivered.fast;
-  for (const [p, s, n] of MEGA_KB_WRITE && KERNEL_PATH_ORIG ? [...(fast && cumulative > 1 ? [[`${EVAL_DIR}/final_patch.diff`,
-    cumulative, fast.n]] : []), ...(fz && fz.score > 1 ? [[fz.patch, fz.score, fz.n]] : [])] : []) {
-    if (!n) continue;
-    const r = await megaRun(`python3 ${WORKFLOW_DIR}/scripts/mega_kb.py promote --root ${shq(MEGA_KB_DIR)} --case ` +
-      `${shq(KERNEL_PATH_ORIG)} --gfx ${GFX || 'gfx942'} --patch ${shq(p)} --launches ${n} --speedup ${s.toFixed(4)} ` +
-      `--clean --source ${shq(`GEAK mode=mega ${EVAL_DIR}`)}`, `mega:kb promote ${n}L`);
-    log(`[kb] mega tree ${n}L: ${String((r && r.out) || '').trim().split('\n').pop()}`);
+    log(`[kb] fused entry: ${JSON.stringify(await kbWrite(await megaClean(fz.patch), fz.score, megaDirection(fz.n)))}`);
   }
   const remoteWrite = (kb_written && kb_written.remote) || null;
   if (remoteWrite) {

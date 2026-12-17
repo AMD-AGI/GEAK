@@ -53,16 +53,17 @@ new lowest launch count is verified beside the next turn) -> registry + state  -
   the best known version (a repeated task does not go back). The learned cards (`mega_moe`, `mega_attention`) and
   prose cards are not passed: across four cases on two GPUs they showed no measured gain. At the end both
   deliverables are written back labelled by launch count (`mega-<n>-launch`, so the store keeps one best entry per
-  rung), and update_experience curates a card from the ladder and the board.
-- **Offline knowledge** (`mega_kb`, `scripts/mega_kb.py`), addressed by the case's signature (op, shape, split, gfx
-  from `meta.json`). `on` (default): a stored version of the exact signature seeds a lane (verified like any head);
-  authors, not the lead, get two things to look up while building a design they chose: the device parts index
+  rung), each with the branches its knobs' defaults decide pruned where preprocessing shows nothing else changed
+  (`scripts/mega_kb.py clean`), and update_experience curates a card from the ladder and the board. The store lives
+  on disk (`kb_artifacts`, `kb_store_local`; a cache of this box's runs and the buffer an upload is checked in) and,
+  when a run can see a KB Store token, in the shared KB Store, read first and written with every delivery. Entries
+  are keyed by GPU and task directory name, so a task is named by its operator and split (`megamoe_ep4`).
+- **Device knowledge in the repo** (`mega_kb`, default `on`; `off` gives none). Authors, not the lead, get two
+  things to look up while building a design they chose: the device parts index
   (`knowledge/mega/device_parts/<gfx>/INDEX.md`, ~240 KB of parts with GPU tests) and one page of verified facts about
   the GPU and its libraries (`knowledge/mega/facts/<gfx>.md`). In round 1 new lanes start from the baseline, not a
-  stored version, and do not see it; one new lane gets no knowledge at all (against anchoring; a built-in control). `related` also lists, when nothing is exact, the same shape's versions at another split to the
-  lead; `parts` gives the parts only; `off` nothing. Full versions live outside the repo (`${kb_artifacts_dir}/mega`);
-  each run promotes its deliverables (best per launch count, dead knobs pruned and checked by preprocessed equality);
-  the repo ships the parts and an index (`knowledge/mega/kb_index.json`).
+  stored version, and do not see it; one new lane gets no knowledge at all (against anchoring; a built-in control).
+  Full versions of operators are not in the repo: they are in the experience store, shared through the KB Store.
 - **Lead** (tech_lead): keeps lanes different, worth their GPU time, and moving toward the fusion target; no
   procedure. `knowledge/mega/measure.md` states the facts a number must
   survive.
@@ -147,7 +148,7 @@ The fastest version matches or beats the bare session everywhere; at one launch 
 
 The parts carry the gain: +0.5 on a MoE model they were not taken from (Qwen3-30B, both runs above both runs
 without), +0.2 on Qwen3-235B EP4, +0.1 on Qwen3-32B attn TP2; a full kernel of another
-split adds nothing beyond them, one of another model costs 0.12-0.15, so neither is a default. On Qwen3-30B the parts
+split adds nothing beyond them, one of another model costs 0.12-0.15, so neither is offered. On Qwen3-30B the parts
 moved the run to a decode-latency kernel (m8 +0.6, m64 -0.1, geomean over the three M +0.2). An exact seed never
 went back. Note: a run with `mega_kb=off` can still read `device_parts` from the workflow directory; a clean control
 removes it.
