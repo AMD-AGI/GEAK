@@ -19,6 +19,7 @@ import glob
 import hashlib
 import json
 import os
+import shutil
 import shlex
 import subprocess
 import time
@@ -181,13 +182,29 @@ def fresh(path):
     return path
 
 
-def export_tree(src, dest, paths):
-    """Copy `paths` as committed at the hip-ep checkout's HEAD (the release tag) into dest.
-    Never the working tree: build_kernels.sh applies each candidate's overlay to it."""
+def write_overlay(base, out, files):
+    """An overlay for build_kernels.sh: `base` (an earlier accepted overlay) with `files` —
+    (absolute source, path under the hip-ep tree) pairs — copied over it."""
+    if base:
+        shutil.copytree(base, out)
+    else:
+        os.makedirs(out, exist_ok=True)
+    for src, rel in files:
+        dst = os.path.join(out, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def export_tree(src, dest, paths, overlay=None):
+    """Copy `paths` as committed at the hip-ep checkout's HEAD (the release tag) into dest, then
+    the candidate's `overlay` over it. Never the working tree: that is what the overlay is for,
+    and build_kernels.sh starts a candidate's build the same way."""
     os.makedirs(dest, exist_ok=True)
     tar = subprocess.run(["git", "-C", src, "archive", "--format=tar", "HEAD", *paths],
                          capture_output=True, check=True).stdout
     subprocess.run(["tar", "x", "-C", dest], input=tar, check=True)
+    if overlay:
+        shutil.copytree(overlay, dest, dirs_exist_ok=True)
 
 
 def autotune(op):
