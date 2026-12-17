@@ -3152,8 +3152,7 @@ if (FAST_MODE && typeof setTimeout === 'function' && FAST_HEAD_DEADLINE_MS > 0) 
 // implementation cap (ABL_NESTED_CAP_MS, set by the head loop; null = none) and the trace-replay
 // reserve bound. On expiry it resolves null, which callers treat as "no kernel".
 let ABL_NESTED_CAP_MS = null;
-// Its time ends it, not a round count: a mode=mega round is a window of lanes, so the kernel budget (6, 3 in fast mode)
-// would stop it after two or three rounds whatever time is left; budget 99 leaves the stop to the clock.
+// The clock ends a mode=mega lane, not the round budget (a round is a window of lanes): budget 99.
 const megaLaneFit = (a) => (a.mode !== 'mega' ? a : !agentxGuardsOn() ? { ...a, budget: 99 } : { ...a, budget: 99,
   mega_time_budget_s: Math.max(1800,
     Math.min(Number(a.mega_time_budget_s) || Infinity, Math.floor((searchWindowMs() - agentxAbMs(2)) / 1000) - 600)) });
@@ -4085,8 +4084,7 @@ async function kfPrepareDeferredHeads(prepared, throughput) {
   log(`[kf] deferred-target UTs: ${added.length} of ${picks.length} joined the head queue${added.length ? ` (${added.join(', ')})` : ''}.`);
   return prepared;
 }
-// KernelExtract's lease (makeSem, as in HeadKernel / Milestone): each UT preparation holds n cards of one pool.
-// fn(gpu, group): group = the n cards when n > 1, else null.
+// KernelExtract's lease (makeSem): each UT preparation holds n cards; fn(gpu, group), group = cards if n > 1.
 let EXTRACT_GPUS = null;
 const extractLease = (n, fn) => (EXTRACT_GPUS = EXTRACT_GPUS || makeSem(GPU_LIST))
   .with(n, (g) => fn(g[0], n > 1 ? g : null));
@@ -4325,8 +4323,8 @@ async function kfOverlayGate(integ, inputs, phaseName) {
 const KF_HANDBACK_SCHEMA = obj({ ok: { type: 'boolean' }, problems: arrStr, warnings: arrStr,
   handback: { type: 'string' }, speedup: { type: 'number' }, candidate_digest: { type: 'string' } }, ['ok']);
 const KF_HANDBACK_RERUN_S = 3600;   // a hand-back re-verification: one run of the region UT
-// One directory per candidate (<root>/<digest>); evidence not bound to that digest is re-verified on `gpu` (the
-// caller's lease, a gpu_lock.sh spec) by re-running the region UT, never passed unverified.
+// One dir per candidate (<root>/<digest>); evidence not bound to that digest is re-verified on `gpu` (the
+// caller's lease) by re-running the region UT.
 async function kfHandbackGate(c, taskDir, lane, phaseName, gpu) {
   if (!kfRegionOf(c)) return '';
   const root = `${EVAL_DIR}/kernel_fusion/handback/${c.short_name}`;
@@ -6385,21 +6383,17 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
       }
     }
   } else {
-  // AgentX heads reuse UTs prepared against the baseline, so with more than one card every head's
-  // bake-off and author lanes run at once, each on its own lease, on the serial loop's per-lane budgets; the A/Bs
-  // below stay serial, in head order. With KernelFusion the slots (a head and the fusion regions on its kernels, or
-  // a region alone) are the units: each slot's candidates run in order inside it, different slots run at once, and
-  // every candidate (single kernel, fusion region, MegaKernel group) leases its cards from the same pool.
+  // AgentX heads reuse baseline UTs, so with >1 card each head's lanes run at once on their own lease (A/Bs
+  // stay serial). With KernelFusion each slot (a head + its fusion regions, or a region) runs its candidates
+  // in order, slots run at once, and every candidate leases its cards from the same pool.
   const headPool = KERNEL_EXTRACT_ON && !ABLATION_ARM && GPU_LIST.length > 1 && heads.length ? makeSem(GPU_LIST) : null;
   const slots = (KF_ON && !FAST_MODE && kfRegions.size) ? kfSlots() : heads.map((h) => ({ h }));
-  // Serial, a multi-GPU head holds ONE group of required_gpu_count GPU_LIST cards for its bake-off and
-  // author lanes (AgentX extraction reuses the prepared UT: no GPU work); heads run one at a time, so
-  // the group is released when the next head starts. A multi-GPU region in a slot leases from the same pool.
+  // Serial, a multi-GPU head holds ONE group of required_gpu_count cards for its lanes, released when the
+  // next head starts. A multi-GPU region in a slot leases from the same pool.
   const slotNeeds = (sl) => [gpuNeed(sl.h), ...(KF_ON ? [...(sl.kf || []), ...(sl.stack || [])].map((k) => kfMegaN(kfRegionOf(k)) || 1) : [])];
   const headGpus = !headPool && slots.some((sl) => slotNeeds(sl).some((n) => n !== 1)) ? makeSem(GPU_LIST) : null;
   let headGroup = null;
-  // fn(gpu, group): group = a multi-GPU job's cards, else null. Parallel: each job leases its own. Serial: the
-  // head's card or group when it fits, else a group from the pool.
+  // fn(gpu, group): group = a multi-GPU job's cards, else null. Serial: the head's card/group if it fits.
   const onCard = (job, fn) => {
     const n = gpuNeed(job);
     if (!headPool) {
