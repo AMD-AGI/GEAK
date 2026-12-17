@@ -479,8 +479,7 @@ const MIN_KERNEL_TASKS = Math.min(parseInt(A.min_kernel_tasks != null ? A.min_ke
 // band). Overrides MIN_KERNEL_TASKS: if no candidate clears it, Milestone stops.
 const MILESTONE_MIN_PCT = parseFloat(A.milestone_min_pct != null ? A.milestone_min_pct : 5);
 const KERNEL_BUDGET = parseInt(A.kernel_budget != null ? A.kernel_budget : (FAST_MODE ? 3 : 6), 10); // budget passed DOWN per kernel (fewer rounds in fast mode)
-// A window lane still stops after this many rounds without a new best, and its TechLead may end it
-// (0 = search to the deadline, TechLead stops refused).
+// Window lane: stop after this many rounds w/o a new best, or by TechLead (0: neither, run to deadline).
 const WINDOW_MAX_NO_IMPROVE = Math.max(0, parseInt(A.window_max_no_improve != null ? A.window_max_no_improve : 2, 10) || 0);
 const CONFIG_TUNE_ENABLED = String(A.config_tune != null ? A.config_tune : 'true') === 'true';
 // ---- TUNING SKILLSET phase (default ON) ----
@@ -3780,7 +3779,7 @@ const KF_MEGA_ARGS = Object.fromEntries(Object.entries(A.kf_mega_args && typeof 
   ? A.kf_mega_args : {}).filter(([k]) => /^mega_/.test(k)));
 const kfMegaLaneArgs = (c, taskDir) => (KF_MEGA_MODE && taskDir && kfMegaN(kfRegionOf(c))
   ? { ...KF_MEGA_ARGS, mode: 'mega', region_ut: taskDir } : {});
-// The lane decides what mode=mega delivers (kernel_lane.js megaFinish): its finalist or its mega_provisional.
+// kernel_lane.js decides what mode=mega delivers; this only reads its result.
 function megaLaneResult(r) {
   if (!r || r.mode !== 'mega' || r.mega_deliverable === true) return r;
   const p = r.mega_provisional;
@@ -4118,7 +4117,7 @@ function kfExpand(c) {
 const kfExtractIntro = (c) => (!kfRegionOf(c) ? '' : kfIntro(
   `Build the immutable unittest task dir for a FUSION REGION, not a single kernel. Read ${KF_UT_CONTRACT} first: ` +
   'its FUSION UT CONTRACT and its kernel_extractor section are your scope for this invocation.'));
-// group: the leased cards of a multi-GPU region (the same ones its lane and hand-back check get), else null.
+// group: a multi-GPU region's leased cards (shared with its lane and hand-back), else null.
 const kfExtractInputs = (c, group) => (!kfRegionOf(c) ? {} : { FUSION_ANALYSIS: kfAnalysisOf(kfRegionOf(c)),
   MEM_BUDGET_SCRIPT: KF_MEM_BUDGET_SCRIPT, BASELINE_LOG: `${EVAL_DIR}/baseline/server.log`,
   ...(A.kf_workload_summary ? { WORKLOAD_SUMMARY: String(A.kf_workload_summary) } : {}),
@@ -4234,7 +4233,7 @@ async function kfSlotCands(sl, first, onCard) {
   for (const k of sl.kf) if ((estGainPct(k) > sl.headGain) === first) out.push(...(await kfSlotCand(sl.h, k, null, onCard)));
   return out;
 }
-// onCard: HeadKernel's lease; the region's extraction, lane and hand-back all run on the cards it hands out.
+// onCard: HeadKernel's lease; the region's extraction, lane and hand-back use its cards.
 async function kfSlotCand(h, k, onWinner, onCard) {
   const at = kernelQueue.indexOf(k);
   if (at < 0 || laneWindowShort(`fused lane ${h.short_name}`)) return [];
@@ -6383,9 +6382,8 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
       }
     }
   } else {
-  // AgentX heads reuse baseline UTs, so with >1 card each head's lanes run at once on their own lease (A/Bs
-  // stay serial). With KernelFusion each slot (a head + its fusion regions, or a region) runs its candidates
-  // in order, slots run at once, and every candidate leases its cards from the same pool.
+  // With >1 card, slots (a head + its fusion regions, or a region) run at once, each candidate on its own
+  // lease from one pool; a slot's candidates run in order. A/Bs stay serial.
   const headPool = KERNEL_EXTRACT_ON && !ABLATION_ARM && GPU_LIST.length > 1 && heads.length ? makeSem(GPU_LIST) : null;
   const slots = (KF_ON && !FAST_MODE && kfRegions.size) ? kfSlots() : heads.map((h) => ({ h }));
   // Serial, a multi-GPU head holds ONE group of required_gpu_count cards for its lanes, released when the
@@ -7416,7 +7414,7 @@ if (want('final')) {
   log(`Phase(s) [${PHASES.join(',')}] done. Carried throughput ${curTput} tok/s. Pass the returned 'state' to the next phase invocation.`);
 }
 
-// KernelFusion record (result["kernel_fusion"] in run_e2e.py; carried in state): what the fusion profile
+// KernelFusion record (result["kernel_fusion"] in run_e2e.py; carried in state) + each routed outcome.
 function kfReturn() {
   const routed = new Set(kfRecord.routed);
   const mine = (e) => e && (routed.has(e.direction) || routed.has(String(e.direction).split(':').pop()));
