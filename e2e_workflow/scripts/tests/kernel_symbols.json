@@ -89,7 +89,12 @@
     },
     { "symbol": "gemm_kernel<half", "canonical": "gemm_kernel" },
     { "symbol": "<>", "canonical": "" },
-    { "symbol": "", "canonical": "" }
+    { "symbol": "", "canonical": "" },
+    { "symbol": "aiter.fused_moe.fused_moe", "canonical": "fused_moe" },
+    { "symbol": "aiter.gemm_a8w8_blockscale", "canonical": "gemm_a8w8_blockscale" },
+    { "symbol": "aiter.gemm_a8w8_blockscale(o_proj)", "canonical": "gemm_a8w8_blockscale" },
+    { "symbol": "kernel_paged_attention_2d.kd", "canonical": "kernel_paged_attention_2d" },
+    { "symbol": "_ZN7ck_tile6kentryILi2ENS_15MoeFlatmm...", "canonical": "_zn7ck_tile6kentryili2ens_15moeflatmm" }
   ],
   "matches": [
     {
@@ -208,6 +213,9 @@
       "b": "Cijk_Alik_Bljk_BBS_BH_MT128x128x32_MI16x16x16x1_SU1_SU32_SUS256_WG32_4_1_WGM1", "match": false },
     { "why": "outside a Tensile symbol the solution knobs are not relaxed",
       "a": "k_pad_sia1_su2",
-      "b": "k_pad_sia3_su4", "match": false }
+      "b": "k_pad_sia3_su4", "match": false },
+    { "why": "two aiter ops named by Python path must not collapse to their shared package", "a": "aiter.gemm_a8w8_blockscale", "b": "aiter.fused_moe.fused_moe", "match": false},
+    { "why": "a Python-path device_kernel matches its bare op name", "a": "aiter.fused_moe.fused_moe", "b": "fused_moe", "match": true},
+    { "why": "a region's annotated member matches the head's Python-path kernel", "a": "aiter.gemm_a8w8_blockscale(o_proj)", "b": "aiter.gemm_a8w8_blockscale", "match": true}
   ]
 }

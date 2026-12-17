@@ -167,7 +167,13 @@ differently → flips borderline argmaxes → over-rejects valid kernels). Inste
   --limit $ACCURACY_LIMIT --out <dir>/gsm8k_<tag>.json` against each (it prints `GSM8K_EXACT_MATCH=<s>`).
   The script samples the SAME fixed gsm8k subset for both (seed-pinned), so the scores are comparable.
 - ACCEPT the candidate iff `cand_score >= baseline_score - $ACCURACY_TOL` (quality preserved); otherwise
-  `rejected` with reason `accuracy_regression` (record both scores). This REPLACES byte-parity for the
+  `rejected` with reason `accuracy_regression` (record both scores). With several probe pairs (replicas, or a
+  speedup review's pairs together with the original ones) compare the POOLED scores (correct items over all items).
+- MARGINAL MISS -> FULL SET (only if `ACCURACY_FULL_LIMIT` is in your inputs): a sampled FAIL with
+  `baseline_score - $ACCURACY_TOL - cand_score <= $ACCURACY_MARGINAL_BAND` is never rejected on the subset; re-score
+  fresh TRUE-baseline and CAND servers (simulated acceptance off) with `--limit $ACCURACY_FULL_LIMIT` and decide on
+  that pair alone (same rule); record `accuracy.escalated: true` and both full scores. A larger miss is rejected on
+  the subset; a pass is not escalated. This REPLACES byte-parity for the
   quant gate — a byte-divergent kernel that holds gsm8k accuracy is a LEGITIMATE win. Still apply the
   throughput + engagement + memory gates as usual. (You can reuse the same two servers for the throughput
   A/B to avoid extra launches — except when `CORRECTNESS_UNSET_ENV` or `CORRECTNESS_SPECULATIVE_CONFIG` is

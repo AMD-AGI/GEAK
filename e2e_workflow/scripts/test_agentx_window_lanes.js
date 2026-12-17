@@ -2,8 +2,10 @@
 // Regression guard for AgentX window lanes (no GPU, no model).
 //
 // A lane batch with nothing queued behind it is the run's last search work: its lanes run rounds
-// until the search window less one A/B per batch member and one round, with a direction budget and
-// plateau cap that do not bind first and TechLead stops refused until one round is left. Such a lane
+// until the search window less one A/B per batch member and one round, with a direction budget that
+// does not bind first. It still stops after window_max_no_improve (default 2) rounds without a new best
+// and its TechLead may end it early (window_max_no_improve=0 restores the plateau cap = rounds that fit
+// and TechLead stops refused until one round is left). Such a lane
 // starts no round that its longest finished round says would outlast that one round past its
 // deadline (kernel_lane.js round_tail_s). Any other lane keeps the ordinary deadline (one A/B and one
 // round before the final reserve, stops allowed).
@@ -31,18 +33,19 @@ ok(/\bfastBoundedWorkflow\(ref, wfArgs, label, windowAbs = 0\)/.test(src)
 
 const H = 3600, MIN = 60000, NOW = 1700000000;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-function make({ windowH, guards = true, clock = true }) {
+function make({ windowH, guards = true, clock = true, plateau = 2 }) {
   const logs = [];
   const f = new AsyncFunction('env', `
     const { agentxGuardsOn, searchWindowMs, agentxAbMs, agentxLaneTailMs, AGENTX_LANE_ROUND_S,
-            epochNow, KERNEL_BUDGET, log } = env;
+            epochNow, KERNEL_BUDGET, WINDOW_MAX_NO_IMPROVE, log } = env;
     ${fnSrc}
     return laneDeadlineArgs;`);
   const abMs = (legs) => legs * 30 * MIN;           // a 30min leg
   return f({
     agentxGuardsOn: () => guards, searchWindowMs: () => windowH * H * 1000,
     agentxAbMs: abMs, agentxLaneTailMs: () => abMs(2) + H * 1000, AGENTX_LANE_ROUND_S: H,
-    epochNow: async () => (clock ? NOW : null), KERNEL_BUDGET: 6, log: (m) => logs.push(m),
+    epochNow: async () => (clock ? NOW : null), KERNEL_BUDGET: 6, WINDOW_MAX_NO_IMPROVE: plateau,
+    log: (m) => logs.push(m),
   }).then((fn) => ({ fn, logs }));
 }
 
@@ -55,10 +58,15 @@ function make({ windowH, guards = true, clock = true }) {
 
   r = await fn('h0:triton', 'HeadKernel', 2);
   ok(r.deadline_epoch === NOW + 7 * H, 'a window lane owing 2 A/Bs runs until the window less 2 A/Bs and one round');
-  ok(r.no_stop_s === H, 'its TechLead stops are refused until one round is left');
+  ok(r.no_stop_s === 7 * H + 86400, 'its TechLead may end it early');
   ok(r.round_tail_s === H, 'its round in flight at the deadline is held to the one round kept for it');
-  ok(r.budget === 7 * 6 && r.max_no_improve === 7, 'its direction budget and plateau cap are sized to the rounds that fit');
-  ok(logs.some((m) => /window lane, rounds until ~420min \(2 A\/B\(s\)/.test(m)), 'the window lane is logged');
+  ok(r.budget === 7 * 6, 'its direction budget is sized to the rounds that fit');
+  ok(r.max_no_improve === 2, 'it stops after 2 rounds without a new best, not after the 7 rounds that fit');
+  ok(logs.some((m) => /window lane, rounds until ~420min \(2 A\/B\(s\).*stops after 2 round/.test(m)), 'the window lane and its plateau stop are logged');
+
+  ({ fn } = await make({ windowH: 10, plateau: 0 }));
+  r = await fn('h0:triton', 'HeadKernel', 2);
+  ok(r.no_stop_s === H && r.max_no_improve === 7, 'window_max_no_improve=0 keeps the old search-to-the-deadline lane');
 
   ({ fn } = await make({ windowH: 4.5 }));
   r = await fn('m1', 'Milestone', 3);
