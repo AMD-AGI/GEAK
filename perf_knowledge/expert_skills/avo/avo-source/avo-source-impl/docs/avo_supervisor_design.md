@@ -99,7 +99,8 @@ checks out that tag.
 
 After `supervisor_cycles_to_escalate` REDIRECTs without a commit, run a **wider
 parallel rescue**: `fanOutEvolve(dirs, "escalate_<step>")` runs
-`escalate_workers` distinct directions in parallel (one per GPU), independently
+`escalate_workers` distinct directions in parallel (worker `i` on GPU `i` modulo
+the number of GPUs, so workers share GPUs when there are fewer GPUs), independently
 verifies each, and commits the single best that passes the **same commit gate**.
 
 > ESCALATE and `operator=team` share **one** helper (`fanOutEvolve`): a team round
@@ -156,7 +157,7 @@ holds all of `P_t` in context; our fresh-agent steps need an explicit pointer).
 | `stall_patch_repeat` | 3 | identical patch hashes ⇒ cycling ⇒ REDIRECT |
 | `supervisor_cycles_to_escalate` | 3 | REDIRECTs without commit before ESCALATE |
 | `supervisor_overhead_s` | 150 | est. seconds for a REDIRECT; with the trailing step-time estimate, gates out re-plans that cannot run a redirected step before the deadline |
-| `escalate_workers` | max(2, #GPU) | parallel rescue directions |
+| `escalate_workers` | 4 on one GPU, else max(2, #GPU) | parallel rescue directions |
 | `max_infra_failures` | 2 | consecutive infra failures before abort (0 disables) |
 | `converge_barren_cycles` | 4 | supervisor REDIRECTs with no commit before deterministic stop (0 disables) |
 | `converge_dx_repeat` | 3 | consecutive near-duplicate diagnoses ⇒ stop (0 disables) |

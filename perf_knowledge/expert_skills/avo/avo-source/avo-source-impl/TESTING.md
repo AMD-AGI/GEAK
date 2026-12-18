@@ -143,6 +143,7 @@ outside the GEAK checkout, so the run writes nothing into the repository.
   "kernel_path": "<COPY>/knn",
   "budget_s": 900,
   "gpu_ids": "<idle gpu>",
+  "operator_directions": 2,
   "verify_repeats": 3,
   "apply_to_original": "false"
 }

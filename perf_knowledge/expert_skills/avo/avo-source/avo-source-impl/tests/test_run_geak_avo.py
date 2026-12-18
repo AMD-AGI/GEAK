@@ -60,9 +60,10 @@ def test_normalizes_natural_language_gpu_list_and_defaults(tmp_path):
     assert exp_root == RUNNER.ROOT.parent / f"{RUNNER.ROOT.name}-runs" / "avo-source"
     assert RUNNER.ROOT not in exp_root.parents
     assert args["operator"] == "team"
-    assert args["operator_directions"] == 2
+    # One GPU: four workers share the card.
+    assert args["operator_directions"] == 4
     assert args["start_policy"] == "diverse"
-    assert args["start_k"] == 2
+    assert args["start_k"] == 4
 
 
 @pytest.mark.parametrize(
@@ -221,3 +222,16 @@ def test_explicit_root_dir_is_used_as_given(tmp_path):
     for root in ("/", str(tmp_path)):
         config = RUNNER.make_config({"kernel_path": str(kernel), "root_dir": root})
         assert config["root_dir"] == str(Path(root).resolve())
+
+
+@pytest.mark.parametrize("gpu_ids, workers", [
+    ("0", 4), ("0,1", 2), ("0,1,2", 3), ("0,1,2,3", 4), ("0,1,2,3,4,5,6,7", 8),
+])
+def test_default_workers_follow_the_gpu_count(tmp_path, gpu_ids, workers):
+    kernel = tmp_path / "kernel"
+    kernel.mkdir()
+    args = RUNNER.make_config({
+        "kernel_path": str(kernel), "root_dir": str(tmp_path), "gpu_ids": gpu_ids,
+    })["args"]
+    assert args["operator_directions"] == workers
+    assert args["start_k"] == workers

@@ -3,10 +3,12 @@
 // It replays `result` events on a schedule and then stays alive until `exit_at`
 // (or forever), which is how the real CLI behaves while the agent still holds a
 // background task or a scheduled wakeup. The plan is a JSON file named by
-// FAKE_CLAUDE_PLAN: { events: [{t, result, is_error?}], exit_at?, straggler_pidfile? }
-// (times in seconds from start).
+// FAKE_CLAUDE_PLAN: { events: [{t, result, is_error?}], exit_at?, straggler_pidfile?,
+// lock_waits?: [{t, wait_s}] } (times in seconds from start). Each lock_waits entry
+// appends, at `t`, the line gpu_lock.sh writes when a command wins the GPU lock
+// after waiting `wait_s`.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const plan = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_PLAN, 'utf8'));
 process.stdin.resume();                      // the prompt arrives on stdin; ignore it
@@ -19,6 +21,13 @@ if (plan.straggler_pidfile) {
   { detached: true, stdio: 'ignore' });
   straggler.unref();
   writeFileSync(plan.straggler_pidfile, String(straggler.pid));
+}
+
+for (const w of plan.lock_waits || []) {
+  setTimeout(() => {
+    appendFileSync(process.env.GEAK_GPU_USE_LOG,
+      `${JSON.stringify({ t: Math.floor(Date.now() / 1000), wait_s: w.wait_s })}\n`);
+  }, w.t * 1000);
 }
 
 for (const ev of plan.events || []) {

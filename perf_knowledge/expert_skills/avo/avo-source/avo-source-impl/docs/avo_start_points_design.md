@@ -54,7 +54,7 @@ best, and (b) probes alternatives in parallel — one step, both behaviors.
 |---------|-------|-------|
 | **`operator=single`** (explicit) | **always the best** | the paper-faithful chain; one focused edit/step |
 | **supervisor backtrack** | an **earlier tag** (`backtrack_to`) | non-best start to escape a local trap (anti-stall) |
-| **`operator=team`** (default) | `pairStartsWithDirections` → `selectStartPoints(policy)` | K directions × K starts, zipped; one worker per start/GPU |
+| **`operator=team`** (default) | `pairStartsWithDirections` → `selectStartPoints(policy)` | K directions × K starts, zipped; one worker per start (workers share GPUs when there are fewer GPUs) |
 | **ESCALATE** (stall rescue) | diversified: `best → topk`, else the chosen policy | a single point is pointless when stalled, so it always widens |
 
 So **not every start is the best**: single-operator chains stay on best, but fan-out

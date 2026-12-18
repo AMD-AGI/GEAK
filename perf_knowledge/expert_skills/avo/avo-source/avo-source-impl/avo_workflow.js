@@ -115,6 +115,10 @@ const GPU_LIST = GPU_IDS.split(',').map(s => s.trim()).filter(Boolean);
 // the full allocated pool so gpu_lock.sh can pick an idle card. Parallel
 // variation/verify workers still bind GPU_LIST[i % n].
 const GPU_POOL = GPU_IDS;
+// Workers per fan-out when the caller gives no number: one per GPU, at least two.
+// On a single GPU the workers share the card (their GPU commands queue on its
+// lock), and the default is four.
+const DEFAULT_WORKERS = GPU_LIST.length === 1 ? 4 : Math.max(2, GPU_LIST.length);
 const TASK = A.task || '';
 const TARGET_LANGUAGE_NORM = String(A.target_language || A.kernel_language || '').toLowerCase();
 const REQUESTED_LANGUAGE_LEVEL = String(
@@ -348,7 +352,7 @@ const SUPERVISOR_CYCLES_TO_ESCALATE = parseInt(A.supervisor_cycles_to_escalate !
 // before the deadline (observed: supervisor fired at noImprove=8 with no budget left to use
 // its new directions → straight to Report).
 const SUPERVISOR_OVERHEAD_S = parseInt(A.supervisor_overhead_s != null ? A.supervisor_overhead_s : 150, 10);
-const ESCALATE_WORKERS = parseInt(A.escalate_workers != null ? A.escalate_workers : Math.max(2, GPU_LIST.length), 10);
+const ESCALATE_WORKERS = parseInt(A.escalate_workers != null ? A.escalate_workers : DEFAULT_WORKERS, 10);
 const MAX_INFRA_FAILURES = parseInt(A.max_infra_failures != null ? A.max_infra_failures : 2, 10);
 // Root-cause convergence (anti sterile churn): §5b docs/avo_supervisor_design.md
 const CONVERGE_BARREN_CYCLES = parseInt(A.converge_barren_cycles != null ? A.converge_barren_cycles : 4, 10);
@@ -383,7 +387,7 @@ let teamStopStreak = 0;
 // diversified set of committed starts. The paper-faithful single/best chain
 // remains available only when explicitly requested.
 const OPERATOR = String(A.operator != null ? A.operator : 'team').trim() || 'team';
-const OPERATOR_DIRECTIONS = parseInt(A.operator_directions != null ? A.operator_directions : Math.max(2, GPU_LIST.length), 10);
+const OPERATOR_DIRECTIONS = parseInt(A.operator_directions != null ? A.operator_directions : DEFAULT_WORKERS, 10);
 
 // Start-point policy (Diverse Fan-out): where parallel workers begin each step.
 // 'best' (default) = all from the single best (chain); 'topk' = top-k versions by
@@ -892,6 +896,13 @@ if (RESUME) {
   }
 }
 log(`Setup done. EVAL_DIR=${EVAL_DIR} AVO_REPO=${AVO_REPO}${RESUME ? ' (RESUME)' : ''}`);
+if (OPERATOR === 'team') {
+  const perGpu = Math.ceil(OPERATOR_DIRECTIONS / GPU_LIST.length);
+  log(`Team: up to ${OPERATOR_DIRECTIONS} workers per step on ${GPU_LIST.length} GPU(s) [${GPU_IDS}] — `
+    + (perGpu > 1
+      ? `up to ${perGpu} workers share one GPU; their GPU commands queue on its lock`
+      : 'one GPU per worker'));
+}
 log(`Commit gate: score=${COMMIT_SCORE_FIELD}, significanceMargin=${SIGNIFICANCE_MARGIN} `
   + `(${ASM_MODE ? 'ASM micro-opt default 0.2%' : 'source default 0.2%'}), `
   + `noiseK=${COMMIT_NOISE_K}, minCommitSpeedup=${MIN_COMMIT_SPEEDUP}, epsilon=${COMMIT_EPSILON}, `
@@ -1492,7 +1503,8 @@ function candidateIdentity(rv, workspace) {
 
 // Run K directions in parallel (variation -> deduplicated staged verify), return the best
 // candidate that passes the commit gate, else null. Reused by operator=team and
-// ESCALATE. Each worker runs on its own avo_repo@best copy + its own GPU.
+// ESCALATE. Each worker runs on its own avo_repo@best copy; worker i uses GPU
+// i % #GPU, so workers share a GPU when there are fewer GPUs than workers.
 // pairs: [{ d (direction), startRef }]; each worker starts from its own startRef
 // (Diverse Fan-out) and is verified on that same ref. Returns the best gated
 // candidate (carrying its startRef so commit can parent off it → tree).

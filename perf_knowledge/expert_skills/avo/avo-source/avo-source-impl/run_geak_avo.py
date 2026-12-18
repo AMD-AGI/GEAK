@@ -145,7 +145,9 @@ def make_config(handoff: dict) -> dict:
     gpu_count = len([gpu for gpu in gpu_ids.split(",") if gpu.strip()])
     args["gpu_ids"] = gpu_ids
     args.setdefault("operator", "team")
-    args.setdefault("operator_directions", max(2, gpu_count))
+    # One worker per GPU, at least two. On a single GPU the workers share the card
+    # (their GPU commands queue on its lock), and the default is four.
+    args.setdefault("operator_directions", 4 if gpu_count == 1 else max(2, gpu_count))
     args.setdefault("start_policy", "diverse")
     args.setdefault("start_k", args["operator_directions"])
     args.update({
