@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import statistics
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -10,6 +11,8 @@ DEFAULT_MODEL = "claude-opus-5-5"
 # Bump when the recorded fields change so every PR is read again.
 SCHEMA_VERSION = 4
 MAX_SOURCE_CHARS = 60000
+# A range as shown() writes it, e.g. "−3.0–6.5%" or "1.28–1.44×".
+SHOWN_RANGE = re.compile(r"(−?\d+(?:\.\d+)?)–−?\d+(?:\.\d+)?([%×])")
 QUANT_SUFFIX = re.compile(r"[-_ ](?:FP8|FP4|MXFP4|MXFP8|NVFP4|BF16|FP16|INT4|INT8|W4A16|W8A8|AWQ|GPTQ)$", re.I)
 FAMILIES = ("Token throughput", "Request throughput", "Interactivity", "End-to-end latency", "TTFT", "TPOT",
             "Inter-token latency", "Other")
@@ -157,7 +160,7 @@ def gain_entry(item, sources, kernel):
         raise ValueError("speedup must be positive")
     entry = {"text": shown(low, high, kernel), "context": item["metric"].strip(), "evidence": item["quote"].strip(),
              "reported": str(item.get("reported") or "").strip(), "url": sources[item["source"]][0],
-             "uplift": round((high - 1) * 100, 1)}
+             "uplift": round((high - 1) * 100, 1), "uplift_low": round((low - 1) * 100, 1)}
     if item.get("values", "").strip():
         entry["values"] = item["values"].strip()
     if item.get("versus", "").strip():
@@ -219,8 +222,34 @@ def headline(entry):
         entry.get("family") == "Interactivity" and re.search(r"\bp90\b", entry.get("context", ""), re.I) is not None)
 
 
-def e2e_uplift(model_gain):
-    """The PR's ranking gain: its best headline result, or its best end-to-end result when it reports no headline metric."""
+def uplift_bounds(entry):
+    """(low, high) percent gain of one result. A result that covers several cases spans a range."""
+    high = entry["uplift"]
+    if isinstance(entry.get("uplift_low"), (int, float)):
+        return entry["uplift_low"], high
+    # Readings from before uplift_low was recorded keep the low end only in the shown text.
+    match = SHOWN_RANGE.fullmatch(entry.get("text", ""))
+    if not match:
+        return high, high
+    low = float(match[1].replace("−", "-"))
+    return (round((low - 1) * 100, 1) if match[2] == "×" else low), high
+
+
+def headline_results(model_gain):
+    """Token throughput and P90 interactivity results, or every end-to-end result when the PR reports neither."""
     # "Other" holds non-serving numbers such as startup time, KV capacity or acceptance length.
     scored = [e for e in model_gain if isinstance(e.get("uplift"), (int, float)) and e.get("family") != "Other"]
-    return max((e["uplift"] for e in [e for e in scored if headline(e)] or scored), default=None)
+    return [e for e in scored if headline(e)] or scored
+
+
+def e2e_uplift(model_gain):
+    """The PR's ranking gain: the median of its headline results, so no single favourable case stands for the PR.
+    A result that covers several cases counts at the middle of its range."""
+    results = headline_results(model_gain)
+    return round(statistics.median(sum(uplift_bounds(e)) / 2 for e in results), 1) if results else None
+
+
+def e2e_range(model_gain):
+    """The lowest and highest headline result, shown next to the median."""
+    ends = [end for e in headline_results(model_gain) for end in uplift_bounds(e)]
+    return [min(ends), max(ends)] if ends else None

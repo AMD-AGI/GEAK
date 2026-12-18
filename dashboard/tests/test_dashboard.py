@@ -27,7 +27,7 @@ def gain(**fields):
 
 
 class LlmTests(unittest.TestCase):
-    def test_keeps_every_grounded_result_and_ranks_by_best_uplift(self):
+    def test_keeps_every_grounded_result_and_ranks_by_median_uplift(self):
         body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
         reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
             gain(),
@@ -48,9 +48,25 @@ class LlmTests(unittest.TestCase):
         ttft = {"family": "TTFT", "context": "TTFT p50", "uplift": 102.0}
         p50 = {"family": "Interactivity", "context": "P50 interactivity", "uplift": 31.0}
         self.assertEqual(llm.e2e_uplift([ttft, p50, {"family": "Interactivity", "context": "p90 interactivity", "uplift": 9.0},
-                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 9.0)
-        self.assertEqual(llm.e2e_uplift([ttft, p50]), 102.0)
+                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 6.5)
+        self.assertEqual(llm.e2e_uplift([ttft, p50]), 66.5)
         self.assertIsNone(llm.e2e_uplift([{"family": "Other", "context": "server launch time", "uplift": 900.0}]))
+        self.assertIsNone(llm.e2e_range([]))
+
+    def test_one_favourable_case_does_not_stand_for_the_pr(self):
+        # sgl-amd-mono#341: a subset of requests at C1 read +69.9% while the other P90 cases sit far lower.
+        p90 = [{"family": "Interactivity", "context": "P90 tok/s/user", "uplift": u} for u in (43.7, 32.6, 5.2, -1.0, 57.5)]
+        alone = {"family": "Interactivity", "context": "P90 tok/s/user of requests that run alone", "text": "66.6–69.9%",
+                 "uplift": 69.9}  # read before uplift_low existed
+        tput = [{"family": "Token throughput", "context": "tok/s/GPU", "uplift": u} for u in (35.9, 18.1, 28.5, 29.7, 39.9)]
+        self.assertEqual(llm.uplift_bounds(alone), (66.6, 69.9))
+        self.assertEqual(llm.e2e_uplift(p90 + [alone] + tput), 32.6)
+        self.assertEqual(llm.e2e_range(p90 + [alone] + tput), [-1.0, 69.9])
+        # A range counts at its middle; the low end of a kernel range comes back as a percent.
+        self.assertEqual(llm.e2e_uplift([{"family": "Token throughput", "text": "14.1–46.0%", "uplift": 46.0}]), 30.1)
+        self.assertEqual(llm.uplift_bounds({"text": "1.28–1.44×", "uplift": 44.0}), (28.0, 44.0))
+        self.assertEqual(llm.uplift_bounds({"text": "−3.0–6.5%", "uplift": 6.5}), (-3.0, 6.5))
+        self.assertEqual(llm.uplift_bounds({"text": "−3.0%", "uplift": -3.0}), (-3.0, -3.0))
 
     def test_quotes_must_come_from_the_cited_comment(self):
         reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", form="speedup", low=1.3, high=1.3, quote="1.3x faster", source=1)])
@@ -65,7 +81,7 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(llm.shown(0.97, 1.065, False), "−3.0–6.5%")
         reply = llm_reply(kernel_gains=[gain(metric="latency", form="speedup", low=1.44, high=1.28, quote="1.28x to 1.44x")])
         d = llm.extract("t", [(PR, "1.28x to 1.44x")], request=lambda _: reply)
-        self.assertEqual((d["kernel_gain"][0]["text"], d["kernel_gain"][0]["uplift"]), ("1.28–1.44×", 44.0))
+        self.assertEqual([d["kernel_gain"][0][k] for k in ("text", "uplift_low", "uplift")], ["1.28–1.44×", 28.0, 44.0])
 
     def test_author_wording_sets_the_direction(self):
         # "63-64% ITL improvement" is already larger-is-better; "TTFT −50%" on a time metric is 2× faster.
