@@ -31,7 +31,9 @@ Three oracle families:
              ep_env. With a `perf` config, performance is the EP's own per-op GPU
              time from harness/ep_perf_driver.py, whose cases correctness also
              checks against ORT's CPU EP; without one it is pytest --durations
-             wall time, not kernel latency.
+             wall time, not kernel latency. With a `routing` config, correctness
+             also traces each perf case under rocprofv3 and fails if a case no
+             longer reaches its kernels (scripts/ep_routing.py).
   selfcheck  a self-contained editable-kernel + frozen-harness pair that carries
              its own CPU reference and GPU timing. No ORT, NumPy, or EP — a
              standalone HIP microbenchmark, not an EP-integration check.
@@ -373,6 +375,13 @@ def _ep_abi():
     return ep_abi
 
 
+def _ep_routing():
+    if SCRIPTS_DIR not in sys.path:
+        sys.path.insert(0, SCRIPTS_DIR)
+    import ep_routing
+    return ep_routing
+
+
 _SHARED_LIB_RE = re.compile(r"\.(so(\.\d+)*|dll)$")
 
 
@@ -532,9 +541,7 @@ def _numeric_pytest(meta, extra):
 _DRIVER_LINE_RE = re.compile(r"^GEAK_EP_(?:PERF|CHECK) (\{.*\})\s*$", re.MULTILINE)
 
 
-def _perf_driver(meta, check_only):
-    """Run harness/ep_perf_driver.py over the task's perf cases on the snapshot.
-    Return (ok, results in case order, err)."""
+def _driver_cmd(meta, cases, check_only):
     nm = meta["numeric"]
     perf = nm["perf"]
     cmd = [nm.get("python") or sys.executable,
@@ -543,12 +550,20 @@ def _perf_driver(meta, check_only):
            f"--ep-name={nm.get('ep_name', 'AMDGPUExecutionProvider')}",
            *[f"--ep-option={opt}" for opt in nm.get("ep_options", [])],
            f"--op={perf.get('op', meta['op'])}",
-           f"--cases={json.dumps(perf['cases'], separators=(',', ':'))}",
+           f"--cases={json.dumps(cases, separators=(',', ':'))}",
            # unset ones take the driver's defaults
            *[f"--{key.replace('_', '-')}={perf[key]}"
              for key in ("warmup", "iters", "rotate_mib") if key in perf]]
     if check_only:
         cmd.append("--check-only")
+    return cmd
+
+
+def _perf_driver(meta, check_only):
+    """Run harness/ep_perf_driver.py over the task's perf cases on the snapshot.
+    Return (ok, results in case order, err)."""
+    perf = meta["numeric"]["perf"]
+    cmd = _driver_cmd(meta, perf["cases"], check_only)
     r = _run(cmd, cwd=TASK_DIR, env=_ep_env(meta), capture_output=True, text=True)
     # The EP prints a [PERF SUMMARY] at library unload, after the driver exits main().
     stderr = "".join(line for line in r.stderr.splitlines(keepends=True)
@@ -567,6 +582,49 @@ def _perf_driver(meta, check_only):
     return True, [by_id[c["id"]] for c in perf["cases"]], None
 
 
+def _routing_check(meta):
+    """Trace each perf case's --check-only driver run under rocprofv3, one process
+    per case so every kernel is attributed to its case, and compare the kernels
+    with the task's routing. Return (ok, err); a missing profiler or an empty
+    trace fails."""
+    nm = meta["numeric"]
+    routing = nm["routing"]
+    prof = nm.get("rocprofv3")
+    if not prof or not os.access(prof, os.X_OK):
+        return False, f"routing check needs rocprofv3, and {prof!r} is not an executable"
+    er = _ep_routing()
+    with open(_kernel_src(meta), encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    abi = _ep_abi()
+
+    def defined(name):
+        return bool(abi.function_definitions(src, name))
+
+    out_dir = os.path.join(BUILD_DIR, "routing")
+    shutil.rmtree(out_dir, ignore_errors=True)
+    errors = []
+    for case in nm["perf"]["cases"]:
+        trace_dir = os.path.join(out_dir, case["id"])
+        cmd = [prof, "--kernel-trace", "--output-format", "csv", "-d", trace_dir, "-o", "kt",
+               "--", *_driver_cmd(meta, [case], check_only=True)]
+        r = _run(cmd, cwd=TASK_DIR, env=_ep_env(meta), capture_output=True, text=True)
+        m = _DRIVER_LINE_RE.search(r.stdout)
+        res = json.loads(m.group(1)) if m else {}
+        if r.returncode != 0 or res.get("status") != "ok":
+            errors.append(f"{case['id']}: driver under rocprofv3 exited {r.returncode}: "
+                          f"{res.get('error') or (r.stderr.strip().splitlines() or [''])[-1]}")
+            continue
+        errs, extras = er.verdict(case["id"], er.trace_kernels(trace_dir), res["nodes"],
+                                  routing["cases"], routing["template_params"], defined)
+        errors += errs
+        print(f"routing {case['id']}: {'ok' if not errs else 'FAIL'}"
+              + (f" (other kernels from the editable file: {', '.join(extras)})" if extras else ""),
+              flush=True)
+    if errors:
+        return False, "routing check failed: " + "; ".join(errors)
+    return True, None
+
+
 def numeric_correctness(meta):
     err = _check_snapshot(meta)
     if err:
@@ -578,6 +636,10 @@ def numeric_correctness(meta):
         ok, _, err = _perf_driver(meta, check_only=True)
         if not ok:
             return False, err
+        if meta["numeric"].get("routing"):
+            ok, err = _routing_check(meta)
+            if not ok:
+                return False, err
     return True, None
 
 

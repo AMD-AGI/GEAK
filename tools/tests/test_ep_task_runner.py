@@ -86,6 +86,15 @@ def test_resolve_arch_refuses_mismatch_instead_of_overriding(no_arch_env, var):
     assert arch is None and var in err and "gfx1151" in err
 
 
+@pytest.mark.parametrize("val,ok", [
+    ("gfx1201", True), ("gfx1151;gfx1201", True), ("gfx1201:xnack-", True),
+    ("gfx1151", False), ("gfx120", False), ("gfx12-generic", False)])
+def test_resolve_arch_for_an_rdna4_task(no_arch_env, val, ok):
+    no_arch_env.setenv("GPU_ARCHS", val)
+    arch, err = mod._resolve_offload_arch("gfx1201")
+    assert (arch == "gfx1201" and err is None) if ok else (arch is None and val in err)
+
+
 def test_hipcc_build_fails_on_arch_mismatch_without_compiling(no_arch_env):
     no_arch_env.setenv("PYTORCH_ROCM_ARCH", "gfx950")
     no_arch_env.setattr(mod, "_run", lambda *a, **k: pytest.fail("must not compile"))
@@ -756,6 +765,121 @@ def test_correctness_skips_driver_when_pytest_fails(perf_task):
     fake_run(lambda cmd: (1, "1 failed\n"))
     ok, err = mod.numeric_correctness(meta)
     assert not ok and "pytest" in err and len(calls) == 1
+
+
+# -- numeric oracle: routing check -----------------------------------------------
+
+_ROUTING = {"template_params": {"gemv": ["BLOCK", "TILE_M"]},
+            "cases": {"a": ["quant", "gemv<TILE_M=1>"], "b": ["gemv<TILE_M>1>"]}}
+_ROUTED_KERNEL = ("__global__ void quant(float* y) {}\n"
+                  "template <int BLOCK, int TILE_M>\n__global__ void gemv(float* y) {}\n"
+                  "__global__ void helper(float* y) {}\n")
+_OK_TRACES = {"a": ["void quant(float*)", "void gemv<64, 1>(float*)"] * 4
+                   + ["__amd_rocclr_copyBuffer"],
+              "b": ["void gemv<64, 4>(float*)"] * 4}
+
+
+def _kt_csv(names):
+    rows = ['"Kind","Kernel_Name","Start_Timestamp"']
+    rows += [f'"KERNEL_DISPATCH","{n}",{100 + i}' for i, n in enumerate(names)]
+    return "\n".join(rows) + "\n"
+
+
+@pytest.fixture
+def routed_task(perf_task, tmp_path):
+    """perf_task plus routing; run(traces) fakes pytest, the plain --check-only
+    driver pass, and rocprofv3, which writes traces[case id] as a kernel trace."""
+    meta, task, calls, fake_run = perf_task
+    prof = tmp_path / "rocm" / "bin" / "rocprofv3"
+    prof.parent.mkdir(parents=True)
+    prof.write_text("#!/bin/sh\n")
+    prof.chmod(0o755)
+    meta["numeric"]["routing"] = json.loads(json.dumps(_ROUTING))
+    meta["numeric"]["rocprofv3"] = str(prof)
+
+    def run(traces, rc=0):
+        def out(cmd):
+            if "-m" in cmd:
+                return 0, "5 passed\n"
+            cases = json.loads(next(a for a in cmd if a.startswith("--cases="))[len("--cases="):])
+            if cmd[0] != str(prof):
+                return 0, "".join(_driver_line(c["id"], prefix="GEAK_EP_CHECK") for c in cases)
+            cid = cases[0]["id"]
+            d = Path(cmd[cmd.index("-d") + 1]) / "host" / "4242"
+            d.mkdir(parents=True)
+            (d / "kt_kernel_trace.csv").write_text(_kt_csv(traces[cid]))
+            return rc, _driver_line(cid, prefix="GEAK_EP_CHECK")
+        fake_run(out)
+    return meta, task, calls, run
+
+
+def test_routing_check_traces_each_case_in_its_own_process(routed_task, capsys):
+    meta, task, calls, run = routed_task
+    (task / "kernel_src" / "k.hip").write_text(_ROUTED_KERNEL)
+    run({**_OK_TRACES, "a": _OK_TRACES["a"] + ["void helper(float*)"]})
+    assert mod._routing_check(meta) == (True, None)
+    assert len(calls) == 2
+    for (cmd, kw), cid in zip(calls, "ab"):
+        assert cmd[:3] == [meta["numeric"]["rocprofv3"], "--kernel-trace", "--output-format"]
+        assert cmd[cmd.index("-d") + 1] == str(task / "build" / "routing" / cid)
+        assert "--check-only" in cmd
+        cases = json.loads(next(a for a in cmd if a.startswith("--cases="))[len("--cases="):])
+        assert [c["id"] for c in cases] == [cid]
+        assert kw["env"]["HIPDNN_MATMUL_AUTOTUNE_MODE"] == "lookup"
+    out = capsys.readouterr().out
+    assert "routing a: ok (other kernels from the editable file: helper)" in out
+    assert "routing b: ok\n" in out
+
+
+@pytest.mark.parametrize("traces,match", [
+    ({"b": ["void gemv<64, 1>(float*)"] * 4},
+     ["b: gemv<TILE_M>1> launched 0 times, expected at least 4",
+      "b: gemv<64, 1> is another dispatch path's kernel"]),
+    ({"b": ["void gemv<64, 4>(float*)"] * 3},
+     ["b: gemv<TILE_M>1> launched 3 times, expected at least 4"]),
+    ({"b": ["void gemv<64, 4>(float*)"] * 4 + ["void rocblas_gemv_kernel<float>(float*)"]},
+     ["b: rocblas_gemv_kernel<float> is not defined in the editable kernel file"]),
+    ({"b": []}, ["b: rocprofv3 recorded no kernels"]),
+])
+def test_routing_check_fails_off_the_cases_path(routed_task, traces, match):
+    meta, task, _, run = routed_task
+    (task / "kernel_src" / "k.hip").write_text(_ROUTED_KERNEL)
+    run({**_OK_TRACES, **traces})
+    ok, err = mod._routing_check(meta)
+    assert not ok and err.startswith("routing check failed: ")
+    for m in match:
+        assert m in err
+    assert "a:" not in err
+
+
+def test_routing_check_reports_a_failed_driver_run(routed_task):
+    meta, _, _, run = routed_task
+    run(_OK_TRACES, rc=134)
+    ok, err = mod._routing_check(meta)
+    assert not ok and "a: driver under rocprofv3 exited 134" in err
+
+
+def test_routing_check_needs_rocprofv3(routed_task):
+    meta, _, calls, run = routed_task
+    meta["numeric"]["rocprofv3"] = "/no/such/rocprofv3"
+    run(_OK_TRACES)
+    ok, err = mod._routing_check(meta)
+    assert not ok and "/no/such/rocprofv3" in err and calls == []
+
+
+def test_correctness_checks_routing_after_the_driver(routed_task):
+    meta, _, calls, run = routed_task
+    run(_OK_TRACES)
+    assert mod.numeric_correctness(meta) == (True, None)
+    assert "-m" in calls[0][0] and calls[1][0][0] != meta["numeric"]["rocprofv3"]
+    assert [c[0][0] for c in calls[2:]] == [meta["numeric"]["rocprofv3"]] * 2
+
+
+def test_correctness_fails_on_a_rerouted_case(routed_task):
+    meta, _, _, run = routed_task
+    run({**_OK_TRACES, "a": ["void quant(float*)", "void gemv<64, 2>(float*)"] * 4})
+    ok, err = mod.numeric_correctness(meta)
+    assert not ok and "a: gemv<64, 2> is another dispatch path's kernel" in err
 
 
 # -- export-patch -----------------------------------------------------------------
