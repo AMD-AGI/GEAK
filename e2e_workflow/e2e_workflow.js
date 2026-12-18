@@ -2689,6 +2689,24 @@ async function extractWithBaseline(role, phase, intro, inputs, opts) {
   ext = guardUnhydratedVerdicts(ext);
   let tries = 0;
   const attemptedTargets = [];
+  const disqualifiedTargets = [];
+  const DISQUALIFYING_CHECKS = new Set([
+    'deeper_live_candidate_exists',
+    'device_kernel_not_under_target',
+    'target_not_observed',
+    'capture_compiled_unobservable',
+    'invalid_target_callable',
+    'joint_member_missing_in_call',
+  ]);
+  const selectionDisqualifiesTarget = (selection, verdict) => {
+    if (!selection || selection.ok) return false;
+    const why = String(selection.why || '');
+    if (/deeper live candidate|declared-deeper live candidate|not a deployable inner\/op seam|must select the whole-operation op_seam|not profiled kernel/.test(why)) {
+      return true;
+    }
+    const failed = verdict && Array.isArray(verdict.failed) ? verdict.failed : [];
+    return failed.some((check) => DISQUALIFYING_CHECKS.has(String(check || '').trim()));
+  };
   const complete = (e) => hasFrozenBaseline(e) && kernelSelectionVerified(head, e).ok;
   while (smokeOk(ext) && !complete(ext) && tries < BASELINE_EXTRACT_RETRIES) {
     tries++;
@@ -2696,6 +2714,10 @@ async function extractWithBaseline(role, phase, intro, inputs, opts) {
     const needBaseline = !hasFrozenBaseline(ext);
     const priorTarget = String((ext && ext.target_callable) || '').trim();
     if (priorTarget && !attemptedTargets.includes(priorTarget)) attemptedTargets.push(priorTarget);
+    if (priorTarget && selectionDisqualifiesTarget(selection, ext && ext.selection_validation) &&
+        !disqualifiedTargets.includes(priorTarget)) {
+      disqualifiedTargets.push(priorTarget);
+    }
     const selectionCorrective = selection.ok ? '' :
       ` PRIOR ATTEMPT DID NOT SELECT THE PROFILED GPU KERNEL: ${selection.why}. ` +
       'Treat KERNEL.live_call_seam as prose only. Merge KERNEL.seam_candidates with any missing inner ' +
@@ -2707,7 +2729,13 @@ async function extractWithBaseline(role, phase, intro, inputs, opts) {
       'kernel_selection.py over every process-local capture and all root-call traces with --task-dir "$TASK". ' +
       'Return its JSON verbatim as selection_validation. Select the deepest live inner_launcher/op_seam across all ' +
       'calls/ranks; a fused head must select the whole-op op_seam. Rejecting the previous outer wrapper ' +
-      'is not success. Do not return any ATTEMPTED_TARGET_CALLABLES value again.';
+      'is not success. ATTEMPTED_TARGET_CALLABLES records prior probes, not a target blacklist. ' +
+      'You may retain a prior target after new runtime evidence resolves every failed selection check; ' +
+      'missing probe coverage alone does not invalidate the callable. A target with a deeper live ' +
+      'deployable seam or the wrong kernel identity still fails the unchanged selection gate.' +
+      (disqualifiedTargets.length
+        ? ' Do not return any DISQUALIFIED_TARGET_CALLABLES value again.'
+        : '');
     const baselineCorrective = needBaseline ?
       ' PRIOR ATTEMPT DID NOT FREEZE A BASELINE. You MUST seed baseline_overlay/ from ' +
       'CURRENT_OVERLAY (the live serving stack = the speedup denominator), declare meta.candidate_bind ' +
@@ -2741,6 +2769,7 @@ async function extractWithBaseline(role, phase, intro, inputs, opts) {
         PRIOR_TARGET_CALLABLE: priorTarget,
         PRIOR_SELECTION_VALIDATION: (ext && ext.selection_validation) || {},
         ATTEMPTED_TARGET_CALLABLES: attemptedTargets.slice(),
+        DISQUALIFIED_TARGET_CALLABLES: disqualifiedTargets.slice(),
       }),
       opts);
     ext = guardUnhydratedVerdicts(ext);

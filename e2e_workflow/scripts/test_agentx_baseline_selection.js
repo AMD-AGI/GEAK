@@ -423,13 +423,47 @@ async function run(body, overrides = {}, reply = selection(), parts = { schemas,
     assert.equal(retryPrompts.length, 2, 'real selection gate requires the omitted dispatcher probe');
     assert.equal(repaired.smoke, 'pass', 'complete new evidence can certify the same target');
     assert.deepEqual(retryPrompts[1].inputs.ATTEMPTED_TARGET_CALLABLES, [target]);
+    assert.deepEqual(retryPrompts[1].inputs.DISQUALIFIED_TARGET_CALLABLES, [],
+      'omitted probe coverage alone must not disqualify the candidate callable');
     const retry = retryPrompts[1].intro;
-    assert.equal(retry.includes('not a target blacklist'), enabled);
-    assert.equal(retry.includes('new runtime evidence resolves every failed selection check'), enabled);
+    assert.equal(retry.includes('not a target blacklist'), true);
+    assert.equal(retry.includes('new runtime evidence resolves every failed selection check'), true);
     assert.equal(retry.includes('selection_validation_ref'), enabled);
     assert.equal(retry.includes('PRIOR ATTEMPT DID NOT SELECT THE PROFILED GPU KERNEL'), !enabled);
-    assert.equal(retry.includes('Do not return any ATTEMPTED_TARGET_CALLABLES value again.'), !enabled);
+    assert.equal(retry.includes('Do not return any ATTEMPTED_TARGET_CALLABLES value again.'), false);
+    assert.equal(retry.includes('Do not return any DISQUALIFIED_TARGET_CALLABLES value again.'), false);
     assert.equal(retry.includes('--cleanup-task-dir "$TASK" --no-promote'), !enabled);
+  }
+  {
+    // A callable proven to have a deeper live candidate IS disqualified on retry.
+    const outer = 'pkg.live:outer_seam', inner = 'pkg.live:inner_launcher';
+    const nestedHead = { entity_kind: 'gpu_kernel', device_kernel: 'device_kernel',
+      seam_candidates: [
+        { target_callable: outer, role: 'op_seam', depth: 1, device_kernels: ['device_kernel'] },
+        { target_callable: inner, role: 'inner_launcher', depth: 2, device_kernels: ['device_kernel'] },
+      ] };
+    const deeperPrompts = [];
+    const deeperDispatch = makeRetryDispatch(async prompt => {
+      deeperPrompts.push(prompt);
+      const isFirst = deeperPrompts.length === 1;
+      return { smoke: 'pass', task_dir: '/fixture', baseline_frozen: true,
+        target_callable: isFirst ? outer : inner, selection_validation: {
+          contract: 'kernel_selection', ok: !isFirst,
+          failed: isFirst ? ['deeper_live_candidate_exists'] : [],
+          target_callable: isFirst ? outer : inner,
+          device_kernel: 'device_kernel', total_calls_observed: 1,
+          target_marker_calls: 1, matched_kernel_calls: 1, deepest_verified: !isFirst,
+          live_candidate_targets: [outer, inner],
+          deeper_live_candidates: isFirst ? [inner] : [],
+          candidate_targets_tested: [outer, inner],
+        } };
+    }, false);
+    const fixed = await deeperDispatch('kernel_extractor', 'extract_op', '', { KERNEL: nestedHead });
+    assert.equal(deeperPrompts.length, 2);
+    assert.equal(fixed.smoke, 'pass');
+    assert.deepEqual(deeperPrompts[1].inputs.ATTEMPTED_TARGET_CALLABLES, [outer]);
+    assert.deepEqual(deeperPrompts[1].inputs.DISQUALIFIED_TARGET_CALLABLES, [outer]);
+    assert.equal(deeperPrompts[1].intro.includes('Do not return any DISQUALIFIED_TARGET_CALLABLES value again.'), true);
   }
   const checkSelection = new Function(`${identity}\nreturn kernelSelectionVerified;`)();
   function jointPhase(regime) {
