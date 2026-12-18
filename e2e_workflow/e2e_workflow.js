@@ -2782,6 +2782,7 @@ const e2eFrom = (integ) => ({
   e2e_delta_pct: integ.e2e_delta_pct,
   base_tput: integ.ref_med,
   new_tput: integ.cand_med,
+  ...(integ.accepted_overlay ? { accepted_overlay: integ.accepted_overlay } : {}),
 });
 // The KERNEL_RESULT a given integrate A/B gated. Call sites read both patch spellings
 // (head=code_patch, milestone=final_patch; tryCorrectiveReauthor sets both).
@@ -7082,7 +7083,7 @@ while (want('kernel') && !TIME_DEADLINE_HIT && dispatched < BUDGET &&
 // PHASE: Finalize + Report + Validate  (gated)
 // ===========================================================================
 let allAccepted = acceptedHeads.concat(acceptedKernels);
-let finalize = null, report = null, validation = null;
+let finalize = null, report = null, validation = null, parityBisect = null;
 let finalTput = curTput, finalSpeedup = BASELINE_TPUT ? curTput / BASELINE_TPUT : 1.0;
 let validatedOk = false;   // did the independent Validate produce a usable (positive) number?
 let validateSkip = '', finalFromAb = false;
@@ -7245,6 +7246,78 @@ if (allAccepted.length) {
     integrity: { checkpoint_assets: [] },
   });
 }
+// ---- Final full-stack accuracy/parity bisect fallback ----
+const PARITY_BISECT_ENABLED = String(A.parity_bisect ?? 'true') === 'true';
+const PARITY_BISECT_MAX_PROBES = parseInt(A.parity_bisect_max_probes ?? 8, 10);
+const _valPair = (v) => (v && typeof v === 'object')
+  ? [String(v.output_parity || '').trim().toLowerCase(), String(v.validation_status || '').trim().toLowerCase()]
+  : null;
+function isFinalAccuracyOrParityFail(val) {
+  const p = _valPair(val);
+  return !!(p && (p[0] === 'fail' || p[1] === 'accuracy_failed' || p[1] === 'parity_failed'));
+}
+function isValidationParityPass(val) {
+  const p = _valPair(val);
+  return !!(p && !isFinalAccuracyOrParityFail(val) && (p[0] === 'pass' || p[1] === 'confirmed'));
+}
+const patchKey = (p, idx) => String((p && (p.short_name || p.name)) || `patch_${idx}`);
+async function bisectAcceptedPatches(patches, evaluateSubset, opts = {}) {
+  const list = Array.isArray(patches) ? patches.filter(Boolean) : [];
+  const maxProbes = Math.max(1, Number.isFinite(opts.maxProbes) ? opts.maxProbes : PARITY_BISECT_MAX_PROBES);
+  const stop = typeof opts.shouldStop === 'function' ? opts.shouldStop : () => false;
+  if (list.length <= 1) {
+    return { triggered: true, recovered: false, strategy: 'single_patch_failed', initial_count: list.length, kept: [], dropped: list.slice(), probes: [], best: null };
+  }
+  const ordered = list.slice().sort((a, b) => (Number(b.e2e_delta_pct) || 0) - (Number(a.e2e_delta_pct) || 0));
+  const probes = [], cache = new Map(), keysOf = (sub) => sub.map((p, i) => patchKey(p, i));
+  async function probe(sub, tag) {
+    if (!sub.length) return null;
+    const sig = keysOf(sub).join('|');
+    if (cache.has(sig)) return cache.get(sig);
+    if (probes.length >= maxProbes || stop()) return null;
+    const r = await evaluateSubset(sub, tag);
+    const n = r ? { passed: !!r.passed, throughput: Number(r.throughput) || 0, speedup: Number(r.speedup) || 0, validation: r.validation || null, finalize: r.finalize || null }
+      : { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
+    probes.push({ tag, subset: keysOf(sub), passed: n.passed, throughput: n.throughput, speedup: n.speedup });
+    cache.set(sig, n);
+    return n;
+  }
+  async function findPassing(grp, depth) {
+    if (!grp.length || probes.length >= maxProbes || stop()) return [];
+    if (grp.length === 1) {
+      const r = await probe(grp, `solo_${patchKey(grp[0], depth)}`);
+      return (r && r.passed) ? [{ subset: grp, res: r }] : [];
+    }
+    const mid = Math.ceil(grp.length / 2), out = [];
+    for (const [part, side] of [[grp.slice(0, mid), 'L'], [grp.slice(mid), 'R']]) {
+      const r = await probe(part, part.length === 1 ? `solo_${patchKey(part[0], depth)}` : `bisect_${side}${depth}`);
+      if (r && r.passed) out.push({ subset: part, res: r });
+      else if (part.length > 1) out.push(...(await findPassing(part, depth + 1)));
+    }
+    return out;
+  }
+  const winners = await findPassing(ordered, 0);
+  if (!winners.length) {
+    return { triggered: true, recovered: false, strategy: 'bisect_all_failed', initial_count: list.length, kept: [], dropped: list.slice(), probes, best: null };
+  }
+  winners.sort((a, b) => (b.res.throughput - a.res.throughput) || (b.res.speedup - a.res.speedup) || (b.subset.length - a.subset.length));
+  let best = winners[0];
+  const seen = new Set(keysOf(best.subset)), extras = [];
+  for (const w of winners.slice(1)) for (const p of w.subset) { const k = patchKey(p, 0); if (!seen.has(k)) { extras.push(p); seen.add(k); } }
+  for (const extra of extras) {
+    if (best.subset.length + 1 >= ordered.length) break;
+    const cand = best.subset.concat([extra]);
+    const r = await probe(cand, `combine_${cand.length}`);
+    if (r && r.passed && r.throughput >= best.res.throughput) best = { subset: cand, res: r };
+  }
+  const keptSet = new Set(keysOf(best.subset));
+  return {
+    triggered: true, recovered: true, strategy: best.subset.length > 1 ? 'bisect_subset' : 'bisect_single',
+    initial_count: list.length, kept: best.subset, dropped: list.filter((p, i) => !keptSet.has(patchKey(p, i))), probes, best: best.res,
+  };
+}
+// ---- End parity bisect fallback ----
+
 // The reserve boundary abandons a search agent's promise, not the agent, so detached search work may
 // still hold GPUs. Finalize and Validate each start with run_reaper.py (selects by this run's marker,
 // not by name), bounded on its own clock; a failed fence is non-fatal.
@@ -7282,13 +7355,17 @@ if (want('final')) {
   FINAL_PHASE_STARTED = true;   // the one place the reserve exemption is granted — by position, not label
   phase('Finalize');
   await finalPhaseFence('finalize', 'Finalize');
+  const finalizeInputs = (fields) => ({
+    EVAL_DIR, BASELINE_THROUGHPUT: BASELINE_TPUT, SKILL_DIR: WORKFLOW_DIR,
+    ...fields,
+    ...TUNING_FINALIZE_INPUTS,
+  });
   finalize = await safeAgent(
-    roleAgent('e2e_integrator', 'finalize', 'Assemble the final overlay + patch + launch script bundle.' + agentxFinalizeNote(), {
-      EVAL_DIR, FINAL_OVERLAY: curOverlay, ACCEPTED_FLAGS: curFlags, ACCEPTED_ENV: curEnv,
+    roleAgent('e2e_integrator', 'finalize', 'Assemble the final overlay + patch + launch script bundle.' + agentxFinalizeNote(), finalizeInputs({
+      FINAL_OVERLAY: curOverlay, ACCEPTED_FLAGS: curFlags, ACCEPTED_ENV: curEnv,
       ...pdOut(false),
-      ACCEPTED_KERNELS: allAccepted, BASELINE_THROUGHPUT: BASELINE_TPUT, SKILL_DIR: WORKFLOW_DIR,
-      ...TUNING_FINALIZE_INPUTS,
-    }),
+      ACCEPTED_KERNELS: allAccepted,
+    })),
     { phase: 'Finalize', label: 'e2e_integrator:finalize', schema: FINALIZE_SCHEMA });
   finalTput = (finalize && finalize.final_throughput_tok_s) || curTput;
   // The stock bundle's number is Setup's canonical one, not Finalize's search leg.
@@ -7344,6 +7421,15 @@ if (want('final')) {
   // Validate is sized into FINAL_RESERVE_MS and not time-gated (skips only per agentxValidateSkip);
   // if a hard kill lands mid-bench, Report's files and run_e2e.py's fallback
   // (director_e2e_validation.json, then the best overlay's integrate_result.json) still carry a win.
+  const validateBase = (fields) => ({
+    EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
+    BASELINE_OVERLAY: INIT_BASE_OVERLAY, WORKLOAD, APPLY_TO_ORIGINAL,
+    MEASUREMENT_MODE: VALIDATION_MEASUREMENT_MODE, MEASUREMENT_PURPOSE: 'validation', REPLICAS: VALIDATION_SAMPLES,
+    SKILL_DIR: WORKFLOW_DIR, ...ACCURACY_INPUTS,
+    ARCHITECT_REPORT: (report && report.report_path) || `${EVAL_DIR}/architect_report.md`,
+    FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
+    ...fields,
+  });
   phase('Validate');
   validateSkip = agentxValidateSkip(adoptedNothing, remainingMs());
   if (validateSkip === 'final_is_baseline') {
@@ -7356,21 +7442,52 @@ if (want('final')) {
   validation = validateSkip ? null : await safeAgent(
     roleAgent('director', 'validate', 'Independently re-measure throughput + parity; arbitrate; then reconcile the report with the validated numbers.' +
       agentxClaimNote(finalTput, BASELINE_TPUT), {
-      EVAL_DIR, MODEL_PATH, GPU_ID: GPU_LIST[0], BASELINE_THROUGHPUT: BASELINE_TPUT, NOISE_BAND_PCT: NOISE_BAND,
-      BASELINE_OVERLAY: INIT_BASE_OVERLAY,
-      FINAL_OVERLAY: (finalize && finalize.final_overlay) || curOverlay,
-      FINAL_FLAGS: { flags: curFlags, env: curEnv, ...pdOut(false) },
-      CLAIMED_THROUGHPUT: finalTput, WORKLOAD, APPLY_TO_ORIGINAL,
-      MEASUREMENT_MODE: VALIDATION_MEASUREMENT_MODE,
-      MEASUREMENT_PURPOSE: 'validation', REPLICAS: VALIDATION_SAMPLES,
-      SKILL_DIR: WORKFLOW_DIR, ...ACCURACY_INPUTS,
-      // Report wrote these before Validate ran: the Director rewrites their headline numbers (and
-      // status/parity) to its own, so they never disagree. Defaults are the standard EVAL_DIR names.
-      ARCHITECT_REPORT: (report && report.report_path) || `${EVAL_DIR}/architect_report.md`,
-      FINAL_REPORT: `${EVAL_DIR}/final_report.md`,
+      ...validateBase({
+        FINAL_OVERLAY: (finalize && finalize.final_overlay) || curOverlay,
+        FINAL_FLAGS: { flags: curFlags, env: curEnv, ...pdOut(false) },
+        CLAIMED_THROUGHPUT: finalTput,
+      }),
       ...(await validateDeadlineArgs()),
     }),
     { phase: 'Validate', label: 'director:validate', schema: VALIDATE_SCHEMA });
+  if (PARITY_BISECT_ENABLED && isFinalAccuracyOrParityFail(validation) && allAccepted.length > 0) {
+    log(`[parity-bisect] Validate failed (${validation.output_parity}/${validation.validation_status}); bisecting ${allAccepted.length} accepted patch(es).`);
+    const br = await bisectAcceptedPatches(allAccepted, async (subset, tag) => {
+      const subFlags = subset.map((k) => k.apply_flags).filter(Boolean).join(' ') || INIT_FLAGS;
+      const subEnv = subset.map((k) => k.apply_env).filter(Boolean).join(' ') || INIT_ENV;
+      const subFin = await safeAgent(
+        roleAgent('e2e_integrator', 'finalize',
+          `Assemble bisect bundle (${tag}) with ONLY these ${subset.length} kernel(s) on BASELINE_OVERLAY.` + agentxFinalizeNote(),
+          finalizeInputs({ FINAL_OVERLAY: INIT_BASE_OVERLAY, ACCEPTED_FLAGS: subFlags, ACCEPTED_ENV: subEnv, ACCEPTED_KERNELS: subset, BISECT_SUBSET_TAG: tag })),
+        { phase: 'Validate', label: `e2e_integrator:bisect_finalize:${tag}`, schema: FINALIZE_SCHEMA });
+      if (!subFin) return { passed: false, throughput: 0, speedup: 0, validation: null, finalize: null };
+      const claimed = subFin.final_throughput_tok_s || BASELINE_TPUT;
+      const subVal = await safeAgent(
+        roleAgent('director', 'validate',
+          `Bisect probe (${tag}): re-measure throughput + parity for this ${subset.length}-patch subset vs baseline.` + agentxClaimNote(claimed, BASELINE_TPUT),
+          { ...validateBase({ FINAL_OVERLAY: subFin.final_overlay || INIT_BASE_OVERLAY, FINAL_FLAGS: { flags: subFlags, env: subEnv }, CLAIMED_THROUGHPUT: claimed, BISECT_PROBE: tag }), ...(await validateDeadlineArgs()) }),
+        { phase: 'Validate', label: `director:bisect_validate:${tag}`, schema: VALIDATE_SCHEMA });
+      const tput = (subVal && subVal.director_verified_throughput_tok_s > 0) ? subVal.director_verified_throughput_tok_s : (subFin.final_throughput_tok_s || 0);
+      const spd = (subVal && subVal.throughput_speedup > 0) ? subVal.throughput_speedup : (BASELINE_TPUT && tput ? tput / BASELINE_TPUT : 0);
+      return { passed: isValidationParityPass(subVal), throughput: tput, speedup: spd, validation: subVal, finalize: subFin };
+    }, { maxProbes: PARITY_BISECT_MAX_PROBES, shouldStop: () => TIME_BUDGET_MS != null && remainingMs() < 300000 });
+    parityBisect = {
+      triggered: br.triggered, recovered: br.recovered, strategy: br.strategy, initial_count: br.initial_count,
+      kept: br.kept.map((p, i) => patchKey(p, i)), dropped: br.dropped.map((p, i) => patchKey(p, i)), probes: br.probes,
+    };
+    if (br.recovered && br.best) {
+      const kept = new Set(parityBisect.kept);
+      acceptedHeads = acceptedHeads.filter((p, i) => kept.has(patchKey(p, i)));
+      acceptedKernels = acceptedKernels.filter((p, i) => kept.has(patchKey(p, i)));
+      allAccepted = acceptedHeads.concat(acceptedKernels);
+      if (br.best.finalize) finalize = br.best.finalize;
+      if (br.best.validation) validation = br.best.validation;
+      finalTput = br.best.throughput || finalTput;
+      log(`[parity-bisect] RECOVERED [${parityBisect.kept.join(', ')}]; dropped [${parityBisect.dropped.join(', ')}].`);
+    } else {
+      log(`[parity-bisect] no passing subset (${parityBisect.strategy}).`);
+    }
+  }
   // Trust the Director's number only when it is a real positive measurement; a Validate with no
   // usable number never erases the accepted A/B win carried in finalTput.
   validatedOk = !!(validation && validation.director_verified_throughput_tok_s > 0 && validation.throughput_speedup > 0);
@@ -7580,6 +7697,7 @@ const wfReturn = {
   final_launch_script: (validation && validation.final_launch_script) || (finalize && finalize.final_launch_script) || '',
   report_path: report ? report.report_path : `${EVAL_DIR}/architect_report.md`,
   // Conditional spread: with the feature off the key is absent.
+  ...(parityBisect ? { parity_bisect: parityBisect } : {}),
   ...(kbWarmStart ? { kb_warm_start: kbWarmStart } : {}),
   // Independent of kb_warm_start (null without KB_DIMS, while kernel lanes may still have recalled);
   // absent when nothing was recalled on either plane.
