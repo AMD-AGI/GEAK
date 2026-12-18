@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from attribution import authored_prs, description_authors, discover
 from description import description_blocks
-from llm import ExtractionError, configured, e2e_uplift, extract, extractor
+from llm import ExtractionError, configured, e2e_range, e2e_uplift, extract, extractor, uplift_bounds
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
@@ -314,12 +314,17 @@ def read_details(row, sources, old, now, read):
             # Keep the last reading of this PR rather than blocking the whole snapshot.
             print(f"Reusing the previous reading of {row['repo']}#{row['number']}.")
             row["details"], row["extracted_at"] = old["details"], old["extracted_at"]
+    for entry in row["details"]["kernel_gain"] + row["details"]["model_gain"]:
+        if isinstance(entry.get("uplift"), (int, float)):
+            # The page shows every group of results as its range, so each result carries both ends.
+            entry["uplift_low"] = uplift_bounds(entry)[0]
     row["e2e_uplift"] = e2e_uplift(row["details"]["model_gain"])
+    row["e2e_range"] = e2e_range(row["details"]["model_gain"])
     return row
 
 
 def ranked(records):
-    # The largest end-to-end improvement leads. PRs without one follow, most recently updated first.
+    # The highest geomean end-to-end improvement leads. PRs without one follow, most recently updated first.
     return sorted(records, key=lambda r: (r["e2e_uplift"] is not None, r["e2e_uplift"] or 0,
                                           r["updated_at"], r["repo"], r["number"]), reverse=True)
 
