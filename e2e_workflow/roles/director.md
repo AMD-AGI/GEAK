@@ -271,7 +271,9 @@ finish steps 6–7.
    `flagged`. When `ACCURACY_GATE=gsm8k` is in your inputs, the run's correctness bar is task accuracy,
    not bytes: score both servers with `python3 $GSM8K_EVAL_SCRIPT --base-url http://127.0.0.1:<port>/v1
    --model <MODEL_PATH> --limit $ACCURACY_LIMIT --out <dir>/gsm8k_<tag>.json` (same fixed subset), and
-   parity fails only if `final_score < base_score - ACCURACY_TOL`. Record both scores.
+   parity fails only if `final_score < base_score - ACCURACY_TOL`. Record both scores. A fail within
+   `ACCURACY_MARGINAL_BAND` (with `ACCURACY_FULL_LIMIT` given): re-score both with `--limit $ACCURACY_FULL_LIMIT`
+   and decide on that pair (record `accuracy_escalated: true` and both full scores).
 3. Compute `throughput_speedup = final_med / base_med` (drift-corrected, same-session). Also report
    vs the provided baseline for reference. The COMBINED stack counts as a real win only if
    `delta% > NOISE_BAND_PCT` AND non-overlapping; otherwise report it honestly as within-noise (the
