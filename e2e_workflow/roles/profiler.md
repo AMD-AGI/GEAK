@@ -271,6 +271,11 @@ Return JSON:
   "profile_topN_json": "<EVAL_DIR>/profile/round_0/profile_topN.json",
   "profile_topN_md": "<EVAL_DIR>/profile/round_0/profile_topN.md",
   "profile_roofline_json": "<EVAL_DIR>/profile/round_0/profile_roofline.json  (\"\" if no analysis skill ran)",
+  "roofline_entries": [
+    {"short_name": "...", "pct_gpu_time": 0.0, "roofline_pct": 0.0, "expected_e2e_gain_pct": 0.0,
+     "attainable_speedup": 0.0, "headroom_class": "saturated|moderate|underperforming|unknown",
+     "bound_type": "memory|compute|latency", "confidence": "low|medium|high"}
+  ],
   "source": "torch-trace|merged|tracelens|tracelens+trace",
   "total_gpu_time_ms": 0.0,
   "top_kernels": [
