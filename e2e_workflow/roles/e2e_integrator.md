@@ -74,6 +74,27 @@ Never `stack` a parity-failure, a regression, or a non-engaging change.
 
 ---
 
+## PHASE=engagement_check  (early rebind & live-execution pre-check)
+
+Before spending a full reference+candidate A/B benchmark, the orchestrator may invoke you in
+`PHASE=engagement_check` (`MEASUREMENT_PURPOSE=engagement_precheck`, `REPLICAS=0`) to fail fast on
+overlays that import cleanly but never execute on the live serving path (e.g., a rebind that loads
+in vLLM workers yet silently delegates back to `torch._C._nn.linear` or a stock kernel).
+
+1. Build the candidate overlay directory (`cand_overlay_dir`) once so the subsequent `PHASE=integrate`
+   can reuse it via `CAND_OVERLAY_DIR`.
+2. Launch ONLY the candidate server (no reference server, no timed benchmark replicas, no parity suite)
+   and send a minimal 1-request warmup probe.
+3. Verify BOTH:
+   - `rebind_applied: true` — the overlay module imported and patched the target seam.
+   - `engaged: true`, `live_calls_observed > 0`, `fallback_detected: false` — the custom/tuned path
+     actually executed on the measured forward path (and satisfied `ENGAGEMENT_CHECK` if provided),
+     rather than falling back to the unpatched stock op.
+4. If rebind failed or fell back to stock, return `{engaged: false, rebind_applied, live_calls_observed: 0,
+   fallback_detected, cand_overlay_dir, evidence, reason: "no_engagement: ..."}` immediately.
+
+---
+
 ## PHASE=integrate  (one optimized kernel)
 
 Inputs: `EVAL_DIR`, `MODEL_PATH`, `BACKEND` (sglang|vllm), `GPU_ID`, `WORKLOAD`, `NOISE_BAND_PCT`
