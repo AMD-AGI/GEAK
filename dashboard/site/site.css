@@ -128,7 +128,7 @@ footer a{text-decoration:none;font-weight:600}
 .metric-tile{min-width:0;display:grid;align-content:start;gap:6px;padding:12px 13px;background:#f1f5fb;border:1px solid #d7e3f2;border-radius:6px;overflow-wrap:anywhere}
 .metric-tile.kernel{background:#eff6f4;border-color:#c9dfd8}
 .metric-label{color:#465b71;font-size:12px;font-weight:650}
-.metric-tile a{font-size:20px;line-height:1.15;font-weight:700;letter-spacing:-.035em;color:#224666;text-decoration:none}
+.metric-tile a,.metric-range{font-size:20px;line-height:1.15;font-weight:700;letter-spacing:-.035em;color:#224666;text-decoration:none}
 .metric-tile a:hover{text-decoration:underline}
 .metric-tile small,.case-caption{color:var(--muted);font-size:11px;line-height:1.4}
 .evidence-panel{margin:12px 0 16px}

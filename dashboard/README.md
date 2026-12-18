@@ -4,9 +4,9 @@ This public dashboard tracks PR contributions by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, lightseekorg/tokenspeed, ROCm/ATOM, ROCm/aiter,
 ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
 The top of the page shows the overall status, a summary of the last 7 days (PRs submitted or merged,
-merged PRs, PRs submitted this week that are still open, and the best end-to-end gain; whole UTC days, so it
+merged PRs, PRs submitted this week that are still open, and the highest PR's E2E uplift; whole UTC days, so it
 matches the date filter from the week's first day), and separate totals for community projects and AKLR.
-The main page lists each PR once, largest reported end-to-end uplift first, and shows its primary
+The main page lists each PR once, highest E2E uplift (see below) first, and shows its primary
 author and registered co-authors. PRs without an end-to-end result follow, most recently updated first.
 The author filter matches either role. Repository, author and status filters each accept several values.
 The status dropdown matches the status cards and defaults to All PRs. The date range is whole UTC days,
@@ -150,14 +150,26 @@ co-authors. It records the models, kernels and stages, and every measured kernel
 end-to-end result with its metric, relative change, absolute values, benchmark conditions
 and a verbatim quote. A result is kept only when the quote's numbers appear in the cited
 source. The expanded row shows one tile per metric family the PR reports (token throughput,
-interactivity, TPOT, TTFT, latency…), best measurement first, with every measurement listed.
+interactivity, TPOT, TTFT, latency…). A tile with several measurements shows their range and geomean,
+not the best case, and lists every measurement.
 Every result is shown in one direction, larger is better. Kernel results read as a speedup
 (`1.28×`, baseline/optimized time). End-to-end results read as a percent gain over baseline
 (`13.5%`): optimized/baseline − 1 for throughput or interactivity, baseline/optimized − 1 for
 latency, TTFT or TPOT, so a 50% latency cut and a 2× throughput both read as 100%. A regression
 shows below `1.00×` or below `0%`. The author's original figure is kept next to each result.
-The largest end-to-end gain is the PR's **E2E uplift** and ranks the list.
-A PR is read again only when it changes or the model changes.
+The LLM also gives each end-to-end result a scope. **Target** is the PR's full change (any flag it adds
+turned on) at a workload the PR targets, over all requests, against the same setup without the PR. The
+targets are the workloads the title, summary or headline name, or every workload when the PR names none.
+The other results stay listed, marked as an **ablation** (part of the change, e.g. only tuned tables or the
+flag off), a **non-target workload** (a no-regression check, or a setting where the new path is gated off),
+a **subset of requests**, or another baseline. They do not stand for the PR.
+The row's model gain shows the target token throughput and P90 interactivity results, or all target
+end-to-end results when the PR reports neither; the kernel gain shows the kernel results. One result shows
+as is, several as their range and the geometric mean (geomean) of their speedups. The geomean of the row's
+model-gain results is the PR's **E2E uplift** and ranks the list, so no single favourable case stands for the
+PR. A result that covers several cases, such as `13.5–16.0%`, counts at the geometric middle of its range.
+A PR whose reading has no target result counts all of its results.
+A PR is read again only when it changes, the model changes or the recorded fields change.
 The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
 
 Authors can make fields unambiguous by including any of these lines in the PR description
