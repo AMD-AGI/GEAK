@@ -6,6 +6,67 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint (syntax)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash   # -eo pipefail: a failed `git ls-files` must not pass as "no files"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # ruff is pinned so a new release cannot start failing the blocking step on its own.
+      - run: python -m pip install ruff==0.17.8 pyyaml
+      # Blocking: syntax errors and undefined names, the E9,F63,F7,F82 set that
+      # GitHub's Python starter workflow gates on. Target is the CI interpreter.
+      - name: Python syntax (ruff)
+        run: ruff check --target-version py311 --select E9,F63,F7,F82 --output-format github .
+      # Advisory, as on main: the tree has pre-existing style findings. They are
+      # listed in the log without failing the job; flip to blocking once clean.
+      - name: ruff check (advisory)
+        run: ruff check --target-version py311 --output-format concise --exit-zero .
+      - name: Shell syntax (bash -n)
+        run: git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n
+      - name: JavaScript syntax (node --check)
+        run: git ls-files -z '*.js' '*.mjs' '*.cjs' | xargs -0 -r -n1 node --check
+      - name: JSON / YAML / TOML syntax
+        run: |
+          python - <<'EOF'
+          import json, subprocess, sys, tomllib
+          import yaml
+
+          out = subprocess.run(
+              ["git", "ls-files", "-z", "*.json", "*.yml", "*.yaml", "*.toml"],
+              check=True, capture_output=True, text=True,
+          ).stdout
+          paths = [p for p in out.split("\0") if p]
+          bad = 0
+          for path in paths:
+              try:
+                  if path.endswith(".json"):
+                      with open(path, encoding="utf-8") as f:
+                          json.load(f)
+                  elif path.endswith(".toml"):
+                      with open(path, "rb") as f:
+                          tomllib.load(f)
+                  else:
+                      with open(path, encoding="utf-8") as f:
+                          for _ in yaml.safe_load_all(f):
+                              pass
+              except Exception as e:  # report every bad file, not only the first
+                  bad += 1
+                  msg = f"{type(e).__name__}: {e}"
+                  msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error file={path}::{msg}")
+          print(f"{len(paths)} files checked, {bad} invalid")
+          sys.exit(1 if bad else 0)
+          EOF
+
   skills:
     runs-on: ubuntu-latest
     steps:
