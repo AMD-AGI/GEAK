@@ -26,10 +26,14 @@ Freeze the tests when authored; candidate edits belong under `kernel_src/`.
 
 ## Metadata and adapters
 
-`meta.target_callable` is an exact `module:attribute` spec. For a Python module
+`meta.target_callable` is an exact `module:attribute` spec (the attribute may be
+dotted, `module:Class.method`). For a Python module
 replacement, `candidate_bind` has `kind="module"`, `module` and a task-relative
 `file` under `kernel_src/`. For rebind, use `kind="rebind"`, `target`,
-`impl_module`, `impl_attr` and `file`. For a native/JIT leaf, the task-local Python
+`impl_module`, `impl_attr` and `file` (a class attribute such as
+`pkg.model:Layer.forward` is rebound in place). `candidate_bind` is replayed
+verbatim on the live server: never bind a module written into the task
+(`kernel_src/`, `baseline_overlay/`); `checkLiveBind` refuses it. For a native/JIT leaf, the task-local Python
 binding must build/import and invoke that local implementation; ship build
 scripts/resources, version/arch flags and distinct module/cache identities.
 Do not vendor an entire Python package merely to shadow one file.
@@ -94,6 +98,8 @@ seeds and draw counts on both sides (the shared `run_correctness` random gate us
 seed 0). Graph replay still needs its normal boundary cases and in-place input refresh.
 Do not introduce a `reference_io.pt`, suite-wide golden outputs or a second correctness
 runner.
+Exception: an L3 MegaKernel fusion region (`meta.mega: true`) captures per-rank
+`reference_io/rank<r>/` online and ships `weights/` (`roles/_fragments/fusion_ut_contract.md`).
 
 For MoE routing, sparse indices, page tables and sequence state, reuse handoff
 metadata or a validated reconstruction that preserves the observed work/access
@@ -145,8 +151,9 @@ The shared leg runner already performs this isolation.
    **Record the deviation the mutation actually produced and check it clears the
    tolerance by a wide margin.** A control that "passed" without its deviation ever
    being measured is not evidence of anything.
-   Preserve the mutation and logs, restore pristine source, then rerun final
-   normal checks before recording completion. Record each mutation in
+   Preserve the mutation and logs, restore the source to the bytes it held just
+   before the mutation (snapshot first; never copy `baseline_ref/` over it: in a
+   lane it holds the candidate), then rerun final normal checks before recording completion. Record each mutation in
    `meta.leaves[]` and apply it to a copy of `kernel_src/`, so on a candidate the
    UT runs it only for leaves still launched, alongside the controls the
    candidate declares ([candidate gates](candidate-gates.md)).

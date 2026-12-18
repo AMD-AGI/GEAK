@@ -174,7 +174,8 @@ def _seg(name, tag):
 _SGLANG_STEP_RE = re.compile(
     r"step\[(?P<mode>[A-Z_0-9]+) bs=(?P<bs>\d+)(?: toks=(?P<toks>\d+))?\]")
 _SGLANG_MODE_PREFILL = {"EXTEND": True, "DRAFT_EXTEND_V2": True,
-                        "DECODE": False, "TARGET_VERIFY": False}
+                        "DECODE": False, "TARGET_VERIFY": False,
+                        "VERIFY": False, "DRAFT": False}
 
 
 def _parse_sglang_step(name):

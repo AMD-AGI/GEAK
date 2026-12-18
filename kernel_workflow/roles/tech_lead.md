@@ -185,7 +185,11 @@ Return JSON:
 Inputs: `EVAL_DIR`, `ROUND` (1-based), `BUDGET_REMAINING` (hard cap on directions this round),
 `CUMULATIVE_SPEEDUP` (best verified geomean so far, 1.0 at start), `BASELINE_GEOMEAN_MS`, the latest
 `PROFILE_SUMMARY` (path + inline), and `HISTORY` (the insight blackboard + hypothesis ledger from
-prior rounds — see below). Also the current best per-case table. Plus `KERNEL_KNOWLEDGE_DIR`,
+prior rounds — see below). Also the current best per-case table. `CANONICAL_STATE` (when present)
+lists the rounds whose winner was actually COMMITTED into the canonical workspace; a verified winner
+from any other round is not in it. Never call such a patch the canonical or a direction's base without
+saying it must be applied on top (the engineer applies it after pinning `.canonical_base`, so it ships
+inside that engineer's patch). Plus `KERNEL_KNOWLEDGE_DIR`,
 `KK_OPERATOR`, `KK_LANGUAGE`, `KK_REFS` (the kk pointer resolved in analyze; may be empty). Plus
 `DEEP_SEARCH_BRIEF` — a path to the Deep Research Agent's compact ranked-directions brief
 (`EVAL_DIR/deep_search_brief.md`), or `''` when the DRA did not run / produced nothing.
@@ -358,7 +362,9 @@ Return JSON:
 
 Inputs: `ROUND`, the round's per-direction verified results (id, title, specialty, claimed vs
 verified geomean, status, the engineer's notes), the integrate result, the round winner, the
-re-profile shift (if any), and the prior `HISTORY`.
+re-profile shift (if any), and the prior `HISTORY`. `COMMITTED` says whether this round's winner was
+installed into the canonical workspace and `CANONICAL_STATE` lists every committed round: an insight
+may call a winner the new canonical ONLY if it was committed (a winner under the commit gate is not).
 
 Maintain two structures and write them to `EVAL_DIR/insight_log.md` (human-readable) and return
 them as JSON so the script can thread them into the next `plan_round`:

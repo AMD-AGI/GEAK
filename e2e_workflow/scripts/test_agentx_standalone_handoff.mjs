@@ -214,7 +214,7 @@ test('all optimization dispatch sites reuse UTs and fail locally without authori
       const pending = {...prepared, short_name: 'pending', prepared_ut: {...prepared.prepared_ut}};
       const env = {KERNEL_EXTRACT_ON: true, WORKFLOW_DIR: workflowDir, EVAL_DIR: f.evalDir,
         MODEL_PATH: '/model', GPU_LIST: ['0'], gpu: '0', WORKLOAD: {}, profile: {},
-        curOverlay: '', curFlags: '', curEnv: '', CONC: 32, EXTRACT_SCHEMA: {}, EXTRACT_OP_SCHEMA: {},
+        curOverlay: '', curFlags: '', curEnv: '', CONC: 32, EXTRACT_SCHEMA: {}, EXTRACT_OP_SCHEMA: {}, KF_ON: false,
         h: {...queued}, c: {...queued}, headQueue: [queued, pending], gemmSynthFor: () => false,
         engineWorkload: () => ({}), engineRegimes: () => ({}),
         safeAgent: () => { throw new Error('downstream authoring is forbidden'); }};
@@ -575,7 +575,7 @@ const SCENARIOS = [
     {failed: 'source_delivery', why: /^numerical_rejection has no per-rank results \(leaf_kernel\)$/}],
 ];
 const DELIVERY_CHECKS = ['schema', 'selection', 'baseline_declaration', 'task', 'ut_status', 'source_delivery'];
-const PREPARED_CHECKS = ['baseline_declaration', 'task', 'ut_status', 'source_delivery', 'boundary'];
+const PREPARED_CHECKS = ['baseline_declaration', 'task', 'ut_status', 'source_delivery', 'live_bind', 'boundary'];
 const QUEUES = ['head_candidates', 'kernel_candidates', 'deferred_tasks', 'failed_tasks'];
 
 test('packing and delivery checks over the 31 review-08 scenarios (table 2.1)', async t => {
@@ -645,5 +645,30 @@ test('packing and delivery checks over the 31 review-08 scenarios (table 2.1)', 
       assert.equal('required_gpu_count' in candidate, 'required_gpu_count' in f.kernel, ctx);
       assert.equal(candidate.required_gpu_count, f.kernel.required_gpu_count, ctx);
     }
+  }
+});
+
+test('a validated MegaKernel UT filed as deferred is packed into its multi-GPU lane', async t => {
+  const f = await delivered(t);
+  const later = f.manifest.deferred_tasks[0];
+  const mega = {short_name: 'leaf', task_dir: 'tasks/leaf', phase: 'extract', mega: true,
+    required_gpu_count: 2, gpu_group: '0,1', reason: 'needs 2 GPUs; head lanes lease one'};
+  await f.writeEval('manifest.json', {...f.manifest, tasks: [], deferred_tasks: [mega, later]});
+  const {prepared} = await f.pack();
+  assert.equal(prepared.kernel_candidates.length, 1);
+  assert.equal(prepared.kernel_candidates[0].required_gpu_count, 2);
+  assert.deepEqual(prepared.deferred_tasks, [later]);
+  const delivery = JSON.parse(await fs.readFile(path.join(f.evalDir, 'delivery.json'), 'utf8'));
+  assert.deepEqual(delivery.promoted_mega_tasks, ['leaf']);
+});
+
+test('a deferred non-mega row stays deferred', async t => {
+  const f = await delivered(t);
+  const notMega = {short_name: 'leaf', task_dir: 'tasks/leaf', required_gpu_count: 2, reason: 'collective'};
+  for (const row of [notMega]) {
+    await f.writeEval('manifest.json', {...f.manifest, tasks: [], deferred_tasks: [row]});
+    const {prepared} = await f.pack();
+    assert.equal(prepared.kernel_candidates.length + prepared.head_candidates.length, 0);
+    assert.deepEqual(prepared.deferred_tasks, [row]);
   }
 });
