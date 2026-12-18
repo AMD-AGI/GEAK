@@ -278,7 +278,19 @@ function asMain(run, mainBlock) {
 }
 // Compares `expected` (this lane's run brought to main's form) with main's run of the same args and
 // stubs, or with the pinned digest of it when main's lane is not readable.
+// The canonical-base pin (engineer diff base + CANONICAL_STATE / committed for the TechLead) is a
+// lane change of its own, independent of UT_MR; strip it so these checks still isolate UT_MR.
+function withoutCanonicalPin(v) {
+  const strip = (p) => typeof p !== 'string' ? p : p
+    .replace(/\n# Pin the diff base to the canonical[\s\S]*?\.canonical_base\n(```\n)You may commit inside your workspace[^\n]*\n/g, '\n$1')
+    .replace(/git diff \$\(cat [^)]*\/\.canonical_base 2>\/dev\/null\) >/g, 'git diff >')
+    .replace(/\n- CANONICAL_STATE: [^\n]*/g, '')
+    .replace(/\n- COMMITTED: (true|false)/g, '')
+    .replace(/,\\?"committed\\?":(true|false)/g, '');
+  return { ...v, calls: v.calls.map((c) => ({ ...c, prompt: strip(c.prompt) })) };
+}
 async function sameAsMain(name, args, answers, expected, what) {
+  expected = withoutCanonicalPin(expected);
   if (!MAIN) {
     ok(PINNED[name] && digest(expected) === PINNED[name], `${what} (pinned digest of main's run)`, digest(expected));
     return null;

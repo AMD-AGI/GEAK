@@ -47,6 +47,7 @@ standard: `delta% > 0.5% noise band AND cand_min > ref_max` on a tight same-sess
 | [`by_kernel/gated_delta_backend_swap.md`](by_kernel/gated_delta_backend_swap.md) | `--attention-backend triton` | **+4.15–4.96% e2e** (measured/KB) | backend swap |
 | [`by_kernel/fused_norm_quant_win.md`](by_kernel/fused_norm_quant_win.md) | RMSNorm+fp8-quant fusion | 1–6% e2e latency (vendor, sglang #18466) | fusion |
 | [`by_kernel/mfma_tile_selection.md`](by_kernel/mfma_tile_selection.md) | 16×16 vs 32×32 MFMA tile | 16×16 default on MI300X (vendor) | tile choice |
+| [`by_kernel/megamoe_ep8_mi355x.md`](by_kernel/megamoe_ep8_mi355x.md) | EP8 MoE → persistent kernel(s) | **1.17x @ T=64, 1.22x @ T=8192** rank-max (measured) | multi-GPU fusion |
 
 ## Cross-links
 - Workflows: [`../workflows/`](../workflows/) · Operators: [`../operators/`](../operators/)
@@ -56,4 +57,4 @@ standard: `delta% > 0.5% noise band AND cand_min > ref_max` on a tight same-sess
 ## Sources
 - Provenance ledger for the GEMM/attention levers: `GEAK/e2e_workflow/knowledge/{gemm_tuning/aiter_gemm_tuning.md,gemm_attention_backends.md}`.
 
-<!-- MANIFEST: case_studies index — routes to by_model/{qwen3.5-27b_sglang_e2e,deepseek_mla_mi300x,llama_fp8_serving} and by_kernel/{gemm_aiter_db_tuning,gated_delta_backend_swap,fused_norm_quant_win,mfma_tile_selection}; every number labelled measured-by-us vs vendor-reported. -->
+<!-- MANIFEST: case_studies index — routes to by_model/{qwen3.5-27b_sglang_e2e,deepseek_mla_mi300x,llama_fp8_serving} and by_kernel/{gemm_aiter_db_tuning,gated_delta_backend_swap,fused_norm_quant_win,mfma_tile_selection,megamoe_ep8_mi355x}; every number labelled measured-by-us vs vendor-reported. -->

@@ -101,6 +101,9 @@ def timing_rows(cases, h, meta, bucket="", sigs=None, metadata_only=False):
         yield spec if metadata_only else cases.make_timing_case(spec)
 
 
+MEM_BUDGET = False   # set from meta.acceptance.max_extra_mem_mb in main()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--task", required=True)
@@ -116,6 +119,8 @@ def main():
     task = os.path.abspath(a.task)
     with open(os.path.join(task, "meta.json")) as fh:
         meta = json.load(fh)
+    global MEM_BUDGET
+    MEM_BUDGET = bool(((meta.get("acceptance") or {}).get("max_extra_mem_mb")))
 
     if a.mode == "resolve":
         print(json.dumps(_identity(a.target_callable or meta["target_callable"])))
@@ -172,6 +177,8 @@ def main():
             h.sync(torch)
             inputs_s = time.perf_counter() - input_started
             case_call, case_graph = case_execution(c)
+            mem = (h.measure_call_memory(lambda c=c: case_call(c["args"]))
+                   if MEM_BUDGET and hasattr(h, "measure_call_memory") else {})
             timing_started = time.perf_counter()
             r = h.time_op(lambda c=c: case_call(c["args"]), graph=case_graph, detail=True)
             timing_s = time.perf_counter() - timing_started
@@ -182,6 +189,7 @@ def main():
                    # not comparable to one read under 'read-evict' (1.40 vs 1.12 on MI355X --
                    # see harness_lib.cache_policy), so the two must never be folded together.
                    "cache_condition": (r or {}).get("cache_condition"),
+                   "memory": mem,
                    **({"error": r["error"]} if r and r.get("error") else {}),
                    # Setup cost OUTSIDE the device-event window (ms is unaffected by any of it).
                    "diagnostics": dict((r or {}).get("stages_s") or {}, inputs_s=inputs_s,
