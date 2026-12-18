@@ -111,8 +111,17 @@ function upliftTitle(pr) {
   return pr.e2e_range ? "Geomean of the headline end-to-end results; range " + spanText(...pr.e2e_range, false) : "";
 }
 
+// End-to-end results outside the PR's target workloads are listed with their scope; only targets stand for the PR.
+const scopeNotes = {ablation: "ablation", check: "non-target workload", subset: "subset of requests"};
+
 function gainLabel(entry) {
-  return [entry.context, entry.versus && "vs " + entry.versus].filter(Boolean).join(" · ");
+  return [entry.context, entry.versus && "vs " + entry.versus, scopeNotes[entry.scope]].filter(Boolean).join(" · ");
+}
+
+function counted(entries = []) {
+  // Readings from before scope was recorded, or with no target result, count every result, as in build.py.
+  const target = entries.filter(e => e.scope === "target");
+  return target.length ? target : entries;
 }
 
 function ranked(entries = []) {
@@ -145,14 +154,15 @@ function spread(entries, kernel) {
   return {range: spanText(Math.min(...ends), Math.max(...ends), kernel), geomean: spanText(geomean, geomean, kernel), count: scored.length};
 }
 
-// The row shows token throughput and P90 interactivity when the PR reports them, otherwise all its end-to-end results.
+// The row shows the target token throughput and P90 interactivity results when the PR reports them, otherwise all
+// its target end-to-end results.
 const headlineMetrics = [["Token throughput", g => metricFamily(g) === "Token throughput"],
   ["P90 interactivity", g => metricFamily(g) === "Interactivity" && /\bp90\b/i.test(g.context || "")]];
 
 function headlines(entries = []) {
-  const groups = headlineMetrics.map(([label, test]) => [label, entries.filter(test)]).filter(([, group]) => group.length);
-  const rest = entries.filter(g => g.family !== "Other");
-  return groups.length ? groups : rest.length ? [["", rest]] : [];
+  const pool = counted(entries.filter(g => g.family !== "Other"));
+  const groups = headlineMetrics.map(([label, test]) => [label, pool.filter(test)]).filter(([, group]) => group.length);
+  return groups.length ? groups : pool.length ? [["", pool]] : [];
 }
 
 function gainCell(heading, entries = [], groups = entries.length ? [["", entries]] : []) {
@@ -218,13 +228,15 @@ function performancePanel(details) {
     const gains = ranked(entries);
     const kernel = family === "Kernel gain";
     const tile = element("div", kernel ? "metric-tile kernel" : "metric-tile");
-    const summary = gains.length > 1 && spread(gains, kernel);
+    const target = kernel ? gains : counted(gains);
+    const summary = target.length > 1 && spread(target, kernel);
     tile.append(element("span", "metric-label", family));
     if (summary) {
       tile.append(element("strong", "metric-range", summary.range));
-      tile.append(element("small", "", "Geomean " + summary.geomean + " of " + summary.count + " measurements"));
+      tile.append(element("small", "", "Geomean " + summary.geomean + " of " + summary.count +
+        (target.length < gains.length ? " target-workload" : "") + " measurements"));
     } else {
-      const first = gains[0];
+      const first = target[0];
       tile.append(link(first.text, first.url));
       for (const note of [gainLabel(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
         if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));

@@ -157,12 +157,19 @@ Every result is shown in one direction, larger is better. Kernel results read as
 (`13.5%`): optimized/baseline − 1 for throughput or interactivity, baseline/optimized − 1 for
 latency, TTFT or TPOT, so a 50% latency cut and a 2× throughput both read as 100%. A regression
 shows below `1.00×` or below `0%`. The author's original figure is kept next to each result.
-The row's model gain shows token throughput and P90 interactivity, or all end-to-end results when the PR
-reports neither; the kernel gain shows the kernel results. One result shows as is, several as their range
-and the geometric mean (geomean) of their speedups. The geomean of the row's model-gain results is the PR's
-**E2E uplift** and ranks the list, so no single favourable case stands for the PR. A result that covers
-several cases, such as `13.5–16.0%`, counts at the geometric middle of its range.
-A PR is read again only when it changes or the model changes.
+The LLM also gives each end-to-end result a scope. **Target** is the PR's full change (any flag it adds
+turned on) at a workload the PR targets, over all requests, against the same setup without the PR. The
+targets are the workloads the title, summary or headline name, or every workload when the PR names none.
+The other results stay listed, marked as an **ablation** (part of the change, e.g. only tuned tables or the
+flag off), a **non-target workload** (a no-regression check, or a setting where the new path is gated off),
+a **subset of requests**, or another baseline. They do not stand for the PR.
+The row's model gain shows the target token throughput and P90 interactivity results, or all target
+end-to-end results when the PR reports neither; the kernel gain shows the kernel results. One result shows
+as is, several as their range and the geometric mean (geomean) of their speedups. The geomean of the row's
+model-gain results is the PR's **E2E uplift** and ranks the list, so no single favourable case stands for the
+PR. A result that covers several cases, such as `13.5–16.0%`, counts at the geometric middle of its range.
+A PR whose reading has no target result counts all of its results.
+A PR is read again only when it changes, the model changes or the recorded fields change.
 The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
 
 Authors can make fields unambiguous by including any of these lines in the PR description

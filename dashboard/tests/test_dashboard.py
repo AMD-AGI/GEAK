@@ -68,6 +68,22 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(llm.uplift_bounds({"text": "−3.0–6.5%", "uplift": 6.5}), (-3.0, 6.5))
         self.assertEqual(llm.uplift_bounds({"text": "−3.0%", "uplift": -3.0}), (-3.0, -3.0))
 
+    def test_only_target_workloads_stand_for_the_pr(self):
+        # sglang#58234: the tuned rows alone and the EP check are listed but do not count.
+        body = ("tp8_c16 rows only p90 +3.0%. tp8_c16 PR p90 +7.4%, tp8_c32 PR p90 +9.2%, tp8_c48 PR p90 +10.3%. "
+                "dep8_c128 (EP) check p90 +4.5%.")
+        cases = [("+3.0%", 3.0, "ablation"), ("+7.4%", 7.4, "target"), ("+9.2%", 9.2, "target"), ("+10.3%", 10.3, "target"),
+                 ("+4.5%", 4.5, "check")]
+        reply = llm_reply(model_gains=[gain(reported=r, low=u, high=u, quote=f"p90 {r}", scope=scope) for r, u, scope in cases])
+        d = llm.extract("t", [(PR, body)], request=lambda _: reply)
+        self.assertEqual([g["scope"] for g in d["model_gain"]], ["ablation", "target", "target", "target", "check"])
+        self.assertEqual(llm.e2e_uplift(d["model_gain"]), 9.0)  # (1.074 × 1.092 × 1.103)^(1/3) − 1
+        self.assertEqual(llm.e2e_range(d["model_gain"]), [7.4, 10.3])
+        # Without a target result (or a scope at all), every result counts.
+        self.assertEqual(llm.e2e_uplift([{**g, "scope": "check"} for g in d["model_gain"]]),
+                         llm.e2e_uplift([{k: v for k, v in g.items() if k != "scope"} for g in d["model_gain"]]))
+        self.assertIn("scope", llm.SCHEMA["properties"]["model_gains"]["items"]["required"])
+
     def test_quotes_must_come_from_the_cited_comment(self):
         reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", form="speedup", low=1.3, high=1.3, quote="1.3x faster", source=1)])
         d = llm.extract("t", [(PR, "body"), (COMMENT, "The kernel is **1.3x faster** on MI355X.")], request=lambda _: reply)
