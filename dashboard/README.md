@@ -150,7 +150,7 @@ co-authors. It records the models, kernels and stages, and every measured kernel
 end-to-end result with its metric, relative change, absolute values, benchmark conditions
 and a verbatim quote. A result is kept only when the quote's numbers appear in the cited
 source. The expanded row shows one tile per metric family the PR reports (token throughput,
-interactivity, TPOT, TTFT, latency…). A tile with several measurements shows their range and median,
+interactivity, TPOT, TTFT, latency…). A tile with several measurements shows their range and geomean,
 not the best case, and lists every measurement.
 Every result is shown in one direction, larger is better. Kernel results read as a speedup
 (`1.28×`, baseline/optimized time). End-to-end results read as a percent gain over baseline
@@ -159,9 +159,9 @@ latency, TTFT or TPOT, so a 50% latency cut and a 2× throughput both read as 10
 shows below `1.00×` or below `0%`. The author's original figure is kept next to each result.
 The row's model gain shows token throughput and P90 interactivity, or all end-to-end results when the PR
 reports neither; the kernel gain shows the kernel results. One result shows as is, several as their range
-and median. The median of the row's model-gain results is the PR's **E2E uplift** and ranks the list, so no
-single favourable case stands for the PR. A result that covers several cases, such as `13.5–16.0%`, counts
-at the middle of its range.
+and the geometric mean (geomean) of their speedups. The geomean of the row's model-gain results is the PR's
+**E2E uplift** and ranks the list, so no single favourable case stands for the PR. A result that covers
+several cases, such as `13.5–16.0%`, counts at the geometric middle of its range.
 A PR is read again only when it changes or the model changes.
 The dashboard counts contributions and reports the authors' numbers. It does not run benchmarks.
 

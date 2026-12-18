@@ -1,8 +1,8 @@
 """Have an LLM read a PR's description and its authors' comments, and keep only results it can quote."""
 import json
+import math
 import os
 import re
-import statistics
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -242,14 +242,19 @@ def headline_results(model_gain):
     return [e for e in scored if headline(e)] or scored
 
 
+def geomean_uplift(entries):
+    """Geometric mean of the results as speedups, back as a percent gain. A result that covers several cases
+    counts at the geometric middle of its range."""
+    logs = [sum(math.log(1 + end / 100) for end in uplift_bounds(e)) / 2 for e in entries]
+    return round((math.exp(sum(logs) / len(logs)) - 1) * 100, 1) if logs else None
+
+
 def e2e_uplift(model_gain):
-    """The PR's ranking gain: the median of its headline results, so no single favourable case stands for the PR.
-    A result that covers several cases counts at the middle of its range."""
-    results = headline_results(model_gain)
-    return round(statistics.median(sum(uplift_bounds(e)) / 2 for e in results), 1) if results else None
+    """The PR's ranking gain: the geomean of its headline results, so no single favourable case stands for the PR."""
+    return geomean_uplift(headline_results(model_gain))
 
 
 def e2e_range(model_gain):
-    """The lowest and highest headline result, shown next to the median."""
+    """The lowest and highest headline result, shown next to the geomean."""
     ends = [end for e in headline_results(model_gain) for end in uplift_bounds(e)]
     return [min(ends), max(ends)] if ends else None

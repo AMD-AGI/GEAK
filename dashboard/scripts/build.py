@@ -324,7 +324,7 @@ def read_details(row, sources, old, now, read):
 
 
 def ranked(records):
-    # The highest median end-to-end improvement leads. PRs without one follow, most recently updated first.
+    # The highest geomean end-to-end improvement leads. PRs without one follow, most recently updated first.
     return sorted(records, key=lambda r: (r["e2e_uplift"] is not None, r["e2e_uplift"] or 0,
                                           r["updated_at"], r["repo"], r["number"]), reverse=True)
 

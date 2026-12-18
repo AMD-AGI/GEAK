@@ -108,7 +108,7 @@ function uplift(pr) {
 }
 
 function upliftTitle(pr) {
-  return pr.e2e_range ? "Median of the headline end-to-end results; range " + spanText(...pr.e2e_range, false) : "";
+  return pr.e2e_range ? "Geomean of the headline end-to-end results; range " + spanText(...pr.e2e_range, false) : "";
 }
 
 function gainLabel(entry) {
@@ -134,18 +134,15 @@ function spanText(low, high, kernel) {
   return (from === to ? from : from + "–" + to) + (kernel ? "×" : "%");
 }
 
-function median(values) {
-  const sorted = [...values].sort((a, b) => a - b), middle = sorted.length >> 1;
-  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-}
-
-// Several results read as their full range and their median, so no single favourable case stands for them.
+// Several results read as their full range and the geomean of their speedups, so no single favourable case
+// stands for them. A result that covers several cases counts at the geometric middle of its range, as in build.py.
 function spread(entries, kernel) {
   const scored = entries.filter(e => typeof e.uplift === "number");
   if (!scored.length) return null;
   const ends = scored.flatMap(bounds);
-  const middle = median(scored.map(e => (bounds(e)[0] + bounds(e)[1]) / 2));
-  return {range: spanText(Math.min(...ends), Math.max(...ends), kernel), median: spanText(middle, middle, kernel), count: scored.length};
+  const logs = scored.map(e => bounds(e).reduce((sum, end) => sum + Math.log1p(end / 100), 0) / 2);
+  const geomean = Math.expm1(logs.reduce((a, b) => a + b, 0) / logs.length) * 100;
+  return {range: spanText(Math.min(...ends), Math.max(...ends), kernel), geomean: spanText(geomean, geomean, kernel), count: scored.length};
 }
 
 // The row shows token throughput and P90 interactivity when the PR reports them, otherwise all its end-to-end results.
@@ -166,8 +163,8 @@ function gainCell(heading, entries = [], groups = entries.length ? [["", entries
     const summary = group.length > 1 && spread(group, kernel);
     if (summary) {
       cell.append(element("strong", "", summary.range));
-      cell.append(element("span", "gain-context", label ? label + " · median " + summary.median :
-        "Median " + summary.median + " of " + summary.count + " measurements"));
+      cell.append(element("span", "gain-context", label ? label + " · geomean " + summary.geomean :
+        "Geomean " + summary.geomean + " of " + summary.count + " measurements"));
     } else {
       const [entry] = group;
       cell.append(element("strong", "", entry.text));
@@ -225,7 +222,7 @@ function performancePanel(details) {
     tile.append(element("span", "metric-label", family));
     if (summary) {
       tile.append(element("strong", "metric-range", summary.range));
-      tile.append(element("small", "", "Median " + summary.median + " of " + summary.count + " measurements"));
+      tile.append(element("small", "", "Geomean " + summary.geomean + " of " + summary.count + " measurements"));
     } else {
       const first = gains[0];
       tile.append(link(first.text, first.url));
@@ -487,7 +484,7 @@ function renderWeek() {
   $("week-range").textContent = weekStart + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
   $("week-stats").replaceChildren(miniStat("All PRs", recent.length, "submitted or merged", "all"), miniStat("Merged", merged.length, "", "merged"),
     miniStat("Submitted", submitted.filter(pr => pr.state === "submitted").length, "this week, still open", "submitted"),
-    miniStat("Best E2E", bestUplift(recent).replace(" E2E", ""), "highest PR median"));
+    miniStat("Best E2E", bestUplift(recent).replace(" E2E", ""), "highest PR geomean"));
   const items = recent.map(pr => {
     const item = element("li");
     const merging = sinceWeekStart(pr.merged_at);
