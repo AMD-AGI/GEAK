@@ -383,10 +383,12 @@ async function main() {
     rt.log(`metrics written to ${opts['metrics-file']}`);
   }
 
-  process.stdout.write(`WORKFLOW_RESULT ${resultJson}\n`);
-  process.stdout.write(`WORKFLOW_METRICS ${JSON.stringify(metrics)}\n`);
+  await new Promise((resolve) => {
+    process.stdout.write(`WORKFLOW_RESULT ${resultJson}\nWORKFLOW_METRICS ${JSON.stringify(metrics)}\n`, resolve);
+  });
   rt.log(`runtime done: combo=${combo} ok=${ok} ${rt.state.spawned} agent(s), ${rt.state.schemaFails} schema-fail, ${Math.round(wallMs / 1000)}s`);
-  if (!ok) process.exitCode = 1;
+  await new Promise((resolve) => process.stderr.write('', resolve));
+  process.exit(ok ? 0 : 1);
 }
 
 // Only run as CLI when invoked directly (not when imported by selftest).

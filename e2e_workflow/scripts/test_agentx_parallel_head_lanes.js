@@ -40,7 +40,7 @@ const FREE = [
   'ablCandId', 'ABL_IMPL_MS', 'ABL', 'ablHeadReady', 'ABL_PREP_MS', 'ablDraw', 'ABL_AUDIT_P', 'ablEvent',
   'ABL_AUDIT_MS', 'laneWindowShort', 'A', 'fastBoundedWorkflow', 'KERNEL_WF_SCRIPT', 'KERNEL_KNOWLEDGE_DIR',
   'USE_EXPERT_SKILLS', 'EXPERT_SKILLS_DIR', 'KB_ARGS', 'FP8_MMA', 'GRAPH_REQ', 'TASK', 'parallel', '__integrate',
-  'engineGpu', 'engineWorkload', 'engineRegimes', 'want', 'kernelQueue',
+  'engineGpu', 'engineWorkload', 'engineRegimes', 'want', 'kernelQueue', 'KF_ON',
 ];
 const body = `${helpersSrc.join('')}
 let headDispatched = 0, ABL_NESTED_CAP_MS = null;
@@ -122,7 +122,7 @@ async function run({ extractOn = true, arm = '', gpus = EIGHT, nHeads = 3, langs
       events.push(`integrate ${h.short_name}`);
       integrated.push({ head: h.short_name, sources: cands.map((c) => c.source) });
     },
-    engineGpu: (h, id) => id, engineWorkload: () => ({}), engineRegimes: () => ({}),
+    engineGpu: (h, id) => id, engineWorkload: () => ({}), engineRegimes: () => ({}), KF_ON: false,
   };
   const out = await track(...FREE.map((k) => env[k]));
   return { ...out, events, logs, lanes, bakes, integrated, clash, maxInFlight, maxCards, history, heads };

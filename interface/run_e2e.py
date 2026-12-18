@@ -5408,6 +5408,8 @@ def normalize_result(h: dict, wf: dict) -> dict:
         result["tuning_skillset"] = tuning_section
     if wf.get("parity_bisect"):
         result["parity_bisect"] = wf["parity_bisect"]
+    if isinstance(wf.get("kernel_fusion"), dict):
+        result["kernel_fusion"] = wf["kernel_fusion"]
     return result
 
 
@@ -8522,6 +8524,15 @@ def _publish_protected_pgids() -> str:
 _RUN_REAPER: Any = None
 
 
+def _kf_args() -> Any:
+    """``interface/kernel_fusion_args.py`` (the KernelFusion switch and knobs), imported on first use."""
+    try:
+        from interface import kernel_fusion_args
+    except ModuleNotFoundError:  # Direct: python interface/run_e2e.py ...
+        import kernel_fusion_args
+    return kernel_fusion_args
+
+
 def _run_reaper() -> Any:
     """``e2e_workflow/scripts/run_reaper.py``, loaded once: the workflow runs it as a script, the runner imports it."""
     global _RUN_REAPER
@@ -8706,7 +8717,7 @@ def main(argv: list[str]) -> int:
     if len(args) < 2:
         sys.stderr.write(
             "usage: run_e2e.py <handoff.json> <result.json> "
-            "[--timeout-s N] [--dry-run]\n"
+            "[--timeout-s N] [--dry-run] [--kernel-fusion|--no-kernel-fusion]\n"
         )
         return 2
     handoff_path, result_path = Path(args[0]), Path(args[1])
@@ -8726,6 +8737,10 @@ def main(argv: list[str]) -> int:
         artifact_cutoff_ts=artifact_cutoff_ts,
         dry_run=is_dry_run,
     )
+    try:
+        ps_args.update(_kf_args().workflow_args(h, flags))
+    except Exception as e:  # the switch must never stop the run
+        sys.stderr.write(f"kernel_fusion: switch not applied ({type(e).__name__}: {e})\n")
     if ps_args.get("effective_config_digest"):
         os.environ["EFFECTIVE_CONFIG_DIGEST"] = str(
             ps_args["effective_config_digest"]

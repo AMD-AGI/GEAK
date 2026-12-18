@@ -95,6 +95,10 @@ omit = [
     # GPU lock management runs only on a real GPU (like examples/ above), so it reads
     # as 0% in the no-GPU unit job; excluded from that job's gate.
     "e2e_workflow/scripts/gpu_lock_set.py",
+    # The multi-rank fusion UT harness spawns one torch.distributed process per rank;
+    # torch is not installed in the no-GPU unit job (see ci-l0-checks.yml), so its
+    # test_mp_harness.py skips there and the rank code never runs in-process.
+    "e2e_workflow/scripts/mp_harness.py",
 ]
 
 [tool.coverage.report]

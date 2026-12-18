@@ -43,6 +43,7 @@ It exists to close two systematic "isolated win / e2e loss" holes that a naive p
     fuses or re-dispatches the extracted leaves must still run its own code and be caught when broken,
     but is not failed for no longer launching the extraction's leaf list.
 """
+import hashlib
 import json
 import math
 import os
@@ -1826,6 +1827,48 @@ def negative_control_verdict(own, results, tol, *, margin=10.0, errors=()):
             "stale_extraction": sorted(r["id"] for r in results if r.get("origin") != "declared" and not passed(r))}
 
 
+def measure_call_memory(call):
+    """Device memory (MB) one call needs in a fresh process: {"peak_mb", "device_mb"}; {} off GPU."""
+    torch = _torch()
+    if not torch.cuda.is_available():
+        return {}
+    sync(torch)
+    free0 = torch.cuda.mem_get_info()[0]
+    alloc0 = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    out = call()
+    sync(torch)
+    peak = (torch.cuda.max_memory_allocated() - alloc0) / 2 ** 20
+    dev = (free0 - torch.cuda.mem_get_info()[0]) / 2 ** 20
+    del out
+    return {"peak_mb": round(max(0.0, peak), 1), "device_mb": round(max(0.0, dev), 1)}
+
+
+def extra_mem_mb(base, cand):
+    """Candidate extra memory (MB) over the baseline for one case; None if a leg was not measured."""
+    if not base or not cand:
+        return None
+    return round(max(cand.get("peak_mb", 0) - base.get("peak_mb", 0),
+                     cand.get("device_mb", 0) - base.get("device_mb", 0), 0.0), 1)
+
+
+def memory_gate(per_case, meta, *, out=sys.stdout):
+    """Largest per-case extra memory vs meta.acceptance.max_extra_mem_mb; prints GEAK_EXTRA_MEM_MB and MEMORY: PASS|FAIL|UNMEASURED."""
+    rows = [(r.get("sig"), r.get("extra_mem_mb")) for r in per_case or [] if r.get("extra_mem_mb") is not None]
+    budget = ((meta or {}).get("acceptance") or {}).get("max_extra_mem_mb")
+    budget = float(budget) if isinstance(budget, (int, float)) and budget > 0 else None
+    if not rows:
+        res = {"extra_mem_mb": None, "budget_mb": budget, "worst": "", "status": "UNMEASURED"}
+    else:
+        worst, mb = max(rows, key=lambda x: x[1])
+        res = {"extra_mem_mb": mb, "budget_mb": budget, "worst": worst,
+               "status": "FAIL" if (budget is not None and mb > budget) else "PASS"}
+    print(f"GEAK_EXTRA_MEM_MB={res['extra_mem_mb']} budget_mb={res['budget_mb'] if budget is not None else 'none'} "
+          f"worst={res['worst']}", file=out)
+    print(f"MEMORY: {res['status']}", file=out, flush=True)
+    return res
+
+
 def _median(xs):
     s = sorted(xs)
     n = len(s)
@@ -1867,6 +1910,11 @@ def measure_legs(task_dir, meta, *, timeout=3600, max_reps=3, undecided=(0.95, 1
     task = os.path.abspath(task_dir)
     base, cand = build_candidate_overlay(task, meta)
     assert_legs_differ(task, base, cand, meta)
+    bind_file = (meta.get("candidate_bind") or {}).get("file")
+    cand_sha = None
+    if bind_file and os.path.isfile(os.path.join(task, bind_file)):
+        with open(os.path.join(task, bind_file), "rb") as fh:
+            cand_sha = hashlib.sha256(fh.read()).hexdigest()
     sigs = _run_leg(task, base, "list", timeout=timeout)["sigs"]
     if len(sigs) != len(set(sigs)):
         raise ValueError("duplicate timing case sigs: %s" % sigs)
@@ -1874,7 +1922,7 @@ def measure_legs(task_dir, meta, *, timeout=3600, max_reps=3, undecided=(0.95, 1
         rows = {s: _measure_bucket(task, base, cand, s, timeout, max_reps, undecided) for s in sigs}
     else:
         rows = _measure_sweep(task, base, cand, sigs, timeout, max_reps, undecided)
-    return [dict(rows[s], process_mode=process_mode) for s in sigs if rows.get(s)]
+    return [dict(rows[s], process_mode=process_mode, candidate_sha256=cand_sha) for s in sigs if rows.get(s)]
 
 
 def _measure_sweep(task, base, cand, sigs, timeout, max_reps, undecided):
@@ -1948,12 +1996,14 @@ def _summarize_pairs(sig, brows, orows):
     bm = _median(good_b) if good_b else None
     om = _median(good_o) if good_o else None
     pair_sp = [x / y for x, y in zip(bms, oms) if x and y]
+    mem = (brows[0].get("memory"), orows[0].get("memory"))
     return {"sig": sig, "regime": brows[0].get("regime", ""), "m": brows[0].get("m"),
             "baseline_ms": bm, "optimized_ms": om,
             "speedup": (bm / om) if (bm and om) else None,
             "reps": len(bms),
             "speedup_spread": ((max(pair_sp) - min(pair_sp)) / _median(pair_sp)
                                if len(pair_sp) > 1 else 0.0),
+            "baseline_memory": mem[0], "optimized_memory": mem[1], "extra_mem_mb": extra_mem_mb(*mem),
             # setup cost OUTSIDE the device-event window, per pair: process + per-bucket stages
             "diagnostics": {"baseline": [dict(r.get("diagnostics") or {}, process=r["process"])
                                          for r in brows],
