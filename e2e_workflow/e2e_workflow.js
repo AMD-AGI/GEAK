@@ -425,27 +425,35 @@ const AGENTX_AB_OVERHEAD_S = 600;   // the integrator's work around an A/B's leg
 const AGENTX_PRE_FINAL_MIN_MS = !RESERVE_IS_AGENTX ? 0
   : 1000 * (600 + agentxLegS(RESERVE_DURATION_S) + 2 * agentxLegS(RESERVE_LOOP_S) + AGENTX_AB_OVERHEAD_S);
 const AGENTX_MIN_BUDGET_MS = AGENTX_PRE_FINAL_MIN_MS + AGENTX_FINAL_PHASE_MS;
+// A resumed search has a shorter process timeout, not a new optimization budget.
+// Keep the wrapper's usual 900s margin inside the grant (at most 10% on short runs).
+const TIMED_SEARCH = typeof saveSearchCheckpoint === 'function' && A.search_budget_s > 0;
+const ORIGINAL_BUDGET_MS = TIMED_SEARCH ? A.search_budget_s * 1000 : TIME_BUDGET_MS;
+const SEARCH_MARGIN_MS = TIMED_SEARCH
+  ? Math.min(900000, Math.floor(ORIGINAL_BUDGET_MS / 10)) : 0;
 const FINAL_RESERVE_MS = TIME_BUDGET_MS != null
   ? (() => {
     const configured = Math.min(
       parseInt(A.final_reserve_s != null ? A.final_reserve_s : 3600, 10) * 1000, // 60min
-      Math.floor(TIME_BUDGET_MS * FINAL_RESERVE_CAP_FRAC));
+      Math.floor(ORIGINAL_BUDGET_MS * FINAL_RESERVE_CAP_FRAC));
     return RESERVE_IS_AGENTX
       ? Math.max(configured, Math.min(AGENTX_FINAL_PHASE_MS, TIME_BUDGET_MS - AGENTX_PRE_FINAL_MIN_MS))
-      : configured;
+      : configured + SEARCH_MARGIN_MS;
   })()
   : null;
 // Effective budget = budget minus the reserve: one definition of time available to optimize.
-const TIME_BUDGET_EFFECTIVE_MS = TIME_BUDGET_MS != null
-  ? Math.max(60000, TIME_BUDGET_MS - FINAL_RESERVE_MS)
+const FULL_SEARCH_MS = ORIGINAL_BUDGET_MS != null
+  ? Math.max(TIMED_SEARCH ? 0 : 60000, ORIGINAL_BUDGET_MS - FINAL_RESERVE_MS)
   : null;
+const SPENT_MS = TIMED_SEARCH ? ORIGINAL_BUDGET_MS - TIME_BUDGET_MS : 0; // includes time waiting off-card
+const TIME_BUDGET_EFFECTIVE_MS = FULL_SEARCH_MS == null ? null : Math.max(0, FULL_SEARCH_MS - SPENT_MS);
 // Cap on the dispatch-deadline tail (budget − deadline). Deadlines are max(60% of budget,
 // budget − cap): small budgets keep the 60% rule, large ones don't idle ~40%. Default 3h.
 const TIME_TAIL_CAP_MS = parseInt(A.time_tail_cap_s != null ? A.time_tail_cap_s : 10800, 10) * 1000; // 3h
 // Point after which no mode starts new head/milestone/wave work. Defined here (not at the deadline timer)
 // because deep mode references it far earlier; TIME_DEADLINE_HIT is armed on it below.
 const TIME_HEAD_DEADLINE_MS = TIME_BUDGET_EFFECTIVE_MS != null
-  ? Math.max(Math.floor(TIME_BUDGET_EFFECTIVE_MS * 0.6), TIME_BUDGET_EFFECTIVE_MS - TIME_TAIL_CAP_MS) : null;
+  ? Math.max(0, Math.max(Math.floor(FULL_SEARCH_MS * 0.6), FULL_SEARCH_MS - TIME_TAIL_CAP_MS) - SPENT_MS) : null;
 if (RESERVE_IS_AGENTX && TIME_BUDGET_MS != null) {
   log(`[time-budget] trace replay: final phase ~${Math.round(AGENTX_FINAL_PHASE_MS / 60000)}min, reserving ` +
     `${Math.round(FINAL_RESERVE_MS / 60000)}min of ${Math.round(TIME_BUDGET_MS / 60000)}min; the run's minimum ` +
@@ -1135,6 +1143,9 @@ const MODEL_NAME_HINT = (MODEL_PATH || KERNEL_PATH).replace(/\/+$/, '').split('/
 // fs): pass the prior return back as args.state. Unrequested phases load carried state.
 const PHASES = String(A.phases || 'all').split(',').map(s => s.trim()).filter(Boolean);
 const RUN_ALL = PHASES.includes('all');
+// The resume driver supplies the remaining suffix. It must not enable a phase
+// omitted by the original request, even across multiple interruptions.
+const originalPhases = (typeof saveSearchCheckpoint === 'function' && A.state?.search_progress?.phases) || PHASES;
 // Fast mode skips ConfigSweep, TuningSkillset and Milestone: everything comes from HeadKernel within
 // the wall-clock budget.
 const FAST_SKIP = FAST_MODE ? new Set(['config', 'tune', 'kernel']) : null;
@@ -1143,7 +1154,9 @@ const FAST_SKIP = FAST_MODE ? new Set(['config', 'tune', 'kernel']) : null;
 const DEEP_SKIP = DEEP_MODE ? new Set(['kernel']) : null;
 // AgentX prepares UTs once, then optimizes them against the same serving baseline.
 const AGENTX_SKIP = KERNEL_EXTRACT_ON ? new Set(['profile', 'config', 'tune']) : null;
-const want = (p) => (RUN_ALL || PHASES.includes(p)) && !(FAST_SKIP && FAST_SKIP.has(p)) && !(DEEP_SKIP && DEEP_SKIP.has(p)) && !(AGENTX_SKIP && AGENTX_SKIP.has(p));
+const selected = (p) => (originalPhases.includes('all') || originalPhases.includes(p)) &&
+  !(FAST_SKIP && FAST_SKIP.has(p)) && !(DEEP_SKIP && DEEP_SKIP.has(p)) && !(AGENTX_SKIP && AGENTX_SKIP.has(p));
+const want = (p) => (RUN_ALL || PHASES.includes(p)) && selected(p);
 const ST = A.state || {};   // carried state from a prior phase invocation
 if (KF_ON && ST.kernel_fusion && ST.kernel_fusion.soft_parity) kfLandSoft();
 // Hoisted: WarmStart's integrate legs reach tuningIntegrateInputs() before the TuningSkillset phase
@@ -3207,7 +3220,7 @@ if (DEEP_MODE && typeof setTimeout === 'function' && DEEP_HEAD_BUDGET_MS > 0) {
 // --- DEFAULT-MODE wall-clock control (no-op unless time_budget_s passed) ----
 // One flag for every mode: stop STARTING new head/milestone work at TIME_HEAD_DEADLINE_MS, leaving
 // the tail for in-flight work and Finalize/Report/Validate.
-let TIME_DEADLINE_HIT = false;
+let TIME_DEADLINE_HIT = TIME_HEAD_DEADLINE_MS === 0;
 if (TIME_HEAD_DEADLINE_MS != null && typeof setTimeout === 'function' && TIME_HEAD_DEADLINE_MS > 0) {
   const t = setTimeout(() => {
     TIME_DEADLINE_HIT = true;
@@ -3219,6 +3232,7 @@ if (TIME_HEAD_DEADLINE_MS != null && typeof setTimeout === 'function' && TIME_HE
 // The one flag saying "the reserve has begun" (it also bounds the Finalize-gate drain): a single
 // absolute setTimeout, so unlike remainingMs() it cannot drift. Inert without time_budget_s.
 let TIME_FINAL_DEADLINE_HIT = false;
+if (TIME_BUDGET_EFFECTIVE_MS === 0) TIME_FINAL_DEADLINE_HIT = true;
 if (TIME_BUDGET_EFFECTIVE_MS != null && typeof setTimeout === 'function' && TIME_BUDGET_EFFECTIVE_MS > 0) {
   const t = setTimeout(() => {
     TIME_FINAL_DEADLINE_HIT = true;
@@ -5325,11 +5339,49 @@ print(json.dumps(res))
 headQueue = deferUnplaceable(headQueue, 'head');
 kernelQueue = deferUnplaceable(kernelQueue, 'kernel');
 
+// Standalone Node only. The callback commits synchronously; a throw must stop
+// dispatch here, not be caught/retried as an agent error. No partial waves.
+const searchCheckpoints = typeof saveSearchCheckpoint === 'function' && !MN_ARG && !IS_AGENTX &&
+  !DEEP_MODE && !FAST_MODE && !ABL_ACTIVE && SERVING_TP === 1 && GPU_LIST.length === 1 &&
+  SERVING_GPU.trim() === GPU_LIST[0] && want('final');
+const progress = searchCheckpoints && !want('setup') && ST.search_progress;
+if (progress) {
+  // Ordinary phase handoff reconstructs only a profile path and config axes.
+  // Keep the actual tuning targets, workload and shift note for an exact restart.
+  profile = progress.profile;
+  strategy = progress.strategy;
+  ({ lastCommittedCheckpoint, flydslProvisioned, KB_DIMS, KB_REF_DIR, KB_CACHE_DIR,
+    KB_READ_PLANE, KB_RECALL, KB_REF_INPUTS, kbSeedTput } = progress);
+  kbSeedKernels.push(...progress.kbSeedKernels);
+  for (const [key, result] of progress.reviews) SPEEDUP_REVIEW_RESULTS.set(key, result);
+  Object.assign(LLM_TL, progress.timeline);
+  __routeAttempts.push(...progress.routeAttempts);
+}
+
+// Shared state for both search tracks. Replayed KB kernels are already banked
+// in a snapshot; restoring their attribution must not bank them a second time.
+let dispatched = progress?.dispatched || 0;
+let milestone = progress?.milestone || 0;
+let noImprove = progress?.noImprove || 0;
+let headDispatched = progress?.headDispatched || 0;
+const acceptedKernels = (ST.accepted_kernels || []).concat(progress ? [] : kbSeedKernels);
+const acceptedHeads = (ST.accepted_heads || []).slice();
+// Verified-isolated wins whose e2e A/B did not complete. Not rejections: Finalize finishes them.
+const pendingIntegrations = (ST.pending_integrations || []).slice();
+const flaggedHeads = (ST.flagged_heads || []).concat(PRE_FLAGGED_HEADS);
+const history = ST.history || { insights: [], ledger: [], milestones: [], bottleneck_now: '', suggest_next: '' };
+// A carried phase-partial state wins (already measured); kbSeedTput is 0 unless Module A adopted.
+let curTput = ST.throughput || kbSeedTput || BASELINE_TPUT;
+
+function checkpointSearch(next) {
+  if (searchCheckpoints && want(next)) saveSearchCheckpoint(next, buildCarryState(true));
+}
+
 // ===========================================================================
 // PHASE: Config sweep (Config Tuner) — FIRST, reshapes the profile
 // ===========================================================================
-// A carried phase-partial state wins (already measured); kbSeedTput is 0 unless Module A adopted.
-let curTput = ST.throughput || kbSeedTput || BASELINE_TPUT;
+checkpointSearch('config');
+const flagsBeforeConfig = PRE_FLAGGED_HEADS.length;
 if (want('config') && CONFIG_TUNE_ENABLED && strategy && (strategy.config_directions || []).length &&
     !searchClosed('ConfigSweep')) {
   phase('ConfigSweep');
@@ -5395,20 +5447,8 @@ if (want('config') && CONFIG_TUNE_ENABLED && strategy && (strategy.config_direct
   }
 }
 
-// Shared state for the head + kernel tracks (carried across phase invocations via args.state);
-// declared before the HeadKernel block that uses it (temporal dead zone).
-let dispatched = 0;                        // counts ONLY kernel-optimization tasks (the budget)
-let milestone = 0;
-let noImprove = 0;
-// kbSeedKernels: stored kernels Module A replayed and this run's own A/B accepted.
-const acceptedKernels = (ST.accepted_kernels || []).slice().concat(kbSeedKernels);
-const acceptedHeads = (ST.accepted_heads || []).slice();
-// Verified-isolated wins whose e2e A/B did not complete. Not rejections: Finalize finishes them
-// (Fix C) and the return surfaces them as pending_integrations.
-const pendingIntegrations = (ST.pending_integrations || []).slice();
-const flaggedHeads = (ST.flagged_heads || []).concat(PRE_FLAGGED_HEADS);   // heads that could NOT be optimized (loudly surfaced, never silently skipped)
-let headDispatched = 0;
-const history = ST.history || { insights: [], ledger: [], milestones: [], bottleneck_now: '', suggest_next: '' };
+flaggedHeads.push(...PRE_FLAGGED_HEADS.slice(flagsBeforeConfig));
+checkpointSearch('tune');
 
 // A fused op (op_kind='moe', set by the op-identity guard OR the Architect) is extracted AS the fused op,
 // never decomposed into a standalone dense GEMM — so dense-GEMM synth is off for it.
@@ -5759,6 +5799,7 @@ if (want('tune') && TUNING_SKILLSET_ENABLED && !searchClosed('TuningSkillset') &
 } else if (want('tune') && !TUNING_SKILLSET_ENABLED) {
   log('Tuning skillset DISABLED (tuning_skillset=false) — skipping the phase entirely.');
 }
+checkpointSearch('head');
 // Report inputs for the tuning phase; {} when off/absent, so the Report prompt is unchanged.
 const TUNING_REPORT_INPUTS = (TUNING_SKILLSET_ENABLED && tuning) ? { TUNING_RESULT: tuning } : {};
 // Finalize inputs: a tuned DATA artifact cannot ride the PYTHONPATH overlay, so Finalize folds this
@@ -6632,6 +6673,9 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
     return { ext, isDominant, headCands, routeEnded };
   };
   // Parallel: dispatch every head now, then wait for all of their lanes before the first A/B.
+  // Serial resume uses a cursor into the original budgeted list: no renumbering
+  // or extra slots, and the post-head reprofile still runs after the last head.
+  const firstHead = headDispatched;
   let prepared = null;
   if (headPool) {
     const live = [];
@@ -6641,7 +6685,10 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
     const got = await parallel(live.map((h) => () => prepareHead(h)));
     prepared = new Map(live.map((sl, i) => [sl, got[i]]));
   }
-  for (const slot of slots) {
+  // A completed head includes a no-candidate or failed extraction. The update
+  // runs on continue but never on a dispatch deadline (break) or interruption.
+  for (let i = firstHead; i < slots.length; i++, checkpointSearch('head')) {
+    const slot = slots[i];
     const h = slot.h;
     if (headGroup) { headGpus.release(headGroup); headGroup = null; }
     if (prepared ? !prepared.has(slot) : !dispatchHead(slot)) break;
@@ -6844,6 +6891,7 @@ if (want('head') && headQueue.length && HEAD_BUDGET > 0) {
 // ===========================================================================
 // Floor: below MIN_KERNEL_TASKS dispatched tasks the noImprove early-stop is off (an empty plan still
 // stops). TIME_DEADLINE_HIT (set only with time_budget_s) stops new milestones, even below the floor.
+checkpointSearch('kernel');
 while (want('kernel') && !TIME_DEADLINE_HIT && dispatched < BUDGET &&
        (dispatched < MIN_KERNEL_TASKS || noImprove < 2 || (KERNEL_EXTRACT_ON && kernelQueue.length > 0))) {
   milestone++;
@@ -7076,11 +7124,13 @@ while (want('kernel') && !TIME_DEADLINE_HIT && dispatched < BUDGET &&
   }
   history.milestones.push({ milestone, accepted: acceptedKernels.length, throughput: curTput, improved: milestoneImproved });
   log(`Milestone ${milestone} done. throughput=${curTput} tok/s (${(curTput / BASELINE_TPUT).toFixed(3)}x), noImprove=${noImprove}`);
+  checkpointSearch('kernel');
 }
 
 // ===========================================================================
 // PHASE: Finalize + Report + Validate  (gated)
 // ===========================================================================
+checkpointSearch('final');
 let allAccepted = acceptedHeads.concat(acceptedKernels);
 let finalize = null, report = null, validation = null;
 let finalTput = curTput, finalSpeedup = BASELINE_TPUT ? curTput / BASELINE_TPUT : 1.0;
@@ -7425,6 +7475,8 @@ function kfReturn() {
 }
 
 // State to carry into the NEXT phase invocation (args.state) when driving phase-by-phase.
+function buildCarryState(forSearch = false) {
+// Keep this literal independently executable for the AgentX phase-handoff tests.
 const carryState = {
   backend: BACKEND,
   ...(MN_SPEC ? { multinode: MN_SPEC } : {}),
@@ -7458,8 +7510,19 @@ const carryState = {
   history,
 };
 
-// What this run got from the KB, and separately what it added (a warm start's headline speedup is
-// partly inherited). BASELINE_TPUT stays the true cold baseline throughout.
+// What this run got from the KB and the search cursor belong in snapshots
+// only. Keep the phase-by-phase return and its persisted JSON unchanged.
+  if (forSearch) carryState.search_progress = {
+    phases: originalPhases, dispatched, milestone, noImprove, headDispatched,
+    profile, strategy, lastCommittedCheckpoint, flydslProvisioned,
+    KB_DIMS, KB_REF_DIR, KB_CACHE_DIR, KB_READ_PLANE, KB_RECALL, KB_REF_INPUTS,
+    kbSeedTput, kbSeedKernels, reviews: [...SPEEDUP_REVIEW_RESULTS],
+    timeline: LLM_TL, routeAttempts: __routeAttempts,
+  };
+  return carryState;
+}
+
+// Separate inherited gains from what this run added. BASELINE_TPUT stays cold.
 const kbWarmStart = (E2E_WARM_START_ON && KB_DIMS) ? {
   identity: KB_DIMS, plane: E2E_KB_PLANE, read_plane: KB_READ_PLANE, mode: E2E_WARM_START,
   reference_dir: KB_REF_DIR,
@@ -7477,7 +7540,7 @@ function tuningReturn() {
   const base = {
     enabled: true, skillset_dir: TUNING_SKILLSET_DIR, kb_enabled: TUNING_KB_ENABLED, ran: !!tuning,
   };
-  if (!tuning) return { ...base, gate: want('tune') ? 'not_run' : 'phase_not_selected' };
+  if (!tuning) return { ...base, gate: selected('tune') ? 'not_run' : 'phase_not_selected' };
   const finalT = validatedOk ? validation.director_verified_throughput_tok_s : finalTput;
   const totalGain = (finalT || 0) - (BASELINE_TPUT || 0);
   const tuningGain = (tuning.post_tune_throughput_tok_s || 0) - (tuning.pre_tune_throughput_tok_s || 0);
@@ -7534,7 +7597,7 @@ const wfReturn = {
   fast_mode: FAST_MODE,   // true => ConfigSweep, TuningSkillset and Milestone skipped (HeadKernel-only)
   deep_mode: DEEP_MODE,   // true => HeadKernel runs the long cross-backend co-optimization scheduler
   backend: BACKEND,
-  phases_run: PHASES,
+  phases_run: originalPhases,
   ablation: { arm: ABLATION_ARM || 'A1', requested_arm: ABL_RAW_ARM || 'A1',
     active: ABL_ACTIVE, seed: ABL_SEED, patch_version: 'GEAK-ABLATION-ARMS-v2',
     budgets_ms: { prep: ABL_PREP_MS, implementation: ABL_IMPL_MS, audit_continuation: ABL_AUDIT_MS,
@@ -7584,7 +7647,7 @@ const wfReturn = {
   // Independent of kb_warm_start (null without KB_DIMS, while kernel lanes may still have recalled);
   // absent when nothing was recalled on either plane.
   ...((KB_RECALL.e2e || KB_RECALL.kernel.length) ? { kb_recall: KB_RECALL } : {}),
-  state: carryState,
+  state: buildCarryState(),
 };
 
 // ---- Canonical handoff to run_e2e.py ----
