@@ -4,6 +4,9 @@
 
 GEAK V5 optimizes LLM serving on AMD Instinct™ GPUs, from request scheduling to the kernels on the critical path. Give a coding agent a benchmark or CI job; GEAK reproduces the baseline, profiles the service, and tunes serving policy and kernel code together, measuring throughput, interactivity and model quality on the original workload.
 
+> [!NOTE]
+> GEAK V4 is used and maintained on the [`GEAK_v4`](https://github.com/AMD-AGI/GEAK/tree/GEAK_v4) branch. Open V4 pull requests against that branch.
+
 ## Why V5
 
 Agentic inference is judged on a curve, not a point. Benchmarks such as InferenceX AgentX replay multi-turn agent sessions across many concurrency levels and plot P90 interactivity against throughput per GPU. Each region of that Pareto frontier has different bottlenecks: one request's decode step at low concurrency, MoE and attention mix in the middle, cache capacity and large GEMMs at the high end. A fixed optimization pipeline cannot cover that space, so GEAK V5 plans its own route.
