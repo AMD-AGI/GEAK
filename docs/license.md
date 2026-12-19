@@ -11,7 +11,7 @@ GEAK is licensed under the **Apache License, Version 2.0**.
 
 Copyright © 2026 Advanced Micro Devices, Inc. All rights reserved.
 
-The full license text is in [`LICENSE.md`](https://github.com/AMD-AGI/GEAK/blob/main/LICENSE.md) at the
+The full license text is in [`LICENSE.md`](https://github.com/AMD-AGI/GEAK/blob/geak-x-preview/LICENSE.md) at the
 repository root, and the canonical text is available at
 <http://www.apache.org/licenses/LICENSE-2.0>.
 

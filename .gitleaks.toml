@@ -4,22 +4,7 @@
 [extend]
 useDefault = true
 
-# The `generic-api-key` rule fires on the literal word "API" followed by a
-# high-entropy-looking token. Line 75 of the file below is a citation — "... 3-level
-# API, MI300X-vs-Hopper ..." — not a credential.
-#
-# Scoped to that single file. Rule-level scoping (`targetRules`) is NOT honored by
-# gitleaks 8.28, so this exempts that one markdown doc from ALL rules; every other
-# file in the repo, including the rest of perf_knowledge/, stays fully armed.
-[[allowlists]]
-description = "Citation prose in tilelang overview trips generic-api-key"
-paths = ['''perf_knowledge/languages/tilelang/overview\.md''']
-
-# PyTorch dtype names, read as credentials by `generic-api-key`: the keyword half of
-# the rule is satisfied by an adjacent `KeyError:` or `token_to_kv_pool`, and the
-# dtype itself supplies the entropy. Matched on the secret rather than the path, so
-# this excuses only these three literals and leaves every file fully armed —
-# perf_knowledge/expert_skills/tuning/ carries real sglang source under tuning-kb/*/artifacts/.
+# PyTorch dtype names can occur beside KeyError/token strings in validation output.
 [[allowlists]]
 description = "torch dtype literals trip generic-api-key near KeyError/token_ prose"
 regexes = ['''^torch\.(bfloat16|float8_e4m3fn|float8_e4m3fnuz)$''']
