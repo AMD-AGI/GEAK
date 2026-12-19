@@ -93,6 +93,7 @@ jobs:
           python -m pytest -q --cov --cov-report=term --cov-fail-under=0 \
             interface/test_run_e2e_recovery.py \
             interface/test_e2e_checkpoint.py \
+            interface/test_search_checkpoint.py \
             interface/test_run_e2e_tuning_result.py \
             interface/test_run_e2e_alignment.py \
             interface/test_run_e2e_dispatch.py \
@@ -400,6 +401,8 @@ jobs:
           node --test e2e_workflow/scripts/test_kernel_extraction_delivery.mjs
           node --test e2e_workflow/scripts/test_kernel_source_delivery.mjs
           node --test e2e_workflow/scripts/test_agentx_standalone_handoff.mjs
+      - name: Standalone search checkpoint and resumed time budget
+        run: node e2e_workflow/scripts/test_search_checkpoint.js
       # Multi-node serving: the args.multinode mapping and the PD per-engine guards, each
       # EXTRACTED from the shipped e2e_workflow.js.
       - name: multinode args and PD guards
