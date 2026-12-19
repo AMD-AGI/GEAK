@@ -61,7 +61,12 @@ await new Promise(resolve => setTimeout(resolve, 8000));
 
 def _run(tmp, flag, budget=90):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GEAK_")}
-    env.update(GEAK_AGENT_BACKEND="claude", GEAK_NODE_BIN=NODE, GEAK_TELEMETRY_WARN="0")
+    env.update(
+        GEAK_AGENT_BACKEND="claude",
+        GEAK_NODE_BIN=NODE,
+        GEAK_TELEMETRY_WARN="0",
+        GEAK_GPU_IDENTITY_JSON=json.dumps({"gfx": "gfx942", "target": "unknown"}),
+    )
     return subprocess.run(
         [
             sys.executable,
