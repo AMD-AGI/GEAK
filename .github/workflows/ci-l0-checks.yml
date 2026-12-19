@@ -5,13 +5,13 @@ name: CI L0 — checks
 # no secrets. The expensive GPU e2e lives in the self-hosted L1 workflow.
 
 on:
-  # The v4 line now lives on `main` (the default branch), so CI gates main.
+  # The v4 line is maintained on `GEAK_v4` from v4.3.1 on, so CI gates it as well as main.
   push:
-    branches: ["main", "ci/**"]
+    branches: ["main", "GEAK_v4", "ci/**"]
   pull_request:
     # NOTE: ci/** is TEMPORARY (self-test via a PR whose base is a ci/** branch).
-    # Revert to just ["main"] before real use.
-    branches: ["main", "ci/**"]
+    # Revert to just ["main", "GEAK_v4"] before real use.
+    branches: ["main", "GEAK_v4", "ci/**"]
 
 # Supersede in-flight runs for the same ref (a new push cancels the old run).
 concurrency:
