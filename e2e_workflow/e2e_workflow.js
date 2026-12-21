@@ -2688,111 +2688,67 @@ async function extractWithBaseline(role, phase, intro, inputs, opts) {
   }), opts);
   ext = guardUnhydratedVerdicts(ext);
   let tries = 0;
-  const attemptedTargets = [];
-  const disqualifiedTargets = [];
-  const DISQUALIFYING_CHECKS = new Set([
-    'deeper_live_candidate_exists',
-    'device_kernel_not_under_target',
-    'target_not_observed',
-    'capture_compiled_unobservable',
-    'invalid_target_callable',
-    'joint_member_missing_in_call',
+  const attemptedTargets = [], disqualifiedTargets = [];
+  const DISQ = new Set([
+    'deeper_live_candidate_exists', 'device_kernel_not_under_target', 'target_not_observed',
+    'capture_compiled_unobservable', 'invalid_target_callable', 'joint_member_missing_in_call',
   ]);
-  const selectionDisqualifiesTarget = (selection, verdict) => {
-    if (!selection || selection.ok) return false;
-    const why = String(selection.why || '');
-    if (/deeper live candidate|declared-deeper live candidate|not a deployable inner\/op seam|must select the whole-operation op_seam|not profiled kernel/.test(why)) {
-      return true;
-    }
-    const failed = verdict && Array.isArray(verdict.failed) ? verdict.failed : [];
-    return failed.some((check) => DISQUALIFYING_CHECKS.has(String(check || '').trim()));
-  };
+  const isDisq = (s, v) => !!(s && !s.ok && (
+    /deeper live candidate|not a deployable|whole-operation op_seam|not profiled kernel/.test(s.why || '') ||
+    (v && Array.isArray(v.failed) && v.failed.some((c) => DISQ.has(String(c || '').trim())))
+  ));
   const complete = (e) => hasFrozenBaseline(e) && kernelSelectionVerified(head, e).ok;
   while (smokeOk(ext) && !complete(ext) && tries < BASELINE_EXTRACT_RETRIES) {
     tries++;
-    const selection = kernelSelectionVerified(head, ext);
-    const needBaseline = !hasFrozenBaseline(ext);
+    const selection = kernelSelectionVerified(head, ext), needBaseline = !hasFrozenBaseline(ext);
     const priorTarget = String((ext && ext.target_callable) || '').trim();
     if (priorTarget && !attemptedTargets.includes(priorTarget)) attemptedTargets.push(priorTarget);
-    if (priorTarget && selectionDisqualifiesTarget(selection, ext && ext.selection_validation) &&
-        !disqualifiedTargets.includes(priorTarget)) {
+    if (priorTarget && isDisq(selection, ext && ext.selection_validation) && !disqualifiedTargets.includes(priorTarget)) {
       disqualifiedTargets.push(priorTarget);
     }
     const selectionCorrective = selection.ok ? '' :
       ` PRIOR ATTEMPT DID NOT SELECT THE PROFILED GPU KERNEL: ${selection.why}. ` +
-      'Treat KERNEL.live_call_seam as prose only. Merge KERNEL.seam_candidates with any missing inner ' +
-      'launcher found from source/runtime inspection; preserve existing candidate classifications. ' +
-      'BEFORE re-running capture, reclaim prior process-local artifacts: ' +
-      '`python3 "$SKILL_DIR/scripts/capture_shapes.py" --cleanup-task-dir "$TASK" --no-promote` ' +
-      '(issue #429 — never accumulate capture.pid-* oracles across retries). ' +
-      'Install safe markers for every relevant candidate, never native/JIT kernel_entry objects. Run ' +
-      'kernel_selection.py over every process-local capture and all root-call traces with --task-dir "$TASK". ' +
-      'Return its JSON verbatim as selection_validation. Select the deepest live inner_launcher/op_seam across all ' +
-      'calls/ranks; a fused head must select the whole-op op_seam. Rejecting the previous outer wrapper ' +
-      'is not success. ATTEMPTED_TARGET_CALLABLES records prior probes, not a target blacklist. ' +
-      'You may retain a prior target after new runtime evidence resolves every failed selection check; ' +
-      'missing probe coverage alone does not invalidate the callable. A target with a deeper live ' +
-      'deployable seam or the wrong kernel identity still fails the unchanged selection gate.' +
-      (disqualifiedTargets.length
-        ? ' Do not return any DISQUALIFIED_TARGET_CALLABLES value again.'
-        : '');
+      'Treat KERNEL.live_call_seam as prose; merge KERNEL.seam_candidates with missing inner launchers. ' +
+      'First reclaim captures: `python3 "$SKILL_DIR/scripts/capture_shapes.py" --cleanup-task-dir "$TASK" --no-promote`. ' +
+      'Mark all relevant non-kernel_entry candidates, run kernel_selection.py with --task-dir "$TASK", ' +
+      'return its JSON verbatim as selection_validation, and select the deepest live inner_launcher/op_seam ' +
+      '(whole-op op_seam for fused heads). ATTEMPTED_TARGET_CALLABLES is not a target blacklist: retain a prior ' +
+      'target if new runtime evidence resolves every failed selection check.' +
+      (disqualifiedTargets.length ? ' Do not return any DISQUALIFIED_TARGET_CALLABLES value again.' : '');
     const baselineCorrective = needBaseline ?
-      ' PRIOR ATTEMPT DID NOT FREEZE A BASELINE. You MUST seed baseline_overlay/ from ' +
-      'CURRENT_OVERLAY (the live serving stack = the speedup denominator), declare meta.candidate_bind ' +
-      '(the ONE overlay entry built from kernel_src/), prove both legs differ via h.assert_legs_differ, ' +
-      'then return baseline_frozen:true. An extraction with no frozen baseline is INVALID and will be discarded.' : '';
-    log(`  ${(opts && opts.label) || role}: extraction contract incomplete ` +
-      `(${selection.ok ? 'kernel selected' : selection.why}; ` +
-      `${needBaseline ? 'baseline missing (baseline_overlay/ + meta.candidate_bind)' : 'baseline frozen'}). ` +
-      `RE-EXTRACTING (retry ${tries}/${BASELINE_EXTRACT_RETRIES}).`);
-    // Best-effort capture reclaim before the agent retries.
+      ' PRIOR ATTEMPT DID NOT FREEZE A BASELINE. Seed baseline_overlay/ from CURRENT_OVERLAY, ' +
+      'declare meta.candidate_bind, prove h.assert_legs_differ, and return baseline_frozen:true.' : '';
+    log(`  ${(opts && opts.label) || role}: extraction incomplete ` +
+      `(${selection.ok ? 'selected' : selection.why}; ${needBaseline ? 'no baseline' : 'baseline frozen'}). ` +
+      `RE-EXTRACTING (${tries}/${BASELINE_EXTRACT_RETRIES}).`);
     if (ext && ext.task_dir) {
       try {
-        const { execFileSync } = require('child_process');
-        execFileSync('python3', [
-          `${WORKFLOW_DIR}/scripts/capture_shapes.py`,
-          '--cleanup-task-dir', String(ext.task_dir),
-          '--no-promote',
+        require('child_process').execFileSync('python3', [
+          `${WORKFLOW_DIR}/scripts/capture_shapes.py`, '--cleanup-task-dir', String(ext.task_dir), '--no-promote',
         ], { stdio: 'pipe', timeout: 120000 });
-        log(`  ${(opts && opts.label) || role}: reclaimed capture artifacts under ${ext.task_dir}`);
-      } catch (cleanupErr) {
-        log(`  ${(opts && opts.label) || role}: capture reclaim skipped (${cleanupErr && cleanupErr.message ? cleanupErr.message : cleanupErr})`);
-      }
+      } catch (_e) {}
     }
     ext = await safeAgent(
       roleAgent(role, phase, captureIntro + selectionCorrective + baselineCorrective, {
-        ...(inputs || {}),
-        CAPTURE_STORAGE_ENV,
-        CAPTURE_BYTE_BUDGET,
-        CAPTURE_CASE_BYTE_LIMIT,
-        CAPTURE_PERSIST_POLICY,
-        PRIOR_TARGET_CALLABLE: priorTarget,
-        PRIOR_SELECTION_VALIDATION: (ext && ext.selection_validation) || {},
-        ATTEMPTED_TARGET_CALLABLES: attemptedTargets.slice(),
-        DISQUALIFIED_TARGET_CALLABLES: disqualifiedTargets.slice(),
-      }),
-      opts);
+        ...(inputs || {}), CAPTURE_STORAGE_ENV, CAPTURE_BYTE_BUDGET, CAPTURE_CASE_BYTE_LIMIT, CAPTURE_PERSIST_POLICY,
+        PRIOR_TARGET_CALLABLE: priorTarget, PRIOR_SELECTION_VALIDATION: (ext && ext.selection_validation) || {},
+        ATTEMPTED_TARGET_CALLABLES: attemptedTargets.slice(), DISQUALIFIED_TARGET_CALLABLES: disqualifiedTargets.slice(),
+      }), opts);
     ext = guardUnhydratedVerdicts(ext);
   }
   const finalSelection = kernelSelectionVerified(head, ext);
   if (smokeOk(ext) && !finalSelection.ok) {
-    log(`  ${(opts && opts.label) || role}: kernel selection still unverified after ` +
-      `${BASELINE_EXTRACT_RETRIES} re-extractions — ABORTING (${finalSelection.why}).`);
+    log(`  ${(opts && opts.label) || role}: kernel selection unverified after ${BASELINE_EXTRACT_RETRIES} retries — ABORTING (${finalSelection.why}).`);
     return { ...ext, smoke: 'fail', unittest_smoke: 'fail', selection_failed: true,
       smoke_detail: `workflow forced fail: kernel selection failed: ${finalSelection.why}`,
       notes: `kernel selection failed: ${finalSelection.why} — ${ext.notes || ''}` };
   }
   if (smokeOk(ext) && !hasFrozenBaseline(ext)) {
-    log(`  ${(opts && opts.label) || role}: STILL no frozen baseline after ${BASELINE_EXTRACT_RETRIES} ` +
-      `re-extractions — ABORTING this extraction (refusing a fake speedup vs the candidate's own scaffold).`);
+    log(`  ${(opts && opts.label) || role}: STILL no frozen baseline after ${BASELINE_EXTRACT_RETRIES} retries — ABORTING.`);
     return { ...ext, smoke: 'fail', unittest_smoke: 'fail',
       smoke_detail: `workflow forced fail: no frozen baseline after ${BASELINE_EXTRACT_RETRIES} re-extractions`,
-      notes: `no frozen baseline after ${BASELINE_EXTRACT_RETRIES} re-extractions ` +
-        `(baseline_overlay/ + meta.candidate_bind required as the speedup denominator) — ${ext.notes || ''}` };
+      notes: `no frozen baseline after ${BASELINE_EXTRACT_RETRIES} re-extractions — ${ext.notes || ''}` };
   }
-  // source_delivery_required is set only by the AgentX preparation reader, whose mode returned at
-  // reusePreparedUT (verifySourceDelivery ran at packing). Reaching here means source evidence is
-  // required on a path that cannot hash kernel_src (no filesystem), so fail closed.
   if (smokeOk(ext) && head.source_delivery_required === true) {
     return { ...ext, smoke: 'fail', unittest_smoke: 'fail', source_delivery_failed: true,
       smoke_detail: 'source delivery incomplete: this head requires source evidence, but it was ' +
