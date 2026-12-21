@@ -27,7 +27,7 @@ def gain(**fields):
 
 
 class LlmTests(unittest.TestCase):
-    def test_keeps_every_grounded_result_and_ranks_by_best_uplift(self):
+    def test_keeps_every_grounded_result_and_ranks_by_geomean_uplift(self):
         body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
         reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
             gain(),
@@ -48,9 +48,41 @@ class LlmTests(unittest.TestCase):
         ttft = {"family": "TTFT", "context": "TTFT p50", "uplift": 102.0}
         p50 = {"family": "Interactivity", "context": "P50 interactivity", "uplift": 31.0}
         self.assertEqual(llm.e2e_uplift([ttft, p50, {"family": "Interactivity", "context": "p90 interactivity", "uplift": 9.0},
-                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 9.0)
-        self.assertEqual(llm.e2e_uplift([ttft, p50]), 102.0)
+                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 6.5)
+        self.assertEqual(llm.e2e_uplift([ttft, p50]), 62.7)  # sqrt(2.02 × 1.31) − 1
         self.assertIsNone(llm.e2e_uplift([{"family": "Other", "context": "server launch time", "uplift": 900.0}]))
+        self.assertIsNone(llm.e2e_range([]))
+
+    def test_one_favourable_case_does_not_stand_for_the_pr(self):
+        # sgl-amd-mono#341: a subset of requests at C1 read +69.9% while the other P90 cases sit far lower.
+        p90 = [{"family": "Interactivity", "context": "P90 tok/s/user", "uplift": u} for u in (43.7, 32.6, 5.2, -1.0, 57.5)]
+        alone = {"family": "Interactivity", "context": "P90 tok/s/user of requests that run alone", "text": "66.6–69.9%",
+                 "uplift": 69.9}  # read before uplift_low existed
+        tput = [{"family": "Token throughput", "context": "tok/s/GPU", "uplift": u} for u in (35.9, 18.1, 28.5, 29.7, 39.9)]
+        self.assertEqual(llm.uplift_bounds(alone), (66.6, 69.9))
+        self.assertEqual(llm.e2e_uplift(p90 + [alone] + tput), 31.1)
+        self.assertEqual(llm.e2e_range(p90 + [alone] + tput), [-1.0, 69.9])
+        # A range counts at its geometric middle; the low end of a kernel range comes back as a percent.
+        self.assertEqual(llm.e2e_uplift([{"family": "Token throughput", "text": "14.1–46.0%", "uplift": 46.0}]), 29.1)
+        self.assertEqual(llm.uplift_bounds({"text": "1.28–1.44×", "uplift": 44.0}), (28.0, 44.0))
+        self.assertEqual(llm.uplift_bounds({"text": "−3.0–6.5%", "uplift": 6.5}), (-3.0, 6.5))
+        self.assertEqual(llm.uplift_bounds({"text": "−3.0%", "uplift": -3.0}), (-3.0, -3.0))
+
+    def test_only_target_workloads_stand_for_the_pr(self):
+        # sglang#58234: the tuned rows alone and the EP check are listed but do not count.
+        body = ("tp8_c16 rows only p90 +3.0%. tp8_c16 PR p90 +7.4%, tp8_c32 PR p90 +9.2%, tp8_c48 PR p90 +10.3%. "
+                "dep8_c128 (EP) check p90 +4.5%.")
+        cases = [("+3.0%", 3.0, "ablation"), ("+7.4%", 7.4, "target"), ("+9.2%", 9.2, "target"), ("+10.3%", 10.3, "target"),
+                 ("+4.5%", 4.5, "check")]
+        reply = llm_reply(model_gains=[gain(reported=r, low=u, high=u, quote=f"p90 {r}", scope=scope) for r, u, scope in cases])
+        d = llm.extract("t", [(PR, body)], request=lambda _: reply)
+        self.assertEqual([g["scope"] for g in d["model_gain"]], ["ablation", "target", "target", "target", "check"])
+        self.assertEqual(llm.e2e_uplift(d["model_gain"]), 9.0)  # (1.074 × 1.092 × 1.103)^(1/3) − 1
+        self.assertEqual(llm.e2e_range(d["model_gain"]), [7.4, 10.3])
+        # Without a target result (or a scope at all), every result counts.
+        self.assertEqual(llm.e2e_uplift([{**g, "scope": "check"} for g in d["model_gain"]]),
+                         llm.e2e_uplift([{k: v for k, v in g.items() if k != "scope"} for g in d["model_gain"]]))
+        self.assertIn("scope", llm.SCHEMA["properties"]["model_gains"]["items"]["required"])
 
     def test_quotes_must_come_from_the_cited_comment(self):
         reply = llm_reply(kernel_gains=[gain(metric="kernel", reported="1.3×", form="speedup", low=1.3, high=1.3, quote="1.3x faster", source=1)])
@@ -65,7 +97,7 @@ class LlmTests(unittest.TestCase):
         self.assertEqual(llm.shown(0.97, 1.065, False), "−3.0–6.5%")
         reply = llm_reply(kernel_gains=[gain(metric="latency", form="speedup", low=1.44, high=1.28, quote="1.28x to 1.44x")])
         d = llm.extract("t", [(PR, "1.28x to 1.44x")], request=lambda _: reply)
-        self.assertEqual((d["kernel_gain"][0]["text"], d["kernel_gain"][0]["uplift"]), ("1.28–1.44×", 44.0))
+        self.assertEqual([d["kernel_gain"][0][k] for k in ("text", "uplift_low", "uplift")], ["1.28–1.44×", 28.0, 44.0])
 
     def test_author_wording_sets_the_direction(self):
         # "63-64% ITL improvement" is already larger-is-better; "TTFT −50%" on a time metric is 2× faster.
@@ -175,6 +207,15 @@ class BuildTests(unittest.TestCase):
             del comments[0]
             thread["body"] = thread["body"].replace("[ ] @ALICE", "[x] @ALICE")
             self.assertEqual(list(build.thread_members()), [])
+
+    def test_mention_required_members_are_checked_in_their_own_section_of_the_thread(self):
+        body = ("## Confirmed members\n- [x] @Alice\n- [x] @Bob\n## GEAK mention required\n- [x] @Bob\n"
+                "- [ ] @Carol\n- [X] @Dave\n## Archive\n- [x] @Erin")
+        issues = [{"number": 7, "body": "## GEAK mention required\n- [x] @Frank"},
+                  {"number": build.REGISTRATION_ISSUE, "body": body}]
+        self.assertEqual(build.mention_required_members(issues), {"bob", "dave"})
+        self.assertEqual(build.confirmed_members(body), {"alice", "bob"})
+        self.assertEqual(build.mention_required_members(issues[:1]), set())
 
     def test_approved_issue_authors_enroll_once_and_can_be_removed(self):
         def issue(login, label="dashboard-member", **fields):
@@ -291,6 +332,54 @@ class BuildTests(unittest.TestCase):
                 # PR 2 was first read once it left draft, in `current`.
                 read_before = {r["url"]: r for r in current}
                 self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], read_before)], [5.0, None])
+
+    def test_new_prs_and_mention_required_members_count_only_prs_that_name_geak(self):
+        repo = "ROCm/aiter"
+        common = {"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-02-01T00:00:00Z", "title": "Fuse MoE",
+                  "draft": False, "state": "open", "merged_at": None, "comments": 0, "user": {"login": "Alice"}}
+        pulls = {1: {"body": "Faster MoE"}, 2: {"body": "Kernels generated by GEAK."},
+                 3: {"body": "Faster MoE", "comments": 2}, 4: {"body": "Faster MoE\nCo-author: @Bob"},
+                 5: {"body": "Faster MoE", "user": {"login": "Bob"}}, 6: {"body": "Tuned with geak-x"},
+                 7: {"body": "Uses geakish names", "comments": 1},
+                 # From the cutoff on, every PR needs a mention, whoever is credited.
+                 8: {"body": "Faster MoE", "user": {"login": "Bob"}, "created_at": "2026-12-16T00:00:00Z"},
+                 9: {"body": "By GEAK", "user": {"login": "Bob"}, "created_at": "2026-12-16T00:00:00Z"},
+                 10: {"body": "Faster MoE", "user": {"login": "Bob"}, "created_at": "2026-12-15T23:59:59Z"}}
+        pulls = {n: {**common, **pr, "number": n, "html_url": PR + str(n)} for n, pr in pulls.items()}
+
+        def get(url, *, allow_missing=False):
+            if "/users/" in url:
+                login = url.rsplit("/", 1)[-1]
+                return {"login": login, "id": len(login)}, None
+            if "/pulls/" in url:
+                return pulls.get(int(url.rsplit("/", 1)[-1])), None
+            return {"visibility": "public", "node_id": "repo-id"}, None
+        def api(path, **params):
+            if path.endswith("/issues/3/comments"):
+                return [{"user": {"login": login}, "html_url": COMMENT, "created_at": "2026-02-01T00:00:00Z",
+                         "body": text} for login, text in [("Reviewer", "Was this GEAK?"), ("Alice", "Yes, GEAK output.")]]
+            if path.endswith("/issues/7/comments"):
+                return [{"user": {"login": "Reviewer"}, "html_url": COMMENT, "created_at": "2026-02-01T00:00:00Z",
+                         "body": "Is this GEAK?"}]
+            return []
+        with patch.object(build, "REPOS", [repo]), patch.object(build, "page", side_effect=get), \
+                patch.object(build, "items", side_effect=api), patch.object(build, "authored_prs", return_value=[]), \
+                patch.object(build, "discover", return_value={(repo, n) for n in pulls}):
+            rows = build.collect(["Alice", "Bob"], {}, read=False, mention_required={"alice"})
+            # Bob is not mention-required, so his credit counts PRs 4 and 5. A reviewer's mention does not count.
+            self.assertEqual(sorted(r["number"] for r in rows), [2, 3, 4, 5, 6, 9, 10])
+            self.assertEqual(sorted(r["number"] for r in build.collect(["Alice", "Bob"], {}, read=False)),
+                             [1, 2, 3, 4, 5, 6, 7, 9, 10])
+
+        record = {"url": "https://github.com/Inferact/moo/pull/73", "repo": "Inferact/vllm", "number": 73,
+                  "title": "Fuse MoE", "author": "alice", "co_authors": [], "state": "submitted",
+                  "created_at": "2026-12-01T08:00:00Z", "merged_at": None, "updated_at": "2026-12-01T08:00:00Z",
+                  "base_branch": None, "description": "Faster MoE", "models": None}
+        entries = [record, {**record, "url": record["url"] + "4", "description": "Generated by GEAK"}]
+        rows = build.collect_private(entries, ["alice"], {}, read=False, mention_required={"alice"})
+        self.assertEqual([r["description"] for r in rows], ["Generated by GEAK"])
+        late = {**record, "created_at": "2026-12-16T08:00:00Z"}
+        self.assertEqual(build.collect_private([late], ["alice"], {}, read=False), [])
 
     def test_author_identity_and_false_positive_mentions(self):
         profile = {"id": 7, "login": "Alice", "name": "Alice Smith", "email": "a@example.com"}

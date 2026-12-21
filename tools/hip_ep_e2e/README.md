@@ -43,6 +43,7 @@ python3 bench.py ab  --aa --model M --base R --cand R2 --out AA   # the A/A: bas
 python3 bench.py ab  --model M --base R --cand C  --out DIR --noise-from AA/ab.json
 python3 parity.py --model M --base A --cand B --out DIR
 python3 lut_refresh.py --model M --out DIR --arch gfx1151 --profile heads.json
+python3 make_task.py --op matmul_nbits_u4_prefill --arch gfx1151 --model M --out TASK
 python3 kprof.py --model M --out DIR
 ```
 

@@ -380,8 +380,8 @@ console.log("\n# a trace replay keeps a same-window win for Validate, whatever t
     'and a run that kept nothing still skips it');
   const sites = src.match(/integAccepted\([^;{]*&& beatsCurTput\(integ2?, curTput\)/g) || [];
   const outside = src.replace(/function beatsCurTput\([\s\S]*?\n\}\n/, '');
-  ok(sites.length === 6 && !/e2e_throughput_tok_s > curTput/.test(outside),
-    `all six banking sites apply it after integAccepted, and none compares with curTput itself (${sites.length} found)`);
+  ok(sites.length === 7 && !/e2e_throughput_tok_s > curTput/.test(outside),
+    `all seven banking sites (incl. a region built on its head's winner) apply it after integAccepted, and none compares with curTput itself (${sites.length} found)`);
 }
 
 console.log('\n# the reserve boundary is armed and gates the Finalize-gate');
@@ -838,11 +838,12 @@ const verdict = { gate: 'accepted', ab_complete: true, e2e_delta_pct: 23.99 };
   const laneHarness = ({ short = false, deadline = {}, capMs = null, result }) => {
     const calls = [], logs = [];
     const fn = new Function('laneWindowShort', 'laneDeadlineArgs', 'workflow', 'laneArgs', 'noteKernelKB',
-      'laneReserveCapMs', 'setTimeout', 'clearTimeout', 'log',
+      'laneReserveCapMs', 'setTimeout', 'clearTimeout', 'log', 'megaLaneFit',
       `${src.slice(rbwStart, rbwEnd)}\nreturn reserveBoundedWorkflow;`)(
       () => short, async () => deadline, (ref, args) => { calls.push(args); return result; },
       (a) => ({ ...a, lane_defaults: true }), (r) => r, () => capMs,
-      (cb) => { if (result === NEVER) cb(); return 1; }, () => {}, (m) => logs.push(String(m)));
+      (cb) => { if (result === NEVER) cb(); return 1; }, () => {}, (m) => logs.push(String(m)),
+      (a) => a);   // a non-mega lane's args pass megaLaneFit unchanged
     return { run: () => fn({ scriptPath: 'kernel_lane.js' }, { kernel_path: '/task' }, 'k'), calls, logs };
   };
   const LANE = { final_patch: 'p', final_geomean: 1.2 };

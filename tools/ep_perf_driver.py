@@ -3,10 +3,13 @@
 """Device-time oracle for an ORT plugin-EP op (frozen: copied into each generated
 task's harness/ by tools/gen_ep_task.py and never edited by the optimizer).
 
-Each case is one ONNX graph of `nodes` independent ops that share the activation
-but have distinct weights, sized so the weights of one inference exceed the GPU's
+Each case is one ONNX graph of `nodes` independent ops, each with its own
+activation and weights, sized so the weights of one inference exceed the GPU's
 caches; every launch streams its weights from DRAM the way consecutive decoder
-layers do. The graph runs through the EP library with HIPDNN_EP_TRACE_FILE set:
+layers do. A `group` case makes each of those ops a set of 2-4 sibling
+MatMulNBits that share one activation, as q/k/v or gate/up do, which the HIP EP
+fuses into one grouped op. The graph runs through the EP library with
+HIPDNN_EP_TRACE_FILE set:
 the EP's Chrome trace has one GPU span per op (the gap between consecutive
 fenceless markers on the in-order stream), and the reported time is the median
 span of the timed inferences. Every case's outputs are also checked against
@@ -41,55 +44,77 @@ def nodes_for(weight_bytes, rotate_bytes):
     return max(_MIN_NODES, min(_MAX_NODES, math.ceil(rotate_bytes / max(1, weight_bytes))))
 
 
+GROUP_MAX_SEGMENTS = 4  # HIP_MATMUL_GROUP_MAX_SEGMENTS: the EP's trace shape always lists 4
+
+
 def matmul_nbits_case(case, rotate_bytes, seed):
     import numpy as np
     from onnx import TensorProto, helper, numpy_helper
 
-    M, K, N = case["M"], case["K"], case["N"]
+    M, K = case["M"], case["K"]
+    grouped = "group" in case
+    widths = list(case["group"]) if grouped else [case["N"]]
     bits, bs = case.get("bits", 4), case.get("block_size", 128)
     zp, scale = case.get("zp", "none"), case.get("scale", 0.01)
     if bits != 4:
         raise ValueError(f"case {case['id']}: only bits=4 is supported, got {bits}")
     if zp not in ("none", "u8", "fp16"):
         raise ValueError(f"case {case['id']}: zp must be none|u8|fp16, got {zp!r}")
+    if grouped and (M != 1 or "N" in case or zp == "fp16"
+                    or not 2 <= len(widths) <= GROUP_MAX_SEGMENTS):
+        raise ValueError(f"case {case['id']}: a group is 2-{GROUP_MAX_SEGMENTS} widths at M=1, "
+                         f"given instead of N, with u8 or no zero points")
     n_blocks = -(-K // bs)
-    w_shape = (N, n_blocks, bs * bits // 8)
-    zp_shape = {"u8": (N, -(-n_blocks * bits // 8)), "fp16": (N, n_blocks)}.get(zp)
-    weight_bytes = math.prod(w_shape) + 2 * N * n_blocks
-    if zp_shape:
-        weight_bytes += math.prod(zp_shape) * (1 if zp == "u8" else 2)
-    nodes = case.get("nodes") or nodes_for(weight_bytes, rotate_bytes)
 
+    def shapes(N):
+        return ((N, n_blocks, bs * bits // 8),
+                {"u8": (N, -(-n_blocks * bits // 8)), "fp16": (N, n_blocks)}.get(zp))
+
+    def weight_bytes(N):
+        w_shape, zp_shape = shapes(N)
+        return (math.prod(w_shape) + 2 * N * n_blocks
+                + (math.prod(zp_shape) * (1 if zp == "u8" else 2) if zp_shape else 0))
+
+    nodes = case.get("nodes") or nodes_for(sum(map(weight_bytes, widths)), rotate_bytes)
+
+    # Every op (or group) reads its own activation: the EP fuses int4 MatMulNBits
+    # that share one, which would time a grouped kernel in an ungrouped case.
     rng = np.random.default_rng([seed, zlib.crc32(case["id"].encode())])
-    inits, graph_nodes, outputs = [], [], []
+    inits, graph_nodes, inputs, outputs, feeds = [], [], [], [], {}
     for j in range(nodes):
-        inputs = ["X", f"W{j}", f"S{j}"]
-        inits.append(numpy_helper.from_array(
-            rng.integers(0, 256, w_shape, dtype=np.uint8), f"W{j}"))
-        inits.append(numpy_helper.from_array(
-            rng.uniform(-scale, scale, (N, n_blocks)).astype(np.float16), f"S{j}"))
-        if zp == "u8":
+        x = f"X{j}"
+        inputs.append(helper.make_tensor_value_info(x, TensorProto.FLOAT16, [1, M, K]))
+        feeds[x] = rng.uniform(-1, 1, (1, M, K)).astype(np.float16)
+        for s, N in enumerate(widths):
+            t = f"{j}_{s}" if grouped else f"{j}"
+            w_shape, zp_shape = shapes(N)
+            node_inputs = [x, f"W{t}", f"S{t}"]
             inits.append(numpy_helper.from_array(
-                rng.integers(0, 256, zp_shape, dtype=np.uint8), f"Z{j}"))
-            inputs.append(f"Z{j}")
-        elif zp == "fp16":
+                rng.integers(0, 256, w_shape, dtype=np.uint8), f"W{t}"))
             inits.append(numpy_helper.from_array(
-                rng.integers(0, 16, zp_shape).astype(np.float16), f"Z{j}"))
-            inputs.append(f"Z{j}")
-        graph_nodes.append(helper.make_node(
-            "MatMulNBits", inputs, [f"Y{j}"], name=f"matmul_nbits_{j}",
-            domain="com.microsoft", K=K, N=N, bits=bits, block_size=bs,
-            accuracy_level=case.get("accuracy_level", 4)))
-        outputs.append(helper.make_tensor_value_info(f"Y{j}", TensorProto.FLOAT16, [1, M, N]))
-    graph = helper.make_graph(
-        graph_nodes, f"geak_{case['id']}",
-        [helper.make_tensor_value_info("X", TensorProto.FLOAT16, [1, M, K])],
-        outputs, initializer=inits)
+                rng.uniform(-scale, scale, (N, n_blocks)).astype(np.float16), f"S{t}"))
+            if zp == "u8":
+                inits.append(numpy_helper.from_array(
+                    rng.integers(0, 256, zp_shape, dtype=np.uint8), f"Z{t}"))
+                node_inputs.append(f"Z{t}")
+            elif zp == "fp16":
+                inits.append(numpy_helper.from_array(
+                    rng.integers(0, 16, zp_shape).astype(np.float16), f"Z{t}"))
+                node_inputs.append(f"Z{t}")
+            graph_nodes.append(helper.make_node(
+                "MatMulNBits", node_inputs, [f"Y{t}"], name=f"matmul_nbits_{t}",
+                domain="com.microsoft", K=K, N=N, bits=bits, block_size=bs,
+                accuracy_level=case.get("accuracy_level", 4)))
+            outputs.append(helper.make_tensor_value_info(f"Y{t}", TensorProto.FLOAT16, [1, M, N]))
+    graph = helper.make_graph(graph_nodes, f"geak_{case['id']}", inputs, outputs,
+                              initializer=inits)
     # Pinned so a newer onnx package never emits an IR version the installed ORT rejects.
     model = helper.make_model(graph, ir_version=10, opset_imports=[
         helper.make_opsetid("", 21), helper.make_opsetid("com.microsoft", 1)])
-    feeds = {"X": rng.uniform(-1, 1, (1, M, K)).astype(np.float16)}
-    return model, feeds, "matmul_nbits", f"m={M},n={N},k={K}", nodes
+    if grouped:
+        n = "+".join(str(w) for w in widths + [0] * (GROUP_MAX_SEGMENTS - len(widths)))
+        return model, feeds, "matmul_nbits_group", f"m={M},n={n},k={K},epi=0", nodes
+    return model, feeds, "matmul_nbits", f"m={M},n={widths[0]},k={K}", nodes
 
 
 CASE_BUILDERS = {"matmul_nbits": matmul_nbits_case}

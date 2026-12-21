@@ -36,8 +36,8 @@ on:
   pull_request:
     types: [labeled]
     # NOTE: ci/** is TEMPORARY (self-test via a PR whose base is a ci/** branch).
-    # Revert to just ["main"] before real use.
-    branches: ["main", "ci/**"]
+    # Revert to just ["main", "GEAK_v4"] before real use.
+    branches: ["main", "GEAK_v4", "ci/**"]
   workflow_dispatch:
     inputs:
       tier:

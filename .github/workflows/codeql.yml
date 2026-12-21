@@ -17,10 +17,10 @@ name: CodeQL
 on:
   push:
     # NOTE: ci/** is TEMPORARY (self-test before this lands on main), mirroring the
-    # same allowance in ci-l0-checks.yml. Revert to just ["main"] before real use.
-    branches: ["main", "ci/**"]
+    # same allowance in ci-l0-checks.yml. Revert to just ["main", "GEAK_v4"] before real use.
+    branches: ["main", "GEAK_v4", "ci/**"]
   pull_request:
-    branches: ["main", "ci/**"]
+    branches: ["main", "GEAK_v4", "ci/**"]
   schedule:
     # Mondays 03:00 UTC — catches new queries firing on code that hasn't changed.
     - cron: "0 3 * * 1"

@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from attribution import authored_prs, description_authors, discover
 from description import description_blocks
-from llm import ExtractionError, configured, e2e_uplift, extract, extractor
+from llm import ExtractionError, configured, e2e_range, e2e_uplift, extract, extractor, uplift_bounds
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
@@ -34,15 +34,19 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
                     r"(?:/(?:files|changes|commits|checks))?/?(?:[?#][^\s]*)?", re.I)
+# PRs submitted from this UTC time on, and PRs by members checked under "GEAK mention required" in the registration
+# issue, count only when the description or an author's comment names GEAK.
+GEAK_MENTION = re.compile(r"(?<![a-z])geak(?![a-z])", re.I)
+GEAK_MENTION_REQUIRED_FROM = "2026-12-16T00:00:00Z"
 
 
 def read_members(path):
     try:
         members = json.loads(path.read_text())
     except json.JSONDecodeError as error:
-        raise ValueError('Use double quotes around each GitHub login in members.json, for example ["octocat"].') from error
+        raise ValueError(f'Use double quotes around each GitHub login in {path.name}, for example ["octocat"].') from error
     if not isinstance(members, list) or any(not isinstance(m, str) or not LOGIN.fullmatch(m) for m in members):
-        raise ValueError("members.json must be an array of GitHub logins, without @")
+        raise ValueError(f"{path.name} must be an array of GitHub logins, without @")
     if len({m.lower() for m in members}) != len(members):
         raise ValueError("Duplicate GitHub login")
     return members
@@ -86,13 +90,13 @@ def items(path, **params):
         yield from batch
 
 
-def confirmed_members(body):
+def confirmed_members(body, heading="## confirmed members"):
     members = set()
     in_checklist = False
     for line in body.splitlines():
         line = line.strip()
         if line.startswith("#"):
-            in_checklist = line.casefold() == "## confirmed members"
+            in_checklist = line.casefold() == heading
         elif in_checklist and (match := CONFIRMED_MEMBER.fullmatch(line)):
             members.add(match[1].casefold())
     return members
@@ -116,6 +120,12 @@ def thread_members(comments=None):
             requested = (comment.get("body") or "").strip().removeprefix("@")
             if login.casefold() in confirmed and requested.casefold() == login.casefold():
                 yield login
+
+
+def mention_required_members(issues):
+    """Members a maintainer checked under "GEAK mention required" in the registration issue body."""
+    body = next((i.get("body") or "" for i in issues if i["number"] == REGISTRATION_ISSUE), "")
+    return confirmed_members(body, "## geak mention required")
 
 
 def registered_members(comments=None, issues=None):
@@ -201,7 +211,15 @@ def submission_issues(issues):
                          issue["title"].casefold().startswith(SUBMISSION_PREFIX.casefold()))
 
 
-def collect(members, cache, links=(), *, read=True):
+def geak_credited(author, coauthors, registered, sources, mention_required, created_at):
+    """A PR submitted from GEAK_MENTION_REQUIRED_FROM on, or whose registered credits are all mention-required
+    members, counts only if its text names GEAK."""
+    credited = {author.casefold()} & registered | {c["login"].casefold() for c in coauthors}
+    required = created_at >= GEAK_MENTION_REQUIRED_FROM or credited <= mention_required
+    return not required or any(GEAK_MENTION.search(text) for _, text in sources)
+
+
+def collect(members, cache, links=(), *, read=True, mention_required=frozenset()):
     if not members:
         return []
     now = datetime.now(timezone.utc)
@@ -249,6 +267,13 @@ def collect(members, cache, links=(), *, read=True):
         state = "merged" if pr["merged_at"] else "submitted"
         url, updated = pr["html_url"], pr["updated_at"]
         discussion = list(items(f"/repos/{repo}/issues/{number}/comments")) if pr.get("comments") else []
+        sources = [(url, pr.get("body") or "")]
+        authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
+        for comment in discussion:
+            if (comment.get("user") or {}).get("login", "").casefold() in authors:
+                sources.append((comment["html_url"], comment.get("body") or ""))
+        if not geak_credited(author, coauthors, registered, sources, mention_required, pr["created_at"]):
+            continue
         reviewers = {r["login"].casefold() for r in pr.get("requested_reviewers", [])}
         row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
                "author": author, "co_authors": coauthors, "state": state, "updated_at": updated,
@@ -259,11 +284,6 @@ def collect(members, cache, links=(), *, read=True):
                "reviews": review_timeline(repo, number, discussion, reviewers)}
         if author.casefold() != opener.casefold():
             row["submitted_by"] = opener
-        sources = [(url, pr.get("body") or "")]
-        authors = {opener.casefold(), author.casefold(), *(c["login"].casefold() for c in coauthors)}
-        for comment in discussion:
-            if (comment.get("user") or {}).get("login", "").casefold() in authors:
-                sources.append((comment["html_url"], comment.get("body") or ""))
         records.append(read_details(row, sources, cache.get(url), now, read))
     return ranked(records)
 
@@ -294,12 +314,17 @@ def read_details(row, sources, old, now, read):
             # Keep the last reading of this PR rather than blocking the whole snapshot.
             print(f"Reusing the previous reading of {row['repo']}#{row['number']}.")
             row["details"], row["extracted_at"] = old["details"], old["extracted_at"]
+    for entry in row["details"]["kernel_gain"] + row["details"]["model_gain"]:
+        if isinstance(entry.get("uplift"), (int, float)):
+            # The page shows every group of results as its range, so each result carries both ends.
+            entry["uplift_low"] = uplift_bounds(entry)[0]
     row["e2e_uplift"] = e2e_uplift(row["details"]["model_gain"])
+    row["e2e_range"] = e2e_range(row["details"]["model_gain"])
     return row
 
 
 def ranked(records):
-    # The largest end-to-end improvement leads. PRs without one follow, most recently updated first.
+    # The highest geomean end-to-end improvement leads. PRs without one follow, most recently updated first.
     return sorted(records, key=lambda r: (r["e2e_uplift"] is not None, r["e2e_uplift"] or 0,
                                           r["updated_at"], r["repo"], r["number"]), reverse=True)
 
@@ -393,7 +418,7 @@ def private_submissions(issues, members):
     return list(records.values())
 
 
-def collect_private(entries, members, cache, *, read=True):
+def collect_private(entries, members, cache, *, read=True, mention_required=frozenset()):
     now = datetime.now(timezone.utc)
     registered = {m.casefold(): m for m in members}
     rows = []
@@ -403,6 +428,10 @@ def collect_private(entries, members, cache, *, read=True):
                      if c.casefold() in registered and c.casefold() != entry["author"].casefold()]
         if entry["author"].casefold() not in registered and not coauthors:
             print(f"Skipping {entry['repo']}#{entry['number']}: no registered author or co-author.")
+            continue
+        if not geak_credited(entry["author"], coauthors, set(registered), [(entry["url"], entry["description"])],
+                             mention_required, entry["created_at"]):
+            print(f"Skipping {entry['repo']}#{entry['number']}: the description does not name GEAK.")
             continue
         row = {**entry, "author": registered.get(entry["author"].casefold(), entry["author"]), "co_authors": coauthors,
                "closed_at": entry["merged_at"], "description_blocks": [], "reviews": [], "private": True}
@@ -448,6 +477,7 @@ def main():
     # Read directly from the repository so a newly opened issue is available before search indexing.
     issues = [i for i in items(f"/repos/{REGISTRY_REPO}/issues", state="all") if "pull_request" not in i]
     members = read_members(args.members) if args.members else registered_members(comments, issues)
+    mention_required = mention_required_members(issues)
     cache = {}
     if args.cache and args.cache.is_file():
         cache = {r["url"]: r for r in json.loads(args.cache.read_text())["prs"]}
@@ -458,8 +488,8 @@ def main():
     private = {r["url"]: r for r in private_submissions(issues, members)}
     private.update({r["url"]: r for r in read_private_prs(ROOT / "private-prs.json")})
     private = list(private.values())
-    rows = ranked(collect(members, cache, links, read=not args.no_llm) +
-                  collect_private(private, members, cache, read=not args.no_llm))
+    rows = ranked(collect(members, cache, links, read=not args.no_llm, mention_required=mention_required) +
+                  collect_private(private, members, cache, read=not args.no_llm, mention_required=mention_required))
     # Private repositories feed the repository filter but not the Submit PR link form.
     snapshot = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "repositories": REPOS, "private_repositories": sorted({r["repo"] for r in private}, key=str.casefold),

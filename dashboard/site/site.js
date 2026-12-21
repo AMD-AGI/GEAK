@@ -107,33 +107,82 @@ function uplift(pr) {
   return pr.e2e_uplift == null ? "" : pr.e2e_uplift.toFixed(1).replace("-", "−") + "% E2E";
 }
 
+function upliftTitle(pr) {
+  return pr.e2e_range ? "Geomean of the headline end-to-end results; range " + spanText(...pr.e2e_range, false) : "";
+}
+
+// End-to-end results outside the PR's target workloads are listed with their scope; only targets stand for the PR.
+const scopeNotes = {ablation: "ablation", check: "non-target workload", subset: "subset of requests"};
+
 function gainLabel(entry) {
-  return [entry.context, entry.versus && "vs " + entry.versus].filter(Boolean).join(" · ");
+  return [entry.context, entry.versus && "vs " + entry.versus, scopeNotes[entry.scope]].filter(Boolean).join(" · ");
+}
+
+function counted(entries = []) {
+  // Readings from before scope was recorded, or with no target result, count every result, as in build.py.
+  const target = entries.filter(e => e.scope === "target");
+  return target.length ? target : entries;
 }
 
 function ranked(entries = []) {
-  // Best measurement first: it is the one that ranks the PR.
+  // Largest first in the full list of measurements.
   return [...entries].sort((a, b) => (b.uplift ?? -Infinity) - (a.uplift ?? -Infinity));
 }
 
-// The row shows token throughput and P90 interactivity when the PR reports them, otherwise its best result.
-const headlineMetrics = [g => metricFamily(g) === "Token throughput",
-  g => metricFamily(g) === "Interactivity" && /\bp90\b/i.test(g.context || "")];
-
-function headlines(entries) {
-  const picks = headlineMetrics.map(test => ranked(entries.filter(test))[0]).filter(Boolean);
-  return picks.length ? picks : ranked(entries.filter(g => g.family !== "Other")).slice(0, 1);
+function bounds(entry) {
+  // A result that covers several cases spans uplift_low to uplift.
+  return [entry.uplift_low ?? entry.uplift, entry.uplift];
 }
 
-function gainCell(heading, entries = [], pick = e => ranked(e).slice(0, 1)) {
+function gainText(value, kernel) {
+  return kernel ? (1 + value / 100).toFixed(2) : value.toFixed(1).replace("-", "−");
+}
+
+function spanText(low, high, kernel) {
+  const [from, to] = [gainText(low, kernel), gainText(high, kernel)];
+  return (from === to ? from : from + "–" + to) + (kernel ? "×" : "%");
+}
+
+// Several results read as their full range and the geomean of their speedups, so no single favourable case
+// stands for them. A result that covers several cases counts at the geometric middle of its range, as in build.py.
+function spread(entries, kernel) {
+  const scored = entries.filter(e => typeof e.uplift === "number");
+  if (!scored.length) return null;
+  const ends = scored.flatMap(bounds);
+  const logs = scored.map(e => bounds(e).reduce((sum, end) => sum + Math.log1p(end / 100), 0) / 2);
+  const geomean = Math.expm1(logs.reduce((a, b) => a + b, 0) / logs.length) * 100;
+  return {range: spanText(Math.min(...ends), Math.max(...ends), kernel), geomean: spanText(geomean, geomean, kernel), count: scored.length};
+}
+
+// The row shows the target token throughput and P90 interactivity results when the PR reports them, otherwise all
+// its target end-to-end results.
+const headlineMetrics = [["Token throughput", g => metricFamily(g) === "Token throughput"],
+  ["P90 interactivity", g => metricFamily(g) === "Interactivity" && /\bp90\b/i.test(g.context || "")]];
+
+function headlines(entries = []) {
+  const pool = counted(entries.filter(g => g.family !== "Other"));
+  const groups = headlineMetrics.map(([label, test]) => [label, pool.filter(test)]).filter(([, group]) => group.length);
+  return groups.length ? groups : pool.length ? [["", pool]] : [];
+}
+
+function gainCell(heading, entries = [], groups = entries.length ? [["", entries]] : []) {
   const cell = labeledCell(heading, "gain");
-  const shown = pick(entries);
-  if (shown.length) {
-    for (const entry of shown) {
+  const kernel = heading === "Kernel gain";
+  const shown = groups.flatMap(([, group]) => group);
+  for (const [label, group] of groups) {
+    const summary = group.length > 1 && spread(group, kernel);
+    if (summary) {
+      cell.append(element("strong", "", summary.range));
+      cell.append(element("span", "gain-context", label ? label + " · geomean " + summary.geomean :
+        "Geomean " + summary.geomean + " of " + summary.count + " measurements"));
+    } else {
+      const [entry] = group;
       cell.append(element("strong", "", entry.text));
       if (entry.context) cell.append(element("span", "gain-context", [gainLabel(entry), entry.benchmark].filter(Boolean).join(" · ")));
     }
-    cell.title = shown.map(e => [e.context, e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
+  }
+  if (shown.length) {
+    cell.title = shown.map(e => [[e.text, e.context].filter(Boolean).join(" "), e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
     if (entries.length > shown.length) cell.append(element("span", "gain-count", "of " + entries.length + " measurements"));
   } else {
     cell.append(element("span", "missing", "Not reported"));
@@ -177,12 +226,21 @@ function performancePanel(details) {
   if (details.kernel_gain?.length) groups.set("Kernel gain", details.kernel_gain);
   for (const [family, entries] of groups) {
     const gains = ranked(entries);
-    const tile = element("div", family === "Kernel gain" ? "metric-tile kernel" : "metric-tile");
-    const first = gains[0];
+    const kernel = family === "Kernel gain";
+    const tile = element("div", kernel ? "metric-tile kernel" : "metric-tile");
+    const target = kernel ? gains : counted(gains);
+    const summary = target.length > 1 && spread(target, kernel);
     tile.append(element("span", "metric-label", family));
-    tile.append(link(first.text, first.url));
-    for (const note of [gainLabel(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
-      if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
+    if (summary) {
+      tile.append(element("strong", "metric-range", summary.range));
+      tile.append(element("small", "", "Geomean " + summary.geomean + " of " + summary.count +
+        (target.length < gains.length ? " target-workload" : "") + " measurements"));
+    } else {
+      const first = target[0];
+      tile.append(link(first.text, first.url));
+      for (const note of [gainLabel(first), first.values, first.reported && "Reported: " + first.reported, first.benchmark]) {
+        if (note) tile.append(element("small", note === first.benchmark ? "case-caption" : "", note));
+      }
     }
     if (gains.length > 1) {
       const rest = element("details", "more-gains");
@@ -327,7 +385,7 @@ function prCard(pr) {
   }
   if (!pr.details.models.length) model.append(element("span", "missing", "Not reported"));
   heading.append(identity, author, element("span", "repo", repoName), status, model,
-    gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain, headlines),
+    gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain, headlines(pr.details.model_gain)),
     timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
   card.append(heading);
   card.addEventListener("toggle", () => {
@@ -438,7 +496,7 @@ function renderWeek() {
   $("week-range").textContent = weekStart + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
   $("week-stats").replaceChildren(miniStat("All PRs", recent.length, "submitted or merged", "all"), miniStat("Merged", merged.length, "", "merged"),
     miniStat("Submitted", submitted.filter(pr => pr.state === "submitted").length, "this week, still open", "submitted"),
-    miniStat("Best E2E", bestUplift(recent).replace(" E2E", "")));
+    miniStat("Best E2E", bestUplift(recent).replace(" E2E", ""), "highest PR geomean"));
   const items = recent.map(pr => {
     const item = element("li");
     const merging = sinceWeekStart(pr.merged_at);
@@ -447,7 +505,11 @@ function renderWeek() {
     const title = element("span", "week-title");
     title.append(link(shortRepo(pr.repo) + " #" + pr.number, pr.url), " " + pr.title);
     item.append(event, title, element("span", "week-author", "@" + pr.author));
-    if (pr.e2e_uplift != null) item.append(element("b", "week-gain", uplift(pr)));
+    if (pr.e2e_uplift != null) {
+      const gain = element("b", "week-gain", uplift(pr));
+      gain.title = upliftTitle(pr);
+      item.append(gain);
+    }
     return item;
   });
   if (!items.length) items.push(element("li", "missing", "No PRs submitted or merged in the last 7 days."));

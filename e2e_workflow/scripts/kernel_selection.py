@@ -124,8 +124,11 @@ def canonical_kernel_name(value):
     # `at::native::(anonymous namespace)::CatArrayBatchedCopy` becomes `at::native:: ::CatArray...`,
     # where the identifier probe below stops at the space and the last `::` segment is empty.
     text = re.sub(r"\s*::\s*", "::", text.strip())
-    match = re.match(r"[\w:]+", re.sub(r"^void\s+", "", text))
-    return re.sub(r"[^a-z0-9_]+", "", match.group(0).split("::")[-1].lower()) if match else ""
+    match = re.match(r"[\w:.]+", re.sub(r"^void\s+", "", text))
+    if not match:
+        return ""
+    token = re.sub(r"\.kd$", "", match.group(0).rstrip("."), flags=re.IGNORECASE)
+    return re.sub(r"[^a-z0-9_]+", "", token.split("::")[-1].split(".")[-1].lower())
 
 
 def _truncated_prefix(needle, haystack):

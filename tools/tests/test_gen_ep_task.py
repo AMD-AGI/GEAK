@@ -199,6 +199,10 @@ def ep_repo(tmp_path):
     (kdir / "include").mkdir()
     (kdir / "include" / "hip_custom_kernels.h").write_text("// h\n")
     (kdir / "test" / "example" / "gemm_fp16u2").mkdir(parents=True)
+    prof = tmp_path / "ep" / "bin" / "rocprofv3"
+    prof.parent.mkdir()
+    prof.write_text("#!/bin/sh\n")
+    prof.chmod(0o755)
     return tmp_path / "ep"
 
 
@@ -260,22 +264,28 @@ def test_fast_harness_without_test_cpp_exits_cleanly(monkeypatch, tmp_path, ep_r
 
 # -- matmul_nbits: numeric target with frozen gates + device-time perf ----------
 
-def test_matmul_nbits_row_is_a_gfx1151_numeric_target():
+def test_matmul_nbits_row_is_an_rdna_numeric_target():
     row = gen.find_op(gen.load_registry(), "matmul_nbits")
-    assert row["oracle"] == "numeric" and row["arches"] == ["gfx1151"]
-    assert "hip_matmul_nbits" in row["frozen_functions"]
+    assert row["oracle"] == "numeric" and row["arches"] == ["gfx1151", "gfx1201"]
+    assert {"hip_matmul_nbits", "hip_matmul_nbits_dp4a_group"} <= set(row["frozen_functions"])
+    assert "hip_matmul_nbits_quant_act_i8" in row["frozen_symbols"]
+    assert "hip_matmul_nbits_quant_act_i8" not in row["frozen_functions"]
     assert row["ep_env"] == {"HIPDNN_MATMUL_AUTOTUNE_MODE": "lookup"}
     ids = [c["id"] for c in row["perf"]["cases"]]
     assert len(ids) == len(set(ids)) >= 1
     for c in row["perf"]["cases"]:
         assert c["K"] % 32 == 0 and c.get("zp", "none") in ("none", "u8", "fp16")
+    assert any("group" in c for c in row["perf"]["cases"])
+    for arch in row["arches"]:
+        assert set(row["routing"]["arches"][arch]) == set(ids)
     fast = gen.find_op(gen.load_registry(), "matmul_nbits_fast")
     assert fast["oracle"] == "fast"
 
 
 def _numeric_args(ep_repo, out, *extra):
     return ("--op", "matmul_nbits", "--ep-repo", str(ep_repo), "--ep-dll", "/x/ep.so",
-            "--ep-build-cmd", "make k", "--out", str(out), *extra)
+            "--ep-build-cmd", "make k", "--out", str(out),
+            "--ep-rocprofv3", str(ep_repo / "bin" / "rocprofv3"), *extra)
 
 
 def test_numeric_task_vendors_abi_checker_and_perf_driver(monkeypatch, tmp_path, ep_repo):
@@ -451,6 +461,112 @@ def test_non_git_ep_tree_has_no_base_and_no_export_section(monkeypatch, tmp_path
     _main(monkeypatch, *_numeric_args(ep_repo, out))
     assert json.loads((out / "task_meta.json").read_text())["ep_base_sha"] is None
     assert "export-patch" not in (out / "README.md").read_text()
+
+
+# -- routing (dispatch-path check) ---------------------------------------------
+
+def _row(**over):
+    return {**json.loads(json.dumps(gen.find_op(gen.load_registry(), "matmul_nbits"))), **over}
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
+def test_numeric_meta_carries_the_routing_for_the_arch(monkeypatch, tmp_path, ep_repo, arch):
+    out = tmp_path / "o"
+    _main(monkeypatch, *_numeric_args(ep_repo, out, "--arch", arch))
+    meta = json.loads((out / "task_meta.json").read_text())
+    row = gen.find_op(gen.load_registry(), "matmul_nbits")
+    assert meta["arch"] == arch
+    assert meta["numeric"]["routing"] == {
+        "template_params": row["routing"]["template_params"],
+        "cases": row["routing"]["arches"][arch]}
+    assert meta["numeric"]["rocprofv3"] == str(ep_repo / "bin" / "rocprofv3")
+    assert _read(out / "scripts" / "ep_routing.py") == _read(os.path.join(TOOLS, "ep_routing.py"))
+    readme = (out / "README.md").read_text()
+    assert "under `rocprofv3`" in readme
+    assert "`matmul_nbits_gemv_dp4a_kernel<TILE_M>1>`" in readme
+    assert "N=4096+1024+1024 (one grouped op)" in readme
+
+
+def test_rows_without_routing_vendor_no_checker(monkeypatch, tmp_path, ep_repo):
+    out = tmp_path / "o"
+    _main(monkeypatch, "--op", "layer_norm", "--ep-repo", str(ep_repo),
+          "--ep-dll", "/x/ep.so", "--ep-build-cmd", "make k", "--out", str(out))
+    nm = json.loads((out / "task_meta.json").read_text())["numeric"]
+    assert nm["routing"] is None and nm["rocprofv3"] is None
+    assert not (out / "scripts" / "ep_routing.py").exists()
+
+
+def test_arch_without_routing_is_refused(tmp_path, ep_repo):
+    row = _row()
+    del row["routing"]["arches"]["gfx1151"]
+    with pytest.raises(SystemExit, match="no routing for gfx1151"):
+        gen.gen_numeric(row, "gfx1151", str(ep_repo / "hip-ep"), str(tmp_path / "o"),
+                        "/x/ep.so", "make k", [], rocprofv3=str(ep_repo / "bin" / "rocprofv3"))
+
+
+def test_routing_must_list_every_perf_case():
+    row = _row()
+    by_case = row["routing"]["arches"]["gfx1201"]
+    by_case["nope"] = by_case.pop("m4_q_proj_u8zp")
+    with pytest.raises(SystemExit, match=r"missing \['m4_q_proj_u8zp'\], unknown \['nope'\]"):
+        gen.validate_row(row)
+
+
+@pytest.mark.parametrize("spec,match", [
+    ("matmul_nbits_gemv_kernel<TILE_K=1>", "TILE_K, which is not in"),
+    ("matmul_nbits_gemv_kernel<TILE_M>x>", "integer bound"),
+    ("matmul_nbits_gemv_kernel<TILE_M", "expected name<P=v"),
+])
+def test_bad_routing_specs_are_rejected(spec, match):
+    row = _row()
+    row["routing"]["arches"]["gfx1201"]["m1_o_proj_fp16zp"] = [spec]
+    with pytest.raises(SystemExit, match=match):
+        gen.validate_row(row)
+
+
+def test_stale_routing_kernel_is_rejected(tmp_path, ep_repo):
+    row = _row()
+    row["routing"]["arches"]["gfx1201"]["m8_down_proj_nozp"] = ["RenamedWmmaKernel"]
+    with pytest.raises(SystemExit, match="RenamedWmmaKernel"):
+        gen.gen_numeric(row, "gfx1201", str(ep_repo / "hip-ep"), str(tmp_path / "o"),
+                        "/x/ep.so", "make k", [], rocprofv3=str(ep_repo / "bin" / "rocprofv3"))
+
+
+def test_rocprofv3_is_found_beside_the_eps_hip_runtime(tmp_path, monkeypatch):
+    lib = tmp_path / "rock" / "lib"
+    lib.mkdir(parents=True)
+    prof = tmp_path / "rock" / "bin" / "rocprofv3"
+    prof.parent.mkdir()
+    prof.write_text("#!/bin/sh\n")
+    prof.chmod(0o755)
+    monkeypatch.setattr(gen.shutil, "which", lambda name: "/opt/rocm/bin/rocprofv3")
+    assert gen.find_rocprofv3({"LD_LIBRARY_PATH": f"/nowhere:{lib}"}) == str(prof)
+    assert gen.find_rocprofv3({}) == "/opt/rocm/bin/rocprofv3"
+    assert gen.find_rocprofv3({}, "rel/rocprofv3") == os.path.abspath("rel/rocprofv3")
+
+
+def test_missing_rocprofv3_is_refused_for_a_routed_op(monkeypatch, tmp_path, ep_repo):
+    monkeypatch.setattr(gen.shutil, "which", lambda name: None)
+    args = [a for a in _numeric_args(ep_repo, tmp_path / "o")]
+    i = args.index("--ep-rocprofv3")
+    del args[i:i + 2]
+    with pytest.raises(SystemExit, match="--ep-rocprofv3"):
+        _main(monkeypatch, *args)
+
+
+@pytest.mark.parametrize("case,match", [
+    ({"id": "x", "M": 1, "K": 64}, "neither N nor group"),
+    ({"id": "x", "M": 1, "K": 64, "N": 8, "group": [8, 8]}, "a group is"),
+    ({"id": "x", "M": 4, "K": 64, "group": [8, 8]}, "a group is"),
+    ({"id": "x", "M": 1, "K": 64, "group": [8, 8], "zp": "fp16"}, "a group is"),
+    ({"id": "x", "M": 1, "K": 64, "group": [8]}, "a group is"),
+])
+def test_bad_perf_cases_are_rejected(case, match):
+    row = _row()
+    del row["routing"]
+    row["perf"]["cases"].append(case)
+    with pytest.raises(SystemExit, match=match):
+        gen.validate_row(row)
 
 
 def test_numeric_readme_describes_device_time_gates_and_env(monkeypatch, tmp_path, ep_repo):
