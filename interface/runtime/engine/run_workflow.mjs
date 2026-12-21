@@ -384,7 +384,10 @@ async function main() {
   let errMsg = null;
   try {
     result = await rt.runScript(resolvePath(scriptPath), topArgs, 0);
-    ok = true;
+    // A setup abort is a structured result. Preserve it for callers, but
+    // don't report a successful run when the kernel could not be timed.
+    ok = result?.validation_status !== 'no_baseline';
+    if (!ok) errMsg = result.reason || 'no_baseline';
   } catch (e) {
     errMsg = String(e && e.message || e);
     rt.log(`runtime ERROR: ${errMsg}`);

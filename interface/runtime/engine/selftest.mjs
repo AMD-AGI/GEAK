@@ -497,6 +497,30 @@ async function testCliExitsWithActiveTimers() {
   }
 }
 
+async function testCliNoBaseline() {
+  const dir = await mkdtemp(join(tmpdir(), 'geak-selftest-baseline-'));
+  try {
+    const wf = join(dir, 'wf.js');
+    const result = join(dir, 'result.json');
+    const metrics = join(dir, 'metrics.json');
+    const abort = { validation_status: 'no_baseline', reason: 'no frozen baseline' };
+    await writeFile(wf, `return ${JSON.stringify(abort)};\n`);
+    const runner = fileURLToPath(new URL('./run_workflow.mjs', import.meta.url));
+    const code = await new Promise((resolve) => {
+      execFile(process.execPath, [runner, wf, '--agent', 'claude',
+        '--result-file', result, '--metrics-file', metrics], { timeout: 5000 },
+      (err) => resolve(err ? err.code : 0));
+    });
+    eq(code, 1, 'no_baseline exits non-zero');
+    eq(JSON.parse(await readFile(result, 'utf8')), abort, 'no_baseline preserves the result');
+    const status = JSON.parse(await readFile(metrics, 'utf8'));
+    eq(status.ok, false, 'no_baseline reports failure in metrics');
+    eq(status.error, abort.reason, 'metrics include the abort reason');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await testSchemaUnit();
   await testConfig();
@@ -509,6 +533,7 @@ async function main() {
   await testRunScriptAndNesting();
   await testAgentCap();
   await testCliExitsWithActiveTimers();
+  await testCliNoBaseline();
 
   console.log(`\n${passed} checks passed, ${fails.length} failed.`);
   if (fails.length) process.exit(1);
