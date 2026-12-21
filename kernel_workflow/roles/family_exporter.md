@@ -2,7 +2,7 @@
 
 ## PHASE=export
 
-Package the verified Python callable from `LANE_WORKSPACE`, `PATCH` and its recorded `BASE_COMMIT`. Look up the source path and public Python entrypoint in the lane's COMMANDMENT, oracle and source binding. The single-file adapter supports a public Python function that calls the private kernels. Report an unsupported binding if the harness uses another ABI.
+Package the verified Python callable from `LANE_WORKSPACE`, `PATCH` and its recorded `BASE_COMMIT`. Look up the source path and public Python entrypoint in the lane's COMMANDMENT, oracle and source binding. Pass the supplied `ADAPTER` for every backend. For `kernel_package`, give the workspace-relative module defining the public function (for example `kernel_src/entry.py`). The exporter includes its whole top-level editable directory, including unchanged helpers and data. Keep the tree intact. A workspace-root Python module must be self-contained. Report unsupported native bindings and dependencies outside the editable tree.
 
 Run the following command in the lane's verified build environment. The tool reconstructs the patch in a private Git index at the specified commit and checks that the packaged module loads on its own. The canonical lane may have advanced several commits since this patch was measured.
 
@@ -14,7 +14,7 @@ python3 <FAMILY_TOOLS> export --workspace <LANE_WORKSPACE> \
 
 The exporter records its interpreter and installed package versions. Supply `--build-identity` only for additional execution requirements. Put extra package versions under `dependencies` and concrete build settings under `build_options`. Keep explanatory prose in the export notes.
 
-Return the emitted artifact record unchanged. The `python_reduction` adapter uses the workload's declared axes, such as `["rows","reduce_extent"]`, and keeps the reduction's own entrypoint and call arguments. Read the artifact and report each actual signature precondition as an axis name or index with `multiple_of`, `min` or `max`. An empty list allows all signatures in the partition. Return the tool's diagnostic on failure. The scheduler uses these preconditions to choose the farthest eligible frozen sibling in a subsequent step.
+Return the emitted artifact record unchanged, including its adapter and file extension. For a ZIP, inspect `manifest.json` and the sources under `src/` with Python's zipfile reader. Keep the workload's declared axes and call arguments. Report each actual signature precondition as an axis name or index with `multiple_of`, `min` or `max`. An empty list allows all signatures in the partition. Return the tool's diagnostic on failure. The scheduler uses these preconditions to choose the farthest eligible frozen sibling in a subsequent step.
 
 ```json
 {"exported":true,"reason":"","artifact":{"file":"...","source_path":"...","entrypoint":"...","source_digest":"...","build_identity":{},"base_commit":"...","patch_digest":"..."},"preconditions":[]}

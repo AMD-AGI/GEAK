@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 from statistics import median, stdev
 
+from family_package import LEGACY, PACKAGE, unpack
 from family_prepare import NeedDiscovery, prepare
 from family_registry import (
     StrategyRegistry,
@@ -57,7 +58,6 @@ ENUMS = {
     "warm_start": ["on", "off", "true", "false", "none", "reference", "return_after_read"],
 }
 KB_KNOBS = ("use_learned_kb", "update_experience", "warm_start")
-ADAPTERS = {"triton": "python_single_file", "gluon": "python_single_file", "python": "python_single_file"}
 USABLE = ("exported", "shape_specialized", "prior", "composed")
 GAP_STATUSES = ("no_candidate", "untested", "no_correct_candidate", "stock")
 
@@ -110,13 +110,33 @@ def safe_id(v):
     return isinstance(v, str) and SAFE_ID.fullmatch(v) is not None
 
 
-def verified_file(path, digest):
-    if not isinstance(digest, str) or not HEX64.fullmatch(digest):
-        return False
+def artifact_format(path):
+    return PACKAGE if Path(path).suffix == ".zip" else "python_single_file"
+
+
+def artifact_file_error(artifact, path):
+    path = Path(path)
     try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest
+        data = path.read_bytes()
     except OSError:
-        return False
+        return "artifact source bytes missing or digest mismatch"
+    if hashlib.sha256(data).hexdigest() != artifact.get("source_digest"):
+        return "artifact source bytes missing or digest mismatch"
+    if path.suffix not in (".py", ".zip"):
+        return "expected a Python module or a kernel package"
+    formats = (PACKAGE,) if path.suffix == ".zip" else LEGACY
+    if artifact.get("adapter", artifact_format(path)) not in formats:
+        return "artifact adapter does not match its file format"
+    if path.suffix == ".zip":
+        try:
+            unpack(data, artifact.get("entrypoint"), artifact.get("source_path"))
+        except ValueError as exc:
+            return f"invalid kernel package: {exc}"
+    return None
+
+
+def compatible_artifact(artifact, path):
+    return artifact.get("adapter") in (*LEGACY, PACKAGE) and not artifact_file_error(artifact, path)
 
 
 def fnum(v, default, ok):
@@ -604,9 +624,9 @@ class Family:
             key = f"unresolved:{c['id']}" if c["unresolved"] else canon(key_obj)
             p = next((x for x in parts if x["key"] == key), None)
             if not p:
-                adapter = None if c["unresolved"] else ADAPTERS.get(c["target_language"])
-                if adapter and low(key_obj.get("op_kind") or self.operator) in ("reduce", "reduction"):
-                    adapter = "python_reduction"
+                # The backend constrains generation, never eligibility for shared
+                # search. Verify the actual callable and its package at export.
+                adapter = None if c["unresolved"] else PACKAGE
                 p = {"partition_id": f"p{len(parts) + 1}", "key": key, "contract": key_obj, "configs": [],
                      "adapter": adapter, "prior": []}
                 parts.append(p)
@@ -634,7 +654,7 @@ class Family:
                 sources.append(Path(self.state["prior_manifest_dir"]) / a["path"])
             if text(a.get("abs_path")):
                 sources.append(Path(a["abs_path"]))
-            source = next((p for p in sources if p.is_absolute() and verified_file(p, a.get("source_digest"))), None)
+            source = next((p for p in sources if p.is_absolute() and compatible_artifact(a, p)), None)
             if source is not None and obj0(a.get("build_identity")):
                 self.prior_arts[a["artifact_id"]] = {**a, "abs_path": source.resolve().as_posix()}
             else:
@@ -646,7 +666,7 @@ class Family:
             for e in self.prior_entries:
                 art = self.prior_arts[e["artifact_id"]]
                 if (canon(e.get("contract")) == pc and e.get("target") and (not self.gfx or e.get("target") == self.gfx)
-                        and art.get("language") == p["contract"]["target_language"] and art.get("adapter") == p["adapter"]
+                        and art.get("language") == p["contract"]["target_language"]
                         and art.get("task", "") == p["contract"]["task"] and art.get("mode", "optimize") == p["contract"]["mode"]
                         and (not art.get("only_signature") or any(c["signature"] == art["only_signature"] for c in p["configs"]))
                         and e["artifact_id"] not in p["prior"]):
@@ -669,12 +689,19 @@ class Family:
 
     def load_registry(self, p):
         exact, portable = [], []
-        for sid, artifact, target, signature, evidence, origin in self.registry.candidates(self.compatibility(p), self.gfx):
-            aid = "registry-" + digest([self.compatibility(p), sid])
+        compatibility = self.compatibility(p)
+        # Old registries indexed single-file artifacts by the export adapter.
+        # Read those keys too, while keeping the language, ABI and task constraints.
+        legacy = "python_reduction" if low(p["contract"].get("op_kind") or self.operator) in (
+            "reduce", "reduction") else "python_single_file"
+        keys = (compatibility, {**compatibility, "adapter": legacy})
+        records = (row for key in keys for row in self.registry.candidates(key, self.gfx))
+        for sid, artifact, target, signature, evidence, origin in records:
+            aid = "registry-" + digest([compatibility, sid])
             if artifact.get("only_signature") and not any(c["signature"] == artifact["only_signature"] for c in p["configs"]):
                 continue
             if aid not in self.prior_arts:
-                if not verified_file(artifact["abs_path"], artifact["source_digest"]):
+                if not compatible_artifact(artifact, artifact["abs_path"]):
                     self.import_errors.append(f"missing or corrupt registry artifact {aid}")
                     continue
                 self.prior_arts[aid] = artifact
@@ -793,6 +820,9 @@ class Family:
             "HARD REQUIREMENT: keep the entrypoint and its call signature unchanged and keep every shape value a runtime "
             "argument; never bake this config's shape into constants. State any precondition the kernel needs (for example "
             "an even M) in your final report." if sib else "",
+            "Keep the public Python function and its private sources together in the editable implementation "
+            "directory (normally kernel_src/). Use package-relative imports for helpers. The whole directory "
+            "must load independently of this workspace." if sib else "",
             "Measure the proposed strategies within the lane budget using the caller's ABI and frozen benchmark. "
             "Report which alternatives were measured." if sib and any(g["strategy"] for g in hypotheses) else "",
             *[f"planner strategy hypothesis {g['group_id']}: {g['strategy']} {g['reasoning']} {g['config_hints'].get(c['id'], '')}".rstrip()
@@ -923,13 +953,12 @@ class Family:
             return "artifact has no build identity"
         if not rel or Path(rel).is_absolute() or "\\" in rel or rel.startswith("/") or ".." in Path(rel).parts:
             return "artifact source_path must be relative to the workspace"
-        if not verified_file(path, a.get("source_digest")):
-            return "artifact source bytes missing or digest mismatch"
-        return None
+        return artifact_file_error(a, path)
 
     def artifact_of(self, a, p):
         return {"file": a["file"].strip(), "source_path": a["source_path"].strip(), "entrypoint": a["entrypoint"].strip(),
-                "source_digest": a["source_digest"], "build_identity": obj0(a.get("build_identity")), "adapter": p["adapter"],
+                "source_digest": a["source_digest"], "build_identity": obj0(a.get("build_identity")),
+                "adapter": a.get("adapter", artifact_format(a["file"])),
                 "language": p["contract"]["target_language"]}
 
     def sibling_for(self, origin, p, preconditions):
@@ -963,7 +992,7 @@ class Family:
                               "preconditions": [x for x in a.get("preconditions") or [] if is_obj(x)],
                               "artifact": {"file": a["abs_path"], "source_path": a["source_path"], "entrypoint": a["entrypoint"],
                                            "source_digest": a["source_digest"], "build_identity": obj0(a.get("build_identity")),
-                                           "adapter": p["adapter"], "language": p["contract"]["target_language"],
+                                           "adapter": a["adapter"], "language": p["contract"]["target_language"],
                                            "prior_artifact_id": aid}})
         lane_order = [c["id"] for c in self.configs if obj0(self.gen.get(c["id"])).get("role") in ("representative","specialized")]
         lane_order += [r["config_id"] for r in self.lanes if r.get("role") == "gap_fill" and r.get("config_id") in self.gen]
@@ -1004,9 +1033,9 @@ class Family:
             if not inc or not self.frozen(cid) or selections[cid]["status"] == "selected":
                 continue
             p = self.part_of[cid]
-            if (not self.shared(p) or inc.get("adapter") != p["adapter"] or not text(inc.get("file"))
+            if (not self.shared(p) or not text(inc.get("file"))
                     or not text(inc.get("source_path")) or not text(inc.get("entrypoint"))
-                    or not verified_file(inc["file"], inc.get("source_digest"))):
+                    or not compatible_artifact(inc, inc["file"])):
                 continue
             # An already verified prior candidate for these exact bytes can be carried forward.
             existing = next((x for x in self.cands if self.pass_on(x, c) and x["status"] in USABLE
@@ -1169,7 +1198,7 @@ class Family:
         """
         a = cand["artifact"]
         build = a["build_identity"]
-        if a.get("adapter") not in ("python_single_file", "python_reduction") or not obj0(build.get("environment")):
+        if a.get("adapter") not in (*LEGACY, PACKAGE) or not obj0(build.get("environment")):
             return build
         origin = self.frozen_info.get(cand.get("origin_config"), {})
         runtime = obj0(origin.get("harness_identity")).get("runtime")
@@ -1310,7 +1339,7 @@ class Family:
         incumbent_reason = text(R.get("incumbent_reason"))
         if incumbent is not None:
             reference = "incumbent_unavailable"
-            if (incumbent.get("adapter") in ("python_single_file", "python_reduction") and HEX64.fullmatch(str(inc_digest or ""))
+            if (incumbent.get("adapter") in (*LEGACY, PACKAGE) and HEX64.fullmatch(str(inc_digest or ""))
                     and all(R.get(k) == inc_digest for k in inc_hashes) and all(pos(r.get("incumbent_ms")) for r in pc)):
                 try:
                     if evidence_dir is not None:
@@ -1367,7 +1396,7 @@ class Family:
                 or ev.get("incumbent") != c.get("incumbent")):
             return None
         incumbent = c.get("incumbent")
-        if incumbent and (not text(incumbent.get("file")) or not verified_file(incumbent["file"], incumbent.get("source_digest"))):
+        if incumbent and (not text(incumbent.get("file")) or not compatible_artifact(incumbent, incumbent["file"])):
             return None
         result = self.judge_replay(cand, c, {**ev, "status": "pass"})
         return result if result["status"] == "pass" else None
@@ -1492,8 +1521,7 @@ class Family:
         fz = self.frozen_info[c["id"]]
         a = cand["artifact"]
         return {"type": "replay", "id": self.cell(cand, c), "lock": c["id"], "inputs": {
-            "ARTIFACT": {"candidate_id": cand["candidate_id"], "file": a["file"], "source_digest": a["source_digest"],
-                         "entrypoint": a["entrypoint"], "source_path": a["source_path"]},
+                "ARTIFACT": {"candidate_id": cand["candidate_id"], **a},
             "CONFIG": {"config_id": c["id"], "signature": c["signature"], "workspace": fz["workspace"],
                        "commandment_path": fz["commandment_path"], "eval_dir": fz["eval_dir"],
                        "oracle_digest": fz["oracle_digest"], "harness_identity": fz["harness_identity"],
@@ -1521,8 +1549,7 @@ class Family:
                 return {**base, "status": status, "selected": fallback, "reason": reason, **extra}
 
             if not self.shared(p):
-                return end("lane_only", f"no export adapter for {c['target_language']}" if c["signature"]
-                           else "no signature: cannot be dispatched")
+                return end("lane_only", "unresolved contract: " + ", ".join(c["unresolved"]))
             if not self.frozen(c["id"]):
                 return end("freeze_failed", obj0(self.frozen_info.get(c["id"])).get("reason") or "never frozen")
             tried = [x for x in self.cands if x["status"] in USABLE and c["id"] in x["eligible"]]

@@ -304,8 +304,8 @@ the following steps.
    replay), and a freeze-only lane (`stop_after: "benchmark"`: Setup, Benchmark and a repeated stock
    baseline, nothing else) on every other config. `roles/operator_family_planner.md` adds strategy
    hints inside partitions; an invalid plan falls back to one group per partition.
-4. **Exports** each candidate (`roles/family_exporter.md`, `scripts/family_tools.py export`): one
-   self-contained source file plus its sha256, checked for correctness on the frozen sibling farthest
+4. **Exports** each candidate (`roles/family_exporter.md`, `scripts/family_tools.py export`) as a
+   Python kernel package or self-contained module, checked for correctness on the frozen sibling farthest
    from its origin. A candidate that fails there is `shape_specialized` and serves only its own config.
 5. **Replays** run correctness and timing in disposable copies of each frozen workspace.
    `family_tools.py run-bound` records the entrypoint and source bytes executed. Each timing
@@ -364,7 +364,7 @@ Rules the dispatcher enforces:
   `warm_start` and `apply_to_original` are accepted there (`defaults` may also carry `gpu_ids`, used
   when the call has none). Parent `mode`, `target_language`, `budget`, `task` and the KB switches are
   ignored for explicitly supplied families. `target_language` must resolve for every config: it selects the warm-start KB
-  page and the export adapter.
+  page and constrains generation. Every backend uses the same export interface.
 - `mode` is `optimize` or `author` per config. Parent `mode: "bakeoff"` is rejected.
 - `apply_to_original` is always `"false"`. Each job writes only to `<eval_dir>/configs/<id>/lane` or
   `<eval_dir>/configs/<id>/freeze`; artifacts go to `<eval_dir>/artifacts/`, replay logs to `<eval_dir>/replay/`.
@@ -402,6 +402,48 @@ and returns as the same objects:
 | `dispatch_manifest.json` | `revision`, `artifacts` (relative `path`, `abs_path`, `entrypoint`, sha256), exact `entries` with their evidence, `inventory`, `fallback`; written only when it validates |
 | `family_results.json` | one record per config (lane, freeze, selection), summary counts, manifest status, inventory diff |
 | `family_report.md` | rendered by the writer from the JSON files; the JSON is authoritative |
+
+#### Shared search with multiple source files
+
+For a cold search, give compatible signatures one shared contract and a generation backend.
+This example assumes an eager BF16 GEMM with the stated ABI. Use the real task's interface,
+layout and graph requirements. The task's oracle must support all three signatures.
+
+```js
+family_spec: {
+  family_id: "gemm_bf16", operator: "gemm",
+  defaults: {mode: "author", target_language: "flydsl"},
+  deployment: {signature_axes: ["M", "N", "K"]},
+  initial_lanes: 1, max_lanes: 1,
+  inventory: {
+    config: {
+      kernel_path: "/abs/tasks/gemm",
+      op_spec: {abi: "gemm(A,B)", dtype: "bf16", layout: "row_major"},
+      contract: {graph: {execution: "eager"}}
+    },
+    records: [{M:16,N:2048,K:1024}, {M:48,N:2048,K:1024}, {M:512,N:2048,K:1024}]
+  }
+}
+```
+
+With no prior candidates this starts one representative and two freeze-only jobs.
+`max_lanes: 1` deliberately caps full optimization at one lane. Omit that cap to allow
+budgeted recovery. Check `family_plan.json` for `shared_search`, `representatives` and
+`configs[].unresolved`. Check `dispatch_manifest.json` for exact entries sharing an
+`artifact_id`. Each entry still requires its own qualifying measurements.
+
+Define the public Python function in the bound source module. Keep private files in the
+same dedicated top-level tree, typically `kernel_src/`. Prefer relative imports. The
+`kernel_package` exporter reconstructs the full tree at the recorded Git base plus patch,
+including unchanged helpers and data. The SHA256 of `kernel.zip` covers the entrypoint,
+relative paths and file contents. A workspace-root entry must be self-contained and is
+exported as a single `.py`. Old single-file manifests and registries remain readable.
+
+Replay binds the function in the sibling's editable module, verifies its execution and
+checks the package files. Dispatch requires `family_package.py` alongside `geak_dispatch.py`.
+Both loaders isolate packages with identically named helpers and require the runtime
+dependencies to be installed. Native build orchestration, precompiled binary packages
+and competition across requested backends are outside this path.
 
 #### Reuse across workloads
 

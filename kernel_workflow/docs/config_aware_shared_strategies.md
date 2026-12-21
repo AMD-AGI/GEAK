@@ -27,9 +27,9 @@ flowchart LR
 | Path | What receives a full optimization lane? | How results are used |
 | --- | --- | --- |
 | Earlier config-aware patch `1fc82229`, through baseline `6694b3ae` | Every config. Planner labels such as `shared_kernel` and `per_signature` were hints. | `implementation_catalog.json` recorded each optimized config's patch and stock speedup. Sibling replay and incumbent timing were unavailable. |
-| Default `config_aware=true` or `on` with a supported adapter | Representatives of each compatible partition, followed by budgeted gap or recovery lanes. Other configs run Setup and Benchmark only. Compatible prior artifacts can defer all initial generation in a partition. | Each config independently selects among candidates verified on its own frozen cases. Exact dispatch entries may point to different implementations or share an artifact. |
+| Default `config_aware=true` or `on` with a resolved contract | Representatives of each compatible partition, followed by budgeted gap or recovery lanes. Other configs run Setup and Benchmark only. Compatible prior artifacts can defer all initial generation in a partition. | Each config independently selects among candidates verified on its own frozen cases. Exact dispatch entries may point to different implementations or share an artifact. |
 | `specialize_configs` | Each requested config receives a full independent lane. The value `"all"` reserves one per config. | Exact-only exports compete against the deployed winner and compatible shared strategies. |
-| Family config with unresolved requirements or no adapter | Each such config gets its own ordinary lane. | The family records `lane_only`. Its patch requires an adapter and verification before publication. |
+| Family config with unresolved requirements | Each such config gets its own ordinary lane. | The family records `lane_only` and lists the missing contract fields. |
 | `config_aware` omitted or disabled | The original optimize, author or bake-off workflow. | Standalone behavior is independent of family search and the registry. |
 
 For five compatible configs with no prior artifacts, the default `initial_lanes=1` launches one representative and four freeze jobs. Setting `initial_lanes=5` launches five representatives, **all with the sibling portability requirement**. It cannot reproduce the earlier independent searches. Inspect `family_plan.json` for `shared_search`, `representatives` and `prior_artifacts`, then `family_selection.json` for measured winners and gaps. [Scheduling](../scripts/family_search.py) · [Dispatcher](../kernel_workflow.js) · [Planner](../roles/operator_family_planner.md)
@@ -138,7 +138,7 @@ For example, a shared GEMM might beat stock at both `M=48` and `M=256`. If a ver
 | `reference` | Stock and incumbent times on the same protocol, or why the incumbent is unavailable, plus \(r\), \(k\), \(\varepsilon_c\). |
 | `harness` | Oracle digest, harness source digest, timing basis, hardware and runtime identity. |
 
-For existing GEAK patches, reconstruct each candidate against its own recorded base and export the runnable source. Deduplicate identical source bytes by digest while preserving entrypoint, build identity and eligibility constraints. Distinct winning kernels for different signatures stay separate artifacts, and the manifest maps each signature to its own. A generated wrapper is used only when several strategies serve one signature under runtime guards (see [Selecting several strategies within one config](#selecting-several-strategies-within-one-config)). For the single-file pilot, package the wrapper and its private kernels together, hash that file, and test the exact bytes the manifest will load.
+For existing GEAK patches, reconstruct each candidate against its own recorded base and export the runnable source. Deduplicate identical source bytes by digest while preserving entrypoint, build identity and eligibility constraints. Distinct winning kernels for different signatures stay separate artifacts, and the manifest maps each signature to its own. A generated wrapper is used only when several strategies serve one signature under runtime guards (see [Selecting several strategies within one config](#selecting-several-strategies-within-one-config)). The shared `kernel_package` exporter packages the complete editable source tree under a Python entrypoint. The package digest covers its manifest, relative paths and file bytes. Frozen replay and dispatch load the same verified implementation under a private module namespace. [Multiple source files and scheduling example](../README.md#shared-search-with-multiple-source-files)
 
 Rank correct candidates by repeated absolute time on the same config and timing basis. Require a win over the reference as defined in [Tolerances](#tolerances) and reject any material regression against stock. Keep a valid incumbent when the comparison is unavailable or the challenger fails either check. Among equivalent qualifying challengers, prefer one that already serves other configs. Record the per-config cost of sharing. Reject a merge that would hide a material per-config regression behind a good family average.
 
@@ -253,7 +253,7 @@ The current scheduler validates frozen cases, execution receipts from correctnes
 
 The registry pins a consistent set of observations and the active workload revision for each evaluation directory. Use a fresh directory for a new run. `prior_manifest` accepts a parsed snapshot for the same workload and family. `prior_manifest_dir` locates revision-relative files. Legacy `implementation_catalog.json` inputs use `legacy_catalog` and `legacy_sources`. [Registry and rollback](../scripts/family_registry.py) · [Lifecycle tests](../scripts/tests/test_family_registry.py)
 
-The single-file incumbent adapter requires a deployed file, content digest, editable source path and entrypoint. Timing controls include `noise_k` (default 2), `noise_repeats` (default 3) and `min_improve` (default 0.02).
+An incumbent Python package or module requires a deployed file, content digest, editable source path and entrypoint. Timing controls include `noise_k` (default 2), `noise_repeats` (default 3) and `min_improve` (default 0.02).
 
 The six-shape GEMM and independent reduction experiments described above are external GPU acceptance checks. The in-tree regressions exercise family scheduling, artifact replay, publication and exact dispatch on CPU.
 
@@ -263,7 +263,7 @@ Non-goals:
 
 - Range dispatch. Entries stay exact until the range requirements above are met.
 - Integrating the resolver into model repositories.
-- Backends without an export adapter. Each of their configs gets its own lane, or uses the workload fallback.
+- Standalone native builds, precompiled binary packages and competition across requested backends.
 - Reusing Artemis manifests, kernels or tuning parameters.
 
 Open questions:

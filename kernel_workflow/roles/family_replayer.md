@@ -10,6 +10,11 @@ Measure `ARTIFACT` on the cases from `CONFIG`. Inputs include `REPLAY_DIR`, `REP
 
 ## Correctness and timing
 
+For `kernel_package`, give `run-bound` the complete ZIP and its SHA256. Use the existing
+editable Python module path from this sibling's harness. The tool binds the callable there,
+loads its private sources in isolation and observes the actual packaged function. Keep the
+package digest in all receipts. Never flatten the package or copy helpers from another lane.
+
 Wrap the frozen CORRECTNESS command as follows. The tool installs the verified source bytes into the config's editable source path in the disposable workspace and records a Python call to code compiled from those bytes. For a combined runner add `--scope relative_runner.py:function[:line]` naming the oracle's candidate correctness callsite. The tool observes child interpreters launched by the command. A binding or subprocess failure exits nonzero.
 
 ```sh
@@ -24,7 +29,7 @@ Scope each timing receipt to the harness's actual candidate timing callsite with
 
 ## Incumbent comparison
 
-If `INCUMBENT` (also supplied in `CONFIG.incumbent`) is a `python_single_file` or `python_reduction` artifact with a file, SHA256 and public entrypoint, create a second clean scratch workspace. Repeat the same correctness check and all timing runs with this artifact, under the same protocol. Save its receipts under `REPLAY_DIR/incumbent/correctness.json` and `REPLAY_DIR/incumbent/timing_1.json` through `timing_<REPEATS>.json`. Candidate receipts stay directly under `REPLAY_DIR` with the same names and one-based repeat numbering. Record an `incumbent_ms` median for every case. An absent or unsupported adapter, digest mismatch, correctness failure, missing case or failed incumbent run leaves the reference unavailable. Give `incumbent_reason` and omit incumbent measurements.
+For a `kernel_package`, `python_single_file` or `python_reduction` incumbent with a file, SHA256 and public entrypoint, create a second clean scratch workspace. Repeat the same correctness check and all timing runs with this artifact, under the same protocol. Save its receipts under `REPLAY_DIR/incumbent/correctness.json` and `REPLAY_DIR/incumbent/timing_1.json` through `timing_<REPEATS>.json`. Candidate receipts stay directly under `REPLAY_DIR` with the same names and one-based repeat numbering. Record an `incumbent_ms` median for every case. An absent or unsupported adapter, digest mismatch, correctness failure, missing case or failed incumbent run leaves the reference unavailable. Give `incumbent_reason` and omit incumbent measurements.
 
 ## Guarded compositions
 

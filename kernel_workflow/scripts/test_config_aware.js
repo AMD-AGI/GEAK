@@ -379,7 +379,7 @@ const laneCall = (trace, id, kind) => trace.workflowCalls.find((c) => c.args.eva
   {
     const { r, trace } = await runFam({});
     const p = r.plan.partitions;
-    ok(p.length === 1 && p[0].shared_search && p[0].adapter === 'python_single_file' && p[0].representatives.join() === 'm4',
+    ok(p.length === 1 && p[0].shared_search && p[0].adapter === 'kernel_package' && p[0].representatives.join() === 'm4',
       'one partition; default initial_lanes=1 picks the medoid m4', JSON.stringify(p.map((x) => x.representatives)));
     ok(p[0].boundary.join() === 'm1,m16', 'the boundary pair is recorded', JSON.stringify(p[0].boundary));
     const gen = laneCall(trace, 'm4', 'lane');
@@ -411,13 +411,22 @@ const laneCall = (trace, id, kind) => trace.workflowCalls.find((c) => c.args.eva
     const { r, trace } = await runFam({ family_spec: s, gpu_ids: '0,1,2,3' });
     const parts = r.plan.partitions;
     ok(parts.length === 4, 'contract, missing signature and language each split a partition', JSON.stringify(parts.map((x) => x.config_ids)));
-    ok(sel(r, 'nosig').status === 'lane_only' && sel(r, 'm8').status === 'lane_only' && laneCall(trace, 'nosig', 'lane') && laneCall(trace, 'm8', 'lane'),
-      'an unresolved config and a language without an adapter run their own lanes and are lane_only');
+    ok(sel(r, 'nosig').status === 'lane_only' && sel(r, 'm8').status === 'selected' &&
+      laneCall(trace, 'm8', 'lane').args.family_config.id === 'm8',
+      'unresolved configs stay isolated while any backend can export a Python callable');
     ok(!replays(trace).some((x) => /@m4$/.test(x) && !/^m4\./.test(x)) && !replays(trace).some((x) => /^m4\./.test(x) && !/@m4$/.test(x)),
       'a candidate is never replayed across a partition', JSON.stringify(replays(trace)));
-    const plain = laneCall(trace, 'm8', 'lane');
+    const plain = laneCall(trace, 'nosig', 'lane');
     ok(plain.args.config_aware == null && !plain.args.family_config && !plain.args.family_siblings && !plain.args.stop_after && !/HARD REQUIREMENT/.test(plain.args.task),
       'a lane outside shared search gets no family arguments');
+  }
+  {
+    const s = spec({ defaults: {mode:'author',target_language:'flydsl'}, configs:[16,48,512].map(m => mcfg(m)) });
+    const {r, trace} = await runFam({family_spec:s});
+    ok(r.plan.partitions.length === 1 && r.plan.partitions[0].shared_search &&
+      trace.workflowCalls.filter(c => c.args.stop_after === 'benchmark').length === 2 &&
+      r.summary.lanes_started === 1 && r.summary.manifest_entries === 3 && r.manifest.artifacts.length === 1,
+      'one FlyDSL representative covers three exact signatures with one verified winner');
   }
   {
     const s = spec({ configs: [mcfg(1), mcfg(2), mcfg(4, { contract: { semantics: { precision: 'fp8' } } })] });

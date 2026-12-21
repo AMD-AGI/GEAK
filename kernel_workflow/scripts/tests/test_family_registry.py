@@ -23,7 +23,7 @@ def scenario(root, run, workload, shapes, **settings):
             "strategy_registry_dir": (root / "registry").as_posix()}
 
 
-def simulate(state, *, runtime="1", timings=None, weight=1):
+def simulate(state, *, runtime="1", timings=None, weight=1, exporter=None):
     calls = []
     for _ in range(30):
         response = fs.step(state)
@@ -49,6 +49,8 @@ def simulate(state, *, runtime="1", timings=None, weight=1):
             inputs = job["inputs"]
             if kind == "plan":
                 answer = None
+            elif kind == "export" and exporter:
+                answer = {"exported": True, "preconditions": [], "artifact": exporter(inputs)}
             elif kind == "export":
                 file = Path(inputs["ARTIFACT_DIR"]) / "gemm.py"
                 file.parent.mkdir(parents=True, exist_ok=True)

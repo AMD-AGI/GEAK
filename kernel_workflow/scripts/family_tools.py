@@ -28,9 +28,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import family_package as package
 from workspace_sources import FROZEN, within  # noqa: E402
 
-ADAPTERS = {"python_single_file", "python_reduction"}
+ADAPTERS = {package.PACKAGE, *package.LEGACY}
 ORACLE_FILES = ("unittest.py", "meta.json", "reference_io.pt")
 ORACLE_DIRS = ("baseline_src", "baseline_ref", "baseline_overlay")
 
@@ -47,7 +48,8 @@ def relative_source(source_path: str) -> Path:
     rel = Path(source_path)
     if not rel.parts or rel.anchor or ".." in rel.parts or "\\" in source_path:
         raise ValueError(f"source path must be relative and stay inside the workspace: {source_path!r}")
-    if set(rel.parts) & (set(FROZEN) | set(ORACLE_FILES) | {".git"}):
+    if {part.lower() for part in rel.parts} & (set(FROZEN) | set(ORACLE_FILES) |
+            {".git", ".geak", "cases.py", "leg_runner.py", "harness_lib.py", "commandment.md"}):
         raise ValueError(f"source path is a frozen oracle file: {source_path}")
     return rel
 
@@ -114,7 +116,7 @@ def check_single_file(text: str, entrypoint: str, workspace_modules: set[str]) -
     return problems
 
 
-def patched_source(workspace: Path, patch: Path, base: str, source: str) -> tuple[bytes, str]:
+def patched_source(workspace: Path, patch: Path, base: str, source: str, package_root=None):
     """Apply a patch against its recorded base in a private index and object store."""
     def git(*argv, env=None):
         result = subprocess.run(["git", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
@@ -136,12 +138,46 @@ def patched_source(workspace: Path, patch: Path, base: str, source: str) -> tupl
         git("read-tree", base, env=env)
         git("apply", "--cached", "--binary", "--whitespace=nowarn", "--", str(patch.resolve(strict=True)), env=env)
         changed = git("diff", "--cached", "--name-only", "-z", base, env=env).split(b"\0")
+        if package_root:
+            prefix = (package_root + "/").encode()
+            if not changed[:-1] or any(not path.startswith(prefix) for path in changed[:-1]):
+                raise ValueError("package patch must change only the editable source tree")
+            # Read the entire index subtree, including unchanged dependencies. A newer
+            # working tree might have different helpers or even a different file set.
+            files = {}
+            for item in git("ls-files", "--stage", "-z", "--", package_root, env=env).split(b"\0")[:-1]:
+                info, path = item.split(b"\t", 1)
+                mode, oid, stage = info.split()
+                if mode not in (b"100644", b"100755") or stage != b"0" or not path.startswith(prefix):
+                    raise ValueError("package requires regular, unambiguous Git sources")
+                name = relative_source(path.decode()).relative_to(package_root).as_posix()
+                files[name] = git("cat-file", "blob", oid.decode(), env=env)
+            return files, base
         if changed != [source.encode(), b""]:
             raise ValueError("single-file export requires exactly one changed source: " + repr(changed[:-1]))
         mode = git("ls-files", "--stage", "--", source, env=env).split(b" ", 1)[0]
         if mode not in (b"100644", b"100755"):
             raise ValueError("patch did not produce a regular source file")
         return git("show", ":" + source, env=env), base
+
+
+def package_files(root):
+    files = {}
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("package root must be an editable directory")
+    for path in root.rglob("*"):
+        rel = path.relative_to(root)
+        if "__pycache__" in rel.parts:
+            continue
+        if path.is_symlink():
+            raise ValueError(f"package contains a symlink: {rel}")
+        if path.is_dir():
+            continue
+        relative_source(rel.as_posix())
+        if not path.is_file():
+            raise ValueError(f"package member is not a regular file: {rel}")
+        files[rel.as_posix()] = path.read_bytes()
+    return files
 
 
 def import_check(source: Path, workspace: Path, entrypoint: str):
@@ -182,28 +218,43 @@ def export(args) -> dict:
     base = getattr(args, "base_commit", None)
     if bool(patch) != bool(base):
         raise ValueError("provide --patch and --base-commit together")
-    if patch:
-        data, base = patched_source(workspace, patch, base, rel.as_posix())
+    # A workspace-root entry keeps the standalone-file path. Never sweep the
+    # entire task (including its frozen oracle) into a package.
+    root = rel.parts[0] if args.adapter == package.PACKAGE and len(rel.parts) > 1 else None
+    if root:
+        package.checked_path(rel.as_posix())
+        if patch:
+            files, base = patched_source(workspace, patch, base, rel.as_posix(), root)
+        else:
+            files = package_files(workspace / root)
+        data = package.pack(rel.as_posix(), args.entrypoint, files)
+        package.unpack(data, args.entrypoint, rel.as_posix())
+        name = "kernel.zip"
     else:
-        data = source.read_bytes()
-    problems = check_single_file(data.decode("utf-8"), args.entrypoint, local_modules(workspace, source.parent))
-    if problems:
-        raise ValueError("not a self-contained single-file callable: " + "; ".join(problems))
+        if patch:
+            data, base = patched_source(workspace, patch, base, rel.as_posix())
+        else:
+            data = source.read_bytes()
+        problems = check_single_file(data.decode("utf-8"), args.entrypoint, local_modules(workspace, source.parent))
+        if problems:
+            raise ValueError("not a self-contained single-file callable: " + "; ".join(problems))
+        name = source.name
     out = args.out_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    target = out / source.name
+    target = out / name
     build = json.loads(args.build_identity) if args.build_identity else {}
     if not isinstance(build, dict):
         raise ValueError("--build-identity must be a JSON object")
     build["environment"] = environment_identity("cpu")[1]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        staged = Path(tmp) / source.name
+        staged = Path(tmp) / name
         staged.write_bytes(data)
         import_check(staged, workspace, args.entrypoint)
         staged.replace(target)
+    adapter = args.adapter if root or args.adapter in package.LEGACY else "python_single_file"
     record = {
         "file": str(target), "source_path": rel.as_posix(), "entrypoint": args.entrypoint,
-        "source_digest": sha256(target), "adapter": args.adapter, "build_identity": build,
+        "source_digest": sha256(target), "adapter": adapter, "build_identity": build,
     }
     if axes is not None:
         record["signature_axes"] = axes
@@ -221,13 +272,43 @@ def bind(args) -> dict:
     workspace = args.workspace.resolve(strict=True)
     rel = relative_source(args.source_path)
     target = workspace / rel
-    if target.is_symlink():
+    if target.is_symlink() or any(p.is_symlink() for p in target.parents if p.is_relative_to(workspace)):
         raise ValueError(f"refusing to write through a symlink: {target}")
     if not within(target.parent.resolve(), workspace):
         raise ValueError(f"source path leaves the workspace: {target}")
     relative_source(target.resolve().relative_to(workspace).as_posix())
     if not target.is_file():
         raise ValueError(f"editable source is missing from the frozen workspace: {target}")
+    if artifact.suffix == ".zip":
+        data = artifact.read_bytes()
+        if hashlib.sha256(data).hexdigest() != args.digest:
+            raise ValueError("package changed during binding")
+        original, entry, files = package.unpack(data, args.entrypoint)
+        # Bind ONE module, even for a sibling with a different source filename.
+        # Private modules are never overlaid on a sibling's existing dependencies.
+        # Repeated timings in one scratch workspace must bind the same path.
+        # Python may reuse a timestamp-based .pyc for two same-size bindings
+        # written in the same second.
+        directory = target.parent / (".geak-package-" + args.digest)
+        root = directory / "src"
+        if directory.is_symlink():
+            raise ValueError("refusing to bind through a package symlink")
+        if directory.exists():
+            if package_files(root) != files:
+                raise ValueError("previously bound kernel package has changed")
+        else:
+            directory.mkdir()
+            package.materialize(root, files)
+        hashes = package.file_hashes(files)
+        loader = Path(package.__file__).resolve()
+        shim = (f"import runpy as _runpy\n"
+                f"{args.entrypoint} = _runpy.run_path({str(loader)!r})['load_tree']("
+                f"{str(root)!r}, {original!r}, {entry!r}, {args.entrypoint!r}, {hashes!r})\n")
+        with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as staged:
+            staged.write(shim)
+        Path(staged.name).replace(target)
+        return {"bound": str(root / entry), "sha256": hashes[entry], "root": root,
+                "hashes": hashes, "binding_digest": sha256(target)}
     shutil.copyfile(artifact, target)
     bound = sha256(target)
     if bound != args.digest:
@@ -265,15 +346,19 @@ def run_bound(args):
         probe = Path(__file__).with_name("family_execution_probe.py").resolve()
         (hook / "sitecustomize.py").write_text(f"import runpy\nrunpy.run_path({str(probe)!r})\n", encoding="utf-8")
         env = os.environ.copy()
-        env.update(GEAK_FAMILY_PROBE=json.dumps({"file": binding["bound"], "digest": args.digest,
+        if "root" in binding:
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.update(GEAK_FAMILY_PROBE=json.dumps({"file": binding["bound"], "digest": binding["sha256"],
                    "entrypoint": args.entrypoint, "observe": args.observe, "scope": scope, "output": tmp}),
                    PYTHONPATH=str(hook) + os.pathsep + env.get("PYTHONPATH", ""))
         result = subprocess.run(command, env=env, cwd=workspace)
         if result.returncode:
             raise ValueError(f"harness command exited {result.returncode}")
         logs = [json.loads(p.read_text(encoding="utf-8")) for p in hook.glob("process-*.json")]
-    if not logs or sha256(dest) != args.digest:
+    if not logs or sha256(dest) != binding.get("binding_digest", args.digest):
         raise ValueError("harness did not execute the verified entrypoint from the bound source bytes")
+    if "root" in binding and package.file_hashes(package_files(binding["root"])) != binding["hashes"]:
+        raise ValueError("bound kernel package changed during execution")
     observed = sorted({name for log in logs for name in log["observed"]})
     evidence = {"executed_source_sha256": args.digest, "entrypoint": args.entrypoint, "observed": observed}
     if args.observe:
@@ -381,9 +466,14 @@ def oracle_digest(commandment: Path, workspace: Path) -> str:
 
 def environment_identity(gpu_id):
     runtime = {"python": platform.python_version(), "os": platform.system(), "kernel": platform.release()}
-    for package in ("torch", "triton", "pytorch-triton-rocm", "numpy"):
+    # Include DSL and JIT versions without a list of supported backends. A changed
+    # environment may replay an old strategy but cannot reuse its measurements.
+    packages = sorted((dist.metadata.get("Name") or "", dist.version or "")
+                      for dist in importlib.metadata.distributions())
+    runtime["python_packages_digest"] = hashlib.sha256(json.dumps(packages).encode()).hexdigest()
+    for name in ("torch", "triton", "pytorch-triton-rocm", "numpy"):
         try:
-            runtime[package] = importlib.metadata.version(package)
+            runtime[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             pass
     if gpu_id == "cpu":

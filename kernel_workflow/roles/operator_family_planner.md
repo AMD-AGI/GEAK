@@ -7,8 +7,9 @@ return a grouping plus a strategy hypothesis per group.
 The workflow has already done two things you must not change:
 - **Partitions.** Configs are split by contract (operator, op kind, dtype, `contract.semantics`,
   `contract.graph`, target language, mode, signature rank). Only configs of one partition can share a
-  callable. Configs without a signature, or whose language has no export adapter, are partitions that
-  run one lane per config (`shared_search: false`).
+  callable. Unresolved contracts and signatures have `shared_search: false`. For every backend,
+  propose a shared strategy for the compatible configurations in a partition. The exporter
+  checks the resulting Python entrypoint and its source package.
 - **Search allocation.** The scheduler picked shared representatives by workload weight and
   signature distance. `SPECIALIZE_CONFIGS` lists independent lanes that may use shape-specific
   constants. Suggest algorithms for these exact signatures even if prior implementations exist.

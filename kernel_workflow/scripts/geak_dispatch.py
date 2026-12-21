@@ -102,6 +102,17 @@ class Dispatcher:
         digest = hashlib.sha256(data).hexdigest()
         if digest != artifact.get("source_digest"):
             raise ManifestError(f"artifact {artifact_id}: sha256 {digest} does not match the manifest")
+        if path.suffix == ".zip":
+            if __package__:
+                from .family_package import load_archive
+            else:
+                from family_package import load_archive
+            try:
+                fn = load_archive(data, artifact.get("entrypoint"), artifact.get("source_path"))
+            except (OSError, TypeError, ValueError) as exc:
+                raise ManifestError(f"artifact {artifact_id}: {exc}") from exc
+            self._loaded[artifact_id] = fn
+            return fn
         name = f"geak_dispatch_{artifact_id}_{digest[:12]}"
         spec = importlib.util.spec_from_file_location(name, path)
         if spec is None or spec.loader is None:

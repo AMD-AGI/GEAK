@@ -2772,6 +2772,8 @@ if (MODE === 'author' && !STOP_AFTER) {
   const authored = await agentT(
     roleAgent('author_engineer', 'author', 'Write the simplest correct baseline in the target language.', {
       TARGET_LANGUAGE, OP_SPEC, WORKSPACE: CANONICAL, TASK_DIR: KERNEL_PATH_ORIG,
+      ...FAMILY_INPUT,
+      ...(FAMILY_SIBLINGS ? { FAMILY_SIBLINGS, FAMILY_TASK: TASK } : {}),
       GPU_ID: GPU_POOL, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, KERNEL_KNOWLEDGE_DIR,
       // The author engineer reads the learned index too, so the switch has to reach it. It is the
       // second reader; a switch that covers one of two readers is not a switch.

@@ -88,7 +88,7 @@ def test_reduction_adapter_cases_and_final_ranges(tmp_path):
     record["op_spec"].update(op_kind="reduction", abi="sum_rows(x)")
     st = state(tmp_path, operator="row_sum", deployment={"signature_axes": ["rows"]}, configs=[record])
     f = family(st)
-    assert f.parts[0]["adapter"] == "python_reduction"
+    assert f.parts[0]["adapter"] == "kernel_package"
     assert f.step()[0]["args"]["family_config"]["cases"] == [case]
     st["lanes"] = [{"role": "representative", "config_id": "rows8", "error": "simulated failed lane"}]
     assert fs.step(st, tmp_path)["final"]["validation_status"] == "no_selected_config"

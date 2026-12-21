@@ -12,6 +12,12 @@ You work in the canonical `WORKSPACE` (the author mode's empty/seed workspace bu
 from the op task dir). The op's correctness contract is an **IMMUTABLE** unittest you must not edit.
 
 ## Inputs (in your prompt)
+- For a family representative, `FAMILY_CONFIG` is the measured config and `FAMILY_SIBLINGS`
+  lists the other exact signatures that will run this same implementation. Follow `FAMILY_TASK`.
+  Keep varying dimensions dynamic, preserve the public ABI and define its Python function in
+  the module the harness calls. Keep private sources together under `kernel_src/` and prefer
+  relative imports. The package must load in isolation with installed dependencies. Only an
+  explicit `FAMILY_CONFIG.specialize` requests an exact-only seed.
 - `TARGET_LANGUAGE` — `triton` (always supported) | `flydsl` | `hip` | `ck` (pluggable; only if
   requested). `flydsl` is aiter's Python kernel DSL (JIT like triton — NO build step); it is the
   preferred author target for **dense / quantized GEMM (esp. fp8 / A4W4 / mxfp4)** because aiter ships a

@@ -124,6 +124,14 @@ const runFamilyLane = (args, options) => runLane({ config_aware: 'true', ...args
 
   console.log('\n# B. family_siblings: a generation lane returns its harness too');
   {
+    const siblings = [{id:'m8', signature:[8]}];
+    const r = await runFamilyLane({ mode:'author', target_language:'flydsl', family_config:FAMILY,
+      family_siblings:siblings, task:'Keep M dynamic' });
+    const prompt = r.calls.find(c => c.label === 'author:flydsl')?.prompt || '';
+    ok(!r.error && prompt.includes(JSON.stringify(FAMILY)) && prompt.includes(JSON.stringify(siblings)) &&
+      prompt.includes('Keep M dynamic'), 'the author sees the shared signatures before writing the seed', r.error);
+  }
+  {
     const r = await runFamilyLane({ family_siblings: [{ id: 'm1', signature: [1, 2048, 1024] }] });
     ok(!r.error, 'the generation lane runs', r.error);
     ok(r.labels.includes('tech_lead:analyze') && r.labels.includes('benchmark_engineer:repeat_baseline'), 'Analyze and the repeat step both run');

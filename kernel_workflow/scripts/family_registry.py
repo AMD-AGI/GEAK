@@ -14,6 +14,7 @@ import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from family_package import PACKAGE, unpack
 from geak_dispatch import Dispatcher, ManifestError
 
 
@@ -65,6 +66,8 @@ def validate_snapshot(path, expected):
                        ("executed_source_sha256", "correctness_source_sha256", "timing_source_sha256"))
                 or resolver.lookup(entry["family_id"], entry["target"], entry["contract"], entry["signature"]) != entry):
             raise ValueError(f"invalid published artifact for {key}")
+        if artifact.get("adapter") == PACKAGE:
+            unpack(source.read_bytes(), artifact["entrypoint"], artifact["source_path"])
     for check in manifest.get("fallback_checks", []):
         try:
             fn = resolver.resolve(check["family_id"], check["target"], check["contract"], check["signature"])
@@ -186,6 +189,10 @@ class StrategyRegistry:
                 raise ValueError("prior_manifest differs from the active workload revision")
             return previous
 
+    def _package_path(self, artifact):
+        name = "kernel.zip" if artifact["adapter"] == PACKAGE else "kernel.py"
+        return self.root / "packages" / artifact["source_digest"] / name
+
     def candidates(self, compatibility, target):
         with self.transaction(write=False) as db:
             rows = db.execute("""SELECT o.*, (SELECT origin FROM provenance WHERE observation=o.seq
@@ -203,7 +210,7 @@ class StrategyRegistry:
                 if (digest(artifact) != row["strategy"] or digest(evidence) != row["evidence_id"]
                         or artifact["source_digest"] in self.revoked):
                     continue
-                artifact["abs_path"] = str(self.root / "packages" / artifact["source_digest"] / "kernel.py")
+                artifact["abs_path"] = str(self._package_path(artifact))
                 yield row["strategy"], artifact, row["target"], signature, evidence, origin
 
     def merge(self, observations):
@@ -212,7 +219,7 @@ class StrategyRegistry:
             for compatibility, target, signature, artifact, evidence, origin in observations:
                 if artifact["source_digest"] in self.revoked:
                     continue
-                package = self.root / "packages" / artifact["source_digest"] / "kernel.py"
+                package = self._package_path(artifact)
                 store_package(artifact["file"], package, artifact["source_digest"])
                 metadata = {k: v for k, v in artifact.items() if k != "file"}
                 key = (digest(compatibility), digest(metadata), target, json.dumps(signature), digest(evidence))
