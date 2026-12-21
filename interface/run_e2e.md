@@ -10,10 +10,11 @@ changes while the workflow evolves internally.
 ## Command
 
 ```bash
-python interface/run_e2e.py <handoff.json> <result.json> [--dry-run]
+python interface/run_e2e.py <handoff.json> <result.json> [--timeout-s N] [--dry-run] [--checkpoint-search | --resume-search]
 ```
 
-* Exit code `0` → `result.json.status` is `ok`, `no_gain` or `timeout`.
+* Exit code `0` → `result.json.status` is `ok`, `no_gain` or `timeout`, or an
+  opt-in search paused as described below.
 * Exit code `1` → a crash; `result.json.status == "error"` with an `error` field.
 * Exit code `2` → bad usage / unreadable handoff.
 * `--dry-run` → print the mapped `e2e_workflow.js` args + the prompt and
@@ -22,6 +23,55 @@ python interface/run_e2e.py <handoff.json> <result.json> [--dry-run]
 Discovery: the installer should export `GEAK_E2E_RUNNER` pointing at this
 file (`$GEAK_ROOT/interface/run_e2e.py`) so the caller has a single
 hard-coded handle.
+
+### Optional search continuation (version 1)
+
+For a scheduler lending a single GPU, the standalone Node runtime can save
+the search in progress. Use the same handoff, output path, checkout, device,
+runtime selection and persistent working directory for every grant:
+
+```bash
+python interface/run_e2e.py handoff.json result.json --timeout-s 7200 --checkpoint-search
+# Only after a scheduled SIGTERM, a valid pause receipt and a fresh exclusive grant:
+python interface/run_e2e.py handoff.json result.json --timeout-s 3600 --resume-search
+```
+
+* Use a fresh result path and the default `all` phases, TP=1, one GPU,
+  single node and the ordinary serial E2E workflow. The caller selects the
+  standalone backend as usual (e.g. `GEAK_AGENT_BACKEND=claude`). The flag
+  never switches backends. Native Workflow, fast/deep modes, AgentX, KernelFusion,
+  experimental ablation arms and parallel runs do not produce pause receipts.
+* GEAK atomically replaces `<eval_dir>/search_checkpoint.json` at phase
+  boundaries, after each serial head and after each complete kernel milestone.
+  This is search state, **not** a recovered measurement or a result. It includes
+  the remaining work, accepted stack, pending integrations, history, counters
+  and attribution. Keep the whole workspace, including referenced artifacts.
+  Work since the last boundary can repeat; individual agent calls, unfinished
+  milestones and GPU process state are not checkpointed.
+* On SIGTERM with a valid boundary, a clean process cleanup and no terminal
+  marker, the runner prints `status: paused`, exits 0 and writes
+  `<result.json>.paused.json` **instead of** a final result or KB write.
+  The receipt contains `version: 1`, `status: paused`, `eval_dir`,
+  `checkpoint_sha256`, the original `budget_s` and the Unix `deadline` in seconds.
+  Wait for the runner to exit and check device availability independently.
+  Only continue a preemption requested by the scheduler, never an operator
+  cancellation. Before the first boundary or after completion, use the normal
+  result contract. A crash, timeout or SIGKILL is not permission to resume.
+* `--resume-search` verifies the checkpoint, workflow, Python runner and
+  standalone runtime, then consumes the receipt just before launch. A missing,
+  changed, expired or terminal checkpoint fails closed (exit 2), never starts over.
+* Time off-card and preflight count against the original deadline. The new
+  timeout can shorten a grant but cannot extend it. The first grant sets
+  the final-phase reserve and dispatch cutoff. For a two-hour search at
+  default settings, the ordinary workflow reserves 24 minutes for the final
+  phase and allows the wrapper 900 seconds of extra time. A checkpointed
+  search instead reserves 36 minutes **inside** the grant: the same 24
+  minutes plus 12 minutes for shutdown (10% of the original budget, capped
+  at 900 seconds). Resuming does not recalculate that reserve.
+* With 30 minutes left in that example, the workflow goes straight to
+  Finalize. Validate may use the remaining grant but cannot extend it.
+  If time runs out, the wrapper can stop the workflow without a validated
+  result. A timeout does not produce a pause receipt.
 
 ### E2E KB recall policy
 

@@ -63,11 +63,13 @@ except ModuleNotFoundError:  # Direct: python interface/run_e2e.py ...
     import claude_trace_mirror
 
 try:
-    from interface import geak_outcome_report
+    from interface import geak_outcome_report, search_checkpoint
 except ModuleNotFoundError:  # Direct: python interface/run_e2e.py ...
     import geak_outcome_report
+    import search_checkpoint
 
 SCHEMA_VERSION = 2
+SEARCH_CHECKPOINT_VERSION = 1
 KERNEL_JOURNEY_SCHEMA_VERSION = 1
 E2E_CHECKPOINT_SCHEMA_VERSION = 2
 E2E_CHECKPOINT_FILE = "e2e_validation.json"
@@ -3172,11 +3174,11 @@ def _invoke_via_runtime(
     if eval_dir:
         result_file = str(Path(eval_dir) / "runtime_result.json")
         metrics_file = str(Path(eval_dir) / "runtime_metrics.json")
-    cmd = [
-        NODE_BIN, str(RUNTIME_SCRIPT), str(E2E_SCRIPT),
-        "--args", json.dumps(ps_args),
-        *_runtime_selection_args(),
-    ]
+    cmd = [NODE_BIN, str(RUNTIME_SCRIPT), str(E2E_SCRIPT)]
+    search_id = ps_args.get("_search_identity")
+    if not search_id:
+        cmd += ["--args", json.dumps(ps_args)]
+    cmd += _runtime_selection_args()
     if result_file:
         cmd += ["--result-file", result_file]
     if metrics_file:
@@ -3184,10 +3186,18 @@ def _invoke_via_runtime(
     # The JS enforces the wall-clock budget internally (args.time_budget_s); give
     # the wrapper a margin so a graceful finalize is never killed prematurely.
     wrap_timeout = (timeout_s + 900) if timeout_s else None
-    proc = subprocess.run(
-        cmd, cwd=str(E2E_DIR), env=dict(os.environ, **_foreground_wait_env()),
-        capture_output=True, text=True, timeout=wrap_timeout,
-    )
+    options = {"cwd": str(E2E_DIR), "env": dict(os.environ, **_foreground_wait_env()),
+               "capture_output": True, "text": True}
+    if search_id:
+        # Prepared kernels and history can exceed the per-argument OS limit.
+        # The workflow reserves its shutdown margin inside a preemptible grant.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as payload:
+            json.dump({k: v for k, v in ps_args.items() if k != "_search_identity"}, payload)
+            payload.flush()
+            cmd += ["--search-id", search_id, "--args-file", payload.name]
+            proc = subprocess.run(cmd, timeout=timeout_s, check=False, **options)
+    else:
+        proc = subprocess.run(cmd, timeout=wrap_timeout, check=False, **options)
     if proc.returncode != 0:
         raise RuntimeError(
             f"runtime (node, {runtime_combo_label()}) failed (rc={proc.returncode}): "
@@ -8703,7 +8713,8 @@ def main(argv: list[str]) -> int:
     if len(args) < 2:
         sys.stderr.write(
             "usage: run_e2e.py <handoff.json> <result.json> "
-            "[--timeout-s N] [--dry-run] [--kernel-fusion|--no-kernel-fusion]\n"
+            "[--timeout-s N] [--dry-run] [--kernel-fusion|--no-kernel-fusion] "
+            "[--checkpoint-search | --resume-search]\n"
         )
         return 2
     handoff_path, result_path = Path(args[0]), Path(args[1])
@@ -8727,6 +8738,14 @@ def main(argv: list[str]) -> int:
         ps_args.update(_kf_args().workflow_args(h, flags))
     except Exception as e:  # the switch must never stop the run
         sys.stderr.write(f"kernel_fusion: switch not applied ({type(e).__name__}: {e})\n")
+    try:
+        search = search_checkpoint.prepare(
+            flags, h, result_path, ps_args,
+            _runtime_selection_args() if USE_RUNTIME else None, E2E_SCRIPT,
+        )
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"GEAK e2e: cannot continue search: {exc}\n")
+        return 2
     if ps_args.get("effective_config_digest"):
         os.environ["EFFECTIVE_CONFIG_DIGEST"] = str(
             ps_args["effective_config_digest"]
@@ -9021,7 +9040,11 @@ def main(argv: list[str]) -> int:
 
     # SIGTERM (the outer runner's graceful-stop) -> break out of the workflow
     # wait as a TimeoutError so the finally below emits from on-disk artifacts.
+    interrupted = False
+
     def _on_term(signum, _frame):
+        nonlocal interrupted
+        interrupted = True
         raise TimeoutError(f"signal {signum}: self-stop to flush interface files")
     signal.signal(signal.SIGTERM, _on_term)
 
@@ -9075,10 +9098,36 @@ def main(argv: list[str]) -> int:
     err_class: str | None = None
     run = _mark_run(eval_dir_hint)
     try:
+        if search:
+            try:
+                timeout_s = search.begin(ps_args)
+            except (ValueError, OSError) as exc:
+                # A different process may have consumed the pause. Never
+                # publish a result for a search this invocation did not own.
+                _emit_state.update(done=True)
+                sys.stderr.write(f"GEAK e2e: cannot start search: {exc}\n")
+                return 2
         wf = invoke_workflow(prompt, timeout_s, ps_args["eval_dir"], ps_args=ps_args)
     except Exception as e:  # scrape/crash/timeout/SIGTERM: recover from disk.
         err = e
         err_class = _classify_error(e)
+        if interrupted and search:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            receipt = _stop_run_processes(run, eval_dir_hint)
+            run = None
+            if (receipt and receipt.get("ok") is True
+                    and not _workflow_done_on_disk(eval_dir_hint)
+                    and not (search.directory / "runtime_result.json").exists()):
+                try:
+                    search.pause()
+                except (ValueError, OSError) as exc:
+                    sys.stderr.write(f"GEAK e2e: no usable search boundary: {exc}\n")
+                else:
+                    # Do not turn a salvaged measurement into a terminal marker,
+                    # publish a keep or update the KB between two search segments.
+                    _emit_state.update(done=True, out={"status": "paused"})
+                    print(json.dumps({"status": "paused", "receipt": str(search.receipt)}))
+                    return 0
         try:
             wf = _recover_workflow_return(exp_root)
         except Exception:
@@ -9092,7 +9141,8 @@ def main(argv: list[str]) -> int:
             sys.stderr.write(f"GEAK e2e failed [{err_class}]: {e}\n")
     finally:
         out = _emit(wf=wf, error=err, error_class=err_class)
-        _stop_run_processes(run, eval_dir_hint)
+        if run is not None:
+            _stop_run_processes(run, eval_dir_hint)
 
     print(json.dumps({"status": out.get("status"),
                       "result_json": str(result_path),

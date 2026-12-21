@@ -40,7 +40,7 @@ const FREE = [
   'ablCandId', 'ABL_IMPL_MS', 'ABL', 'ablHeadReady', 'ABL_PREP_MS', 'ablDraw', 'ABL_AUDIT_P', 'ablEvent',
   'ABL_AUDIT_MS', 'laneWindowShort', 'A', 'fastBoundedWorkflow', 'KERNEL_WF_SCRIPT', 'KERNEL_KNOWLEDGE_DIR',
   'USE_EXPERT_SKILLS', 'EXPERT_SKILLS_DIR', 'KB_ARGS', 'FP8_MMA', 'GRAPH_REQ', 'TASK', 'parallel', '__integrate',
-  'engineGpu', 'engineWorkload', 'engineRegimes', 'want', 'kernelQueue', 'KF_ON',
+  'engineGpu', 'engineWorkload', 'engineRegimes', 'want', 'kernelQueue', 'KF_ON', 'checkpointSearch',
 ];
 const body = `${helpersSrc.join('')}
 let headDispatched = 0, ABL_NESTED_CAP_MS = null;
@@ -82,6 +82,7 @@ async function run({ extractOn = true, arm = '', gpus = EIGHT, nHeads = 3, langs
   const history = { ledger: [] };
   const env = {
     KERNEL_EXTRACT_ON: extractOn, ABLATION_ARM: arm, GPU_LIST: gpus, heads,
+    checkpointSearch: () => {}, // AgentX does not opt into serial search continuation.
     FAST_MODE: false, FAST_DEADLINE_HIT: false, TIME_DEADLINE_HIT: deadline,
     log: (m) => logs.push(m),
     headQueue: heads.map((h) => ({ prepared_ut: h.prepared_ut }))
