@@ -80,6 +80,14 @@ Container names default to a wave-specific prefix; an explicit
 PyTorch's disposable kernel cache defaults to writable container-local storage:
 ROCm ISA filenames contain colons that some shared filesystems reject. All legs
 in that worker share it; an explicit `PYTORCH_KERNEL_CACHE_PATH` is preserved.
+PyISA kernels use the open-source ROCm SuperAssembler (package `superasm`, Python >= 3.12).
+Install it into the image; never vendor, copy or path-hack it. When the task's Python is
+3.12 or newer, `pip install "<SuperAssembler checkout>[rtc]"` into that interpreter:
+`superasm.rtc` assembles in memory and launches through `hipModuleLaunchKernel` in process.
+With an older task Python, install it into a separate 3.12 environment and name that
+interpreter in the environment variable the task's build script reads (for example `PY312`);
+the task builds its `.co` there and loads it with `hipModuleLaunchKernel` through ctypes.
+Forward that variable to GPU workers like any other command-specific export.
 Command-specific exports require `gpu --env K=V`; CPU-container `/tmp` is not shared.
 Local mode uses visibility masks and a Linux subreaper for trusted runners/tests.
 After controller death the broker drains jobs before releasing locks; resume drains
