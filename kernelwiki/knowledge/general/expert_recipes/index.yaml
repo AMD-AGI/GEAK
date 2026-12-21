@@ -254,6 +254,30 @@ skills:
     isolated_speedup_min: 1.15
     parity: required
   validation_status: draft
+- id: superasm_authoring
+  file: skills/superasm_authoring/SKILL.md
+  scope: kernel
+  match:
+    operator: '*'
+    arch_class:
+    - '*'
+    gens:
+    - gfx942
+    dtypes:
+    - '*'
+    regimes:
+    - '*'
+    from_backend:
+    - hip
+    - triton
+    - gluon
+    - flydsl
+    - asm
+    - superasm
+    to_backend: superasm
+  expects:
+    parity: required
+  validation_status: draft
 - id: tuning_core
   file: tuning/tuning-core/SKILL.md
   scope: tuning

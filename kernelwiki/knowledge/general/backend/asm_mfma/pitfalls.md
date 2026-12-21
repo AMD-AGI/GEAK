@@ -66,6 +66,9 @@ amdclang++ -x hip --offload-arch=gfx942 -O3 -S kern.cpp -o kern.s
 grep -E 'v_mfma|s_waitcnt|accvgpr|ds_read|buffer_load|scratch_' kern.s
 # rocprof LDSBankConflict counter for #4; -Rpass-analysis=kernel-resource-usage for #5
 ```
+Hand-written gfx942 ISA must also carry its own `s_nop` wait states and `s_waitcnt`s: the
+[verified gfx942 hazard and `s_waitcnt` facts](../superasm/verification.md#hazards-verified-gfx942-wait-states)
+(LLVM numbers + MI300X experiments) apply to any `.s`, and `superasm_check` checks a `.s` or `.co` against them.
 
 ## Sources
 - HIP #3333 (inline GCN asm multi-load register clobber pitfalls): https://github.com/ROCm/HIP/issues/3333
