@@ -92,11 +92,11 @@ such a variable in `os.environ` while the leg runs, and do not paper over it wit
 `process_state_allow`.
 Native/JIT leaves must build and invoke the delivered computation, with its resources
 and architecture flags. A copied dispatcher alone is not extracted computation.
-A PyISA (`superasm`) kernel is such a leaf: `kernel_src/` holds the PyISA `@kernel` module
-plus a thin wrapper that builds it and launches it on the current stream. Declare both in
-`editable_leaves`; a task that declares none exposes only its first flat `.py` file to the
-campaign engine. `superasm.rtc` builds in memory, so `leg_env` is needed only when the
-wrapper adds a disk cache of code objects (as with FlyDSL); key that cache by the source bytes.
+A superasm (ROCm Super Assembler) kernel is such a leaf: `kernel_src/` holds the superasm
+`@kernel` module plus a thin wrapper that builds it and launches it on the current stream.
+Declare both in `editable_leaves`; a task that declares none exposes only its first flat `.py`
+file to the campaign engine. `superasm.rtc` builds in memory, so `leg_env` is needed only when
+the wrapper adds a disk cache of code objects (as with FlyDSL); key that cache by the source bytes.
 
 The baseline resolves to the installed serving stack plus accepted overlays outside
 the task. The candidate overlay adds only the declared task source. The driver proves
