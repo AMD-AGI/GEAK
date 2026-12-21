@@ -53,6 +53,7 @@ Inside an operator directory, read in this order and stop when you have a direct
 | HIP / C++ | [hip_cpp/](knowledge/general/backend/hip_cpp/) (intrinsics, lds_async, patterns, pitfalls), [geak_hip_optimization](knowledge/general/backend/hip/geak_hip_optimization.md), [tuning-hip](knowledge/general/expert_recipes/tuning/tuning-hip/SKILL.md) |
 | Composable Kernel | [composable_kernel/](knowledge/general/backend/composable_kernel/), [tuning-ck](knowledge/general/expert_recipes/tuning/tuning-ck/SKILL.md) |
 | Assembly / MFMA intrinsics | [asm_mfma/](knowledge/general/backend/asm_mfma/) |
+| PyISA (ROCm Super Assembler, `superasm`) | [pyisa/](knowledge/general/backend/pyisa/) (overview, optimization, verification) |
 | TileLang | [tilelang/](knowledge/general/backend/tilelang/) |
 
 [choosing_a_backend](knowledge/general/workflows/choosing_a_backend.md) compares them when the language is yours to choose.
