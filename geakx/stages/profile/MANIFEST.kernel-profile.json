@@ -20,7 +20,7 @@
     "scripts/point_census.py": "8d612d600e862983a63a557daa0a0b07fc88a6a8540547c00ce2cd2e6fee0fea",
     "scripts/probe_server.py": "3027373e954d662da6ed269379bb58f8233c2859bce24a0e03e6135275eb53c3",
     "scripts/relabel_points.py": "331b4ef2abedab7f7d9f2cb6e03dd5fa0e113434a69d3451a9ad088511de5eea",
-    "scripts/run_points.py": "785bca7ea3a1cfd8bdc9aa620a845061312b296a3f946a33f82b30ce2f749a7a",
+    "scripts/run_points.py": "7e7ba87281f1b5c8347121c1d13aa3f371c136d931884db4933573c6ac67bdeb",
     "scripts/select_targets.py": "2132a0d627086a06ff8739736e10dbdf08deaad3307525f4948e013d33e38b86",
     "scripts/serving_probe.py": "ea75ae5831c7d3c2be9888dfe0b87f289937a2b463fa288bde21568d5813f9a2",
     "scripts/source_map.py": "21dc04751478a8876d0ee1a7e6ced6b8c06bf5902d476b21b42fdce4c821baf1",
@@ -29,13 +29,13 @@
     "scripts/vllm_observer/sitecustomize.py": "ce05e3321a6250aa203240da4feb2aa81593fdcca9c1dc61f458ca80d20379e0",
     "shared/trace_names.py": "bc52b4535a68f15050cca138b19888a49746a052ebbdf9cb8e285e9181beb19d",
     "tests/test_plan_points_reuse.py": "e883c19bb8adb35f71d4acf7d241791b94f0306d1c81cd8d30fbec2b75558990",
-    "tests/test_profile_fast_path.py": "3d54cff1974a601db2e4bd6ab6e5e730b6eb9233055d182a3ca18ad3b84bd61e",
+    "tests/test_profile_fast_path.py": "bcca6ec2646020dce4ea38e18c02a3cefe8e1b2a563c977c470adc68b9a2b3a3",
     "tests/test_vllm_profile.py": "3cb2f9e62283fca3a6ce45dd26e8e3eea49b740a9fe78f2633395527b19e4cfb"
   },
   "modified_from_origin": false,
-  "note": "One config's kernel profile: sampling (plan_points.py, optional --reuse-capture), capture, census, ranking, selection; delivers kernels.json via stages/profile/finalize.py. c28 regression: preserve sampling-partition ownership in 2D bands; stable band IDs prevent colliding case IDs when owners share a cell. Planner validation and shared lock fixes are in brain/tools and stages/_shared. vLLM 0.33 (MiniMax-M3.1-Flash, TP4, DSpark, DBO): frontend traces kept out of ranks, engine-log server_info, valid eager prefix, multi-point eager windows, serial windows for DBO prefill, overlapped copies billed by exposed time, ROCclr runtime kernels as memory, amd_kernels entries as operators. Task boundaries and the UT request are the brain's (brain/README.md); brain/tools was removed. Request references point at the UT request contract. PR 643 records important shapes and per-case launch evidence. Keep important-cell planning cheap as in c6ec399. plan_points --important-cells caps the important cells per phase (default 24), recorded in sampling_plan.json.",
+  "note": "One config's kernel profile: sampling (plan_points.py, optional --reuse-capture), capture, census, ranking, selection; delivers kernels.json via stages/profile/finalize.py. c28 regression: preserve sampling-partition ownership in 2D bands; stable band IDs prevent colliding case IDs when owners share a cell. Planner validation and shared lock fixes are in brain/tools and stages/_shared. vLLM 0.33 (MiniMax-M3.1-Flash, TP4, DSpark, DBO): frontend traces kept out of ranks, engine-log server_info, valid eager prefix, multi-point eager windows, serial windows for DBO prefill, overlapped copies billed by exposed time, ROCclr runtime kernels as memory, amd_kernels entries as operators. Task boundaries and the UT request are the brain's (brain/README.md); brain/tools was removed. Request references point at the UT request contract. PR 643 records important shapes and per-case launch evidence. Keep important-cell planning cheap as in c6ec399. plan_points --important-cells caps the important cells per phase (default 24), recorded in sampling_plan.json. run_points.py keeps the records of planned points a run does not reach (--point-id, server down), so they stay resumable.",
   "origin": "AMD-AGI/GEAK refactor/profile-ut-split: profile half of kernel-extract",
   "skill": "kernel-profile",
   "stage": "profile",
-  "tree_sha256": "5b27183ba7a8245cfbec4f6ca81a19a702d5fba69e76fd0bb6d29c4014362f9f"
+  "tree_sha256": "5e2825c10e7ce6625d30bc64fe380e97b7bbe42b8708622b29b2d2fcfdc8afde"
 }

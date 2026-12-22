@@ -157,7 +157,11 @@ def main():
         prev = json.load(open(run_path)).get("points", {})
     except (OSError, ValueError):
         pass
-    timeline = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "points": {},
+    # Start from the records of the planned points that have a census: they hold the signatures
+    # that let a later run resume, and this run may not reach a point (--point-id, server down).
+    kept = {p["point_id"]: prev[p["point_id"]] for p in plan["points"]
+            if "census" in prev.get(p["point_id"], {})}
+    timeline = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "points": kept,
                 "server": a.base_url, "decode_eager": a.decode_eager}
     t_all = time.time()
     # Decode on a graph-mode server is timed as deployed (probe_server.py sets
@@ -211,8 +215,8 @@ def main():
                                                resumed=True)
                 censuses[pid] = done
                 continue
-            rec = timeline["points"].setdefault(pid, {"phase": pt["phase"], "attempts": [],
-                                                     "measurement_signature": pt.get("measurement_signature")})
+            rec = timeline["points"][pid] = {"phase": pt["phase"], "attempts": [],
+                                             "measurement_signature": pt.get("measurement_signature")}
             if defer_decode and pt["phase"] == "DECODE":
                 # graph_hidden is the contract probe_server.py (and any group driver) reads
                 # to restart eagerly and --redo exactly these points.
