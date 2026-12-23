@@ -18,3 +18,9 @@ Reuse earlier observations with their original source/input identities. Revisit 
 when changed source or unresolved evidence makes a fresh observation useful to the next
 plan. Retain earlier versions for comparison and return the evidence, uncertainty and
 next useful experiment.
+
+When hardware counters are needed on AMD GPUs to distinguish competing bottleneck
+explanations, prefer [Metrix Profiling](../../../../../../../omni/metrix-profiling/SKILL.md)
+(or another installed profiler matching the target GPU's counter model) and never apply
+one architecture family's counter names across another. If counters are unavailable, fall
+back to native per-case timings and disassembly and record the limitation.
