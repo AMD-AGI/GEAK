@@ -45,3 +45,8 @@ When the IntelliKit MCP server is mounted, invoke `metrix-mcp:list_available_met
   any bottleneck classification.
 - Never substitute `0` for missing or unrequested counters, and never apply one architecture
   family's counter names across another.
+
+## Architecture References
+
+- **RDNA4 (`gfx1201`)**: see [references/gfx1201.md](references/gfx1201.md) for Tier 1 / Tier 2
+  metric selection (`ROCm/rocm-systems#18351`) and silicon-verified counter guardrails.
