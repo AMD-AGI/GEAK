@@ -81,6 +81,33 @@ target_compile_options(kerncap-replay PRIVATE
 
 install(TARGETS kerncap-replay RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
+# Load-only clean-cold flush kernel, located by replay at
+# <replay binary dir>/kerncap_flush_read.co (or KERNCAP_RESTORE_READ_FLUSH_CO).
+if(NOT KERNCAP_FLUSH_READ_ARCH)
+    if(CMAKE_HIP_ARCHITECTURES)
+        list(GET CMAKE_HIP_ARCHITECTURES 0 _kerncap_flush_arch)
+    else()
+        set(_kerncap_flush_arch gfx942)
+    endif()
+    set(KERNCAP_FLUSH_READ_ARCH "${_kerncap_flush_arch}" CACHE STRING
+        "GPU architecture of kerncap_flush_read.co")
+endif()
+if(NOT ROCM_PATH)
+    set(ROCM_PATH "/opt/rocm")
+endif()
+set(KERNCAP_FLUSH_READ_CO "${CMAKE_CURRENT_BINARY_DIR}/kerncap_flush_read.co")
+add_custom_command(
+    OUTPUT "${KERNCAP_FLUSH_READ_CO}"
+    COMMAND "${ROCM_PATH}/llvm/bin/clang" -x assembler -target amdgcn-amd-amdhsa
+        -mcpu=${KERNCAP_FLUSH_READ_ARCH} -c "${CMAKE_CURRENT_SOURCE_DIR}/flush_read.s"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/flush_read.o"
+    COMMAND "${ROCM_PATH}/llvm/bin/ld.lld" -shared
+        "${CMAKE_CURRENT_BINARY_DIR}/flush_read.o" -o "${KERNCAP_FLUSH_READ_CO}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/flush_read.s"
+)
+add_custom_target(kerncap-flush-read ALL DEPENDS "${KERNCAP_FLUSH_READ_CO}")
+install(FILES "${KERNCAP_FLUSH_READ_CO}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
 # Source assets used by ``kerncap generate-pair-harness``.  The generated
 # project compiles its own verify_hsaco binary and therefore does not depend on
 # an installed kerncap-replay executable. JSON comes from system
@@ -91,5 +118,7 @@ install(FILES
     kernarg_metadata.hpp
     symbol_lookup.hpp
     kerncap_log.hpp
+    kerncap_read_flush.hpp
+    flush_read.s
     DESTINATION share/pair_harness
 )

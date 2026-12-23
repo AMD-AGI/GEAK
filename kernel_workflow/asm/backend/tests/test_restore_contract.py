@@ -169,12 +169,37 @@ class TestRestoreContract(unittest.TestCase):
                       KERNCAP_RESTORE_IDLE_US="0"):
             self.assertEqual(harness._requested_restore_env(), {
                 "restore_mode": "host", "restore_flush_bytes": "256M",
-                "restore_idle_us": "0", "restore_idle_ratio": "default"})
+                "restore_idle_us": "0", "restore_idle_ratio": "default",
+                "restore_read_flush_bytes": "default"})
         with EnvPatch(KERNCAP_RESTORE_MODE=None, KERNCAP_RESTORE_FLUSH_BYTES=None,
-                      KERNCAP_RESTORE_IDLE_US=None, KERNCAP_RESTORE_IDLE_RATIO=None):
+                      KERNCAP_RESTORE_IDLE_US=None, KERNCAP_RESTORE_IDLE_RATIO=None,
+                      KERNCAP_RESTORE_READ_FLUSH_BYTES=None):
             self.assertEqual(harness._requested_restore_env(), {
                 "restore_mode": "device", "restore_flush_bytes": "default",
-                "restore_idle_us": "default", "restore_idle_ratio": "default"})
+                "restore_idle_us": "default", "restore_idle_ratio": "default",
+                "restore_read_flush_bytes": "default"})
+
+    def test_read_flush_is_part_of_the_contract(self):
+        clean = dict(DEVICE, restore_flush_bytes=536870912,
+                     restore_read_flush_requested_bytes=1 << 30,
+                     restore_read_flush_bytes=1 << 30)
+        result = self._persistent(clean)
+        self.assertEqual(result["restore"]["restore_read_flush_bytes"], 1 << 30)
+        legacy = self._persistent(DEVICE)
+        self.assertEqual(legacy["restore"]["restore_read_flush_bytes"], 0)
+        self.assertEqual(legacy["restore"]["restore_read_flush_source"],
+                         "not_reported_pre_read_flush_harness")
+        mixed = harness._merge_restore_contracts(
+            [{"restore": result["restore"]}, {"restore": legacy["restore"]}])
+        self.assertFalse(mixed["restore_consistent"])
+        self.assertEqual(mixed["restore_mode"], "mixed")
+        clean_text = harness._restore_contract_fields(
+            dict(result["restore"], restore_consistent=True))["memory_restore"]
+        self.assertIn("clean-cold read flush", clean_text)
+        dirty_text = harness._restore_contract_fields(dict(
+            legacy["restore"], restore_flush_bytes=536870912,
+            restore_consistent=True))["memory_restore"]
+        self.assertIn("write-only flush: dirty cache", dirty_text)
 
     def test_baseline_cache_is_keyed_by_restore_settings(self):
         with tempfile.TemporaryDirectory() as work:
@@ -193,6 +218,13 @@ class TestRestoreContract(unittest.TestCase):
                 self.assertEqual(harness._realcap_cache_valid(
                     cached, capture, 300, 9), (True, "ok"))
             with EnvPatch(KERNCAP_RESTORE_MODE="host"):
+                valid, reason = harness._realcap_cache_valid(
+                    cached, capture, 300, 9)
+            self.assertFalse(valid)
+            self.assertIn("restore", reason)
+            with EnvPatch(KERNCAP_RESTORE_MODE="device",
+                          KERNCAP_RESTORE_FLUSH_BYTES=None,
+                          KERNCAP_RESTORE_READ_FLUSH_BYTES="0"):
                 valid, reason = harness._realcap_cache_valid(
                     cached, capture, 300, 9)
             self.assertFalse(valid)
