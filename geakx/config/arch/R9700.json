@@ -1,0 +1,16 @@
+{
+  "name": "AMD Radeon AI PRO R9700",
+  "arch": "gfx1201",
+  "cu_count": 64,
+  "wgp_count": 32,
+  "mem_bw_gbps": 640.0,
+  "memory_gb": 32.0,
+  "max_achievable_tflops": {
+    "matrix_fp8": 383.0,
+    "matrix_bf16": 191.0,
+    "matrix_fp16": 191.0,
+    "matrix_int8": 383.0,
+    "vector_fp32": 47.8
+  },
+  "source": "Public AMD Radeon AI PRO R9700 (Navi 48, gfx1201, 64 physical CUs / 32 WGPs, 32 GiB GDDR6) un-derated dense datasheet ceilings; not microbench-measured. Sparse, FP4, and FP6 matrix keys are intentionally omitted (no hardware FP4/FP6 WMMA on RDNA4)."
+}
