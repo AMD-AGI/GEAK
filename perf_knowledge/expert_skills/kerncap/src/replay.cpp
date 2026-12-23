@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "kernarg_metadata.hpp"
+#include "kerncap_read_flush.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -111,6 +112,11 @@ struct ReplayResult {
     double restore_idle_applied_us_total = 0.0;
     double restore_idle_applied_us_max = 0.0;
     uint64_t restore_idle_count = 0;
+    // Clean-cold read flush (KERNCAP_RESTORE_READ_FLUSH_BYTES): bytes read after the write fill.
+    uint64_t restore_read_flush_requested_bytes = 0;
+    uint64_t restore_read_flush_bytes = 0;
+    double restore_read_flush_gpu_us_total = 0.0;
+    uint64_t restore_read_flush_count = 0;
 };
 
 struct SampleSummary {
@@ -204,7 +210,13 @@ static void print_json_output(const ReplayResult& r) {
             {"restore_flush_fallback_reason",
              r.restore_flush_fallback_reason.empty()
                  ? nlohmann::json(nullptr)
-                 : nlohmann::json(r.restore_flush_fallback_reason)}
+                 : nlohmann::json(r.restore_flush_fallback_reason)},
+            {"restore_read_flush_requested_bytes", r.restore_read_flush_requested_bytes},
+            {"restore_read_flush_bytes", r.restore_read_flush_bytes},
+            {"restore_read_flush_gpu_us_mean",
+             r.restore_read_flush_count
+                 ? r.restore_read_flush_gpu_us_total / r.restore_read_flush_count
+                 : 0.0}
         }},
         {"environment", {
             {"gpu_arch",      r.metadata.gpu_arch},
@@ -529,6 +541,7 @@ int main(int argc, char** argv) {
     uint64_t restore_flush_requested_bytes = 0;
     uint64_t restore_idle_us = 0;
     double restore_idle_ratio = 0.0;
+    uint64_t restore_read_flush_requested_bytes = 0;
     {
         std::string env_error;
         bool mode_ok = parse_restore_mode(&restore_requested_mode, &env_error);
@@ -539,7 +552,9 @@ int main(int argc, char** argv) {
             !parse_idle_us(&restore_idle_us, &env_error,
                            device_defaults ? kDeviceDefaultRestoreIdleUs : 0) ||
             !parse_idle_ratio(&restore_idle_ratio, &env_error,
-                              device_defaults ? kDeviceDefaultRestoreIdleRatio : 0.0)) {
+                              device_defaults ? kDeviceDefaultRestoreIdleRatio : 0.0) ||
+            !kerncap::parse_read_flush_bytes(&restore_read_flush_requested_bytes, &env_error,
+                                             device_defaults ? kerncap::kDeviceDefaultReadFlushBytes : 0)) {
             std::cerr << env_error << "\n";
             return 1;
         }
@@ -1700,6 +1715,7 @@ int main(int argc, char** argv) {
     double last_kernel_us = 0.0;
     void* flush_scratch = nullptr;
     uint32_t flush_value = 0;
+    kerncap::ReadFlush read_flush;
     bool restore_buffers_released = false;
     auto release_restore_buffers = [&]() {
         if (restore_buffers_released) return;
@@ -1714,6 +1730,7 @@ int main(int argc, char** argv) {
             (void)hsa_amd_memory_pool_free(flush_scratch);
             flush_scratch = nullptr;
         }
+        read_flush.release();
     };
     // Error paths return early without hsa_shut_down; free the snapshots
     // there too. The success path releases explicitly before shutdown.
@@ -1806,6 +1823,21 @@ int main(int argc, char** argv) {
                       << restore_flush_requested_bytes << " bytes)\n";
         }
     }
+    result.restore_read_flush_requested_bytes = restore_read_flush_requested_bytes;
+    if (restore_read_flush_requested_bytes > 0) {
+        std::string reason;
+        const std::string co_path = kerncap::default_read_flush_co_path(argv[0]);
+        if (!read_flush.init(g_gpu_agent, backing_pool, kernarg_pool, restore_read_flush_requested_bytes, co_path, &reason)) {
+            // A silent fallback would change the measurement contract (dirty vs clean cold): refuse.
+            std::cerr << "Fatal: KERNCAP_RESTORE_READ_FLUSH_BYTES=" << restore_read_flush_requested_bytes
+                      << " requested but the read flush cannot be set up: " << reason
+                      << " (set KERNCAP_RESTORE_READ_FLUSH_BYTES=0 for the legacy write-only flush)\n";
+            return 1;
+        }
+        result.restore_read_flush_bytes = restore_read_flush_requested_bytes;
+        std::cerr << "Stage 5: clean-cold read flush enabled (" << restore_read_flush_requested_bytes
+                  << " bytes, " << co_path << ")\n";
+    }
     std::cerr << "Stage 5: restore_mode=" << result.restore_mode
               << " flush_bytes=" << result.restore_flush_bytes
               << " idle_us=" << result.restore_idle_us
@@ -1862,13 +1894,23 @@ int main(int argc, char** argv) {
                 std::max(result.restore_idle_applied_us_max, idle);
             ++result.restore_idle_count;
         }
-        if (!flush_scratch) return true;
-        ++flush_value;
-        hsa_status_t fst = hsa_amd_memory_fill(
-            flush_scratch, flush_value, result.restore_flush_bytes / 4);
-        if (fst != HSA_STATUS_SUCCESS) {
-            std::cerr << "restore flush fill failed (status=" << fst << ")\n";
-            return false;
+        if (flush_scratch) {
+            ++flush_value;
+            hsa_status_t fst = hsa_amd_memory_fill(
+                flush_scratch, flush_value, result.restore_flush_bytes / 4);
+            if (fst != HSA_STATUS_SUCCESS) {
+                std::cerr << "restore flush fill failed (status=" << fst << ")\n";
+                return false;
+            }
+        }
+        // Clean-cold: read after the fill so no dirty line (restore blit or fill) is left for the timed kernel.
+        if (read_flush.active()) {
+            if (!read_flush.run()) {
+                std::cerr << "restore read flush failed or timed out\n";
+                return false;
+            }
+            result.restore_read_flush_gpu_us_total += read_flush.last_gpu_us();
+            ++result.restore_read_flush_count;
         }
         return true;
     };

@@ -50,7 +50,7 @@ sync_pair_harness_share() {
     local dest="$KERNCAP_SRC/kerncap/share/pair_harness"
     mkdir -p "$dest"
     local f
-    for f in replay.cpp kernarg_metadata.cpp kernarg_metadata.hpp symbol_lookup.hpp kerncap_log.hpp; do
+    for f in replay.cpp kernarg_metadata.cpp kernarg_metadata.hpp symbol_lookup.hpp kerncap_log.hpp kerncap_read_flush.hpp flush_read.s; do
         cp -f "$KERNCAP_SRC/src/$f" "$dest/$f"
         cmp -s "$dest/$f" "$KERNCAP_SRC/src/$f" || not_ready "failed to sync share asset $f"
     done

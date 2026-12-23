@@ -29,6 +29,8 @@ _SOURCE_ASSETS = (
     ("kernarg_metadata.hpp", "kernarg_metadata.hpp"),
     ("symbol_lookup.hpp", "symbol_lookup.hpp"),
     ("kerncap_log.hpp", "kerncap_log.hpp"),
+    ("kerncap_read_flush.hpp", "kerncap_read_flush.hpp"),
+    ("flush_read.s", "flush_read.s"),
 )
 
 
@@ -127,6 +129,17 @@ add_custom_command(TARGET verify_hsaco POST_BUILD
 )
 
 set(HARNESS_GPU_ARCH "{gpu_arch}" CACHE STRING "Captured GPU architecture")
+
+# Load-only clean-cold flush kernel (KERNCAP_RESTORE_READ_FLUSH_BYTES); replay
+# refuses to time when it is requested but this code object is missing.
+set(FLUSH_READ_CO "$<TARGET_FILE_DIR:verify_hsaco>/kerncap_flush_read.co")
+add_custom_command(TARGET verify_hsaco POST_BUILD
+    COMMAND "${{ROCM_PATH}}/llvm/bin/clang" -x assembler -target amdgcn-amd-amdhsa
+        -mcpu=${{HARNESS_GPU_ARCH}} -c "${{CMAKE_CURRENT_SOURCE_DIR}}/flush_read.s"
+        -o "${{CMAKE_CURRENT_BINARY_DIR}}/flush_read.o"
+    COMMAND "${{ROCM_PATH}}/llvm/bin/ld.lld" -shared
+        "${{CMAKE_CURRENT_BINARY_DIR}}/flush_read.o" -o "${{FLUSH_READ_CO}}"
+)
 """
     )
 
@@ -142,7 +155,7 @@ all: $(BUILD_DIR)/verify_hsaco
 configure:
 \tcmake -S . -B $(BUILD_DIR)
 
-$(BUILD_DIR)/verify_hsaco: verify_hsaco.hip kernarg_metadata.cpp
+$(BUILD_DIR)/verify_hsaco: verify_hsaco.hip kernarg_metadata.cpp kerncap_read_flush.hpp flush_read.s
 \tcmake -S . -B $(BUILD_DIR)
 \tcmake --build $(BUILD_DIR) -j
 

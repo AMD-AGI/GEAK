@@ -1457,7 +1457,12 @@ def _formal_numa_prefix() -> list[str]:
 RESTORE_CONTRACT_KEYS = (
     "restore_requested_mode", "restore_mode", "restore_fallback_reason",
     "restore_flush_requested_bytes", "restore_flush_bytes",
-    "restore_flush_fallback_reason", "restore_idle_us", "restore_idle_ratio")
+    "restore_flush_fallback_reason", "restore_idle_us", "restore_idle_ratio",
+    # Clean-cold read flush (kerncap KERNCAP_RESTORE_READ_FLUSH_BYTES): a write-only
+    # flush leaves L2/MALL dirty and inflates speedups of streaming (nt) candidates,
+    # so results with and without the read flush must never be pooled.
+    "restore_read_flush_requested_bytes", "restore_read_flush_bytes")
+READ_FLUSH_KEYS = ("restore_read_flush_requested_bytes", "restore_read_flush_bytes")
 
 
 def _requested_restore_env() -> dict:
@@ -1480,6 +1485,8 @@ def _requested_restore_env() -> dict:
             "KERNCAP_RESTORE_IDLE_US", "").strip() or "default",
         "restore_idle_ratio": os.environ.get(
             "KERNCAP_RESTORE_IDLE_RATIO", "").strip() or "default",
+        "restore_read_flush_bytes": os.environ.get(
+            "KERNCAP_RESTORE_READ_FLUSH_BYTES", "").strip() or "default",
     }
 
 
@@ -1499,9 +1506,16 @@ def _restore_contract_from_payload(payload: dict) -> dict:
             "restore_flush_fallback_reason": None,
             "restore_idle_us": 0,
             "restore_idle_ratio": 0.0,
+            "restore_read_flush_requested_bytes": 0,
+            "restore_read_flush_bytes": 0,
             "restore_contract_source": "legacy_harness_without_restore_fields",
         }
     contract = {key: execution.get(key) for key in RESTORE_CONTRACT_KEYS}
+    if all(execution.get(key) is None for key in READ_FLUSH_KEYS):
+        # Harness built before the read flush existed: write-only flush (dirty cold).
+        for key in READ_FLUSH_KEYS:
+            contract[key] = 0
+        contract["restore_read_flush_source"] = "not_reported_pre_read_flush_harness"
     if contract["restore_mode"] not in ("device", "host"):
         raise RuntimeError(
             f"replay harness reported unknown restore_mode "
@@ -1550,6 +1564,7 @@ def _restore_description(contract: dict) -> str:
     idle = int(contract.get("restore_idle_us") or 0)
     ratio = float(contract.get("restore_idle_ratio") or 0.0)
     flush = int(contract.get("restore_flush_bytes") or 0)
+    read_flush = int(contract.get("restore_read_flush_bytes") or 0)
     extra = ""
     if idle or ratio:
         extra += (f"; then host idle max({idle} us, {ratio:g} x "
@@ -1557,6 +1572,10 @@ def _restore_description(contract: dict) -> str:
                   else f"; then {idle} us host idle")
     if flush:
         extra += f"; then {flush}-byte device scratch fill"
+    if read_flush:
+        extra += f"; then {read_flush}-byte clean-cold read flush (no dirty lines left)"
+    elif flush:
+        extra += " (write-only flush: dirty cache, not clean cold)"
     if extra:
         extra += " (outside the timed window)"
     return f"all captured regions before every launch ({path}{extra})"
