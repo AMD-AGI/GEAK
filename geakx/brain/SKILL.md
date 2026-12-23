@@ -91,6 +91,9 @@ preserve the inputs and evidence of in-flight calls.
    a live input or the UT's timing boundary across the comparison to locate the difference.
    Price the full graph including handoffs and recovery checks. Hold the device function, arguments
    and grid fixed when comparing launch methods on the same inputs.
+   When measured kernel candidates outnumber serving slots, use [Project](../stages/project/README.md)
+   to order them and choose bundles of disjoint changes for one comparison; escalated parts
+   are compared individually. A projection never admits a candidate.
    For a promising combination, compare ordinary and optimized execution under that
    policy, reusing matched controls. Use [Evaluate](../stages/evaluate/README.md) to verify
    the combination against the serving reference under the brief's protocol and quality criteria.

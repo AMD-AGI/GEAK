@@ -72,6 +72,22 @@
         "_note_selection": "Relative to RUN_ROOT. The profile's GPU shares that rank tasks; a UT request does not carry them."
       }
     },
+    "project": {
+      "skill": "inferasim",
+      "mode": "agent",
+      "params": {
+        "calibration_tolerance": 0.25,
+        "_note_calibration": "Largest |simulated/measured - 1| of the reference on the campaign metric, after profile calibration and before any anchoring. Backtests reached 0-24 % calibrated and 30-70 % uncalibrated, so the gate catches a model or calibration that is broken, not a small bias.",
+        "inferasim": {
+          "repo": "https://github.com/AMD-AGI/Infera",
+          "ref": "eff92716a79d06803238b99837c6063f4d651381"
+        },
+        "origami": {
+          "repo": "https://github.com/ROCm/rocm-libraries",
+          "ref": "6bc66185df761a3548750bb1933fba5b571db10c"
+        }
+      }
+    },
     "optimize": {
       "skill": "oob",
       "mode": "agent",
