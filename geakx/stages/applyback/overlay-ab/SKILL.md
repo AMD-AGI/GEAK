@@ -136,6 +136,15 @@ profile or optimize agent. A changed kernel needs new cold evidence before the o
 rebuilt, with fresh arm and cache identities. Reuse a completed arm only when its source
 inventory, configuration and native validity still match.
 
+When an overlay carrying several kernels fails a quality or correctness check that the
+reference passes, isolate the cause before rejecting the rest. Rebuild from subsets of the
+same cold-verified sources and rerun the failing check, splitting until the responsible
+kernel or interacting set is known. Start each subset from an empty overlay: `--from` the
+failed one carries all of its kernels along. Bound these extra deployments in the plan.
+Passing subsets do not prove their combination, so the overlay that remains needs the
+complete check and its own serving comparison. Record each excluded kernel, with its
+evidence, under `skipped` in `applied.json`.
+
 ## Outputs
 
 Integration returns `$OUT/overlay/`, `$OUT/applied.json`, `$OUT/shadow_check.json` and any
