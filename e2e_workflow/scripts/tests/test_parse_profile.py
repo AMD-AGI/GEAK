@@ -513,7 +513,16 @@ class TestStepSpans(unittest.TestCase):
     def test_sglang_step_dialect_preserves_prefill_and_speculative_decode(self):
         self.assertEqual(pp._classify_step("step[EXTEND bs=2 toks=64]"), (True, 64, 0, 0))
         self.assertEqual(pp._classify_step("step[TARGET_VERIFY bs=4]"), (False, 0, 4, 0))
+        # DFLASH speculative decoding: both decode-side forwards are generation shapes.
+        self.assertEqual(pp._classify_step("step[VERIFY bs=1]"), (False, 0, 1, 0))
+        self.assertEqual(pp._classify_step("step[DRAFT bs=2]"), (False, 0, 2, 0))
         self.assertIsNone(pp._classify_step("step[malformed]"))
+
+    def test_atom_step_dialect_reads_prefill_tokens_and_decode_batch(self):
+        self.assertEqual(pp._classify_step("prefill[bs=2 tok=8192 ctx=1024]"), (True, 8192, 0, 0))
+        self.assertEqual(pp._classify_step("decode[bs=5/8 tok=5 d=1]"), (False, 0, 5, 0))
+        self.assertEqual(pp._classify_step("eager_decode[bs=3]"), (False, 0, 3, 0))
+        self.assertIsNone(pp._classify_step("dummy_prefill[bs=1]"))
 
     def test_agentx_strict_phase_mode_rejects_an_unknown_forward_dialect(self):
         from unittest.mock import patch

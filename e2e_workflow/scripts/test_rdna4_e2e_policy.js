@@ -353,7 +353,24 @@ const R9700 = {
     const refused = build({ model_path: '/models/m', backend: 'sglang', ...HALO }, { stopAtFirstPhase: true });
     let refusal = '';
     try { await refused.run(); } catch (e) { refusal = e.message; }
-    ok(/gfx1151 E2E is vLLM-only \(got backend=sglang\)/.test(refusal), 'gfx1151 refuses sglang', refusal || 'no throw');
+    ok(/gfx1151 E2E is vllm\/hip_ep-only \(got backend=sglang\)/.test(refusal), 'gfx1151 refuses sglang', refusal || 'no throw');
+    // hip-ep is the second serving backend validated on this family (scripts/adapters/hip_ep.sh):
+    // an ONNX Runtime EP that runs a batch benchmark, so it joins the allowlist and nothing else does.
+    {
+      const { run: runHipEp, trace: t } = build({ model_path: '/models/m', backend: 'hip_ep', ...HALO }, {
+        stopAtPhase: 2, setupIdentity: { gfx: 'gfx1151', target: 'unknown', name: '', cu: 40 },
+      });
+      let m = '';
+      try { await runHipEp(); } catch (e) { m = e.message; }
+      ok(m === PROBE_STOP, 'gfx1151 accepts backend=hip_ep', m || 'no throw');
+      const prompt = (t.agentPrompts.find((q) => q.label === 'director:setup') || {}).prompt || '';
+      ok(/BACKEND=hip_ep/.test(prompt), 'the hip-ep backend reaches the director');
+      ok(/roles\/_fragments\/hip_ep\.md/.test(prompt), 'a hip-ep run points the director at the fragment');
+      const other = build({ model_path: '/models/m', backend: 'atom', ...HALO }, { stopAtFirstPhase: true });
+      let m2 = '';
+      try { await other.run(); } catch (e) { m2 = e.message; }
+      ok(/gfx1151 E2E is vllm\/hip_ep-only \(got backend=atom\)/.test(m2), 'gfx1151 still refuses atom', m2 || 'no throw');
+    }
     // The fused-fp8 prompts, rendered: gfx115x has no fp8 matrix instruction; every other family
     // keeps its words. fp8 meets the core name only in FP8_MMA, so a new site cannot skip it.
     const probe = BODY.replace(/(\nconst GRAPH_REQ = [\s\S]*?\n\) : '';\n)/, '$1return { GRAPH_REQ, FP8_MMA };\n');

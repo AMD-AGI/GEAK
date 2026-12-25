@@ -62,6 +62,9 @@ when it changes the binding bottleneck. See `[[operators/gemm_epilogue_fused/ove
 - **Numerics**: fusing across a needed fp32-accumulate or rescale boundary can hurt accuracy
   (`[[optimization/numerical_stability.md]]`).
 
+For fusing a **multi-rank** operator (dispatch/GEMM/combine across GPUs) into a persistent kernel, see
+`[[optimization/multi_gpu_fusion/README.md]]`.
+
 ## Pitfalls
 - Fusing for fewer launches when launch overhead isn't the bottleneck (measure first).
 - Mismatched bias/shape in a fused GEMM epilogue ⇒ defeats the aiter lookup

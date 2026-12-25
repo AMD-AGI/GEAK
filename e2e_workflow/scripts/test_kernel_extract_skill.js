@@ -23,7 +23,7 @@ const carryFor = new Function('WORKLOAD_KIND', 'WORKLOAD_SPEC', `
   const NOISE_BAND = 0.5, curFlags = '', curEnv = '', curOverlay = '', curTput = 100;
   const profile = null, strategy = null, tuning = null, history = {};
   const headQueue = [], kernelQueue = [], acceptedHeads = [], flaggedHeads = [];
-  const acceptedKernels = [], pendingIntegrations = [];
+  const acceptedKernels = [], pendingIntegrations = [], KF_ON = false;
   const MN_SPEC = null, IS_PD = false, pdOut = () => ({});
   ${carry}
   return carryState;
@@ -37,6 +37,7 @@ const make = new Function('A', 'process', `
   const expertSkillsBlock = () => '', warmStartBlock = () => '';
   const correctnessEnvBlock = () => '', workloadIdentityBlock = () => '';
   const SERVING_TOPOLOGY = '', IS_PD = false, MN = null, MN_SPEC = null, pdOut = () => ({}), pdFragmentBlock = () => '', mnRoleBlock = () => '';
+  const hipEpBlock = () => '';
   ${settings}
   ${measurementSettings}
   ${captureSettings}

@@ -110,7 +110,7 @@ equal(laneGpu({ gpu_ids: 'prefill:0,1', gpus_per_job: 2 }).GPU_POOL, 'prefill:po
 ok(/onEngine\(GPU_LIST\[i % GPU_LIST\.length\]\)/.test(lane), 'pinned placement keeps the engine');
 
 console.log('\n# propagation');
-ok(!/GPU_ID: GPU_LIST\[0\]/.test(lane), 'no phase takes GPU_LIST[0] directly');
+ok(!/\bGPU_ID: GPU_LIST\[0\]/.test(lane), 'no phase takes GPU_LIST[0] directly');
 ok(/GPU_POOL = GPU_JOB \|\|/.test(lane), 'GPU_POOL is the group spec for multi-GPU jobs');
 ok(/if \(!GPU_RESOURCE\.explicit && setup\.gpu_requirement\) \{\n  applyGpuResource\(resolveGpuRequest\(A, GPU_LIST, setup\.gpu_requirement\)\)/.test(lane),
   'an implicit request is re-sized from Setup before any GPU phase');

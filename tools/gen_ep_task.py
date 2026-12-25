@@ -32,6 +32,7 @@ import subprocess
 import sys
 
 import ep_abi
+import ep_routing
 import yaml
 
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -39,7 +40,9 @@ GEAK_ROOT = os.path.dirname(TOOLS_DIR)
 REGISTRY = os.path.join(TOOLS_DIR, "ep_op_registry.yaml")
 RUNNER_SRC = os.path.join(TOOLS_DIR, "ep_task_runner.py")
 ABI_SRC = os.path.join(TOOLS_DIR, "ep_abi.py")
+ROUTING_SRC = os.path.join(TOOLS_DIR, "ep_routing.py")
 PERF_DRIVER_SRC = os.path.join(TOOLS_DIR, "ep_perf_driver.py")
+GROUP_MAX_SEGMENTS = 4  # ep_perf_driver.GROUP_MAX_SEGMENTS
 DEFAULT_UPSTREAM_REF = "origin/main"
 
 # Named shape presets. (M, K, N, gs, no_zeros). K must be % 32 == 0 for the
@@ -93,11 +96,35 @@ def validate_row(row):
         sys.exit(f"op '{row['op']}' ({oracle} oracle) is missing registry fields: {missing}")
     if "shapes_preset" in row and row["shapes_preset"] not in SHAPE_PRESETS:
         sys.exit(f"op '{row['op']}': unknown shapes_preset '{row['shapes_preset']}'")
-    ids = [c.get("id") for c in (row.get("perf") or {}).get("cases", [])]
+    cases = (row.get("perf") or {}).get("cases", [])
+    ids = [c.get("id") for c in cases]
     dup = sorted({str(i) for i in ids if ids.count(i) > 1})
     if dup:
         sys.exit(f"op '{row['op']}': perf case ids {dup} are not unique; the runner keys "
                  f"results by id")
+    for c in cases:
+        group = c.get("group")
+        if group is None and "N" not in c:
+            sys.exit(f"op '{row['op']}': perf case {c.get('id')} has neither N nor group")
+        if group is not None and (
+                "N" in c or c.get("M") != 1 or c.get("zp", "none") == "fp16"
+                or not isinstance(group, list) or not 2 <= len(group) <= GROUP_MAX_SEGMENTS):
+            sys.exit(f"op '{row['op']}': perf case {c.get('id')}: a group is a list of "
+                     f"2-{GROUP_MAX_SEGMENTS} widths at M=1, given instead of N, with u8 or "
+                     f"no zero points")
+    routing = row.get("routing")
+    if routing:
+        if not cases:
+            sys.exit(f"op '{row['op']}': routing needs perf cases to trace")
+        for arch, by_case in (routing.get("arches") or {}).items():
+            missing = [i for i in ids if i not in by_case]
+            unknown = [i for i in by_case if i not in ids]
+            if missing or unknown:
+                sys.exit(f"op '{row['op']}': routing for {arch} must list every perf case "
+                         f"exactly; missing {missing}, unknown {unknown}")
+            errors = ep_routing.check_specs(by_case, routing.get("template_params") or {})
+            if errors:
+                sys.exit(f"op '{row['op']}': routing for {arch}: " + "; ".join(errors))
 
 
 def _require_dir(path, what):
@@ -231,13 +258,60 @@ def abi_manifest(row, kernel, inc_dir, kernel_lib):
     return man
 
 
+def find_rocprofv3(ep_env, explicit=None):
+    """The rocprofv3 that traces the EP's HIP runtime: --ep-rocprofv3, else the one
+    beside a runtime on the EP's LD_LIBRARY_PATH (<root>/lib -> <root>/bin), else
+    PATH. One from another ROCm records an empty trace."""
+    if explicit:
+        return os.path.abspath(explicit)
+    for d in (ep_env.get("LD_LIBRARY_PATH") or "").split(os.pathsep):
+        if not d or not os.path.isdir(d):
+            continue
+        cand = os.path.join(os.path.dirname(os.path.abspath(d)), "bin", "rocprofv3")
+        if os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which("rocprofv3")
+    return os.path.abspath(found) if found else None
+
+
+def routing_meta(row, arch, kernel, ep_env, rocprofv3=None):
+    """The task's routing config for `arch`, or None when the row has none."""
+    routing = row.get("routing")
+    if not routing:
+        return None
+    by_case = (routing.get("arches") or {}).get(arch)
+    if by_case is None:
+        sys.exit(f"op '{row['op']}' has no routing for {arch}: trace the pristine EP's perf "
+                 f"cases under rocprofv3 on {arch} and add them to {REGISTRY}")
+    with open(kernel, encoding="utf-8", errors="replace") as f:
+        src = f.read()
+    stale = sorted({ep_routing.parse_spec(s)[0] for specs in by_case.values() for s in specs
+                    if not ep_abi.function_definitions(src, ep_routing.parse_spec(s)[0])})
+    if stale:
+        sys.exit(f"op '{row['op']}': routing kernels {stale} have no definition in "
+                 f"{row['kernel_hip']}; update {REGISTRY}")
+    prof = find_rocprofv3(ep_env, rocprofv3)
+    if not prof or not os.access(prof, os.X_OK):
+        sys.exit(f"op '{row['op']}' checks routing with rocprofv3, and none was found "
+                 f"({prof or 'not on LD_LIBRARY_PATH/../bin or PATH'}); pass --ep-rocprofv3 "
+                 f"from the ROCm whose HIP runtime the EP loads")
+    return {"template_params": routing.get("template_params") or {},
+            "cases": {cid: list(specs) for cid, specs in by_case.items()},
+            "rocprofv3": prof}
+
+
 def gen_numeric(row, arch, ep_repo, out, ep_dll, ep_build_cmd, ep_options,
-                ep_kernel_lib=None, upstream_ref=DEFAULT_UPSTREAM_REF, ep_env=None, python=None):
+                ep_kernel_lib=None, upstream_ref=DEFAULT_UPSTREAM_REF, ep_env=None, python=None,
+                rocprofv3=None):
     kernel_dst = _vendor_ep_kernel(row, ep_repo, out)
     inc_dir = os.path.join(ep_kernels_dir(ep_repo), "include")
     abi = abi_manifest(row, kernel_dst, inc_dir, ep_kernel_lib)
+    env = {**row.get("ep_env", {}), **(ep_env or {})}
+    routing = routing_meta(row, arch, kernel_dst, env, rocprofv3)
     os.makedirs(os.path.join(out, "scripts"), exist_ok=True)
     shutil.copy2(ABI_SRC, os.path.join(out, "scripts", "ep_abi.py"))
+    if routing:
+        shutil.copy2(ROUTING_SRC, os.path.join(out, "scripts", "ep_routing.py"))
     if row.get("perf"):
         os.makedirs(os.path.join(out, "harness"), exist_ok=True)
         shutil.copy2(PERF_DRIVER_SRC, os.path.join(out, "harness", "ep_perf_driver.py"))
@@ -262,8 +336,10 @@ def gen_numeric(row, arch, ep_repo, out, ep_dll, ep_build_cmd, ep_options,
             "backend": "ort_ep",
             "ep_name": "AMDGPUExecutionProvider",
             "ep_options": ep_options,
-            "ep_env": {**row.get("ep_env", {}), **(ep_env or {})},
+            "ep_env": env,
             "perf": row.get("perf"),
+            "routing": routing and {k: routing[k] for k in ("template_params", "cases")},
+            "rocprofv3": routing and routing["rocprofv3"],
             "upstream_ref": upstream_ref,
             "python": python,
         },
@@ -319,8 +395,10 @@ def _readme(row, meta, source_rel):
         perf = meta["numeric"].get("perf")
         if perf:
             cases = "\n".join(
-                f"  - `{c['id']}`: M={c['M']} K={c['K']} N={c['N']} "
-                f"block_size={c.get('block_size', 128)} zp={c.get('zp', 'none')}"
+                f"  - `{c['id']}`: M={c['M']} K={c['K']} "
+                + (f"N={'+'.join(map(str, c['group']))} (one grouped op)" if "group" in c
+                   else f"N={c['N']}")
+                + f" block_size={c.get('block_size', 128)} zp={c.get('zp', 'none')}"
                 for c in perf["cases"])
             perf_note = (
                 "- `performance` reports, per case below, the median per-op GPU time from "
@@ -337,6 +415,17 @@ def _readme(row, meta, source_rel):
             perf_note = ("- `performance` reports pytest `--durations` wall time per test "
                          "(ORT session setup + graph execution), NOT kernel latency. Treat "
                          "it as a coarse signal.\n")
+        routing = meta["numeric"].get("routing")
+        if routing:
+            perf_note += (
+                "- `correctness` also runs each perf case under `rocprofv3` (one process "
+                "per case) and fails if the case no longer launches each kernel below at "
+                "least once per op, or launches a kernel that another case lists or that "
+                "the editable file does not define. Adding, splitting or fusing kernels "
+                "within a case's path is fine; template arguments not shown here (tile "
+                "sizes, block size) are free.\n"
+                + "".join(f"  - `{cid}`: " + ", ".join(f"`{s}`" for s in specs) + "\n"
+                          for cid, specs in routing["cases"].items()))
         env = ", ".join(f"`{k}={v}`" for k, v in meta["numeric"].get("ep_env", {}).items())
         notes = (
             "## Notes\n"
@@ -438,6 +527,10 @@ def main():
                     help="(numeric) interpreter with the EP test suite's requirements (pytest, "
                     "onnxruntime, onnx, numpy); pytest and the perf driver run under it instead "
                     "of the one running task_runner.py")
+    ap.add_argument("--ep-rocprofv3", default=None,
+                    help="(numeric, ops with routing) rocprofv3 from the ROCm whose HIP runtime "
+                    "the EP loads. Defaults to <dir>/../bin/rocprofv3 for a dir on the EP's "
+                    "LD_LIBRARY_PATH, then to PATH")
     args = ap.parse_args()
     if args.ep_python and not os.access(args.ep_python, os.X_OK):
         sys.exit(f"--ep-python {args.ep_python}: not an executable")
@@ -476,7 +569,8 @@ def main():
         meta, source_rel = gen_numeric(row, args.arch, args.ep_repo, out,
                                        args.ep_dll, args.ep_build_cmd, args.ep_option,
                                        args.ep_kernel_lib, args.ep_upstream_ref, ep_env,
-                                       args.ep_python and os.path.abspath(args.ep_python))
+                                       args.ep_python and os.path.abspath(args.ep_python),
+                                       args.ep_rocprofv3)
     write_task(out, row, meta, source_rel)
     print(f"Generated {oracle} task for '{args.op}' at {out}")
     print(f"  source_file_path: {source_rel}")

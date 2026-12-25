@@ -25,6 +25,8 @@
 //   "WORKFLOW_METRICS <json>" and to --metrics-file.
 
 import { readFile, writeFile } from 'node:fs/promises';
+import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cpus } from 'node:os';
@@ -86,6 +88,29 @@ function toRunnableBody(src) {
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+// Host-only primitive. Never ask a model to transcribe a queue, a digest or a
+// partially completed A/B. A killed writer leaves the previous boundary intact.
+function checkpointWriter(directory, identity) {
+  const target = resolvePath(directory, 'search_checkpoint.json');
+  return (next, state) => {
+    mkdirSync(directory, { recursive: true });
+    // A killed writer can leave a file behind and container PIDs are reused.
+    const tmp = `${target}.${randomUUID()}.tmp`;
+    const fd = openSync(tmp, 'wx', 0o600);
+    try {
+      try {
+        writeFileSync(fd, JSON.stringify({ version: 1, identity, next, state }));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmp, target);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Runtime
 // ---------------------------------------------------------------------------
@@ -115,6 +140,7 @@ function nowStamp() {
 // ---------------------------------------------------------------------------
 export function createRuntime({
   backend,
+  saveSearchCheckpoint,
   concurrency = 8,
   agentTimeoutMs = DEFAULT_AGENT_TIMEOUT_MS,
   schemaRetries = 2,
@@ -266,12 +292,14 @@ export function createRuntime({
     try {
       fn = new AsyncFunction(
         'agent', 'parallel', 'pipeline', 'phase', 'log', 'workflow', 'args', 'budget',
+        'saveSearchCheckpoint',
         body
       );
     } catch (e) {
       throw new Error(`failed to compile workflow ${absScriptPath}: ${e.message}`);
     }
-    return fn(agent, parallel, pipeline, phase, log, makeWorkflow(depth), scriptArgs, budget);
+    return fn(agent, parallel, pipeline, phase, log, makeWorkflow(depth), scriptArgs, budget,
+      depth === 0 ? saveSearchCheckpoint : undefined);
   }
 
   return { agent, parallel, pipeline, phase, log, budget, makeWorkflow, runScript, state };
@@ -343,7 +371,9 @@ async function main() {
   // "model retries on mismatch"); the script's agentT adds an OUTER retry layer.
   const schemaRetries = parseInt(process.env.GEAK_SCHEMA_RETRIES || '2', 10);
 
-  const rt = createRuntime({ backend, concurrency, agentTimeoutMs, schemaRetries });
+  const saveSearchCheckpoint = opts['search-id']
+    ? checkpointWriter(topArgs.eval_dir, opts['search-id']) : undefined;
+  const rt = createRuntime({ backend, concurrency, agentTimeoutMs, schemaRetries, saveSearchCheckpoint });
 
   const startedMs = Date.now();
   const combo = `${backend.resolved.agentName}${backend.resolved.modelName ? '/' + backend.resolved.modelName : ''}`;
@@ -383,10 +413,12 @@ async function main() {
     rt.log(`metrics written to ${opts['metrics-file']}`);
   }
 
-  process.stdout.write(`WORKFLOW_RESULT ${resultJson}\n`);
-  process.stdout.write(`WORKFLOW_METRICS ${JSON.stringify(metrics)}\n`);
+  await new Promise((resolve) => {
+    process.stdout.write(`WORKFLOW_RESULT ${resultJson}\nWORKFLOW_METRICS ${JSON.stringify(metrics)}\n`, resolve);
+  });
   rt.log(`runtime done: combo=${combo} ok=${ok} ${rt.state.spawned} agent(s), ${rt.state.schemaFails} schema-fail, ${Math.round(wallMs / 1000)}s`);
-  if (!ok) process.exitCode = 1;
+  await new Promise((resolve) => process.stderr.write('', resolve));
+  process.exit(ok ? 0 : 1);
 }
 
 // Only run as CLI when invoked directly (not when imported by selftest).

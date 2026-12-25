@@ -445,7 +445,7 @@ class TestMapArgs(_RunE2ECase):
         self.patch_rx("subprocess", types.SimpleNamespace(
             run=lambda *_a, **_k: self.fail("no probe is available here")))
 
-    def test_w7900_identity_selects_vllm_on_gfx1100_only(self):
+    def test_w7900_identity_defaults_to_vllm_and_preserves_explicit_sglang(self):
         os.environ["GEAK_GPU_IDENTITY_JSON"] = json.dumps(_W7900_IDENTITY)
         ps = rx.map_args(self._handoff(
             eval_dir=str(self.tmp / "e2e_w7900"),
@@ -457,6 +457,15 @@ class TestMapArgs(_RunE2ECase):
         self.assertEqual(ps["expected_physical_cu_count"], 96)
         self.assertEqual(ps["backend"], "vllm")
         self.assertEqual(rx._expected_gpu_identity({}), _W7900_IDENTITY)
+
+        sglang = rx.map_args(self._handoff(
+            eval_dir=str(self.tmp / "e2e_w7900_sglang"),
+            expected_gfx="gfx1100", expected_target="w7900", framework="sglang",
+        ))
+        self.assertEqual(
+            (sglang["backend"], sglang["expected_target"], sglang["expected_gfx"]),
+            ("sglang", "w7900", "gfx1100"),
+        )
 
         self._no_probe()
         for gfx in ("gfx1201", "gfx1101", "gfx1102", "gfx950"):
@@ -3300,6 +3309,27 @@ class TestMain(_RunE2ECase):
         self.assertEqual(plan["e2e_script"], str(rx.E2E_SCRIPT))
         self.assertIn("Invoke the Workflow tool exactly once", plan["prompt"])
         self.assertFalse(self.result_path.exists())
+
+    def test_kernel_fusion_switch_is_forwarded_and_never_stops_the_run(self):
+        """KernelFusion is OFF by default and lives in the workflow: run_e2e forwards only its switch and knobs."""
+        self.patch_rx("invoke_workflow", lambda *a, **k: self.fail("dry-run must not invoke"))
+        for k in [k for k in os.environ if k == "GEAK_KERNEL_FUSION" or k.startswith("GEAK_KF_")]:
+            del os.environ[k]
+        kf_keys = lambda mapped: [k for k in mapped if k == "kernel_fusion" or k.startswith("kf_")]
+        rc, stdout = self._run(self._handoff(), "--dry-run")
+        self.assertEqual((rc, kf_keys(json.loads(stdout)["mapped_args"])), (0, []))
+        rc, stdout = self._run(self._handoff(kernel_fusion={"implementable_levels": "L1,L2"}), "--dry-run")
+        mapped = json.loads(stdout)["mapped_args"]
+        self.assertEqual((rc, mapped["kernel_fusion"], mapped["kf_implementable_levels"]), (0, "true", "L1,L2"))
+
+        def unloadable():
+            raise RuntimeError("kernel_fusion_args.py unreadable")
+        self.patch_rx("_kf_args", unloadable)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = rx.main([str(self._handoff(kernel_fusion=True)), str(self.result_path), "--dry-run"])
+        self.assertEqual((rc, kf_keys(json.loads(out.getvalue())["mapped_args"])), (0, []))
+        self.assertIn("kernel_fusion: switch not applied (RuntimeError: kernel_fusion_args.py unreadable)", err.getvalue())
 
     def test_probe_less_dry_run_is_host_only(self):
         os.environ.pop("GEAK_GPU_IDENTITY_JSON", None)

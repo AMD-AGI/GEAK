@@ -19,6 +19,56 @@ does not itself require Node. Python 3 and Git are needed by the EVO archive
 helper, invoked through the existing agent/Bash tools. Helper-agent calls consume
 time and tokens and must be included in resource comparisons.
 
+## Quick start
+
+EVO is off by default. One argument turns it on:
+
+```json
+{ "optimizer": "evo" }
+```
+
+**Single kernel, natural language (Claude Code)** - say it in the request; it is passed as `args.optimizer`:
+
+```
+use path_to_GEAK/kernel_workflow to optimize /path/to/kernel, optimizer evo
+```
+
+**Single kernel, command line** (codex CLI or any registered agent):
+
+```bash
+node interface/runtime/engine/run_workflow.mjs kernel_workflow/kernel_workflow.js --agent codex \
+  --args '{"kernel_path":"/abs/kernel","workflow_dir":"'"$PWD"'/kernel_workflow","budget":6,"optimizer":"evo"}'
+```
+
+**Whole model (e2e)** - add the field to the run spec; every kernel lane of that run then uses EVO:
+
+```json
+{ "schema_version": 2,
+  "model_path": "/models/Qwen3.5-27B-FP8",
+  "framework": "sglang", "tp": 1, "gpu_ids": "0",
+  "workload": { "isl": 1024, "osl": 1024, "conc": 64 },
+  "exp_root": "/abs/work/geak",
+  "optimizer": "evo" }
+```
+
+Good to know:
+
+- Values are `"evo"`, or `"greedy"` / omitted for the default search. Anything else is rejected at start.
+- To see that it is on: the lane writes `<eval_dir>/evolution_archive/`, its result JSON has an `evolution`
+  block (archive path, errors), and the LLM timeline shows `evo:*` helper steps.
+- `"evolution_source_paths": ["new_file.py"]` (optional) adds files to the archive on top of the ones Analyze
+  marks as modifiable. Paths are relative to the task workspace.
+- Not available with EVO yet: `mode: "bakeoff"`, a custom `kernel_lane_script`, and `config_aware`.
+- If EVO cannot start in a lane (no source file to track, or the archive cannot be created), the lane logs the
+  reason, records it in `evolution.errors` and continues as an ordinary lane.
+- It needs Python 3 and Git on the box (for `archive.py` in this folder); nothing to install or build. Verification, the
+  promotion gate and final validation are unchanged. The `evo:*` steps cost extra time and tokens, so count
+  them when you compare against a default run.
+- Tests: `python3 -m pytest -q evo/tests`, from the repository root.
+
+The commands above run from the repository root. The sections below describe the behaviour and its limits;
+[DESIGN.md](DESIGN.md) has the diagrams.
+
 ## Invocation
 
 Use the existing `kernel_workflow/kernel_workflow.js` entry point, with the same

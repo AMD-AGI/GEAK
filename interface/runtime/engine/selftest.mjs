@@ -6,9 +6,11 @@
 //
 // Exits non-zero on the first failed assertion.
 
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRuntime } from './run_workflow.mjs';
 import { extractJson, validate } from './schema.mjs';
 import { resolveSelection, buildInvocation, neutralizeForBackend, loadRegistry, deriveAgentFromEnv, codexEffort } from './config.mjs';
@@ -455,6 +457,46 @@ async function testProviderDefaultModel() {
     'and the pinned value is the one that survives');
 }
 
+async function testCliExitsWithActiveTimers() {
+  const dir = await mkdtemp(join(tmpdir(), 'geak-selftest-timer-'));
+  try {
+    const wfPath = join(dir, 'wf.js');
+    const resultFile = join(dir, 'result.json');
+    await writeFile(wfPath, 'setTimeout(() => {}, 60000);\nreturn { done: true };\n');
+    const runnerPath = fileURLToPath(new URL('./run_workflow.mjs', import.meta.url));
+    const { code, stdout, stderr } = await new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        [runnerPath, wfPath, '--agent', 'claude', '--result-file', resultFile],
+        { timeout: 5000 },
+        (err, out, errOut) => resolve({ code: err ? (err.code ?? 1) : 0, stdout: out || '', stderr: errOut || '' }),
+      );
+    });
+    eq(code, 0, 'run_workflow.mjs exits 0 promptly even if workflow leaves a ref\'d setTimeout');
+    ok(stdout.includes('WORKFLOW_RESULT {"done":true}'), 'run_workflow.mjs flushes WORKFLOW_RESULT before exit');
+    ok(stdout.includes('WORKFLOW_METRICS '), 'run_workflow.mjs flushes WORKFLOW_METRICS before exit');
+    ok(stderr.includes('runtime done:'), 'run_workflow.mjs flushes final stderr log line before exit');
+    eq(JSON.parse(await readFile(resultFile, 'utf8')), { done: true }, 'run_workflow.mjs writes --result-file before exit');
+
+    // Source-text regression guard: expects `if (t && t.unref) t.unref();` immediately after
+    // each one-shot budget/interval setTimeout in e2e_workflow/e2e_workflow.js.
+    const e2ePath = join(dirname(runnerPath), '..', '..', '..', 'e2e_workflow', 'e2e_workflow.js');
+    const e2eSrc = await readFile(e2ePath, 'utf8');
+    for (const name of [
+      'FAST_HEAD_DEADLINE_MS',
+      'DEEP_HEAD_BUDGET_MS',
+      'TIME_HEAD_DEADLINE_MS',
+      'TIME_BUDGET_EFFECTIVE_MS',
+      'DEEP_E2E_MAX_INTERVAL_MS',
+    ]) {
+      const re = new RegExp(`setTimeout\\([\\s\\S]*?${name}\\);\\s*if \\(t && t\\.unref\\) t\\.unref\\(\\);`);
+      ok(re.test(e2eSrc), `e2e_workflow.js unrefs ${name} setTimeout`);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await testSchemaUnit();
   await testConfig();
@@ -466,6 +508,7 @@ async function main() {
   await testSchemaAgent();
   await testRunScriptAndNesting();
   await testAgentCap();
+  await testCliExitsWithActiveTimers();
 
   console.log(`\n${passed} checks passed, ${fails.length} failed.`);
   if (fails.length) process.exit(1);

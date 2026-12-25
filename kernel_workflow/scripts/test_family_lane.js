@@ -84,7 +84,7 @@ const runFamilyLane = (args, options) => runLane({ config_aware: 'true', ...args
 (async () => {
   console.log('\n# A. stop_after=benchmark freezes the config');
   {
-    const r = await runFamilyLane({ stop_after: 'benchmark', family_config: FAMILY, family_repeats: 4, task: 'freeze m2' });
+    const r = await runFamilyLane({ stop_after: 'benchmark', family_config: FAMILY, family_repeats: 4, gpu_ids: 'decode:3', task: 'freeze m2' });
     ok(!r.error, 'the freeze-only lane runs', r.error);
     ok(r.labels.includes('director:setup') && r.labels.includes('benchmark_engineer'), 'Setup and Benchmark run');
     ok(!r.labels.includes('tech_lead:analyze') && !r.labels.some((l) => l.startsWith('tech_lead:plan')) &&
@@ -93,6 +93,8 @@ const runFamilyLane = (args, options) => runLane({ config_aware: 'true', ...args
     ok(rep && /PHASE=repeat_baseline/.test(rep.prompt) && /- REPEATS: 4/.test(rep.prompt) &&
       /- FAMILY_TOOLS: .*scripts\/family_tools\.py/.test(rep.prompt) && /- COMMANDMENT: \/tmp\/eval\/COMMANDMENT\.md/.test(rep.prompt),
       'the repeat-baseline step gets REPEATS, the COMMANDMENT and family_tools.py');
+    ok(rep && /- GPU_ID: decode:3\s/.test(rep.prompt) && /- PHYSICAL_GPU_ID: 3\s/.test(rep.prompt),
+      'family timing keeps the engine prefix for the GPU lease and passes the physical ID for hardware identity');
     const R = r.result || {};
     ok(R.validation_status === 'frozen' && R.workspace === '/tmp/eval/workspace' && R.commandment_path === '/tmp/eval/COMMANDMENT.md' &&
       R.eval_dir === '/tmp/eval' && R.baseline_per_case.length === 1 && R.oracle_digest === HEX && R.reliable === true &&
@@ -204,6 +206,9 @@ const runFamilyLane = (args, options) => runLane({ config_aware: 'true', ...args
     ok(r.calls.some(c => c.label.startsWith('eng ') && /ANY case/.test(c.prompt)) &&
       r.calls.some(c => c.label.startsWith('verify ') && /- FAMILY_RETENTION: true/.test(c.prompt)),
       'engineer and verifier both receive family retention rules');
+    ok(r.calls.some(c => c.label.startsWith('eng ') && c.prompt.includes('git diff $(cat ') &&
+      c.prompt.includes('/.canonical_base') && !c.prompt.includes('git clone --quiet --bare --shared')),
+      'the family engineer saves patches against the pinned base without replacing the workspace Git index');
     ok(r.calls.some(c => c.label.startsWith('eng ') && c.prompt.includes('measure the missing tiled strategy')),
       'the executing engineer receives the family strategy task');
     const exact = await runFamilyLane({ family_config: { ...FAMILY, specialize: true }, task: 'tune m4 alone',

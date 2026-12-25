@@ -89,3 +89,16 @@
 - **One doctrine conflict resolved rather than papered over.** `profiling/benchmarking_methodology.md` mandated median-of-7-with-spread; the playbook mandated the minimum, because sustained replays throttle and the median of an *unchanged* kernel drifted 438 → 534 µs. Added as a **scoped exception**: minimum-over-interleaved-replays for isolated single-kernel variant sweeps (build all variants up front, time round-robin in one process, no CUDA graphs), median+spread unchanged as the e2e rule.
 - **Transferable mechanisms are written rule-first**, with the 192/128 build demoted to a labelled measured instance in each: the LDS rule is stated as "an MFMA operand does not need its contraction-axis elements to arrive in one load", the register rule as "scratch is not the whole spill surface", the dispatch rule as "when per-block cost varies systematically along one grid axis, put that axis on the slowest one". Each holds for any kernel with the stated property; the attention backward is just where they were measured.
 - **No new operator, and nothing existing changes behaviour.** Backward is a `regime` in `taxonomy.md`, not an operator, so the taxonomy is untouched: same 54 operators, 226 cards. No existing card's recommendation is reversed, no default or tuned config is altered, and the one prior that is qualified (wave count) is qualified only for operand-bound kernels. The new skill is `draft` and `regimes: [training]`, so it cannot fire on any current inference path even with `use_expert_skills` on (itself default OFF).
+
+## Multi-GPU fusion cards (2026-12-01)
+- **New**: `optimization/multi_gpu_fusion/` (README + 5 technique cards): when a multi-rank fusion pays
+  (three per-edge conditions, cheaper-lever ladder, wait vs launch, wrong-reason acceptance, staged
+  fusion), tile dependency graph + idle engines + CU partition, synchronization and liveness with the
+  gfx950 lowerings, debugging a fused kernel (truncation ladder, watchdog, regalloc-exposed faults),
+  measurement (rank-max interleaved A/B, JIT arm isolation, positive control, overlap meter).
+  Distilled from GEAK `mode=mega` runs on 8x MI355X and public megakernel work; method only, no
+  operator's answer.
+- **New**: `case_studies/by_kernel/megamoe_ep8_mi355x.md`: MegaMoE EP8 size regimes, measured
+  baselines and fused results per tokens/rank, operator traps, the positive-control recipe.
+- Cross-links from `optimization/README.md`, `optimization/kernel_fusion_strategy.md` and
+  `case_studies/README.md`. No operator, taxonomy or SOTA-card change.

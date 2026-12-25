@@ -1,7 +1,7 @@
 export const meta = {
   name: 'kernel-workflow',
   description: 'Single ENTRY POINT for kernel optimization on AMD GPUs: Instinct MI-series (CDNA gfx942/gfx950), the validated RDNA4 product Radeon AI PRO R9700 (gfx1201) and the RDNA3 Radeon Pro W7900 (gfx1100). The worker validates on-box identity via structured rocminfo data; generic gfx1201 is not a product identity, and gfx1100 without the exact W7900 product is refused. Dispatches on args.mode: optimize/author -> delegate one unchanged single-language lane to the kernel_lane worker (backward compatible); bakeoff -> freeze the input kernel into ONE immutable oracle + frozen baseline, discover per-language existing impls + offline-tune env backends (aiter/CK), then run one worker lane per backend language (HIP/Triton/FlyDSL/CK/...) in parallel over the GPU pool and pick the fastest verified result across ALL candidates (author/optimize lanes AND the tuned env backend) — every one scored against the SAME frozen original baseline (anti-cheating). Wraps the unchanged kernel_lane worker (one workflow() nesting level; the dispatcher is the bake-off orchestrator).',
-  whenToUse: 'Optimize a kernel. For "please optimize <task> with config_aware on" or config_aware=true, resolve <task> to the absolute args.kernel_path, set args.config_aware="on", and pass args.workflow_dir as usual. GEAK discovers the family, searches compatible configs together, selects measured winners per config and maintains a persistent strategy registry by default. Only enable this on explicit request. A parsed args.family_spec can replace kernel_path. Optional args.strategy_registry_dir overrides the registry, args.prior_manifest supplies an earlier snapshot. Three modes, all via args.mode (there is NO natural-language mode detection — the caller picks): mode=optimize (DEFAULT) speeds up an EXISTING kernel and behaves exactly like the old single-language workflow; mode=author writes a fresh implementation from scratch, then optimizes it — use it when there is no source to edit yet, or to port the op to another language (pass args.target_language); mode=bakeoff tries several backend languages in parallel and keeps the fastest (pass args.backends, or leave empty to auto-discover). Bakeoff Freeze establishes structured product/ISA identity before Discover; optional expected_gfx/expected_target pins are validated against it. Anything else throws. Pass args.kernel_path (required unless supplying a family_spec), args.workflow_dir (required), args.mode, args.target_language, args.backends, args.budget, args.gpu_ids, args.gpu_mode (pool|pin, default pool), args.gpus_per_job / args.job_gpu_ids (optional: a task whose test runs on several GPUs is detected at Setup; pass these only to override; optimize/author only; gpu_ids must hold enough GPUs).',
+  whenToUse: 'Optimize a kernel. For "please optimize <task> with config_aware on" or config_aware=true, resolve <task> to the absolute args.kernel_path, set args.config_aware="on", and pass args.workflow_dir as usual. GEAK discovers the family, searches compatible configs together, selects measured winners per config and maintains a persistent strategy registry by default. Only enable this on explicit request. A parsed args.family_spec can replace kernel_path. Optional args.strategy_registry_dir overrides the registry, args.prior_manifest supplies an earlier snapshot. Four modes, all via args.mode (there is NO natural-language mode detection — the caller picks): mode=optimize (DEFAULT) speeds up an EXISTING kernel and behaves exactly like the old single-language workflow; mode=author writes a fresh implementation from scratch, then optimizes it — use it when there is no source to edit yet, or to port the op to another language (pass args.target_language); mode=bakeoff tries several backend languages in parallel and keeps the fastest (pass args.backends, or leave empty to auto-discover). Bakeoff Freeze establishes structured product/ISA identity before Discover; optional expected_gfx/expected_target pins are validated against it. mode=mega optimizes a multi-rank operator (e.g. an EP MoE layer whose every run needs args.gpus_per_job GPUs) with parallel author lanes and acceptance gates decided in code. Family search supports optimize and author only. Anything else throws. Pass args.kernel_path (required unless supplying a family_spec), args.workflow_dir (required), args.mode, args.target_language, args.backends, args.budget, args.gpu_ids, args.gpu_mode (pool|pin, default pool), args.gpus_per_job / args.job_gpu_ids (optional: a task whose test runs on several GPUs is detected at Setup; pass these only to override; optimize/author only; gpu_ids must hold enough GPUs).',
   phases: [
     { title: 'Freeze',   detail: 'oracle_freezer: freeze the input kernel -> immutable oracle + baseline_src/ (the ONE denominator) [bakeoff] | create the family eval dir, partition configs, pick representatives [config_aware]' },
     { title: 'Discover', detail: 'op_benchmarker: per-language existing-impl probe + measure + OFFLINE env tune (aiter/CK, shapes from the frozen oracle) -> author_plan, best_known_ms [bakeoff] | operator_family_planner: strategy hints inside partitions [config_aware]' },
@@ -17,7 +17,9 @@ export const meta = {
 const A = args || {};
 const fail = (m) => { throw new Error(m); };
 const CONFIG_AWARE = ['true', 'on'].includes(String(A.config_aware != null ? A.config_aware : 'false').trim().toLowerCase());
-if (!CONFIG_AWARE && !A.kernel_path) fail('args.kernel_path is required (absolute path to the kernel/op dir)');
+if (!CONFIG_AWARE && !A.kernel_path && !(A.mode === 'mega' && A.region_ut)) {   // mega: region_ut is the task dir
+  fail('args.kernel_path is required (absolute path to the kernel/op dir)');
+}
 const WORKFLOW_DIR = String(A.workflow_dir || '').replace(/\/+$/, '');
 if (!WORKFLOW_DIR) {
   fail('args.workflow_dir is required: absolute path to the directory containing ' +
@@ -76,10 +78,10 @@ const statsPrompt = (evalDir, timeline) => {
     `Then return {"written": true, "path": "${tlPath}", "ok": <true if the command exited 0 else false>}.`;
 };
 
-// SINGLE-LANGUAGE PASS-THROUGH (optimize | author): forward EVERY arg to the worker unchanged.
-if (!CONFIG_AWARE && (MODE === 'optimize' || MODE === 'author')) {
+// SINGLE-LANGUAGE PASS-THROUGH (optimize | author | mega): forward EVERY arg to the worker unchanged.
+if (!CONFIG_AWARE && (MODE === 'optimize' || MODE === 'author' || MODE === 'mega')) {   // mega: the lane's multi-rank strategy
   phase('Bakeoff');
-  log(`mode=${MODE}: single-language pass-through -> ${WORKER}`);
+  log(`mode=${MODE}: ${MODE === 'mega' ? '' : 'single-language '}pass-through -> ${WORKER}`);
   const r = await workflow({ scriptPath: WORKER }, { ...A, workflow_dir: WORKFLOW_DIR });
   // Render the run report from the lane's own timeline (raw agent(): agentT's constants are not defined yet).
   if (LLM_STATS && r && r.eval_dir && r.llm_timeline) {
@@ -313,7 +315,7 @@ if (CONFIG_AWARE) {
 }
 
 // From here on: mode=bakeoff, the multi-language bake-off orchestrator.
-if (MODE !== 'bakeoff') fail(`unknown mode='${MODE}'. Use optimize | author | bakeoff.`);
+if (MODE !== 'bakeoff') fail(`unknown mode='${MODE}'. Use optimize | author | bakeoff | mega.`);
 if ((A.gpus_per_job != null && String(A.gpus_per_job).trim() !== '1') || String(A.job_gpu_ids || '').trim()) {
   fail('mode=bakeoff does not support gpus_per_job > 1 or job_gpu_ids; use mode=optimize or mode=author.');
 }
