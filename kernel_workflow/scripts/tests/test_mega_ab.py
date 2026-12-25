@@ -66,3 +66,16 @@ def test_strict_failure_fails_the_head(tmp_path):
     strict = 'python3 -c "import pathlib, sys; sys.exit(pathlib.Path(\'k/ms.txt\').read_text().startswith(\'1\'))"'
     out = run(base, lane, rev, tmp_path, '--strict', strict, '--brief').strip().split('\n')
     assert out[0].endswith('correctness fail  strict fail') and not any(' over ' in x for x in out)
+
+
+def test_task_commands_run_under_bash(tmp_path):
+    base, lane, rev = task(tmp_path)
+    env = tmp_path / 'env.sh'
+    env.write_text('export MEGA_AB_ENV=1\n')
+    perf = f'source {env} && [ "$MEGA_AB_ENV" = 1 ] && ' + PERF
+    out = subprocess.run([sys.executable, AB, '--cand-tree', lane, '--cand-head', 'HEAD', '--perf', perf,
+                          '--correct', f'source {env} && true', '--pairs', '2', '--nulls', '1',
+                          '--scratch', str(tmp_path / 's'), '--base-rev', rev, '--only', 'k/ms.txt'],
+                         cwd=base, capture_output=True, text=True, check=True).stdout
+    res = json.loads(out.strip().split('\n')[0])
+    assert res['correctness'] == 'pass' and not res['errors'] and len(res['pairs']) == 2, res

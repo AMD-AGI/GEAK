@@ -35,8 +35,13 @@ import subprocess
 import sys
 
 
+# Task commands are written for bash (`source env.sh && ...`); /bin/sh is dash on Debian/Ubuntu images, where `source`
+# is "not found" and every run would read as a correctness failure.
+BASH = shutil.which('bash')
+
+
 def run(cmd, cwd, timeout):
-    p = subprocess.run(cmd, cwd=cwd, shell=True, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(cmd, cwd=cwd, shell=True, executable=BASH, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout + p.stderr
 
 
