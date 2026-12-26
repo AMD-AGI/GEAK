@@ -2864,9 +2864,17 @@ const megaOpt = (flag, v) => (v ? ` ${flag} ${shq(v)}` : '');
 const megaTimed = () => `--perf ${shq(bench.ab_perf_cmd)} --correct ${shq(bench.ab_correct_cmd || '')}` +
   megaOpt('--regex', bench.ab_regex) + megaOpt('--launch', bench.ab_launch_cmd) + megaStrict +
   (bench.ab_launch_cmd ? megaOpt('--launch-regex', bench.ab_launch_regex) : '');
+// The script runs detached and is waited on in turns of at most 9 min: an agent's command is cut at ~10 min (moved
+// to the background, then killed), and a slow UT's A/B runs far longer (GLM MoE 12-25: ~6 min a pair + the lease).
+const megaWaitCmd = (o) => `# up to 9 min; use a 600000 ms tool timeout\nfor i in $(seq 54); do [ -f ${o}/ab.exit ] ` +
+  `&& break; sleep 10; done; if [ -f ${o}/ab.exit ]; then tail -n 2 ${o}/ab.out; else echo MEGA_AB_RUNNING; fi`;
 async function megaScript(l, head, out, pairs, label) {
   const cmd = megaAbCmd(l.tree, head, `${out}/ab`, `${megaTimed()} --pairs ${pairs}`);
-  const r = await megaRun(`mkdir -p ${out} && ${cmd} | tee ${out}/ab.out`, label);
+  let r = await megaRun(`mkdir -p ${out} && rm -f ${out}/ab.exit && cat > ${out}/ab.sh <<'MEGA_AB'\n{ ${cmd} ; ` +
+    `} > ${out}/ab.out 2>&1; echo $? > ${out}/ab.exit\nMEGA_AB\n(setsid nohup bash ${out}/ab.sh > /dev/null 2>&1 &)\n` +
+    megaWaitCmd(out), label);
+  for (let i = 0; i < 40 && /MEGA_AB_RUNNING/.test(String((r && r.out) || '')); i++) r = await megaRun(megaWaitCmd(out),
+    `${label} wait`);
   return megaChecked(r && r.out, `${out}/ab.out`, l.id);
 }
 // The author's measure is the judge's own script on the lane's committed HEAD, fewer pairs, a short summary.

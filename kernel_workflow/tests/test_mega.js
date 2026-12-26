@@ -383,8 +383,17 @@ const good = () => ({ correctness: 'pass', graph_replay: 'pass',
     'mega:reread': () => (++reads, { ok: true, out: `${goodLine}\nSUM ${goodSum}` }), 'mega:install': { ok: true, out: 'x' } } });
   rr.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
   await rr.MEGA_STRATEGY.beforeRound(1); await rr.MEGA_STRATEGY.afterLoop();
-  ok(reads === 1 && rr.state().finalWinner && /tee \/e\/final\/a_h1abcde\/ab.out/.test(rr.calls.find((c) => c.label === 'mega:final a').prompt),
+  ok(reads === 1 && rr.state().finalWinner && /> \/e\/final\/a_h1abcde\/ab.out/.test(rr.calls.find((c) => c.label === 'mega:final a').prompt),
     'a relayed final line that fails its checksum is read again from the file, not re-measured');
+  let waits = 0;
+  const lw = sandbox({ bench: { ab_perf_cmd: 'p' }, replies: { 'mega:calibrate': CAL, 'mega:final a wait': () =>
+    (++waits < 3 ? { ok: true, out: 'MEGA_AB_RUNNING' } : { ok: true, out: `${goodLine}\nSUM ${goodSum}` }),
+  'mega:final': { ok: true, out: 'MEGA_AB_RUNNING' }, 'mega:install': { ok: true, out: 'x' } } });
+  lw.lanes().push({ id: 'a', tree: '/t', verified_head: 'h1abcdef', score: 1.35 });
+  await lw.MEGA_STRATEGY.beforeRound(1); await lw.MEGA_STRATEGY.afterLoop();
+  const lws = lw.calls.find((c) => c.label === 'mega:final a').prompt;
+  ok(waits === 3 && lw.state().finalWinner && /setsid nohup bash \/e\/final\/a_h1abcde\/ab\.sh/.test(lws) && /ab\.exit/.test(lws),
+    'a long A/B runs detached and is waited on in short turns until it ends (no 10-min agent limit)');
   const c3 = sandbox({ replies: { 'mega:calibrate': CAL, 'mega:final c': { ...good(), pairs: [...pairs('t64', 208, 180, 8)] },
     'mega:final': { ...good(), pairs: [...pairs('t64', 208, 220, 8)] }, 'mega:install': { ok: true, out: 'x' } } });
   c3.lanes().push({ id: 'a', tree: '/a', verified_head: 'ha', score: 1.4 }, { id: 'b', tree: '/b', verified_head: 'hb', score: 1.3 },
