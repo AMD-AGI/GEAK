@@ -74,22 +74,24 @@ function answer(label) {
 
 const json = value => JSON.parse(JSON.stringify(value));
 const phases = ['config', 'tune', 'head', 'kernel', 'final', 'profile'];
-async function run(options, enabled = true) {
-  const calls = [], snapshots = [];
+async function run(options, enabled = true, clock = undefined) {
+  const calls = [], snapshots = [], lanes = [];
   const record = (label, payload) => calls.push([label, createHash('sha256').update(payload).digest('hex')]);
   const agent = async (prompt, { label }) => {
     record(label, prompt);
+    if (label === 'clock' && clock !== undefined) return clock;
     return answer(label);
   };
   const lane = async (ref, input) => {
     record('lane', JSON.stringify(input));
+    lanes.push(json(input));
     return { final_geomean: 2, final_patch: '/candidate', warm_start: { slug: 'prior' } };
   };
   const save = (next, state) => snapshots.push({ next, state: json(state), offset: calls.length });
   const noop = () => {};
   const result = await execute(json(options), agent, lane, jobs => Promise.all(jobs.map(job => job())),
     noop, noop, { env: { GEAK_LIVE_TRACE: '0' } }, undefined, enabled ? save : undefined);
-  return { result: json(result), snapshots, calls };
+  return { result: json(result), snapshots, calls, lanes };
 }
 
 async function verify(options) {
@@ -142,6 +144,26 @@ async function verify(options) {
     assert.ok(late.calls.some(([label]) => label.toLowerCase().includes('finalize')));
   }
   assert.equal((await run(timed, false)).result.ablation.budgets_ms.validation_reserve, 24 * 60000);
+  // Non-AgentX budgeted runs and checkpoint resumes pass deadline_epoch honoring the pinned reserve.
+  const timedWithClock = await run(timed, true, { epoch: 1800000000 });
+  assert.ok(timedWithClock.lanes.length > 0);
+  for (const input of timedWithClock.lanes) {
+    assert.equal(input.deadline_epoch, 1800000000 + 5040);
+    assert.equal(input.round_tail_s, 0);
+    assert.equal(input.no_stop_s, 5040 + 86400);
+  }
+  const resumedWithClock = await run({ ...timed, state: head.state, phases: 'head,kernel,final,profile',
+    time_budget_s: 6600 }, true, { epoch: 1800000000 });
+  assert.ok(resumedWithClock.lanes.length > 0);
+  for (const input of resumedWithClock.lanes) {
+    assert.equal(input.deadline_epoch, 1800000000 + 4440);
+    assert.equal(input.round_tail_s, 0);
+    assert.equal(input.no_stop_s, 4440 + 86400);
+  }
+  const unbudgeted = await run(args, true, { epoch: 1800000000 });
+  assert.ok(unbudgeted.lanes.length > 0);
+  assert.ok(!unbudgeted.calls.some(([label]) => label === 'clock'));
+  assert.ok(unbudgeted.lanes.every(input => !('deadline_epoch' in input)));
   const subset = await verify({ ...args, phases: 'setup,config,kernel,final' });
   assert.ok(!subset.calls.some(([label]) => label.startsWith('extract_op ') || label === 'tuning_specialist:tune'));
   const disabled = await verify({ ...args, config_tune: false, tuning_skillset: false });

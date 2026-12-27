@@ -519,24 +519,28 @@ const gEnd = src.indexOf('// GPU semaphore (FAST MODE only', gStart);
 ok(gStart !== -1 && gEnd > gStart, 'the trace-replay search guards located');
 const lineOf = (needle) => src.slice(src.indexOf(needle), src.indexOf('\n', src.indexOf(needle)));
 const guardHarnessSrc = [
-  'let ELAPSED_MS = 0;', lineOf('const remainingMs ='), lineOf('const obj = '),
+  'let ELAPSED_MS = 0; let TIME_FINAL_DEADLINE_HIT = RESERVE_HIT;',
+  'let _onReserve; const RESERVE_REACHED = TIME_BUDGET_MS != null ? new Promise((r) => { _onReserve = r; }) : null;',
+  'if (RESERVE_HIT && _onReserve) _onReserve();',
+  lineOf('const remainingMs ='), lineOf('const obj = '),
   lineOf('const AGENT_TIMEOUT_FLOOR_MS ='),
   src.slice(src.indexOf('const FINAL_RESERVE_CAP_FRAC'), src.indexOf('const TIME_BUDGET_EFFECTIVE_MS')),
   src.slice(src.indexOf('const WORKLOAD_SPEC ='), src.indexOf('\n', src.indexOf('const AGENTX = IS_AGENTX'))),
   src.slice(gStart, gEnd),
   'ELAPSED_MS = TIME_BUDGET_MS == null ? 0 : TIME_BUDGET_MS - FINAL_RESERVE_MS - WINDOW_MS;',
   'return { abWindowShort, laneWindowShort, searchWindowShort, laneDeadlineArgs, laneReserveCapMs, agentxAbMs,',
-  '  agentxLaneTailMs, abLegs, validateDeadlineArgs, remainingMs, advance: (ms) => { ELAPSED_MS += ms; } };',
+  '  agentxLaneTailMs, abLegs, validateDeadlineArgs, remainingMs, advance: (ms) => { ELAPSED_MS += ms; },',
+  '  hitReserve: () => { TIME_FINAL_DEADLINE_HIT = true; if (_onReserve) _onReserve(); } };',
 ].join('\n');
 const EPOCH = 1800000000;
 const guardsFor = ({ A = { workload_kind: 'agentx_trace_replay' }, budgetMs = 12 * 3600 * 1000, windowMin = 0,
-  finalStarted = false, clock = () => ({ epoch: EPOCH }) } = {}) => {
+  finalStarted = false, clockStepMs = 0, reserveHit = false, clock = () => ({ epoch: EPOCH }) } = {}) => {
   const logs = [], reads = [];
-  const api = new Function('A', 'TIME_BUDGET_MS', 'FINAL_PHASE_STARTED', 'WINDOW_MS', 'safeAgent', 'log',
-    guardHarnessSrc)(A, budgetMs, finalStarted, windowMin * 60000,
+  const api = new Function('A', 'TIME_BUDGET_MS', 'FINAL_PHASE_STARTED', 'WINDOW_MS', 'CLOCK_STEP_MS', 'RESERVE_HIT',
+    'safeAgent', 'log', guardHarnessSrc)(A, budgetMs, finalStarted, windowMin * 60000, clockStepMs, reserveHit,
     async (prompt, opts, tries, timeoutFor) => {
       reads.push({ prompt, opts, tries, timeoutMs: timeoutFor() });
-      return clock(reads.length);
+      return clock(reads.length, api);
     }, (m) => logs.push(String(m)));
   return Object.assign(api, { logs, reads });
 };
@@ -574,10 +578,15 @@ const guardsFor = ({ A = { workload_kind: 'agentx_trace_replay' }, budgetMs = 12
   ok(guardsFor({ windowMin: 300 }).laneReserveCapMs() === 300 * 60000
     && guardsFor({ windowMin: 1 }).laneReserveCapMs() === 120000,
   'a running lane is never waited for past the boundary (floored at the 2min agent floor)');
-  const off = [guardsFor({ A: {}, windowMin: 1 }), guardsFor({ budgetMs: null }), guardsFor({ windowMin: 1, finalStarted: true })];
+  const synthShort = guardsFor({ A: {}, windowMin: 1 });
+  ok(!synthShort.abWindowShort(2, 'x') && !synthShort.searchWindowShort('x')
+    && synthShort.laneReserveCapMs() === 60000
+    && guardsFor({ A: {}, windowMin: 1, reserveHit: true }).laneReserveCapMs() === 0,
+  'synthetic run keeps A/B and search-skip checks AgentX-only, and caps lane wait at exact remaining search window (no 2min floor)');
+  const off = [guardsFor({ budgetMs: null }), guardsFor({ windowMin: 1, finalStarted: true })];
   ok(off.every((o) => !o.abWindowShort(2, 'x') && !o.laneWindowShort('x') && !o.searchWindowShort('x')
     && o.laneReserveCapMs() === null && o.logs.length === 0),
-  'inert, and silent, for a synthetic run, without time_budget_s, and in the final phase');
+  'inert, and silent, without time_budget_s and in the final phase');
 }
 
 // Where they are consulted. The integrate entry point covers every A/B site (head, milestone,
@@ -792,8 +801,575 @@ const verdict = { gate: 'accepted', ab_complete: true, e2e_delta_pct: 23.99 };
   await blind.laneDeadlineArgs('y', 'HeadKernel');
   ok(blind.reads.length === 2, 'and a failed read is not cached: the next lane tries again');
   const synth = guardsFor({ A: {}, windowMin: 300 });
-  ok(Object.keys(await synth.laneDeadlineArgs('x', 'HeadKernel')).length === 0 && synth.reads.length === 0,
-    'a synthetic run never reads the clock and passes the lane nothing new');
+  const s1 = await synth.laneDeadlineArgs('lane k', 'HeadKernel');
+  ok(s1.deadline_epoch === EPOCH + 300 * 60 && s1.no_stop_s === 300 * 60 + 86400 && s1.round_tail_s === 0
+    && !('budget' in s1) && !('max_no_improve' in s1) && synth.reads.length === 1
+    && /\(at the final reserve\)\./.test(synth.logs.join('\n')),
+  'a fixed-ISL/OSL run with time_budget_s stops rounds at the final reserve with round_tail_s=0');
+  const sWin = await synth.laneDeadlineArgs('lane w', 'HeadKernel', 2);
+  ok(sWin.deadline_epoch === s1.deadline_epoch && !('budget' in sWin) && !('max_no_improve' in sWin)
+    && synth.reads.length === 1,
+  'a non-AgentX lane ignores windowAbs and reuses the single cached clock read');
+  synth.advance(30 * 60000);
+  const s2 = await synth.laneDeadlineArgs('lane j', 'Milestone');
+  ok(s2.deadline_epoch === s1.deadline_epoch && synth.reads.length === 1,
+    'a sequential non-AgentX lane 30min later gets the same absolute reserve deadline');
+  const synthConc = guardsFor({ A: {}, windowMin: 300 });
+  const [c1, c2] = await Promise.all([
+    synthConc.laneDeadlineArgs('a', 'HeadKernel'),
+    synthConc.laneDeadlineArgs('b', 'HeadKernel'),
+  ]);
+  ok(c1.deadline_epoch === EPOCH + 300 * 60 && c2.deadline_epoch === c1.deadline_epoch && synthConc.reads.length === 1,
+    'concurrent non-AgentX lanes share one clock read and get identical deadline_epoch');
+  const synthBlind = guardsFor({ A: {}, windowMin: 300, clock: () => null });
+  ok((await synthBlind.laneDeadlineArgs('x', 'HeadKernel')) === null
+    && synthBlind.reads.length === 2
+    && /wall clock unreadable, pausing lane/.test(synthBlind.logs.join('\n')),
+  'an unreadable clock retries once and pauses a non-AgentX lane instead of launching unguarded');
+  const synthRetryOk = guardsFor({ A: {}, windowMin: 300, clock: (n) => (n === 1 ? null : { epoch: EPOCH }) });
+  const retryOkRes = await synthRetryOk.laneDeadlineArgs('x', 'HeadKernel');
+  ok(retryOkRes && retryOkRes.deadline_epoch === EPOCH + 300 * 60 && synthRetryOk.reads.length === 2,
+    'a transient failed clock read followed by a valid read succeeds on the same lane');
+  for (const badEp of [0, -1, 100, 1800000000000]) {
+    const bad = guardsFor({ A: {}, windowMin: 300, clock: () => ({ epoch: badEp }) });
+    ok((await bad.laneDeadlineArgs('x', 'HeadKernel')) === null && bad.reads.length === 2,
+      `unusable epoch (${badEp}) is rejected and pauses the non-AgentX lane`);
+  }
+  const synthFinal = guardsFor({ A: {}, windowMin: 300, finalStarted: true });
+  ok(Object.keys(await synthFinal.laneDeadlineArgs('x', 'HeadKernel')).length === 0 && synthFinal.reads.length === 0,
+    'a non-AgentX call in the final phase reads no clock and sets no deadline');
+  const insideSynth = guardsFor({ A: {}, windowMin: 0 });
+  const negSynth = guardsFor({ A: {}, windowMin: -10 });
+  const subSecSynth = guardsFor({ A: {}, windowMin: 0.5 / 60 });
+  ok(insideSynth.laneWindowShort('author lane k:triton') && /NOT STARTED — the final reserve has begun/.test(insideSynth.logs.join('\n'))
+    && negSynth.laneWindowShort('author lane k:triton') && subSecSynth.laneWindowShort('author lane k:triton'),
+  'a non-AgentX lane is refused once under 1s remains before the final reserve');
+  ok((await insideSynth.laneDeadlineArgs('x', 'HeadKernel')) === null
+    && (await negSynth.laneDeadlineArgs('x', 'HeadKernel')) === null
+    && (await subSecSynth.laneDeadlineArgs('x', 'HeadKernel')) === null
+    && insideSynth.reads.length === 0 && negSynth.reads.length === 0 && subSecSynth.reads.length === 0,
+  'inside the final reserve (or <1s left) no deadline or clock read is issued');
+  const tickLagLate = guardsFor({ A: {}, budgetMs: 16787000, windowMin: 49.6 / 60, clockStepMs: 60000, reserveHit: true });
+  ok(tickLagLate.laneWindowShort('won') && (await tickLagLate.laneDeadlineArgs('won', 'Milestone')) === null
+    && tickLagLate.reads.length === 0,
+  'TIME_FINAL_DEADLINE_HIT refuses a lane even when the 60s elapsed tick still lags (16787s budget)');
+  const tickLagOk = guardsFor({ A: {}, budgetMs: 16787000, windowMin: 120 / 60, clockStepMs: 60000 });
+  const tickOkRes = await tickLagOk.laneDeadlineArgs('won', 'Milestone');
+  ok(!tickLagOk.laneWindowShort('won') && tickOkRes.deadline_epoch === EPOCH + 45,
+    'before a non-minute boundary, the 60s tick plus 15s lateness margin is subtracted conservatively from deadline_epoch');
+  const hostStart = guardsFor({ A: { run_start_epoch: EPOCH }, budgetMs: 3600000, windowMin: 2880 / 60, clockStepMs: 60000 });
+  const hostRes = await hostStart.laneDeadlineArgs('won', 'HeadKernel');
+  ok(hostRes.deadline_epoch === EPOCH + 2880 && hostStart.reads.length === 0,
+    'valid host run_start_epoch derives exact reserve cutoff without a clock agent read or tick-lag penalty');
+  const hostStr = guardsFor({ A: { run_start_epoch: String(EPOCH) }, budgetMs: 3600000, windowMin: 2880 / 60, clockStepMs: 60000 });
+  ok((await hostStr.laneDeadlineArgs('won', 'HeadKernel')).deadline_epoch === EPOCH + 2880 && hostStr.reads.length === 0,
+    'valid numeric string run_start_epoch also skips the clock agent');
+  const hostBad = guardsFor({ A: { run_start_epoch: 123 }, budgetMs: 3600000, windowMin: 2880 / 60, clockStepMs: 60000 });
+  ok((await hostBad.laneDeadlineArgs('won', 'HeadKernel')).deadline_epoch === EPOCH + 2805 && hostBad.reads.length === 1,
+    'invalid run_start_epoch falls back to the clock agent with conservative margin');
+  const straddle = guardsFor({ A: {}, windowMin: 2, clockStepMs: 60000,
+    clock: (_, api) => { api.advance(130000); api.hitReserve(); return { epoch: EPOCH + 130 }; } });
+  ok((await straddle.laneDeadlineArgs('won', 'Milestone')) === null && straddle.reads.length === 1
+    && straddle.reads[0].timeoutMs === 2 * 60000,
+  'a clock read straddling the reserve boundary returns null without retrying, with timeout bounded by search window');
+  const msStart = src.indexOf('let r = await reserveBoundedWorkflow(');
+  ok(msStart !== -1 && /\n      if \(r == null\) \{/.test(src.slice(msStart, msStart + 1200)),
+    'Milestone handles null from reserveBoundedWorkflow in non-AgentX runs too');
+
+  // Full shipped TIME_BUDGET_MS -> FINAL_RESERVE_MS -> laneWindowShort / laneDeadlineArgs pipeline
+  const tbLine = lineOf('const TIME_BUDGET_MS =');
+  const pipeSrc = [
+    tbLine,
+    'let ELAPSED_MS = 0; const CLOCK_STEP_MS = 0; const TIME_FINAL_DEADLINE_HIT = false; const RESERVE_REACHED = null;',
+    lineOf('const remainingMs ='), lineOf('const obj = '),
+    lineOf('const AGENT_TIMEOUT_FLOOR_MS ='),
+    src.slice(src.indexOf('const FINAL_RESERVE_CAP_FRAC'), src.indexOf('const TIME_BUDGET_EFFECTIVE_MS')),
+    src.slice(src.indexOf('const WORKLOAD_SPEC ='), src.indexOf('\n', src.indexOf('const AGENTX = IS_AGENTX'))),
+    src.slice(gStart, gEnd),
+    'return { TIME_BUDGET_MS, FINAL_RESERVE_MS, laneWindowShort, laneDeadlineArgs };',
+  ].join('\n');
+  const pipeFor = (A, clock = () => ({ epoch: EPOCH })) => {
+    const reads = [], logs = [];
+    const api = new Function('A', 'FINAL_PHASE_STARTED', 'safeAgent', 'log', pipeSrc)(
+      A, false, async (p, opts) => { reads.push(opts); return clock(); }, (m) => logs.push(String(m)));
+    return Object.assign(api, { reads, logs });
+  };
+  for (const bad of [{}, { time_budget_s: 0 }, { time_budget_s: '0' }, { time_budget_s: -60 },
+    { time_budget_s: NaN }, { time_budget_s: 'abc' }, { time_budget_s: '' }, { time_budget_s: Infinity },
+    { time_budget_s: '300x' }, { time_budget_s: '9'.repeat(309) }, { time_budget_s: '1'.repeat(307) },
+    { time_budget_s: Number.MAX_SAFE_INTEGER }]) {
+    const p = pipeFor(bad);
+    const d = await p.laneDeadlineArgs('k', 'HeadKernel');
+    ok(p.TIME_BUDGET_MS === null && !p.laneWindowShort('k') && Object.keys(d).length === 0 && p.reads.length === 0,
+      `invalid/overflowing/unset time_budget_s (${String(bad.time_budget_s).slice(0, 12)}) disables deadline with no timers or clock read`);
+  }
+  const mi300 = pipeFor({ time_budget_s: 16787 });
+  const mi300d = await mi300.laneDeadlineArgs('head', 'HeadKernel');
+  ok(mi300.FINAL_RESERVE_MS === Math.floor(16787000 * 0.2)
+    && mi300d.deadline_epoch === EPOCH + 13429 && mi300d.round_tail_s === 0 && mi300d.no_stop_s === 13429 + 86400,
+  '#646 MI300X budget (16787s, 20% reserve cap 3357.4s) stops rounds at +13429s with round_tail_s=0');
+  const clamp20 = pipeFor({ time_budget_s: 3600, final_reserve_s: 7200 });
+  ok((await clamp20.laneDeadlineArgs('k', 'HeadKernel')).deadline_epoch === EPOCH + 2880,
+    'final_reserve_s >= time_budget_s is clamped to 20% of budget (2880s left)');
+  const clamp50 = pipeFor({ time_budget_s: 3600, final_reserve_s: 7200, final_reserve_cap_frac: 0.9 });
+  ok((await clamp50.laneDeadlineArgs('k', 'HeadKernel')).deadline_epoch === EPOCH + 1800,
+    'final_reserve_s >= time_budget_s with cap_frac=0.9 is clamped to 50% (1800s left)');
+  for (const zr of [0, '0']) {
+    const zeroRes = pipeFor({ time_budget_s: 3600, final_reserve_s: zr });
+    ok((await zeroRes.laneDeadlineArgs('k', 'HeadKernel')).deadline_epoch === EPOCH + 3600,
+      `explicit final_reserve_s=${JSON.stringify(zr)} leaves the full 3600s before stopping rounds`);
+  }
+  for (const fr of [undefined, -10, -0.5, '-0.5', 'junk', '300x', Infinity]) {
+    const fb = pipeFor({ time_budget_s: 3600, final_reserve_s: fr });
+    ok((await fb.laneDeadlineArgs('k', 'HeadKernel')).deadline_epoch === EPOCH + 2880,
+      `missing/invalid final_reserve_s (${JSON.stringify(fr)}) falls back to 3600s capped at 20%`);
+  }
+  // Interaction with kernel_lane.js roundWouldOutlastTail on the #646 MI300X timeline (round_tail_s: 0)
+  const laneSrc = fs.readFileSync(path.join(ROOT, 'kernel_workflow', 'kernel_lane.js'), 'utf8');
+  const tailSrc = laneSrc.slice(laneSrc.indexOf('const ROUND_TAIL_S = '),
+    laneSrc.indexOf('\n}\n', laneSrc.indexOf('function roundWouldOutlastTail(')) + 3);
+  const mkTail = () => new Function('A', `${tailSrc}\nreturn roundWouldOutlastTail;`)({ round_tail_s: 0 });
+  const slowR1 = mkTail();
+  ok(!slowR1(54 * 60) && slowR1(6 * 60),
+    'round_tail_s=0: after a 48min round 1, round 2 is blocked with 6min left before reserve');
+  const fastR1 = mkTail();
+  ok(!fastR1(54 * 60) && !fastR1(44 * 60),
+    'round_tail_s=0: after a 10min round 1, round 2 starts with 44min left before reserve');
+
+  // Full-workflow virtual-timer regressions for P1.1-P1.4 and P2.1
+  console.log('\n# full workflow virtual-timer regressions (deep, mega, stalled lane, shared clock fail, KF pause)');
+  const ckSrc = fs.readFileSync(path.join(ROOT, 'e2e_workflow', 'scripts', 'test_search_checkpoint.js'), 'utf8');
+  const { args: wfArgsBase, answer: wfAnswer } = new Function('require', '__dirname',
+    ckSrc.slice(0, ckSrc.indexOf('const json =')) + '\nreturn { args, answer };')(
+    require, path.join(ROOT, 'e2e_workflow', 'scripts'));
+  const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+  const execWf = new AsyncFn('args', 'agent', 'workflow', 'parallel', 'phase', 'log', 'process',
+    'setTimeout', 'saveSearchCheckpoint', 'clearTimeout', src.replace('export const meta', 'const meta'));
+  async function runWf(options, opt = {}) {
+    let ms = 0, reads = 0, boundary = false, release;
+    const timers = new Set(), lanes = [], labels = [], logs = [], events = [];
+    const active = () => [...timers].filter((t) => !t.unreferenced).map((t) => t.at / 1000);
+    const set = (fn, delay) => { const t = { fn, at: ms + delay + (opt.timerLagMs || 0), unref() { this.unreferenced = true; } }; timers.add(t); return t; };
+    const advance = (toS) => {
+      const target = toS * 1000;
+      for (;;) {
+        let first;
+        for (const t of timers) if (t.at <= target && (!first || t.at < first.at)) first = t;
+        if (!first) break;
+        timers.delete(first); ms = first.at; first.fn();
+      }
+      ms = target;
+    };
+    const ctx = { advance, active, lanes, logs, events, labels, now: () => ms / 1000 };
+    const agent = async (prompt, { label }) => {
+      labels.push(label); events.push([ms / 1000, label, boundary]);
+      await Promise.resolve();
+      if (opt.hook) { const reply = opt.hook(label, advance, prompt); if (reply !== undefined) return reply; }
+      if (label === 'clock') {
+        reads++;
+        return opt.clocks ? opt.clocks(reads, advance) : { epoch: EPOCH + Math.floor(ms / 1000) };
+      }
+      return wfAnswer(label);
+    };
+    const wf = async (ref, input) => {
+      lanes.push({ at: ms / 1000, boundary, input: JSON.parse(JSON.stringify(input)) });
+      if (opt.onLane) return opt.onLane(input, lanes.length, ctx);
+      if (opt.hang) return new Promise((resolve) => { release = resolve; });
+      return { final_geomean: 1, final_patch: '' };
+    };
+    const log = (m) => { logs.push(String(m)); if (String(m).includes('RESERVE BOUNDARY reached')) boundary = true; };
+    const ck = typeof opt.checkpoint === 'function' ? opt.checkpoint : opt.checkpoint ? () => {} : undefined;
+    const go = execWf(JSON.parse(JSON.stringify(options)), agent, wf,
+      (jobs) => Promise.all(jobs.map((f) => f())), () => {}, log, { env: { GEAK_LIVE_TRACE: '0' } },
+      set, ck, (t) => timers.delete(t));
+    if (opt.drive) await opt.drive(ctx);
+    if (opt.hang) {
+      await new Promise(setImmediate);
+      advance(opt.hangToS);
+      await new Promise(setImmediate);
+      if (release) release({ final_geomean: 1 });
+    }
+    const result = await go;
+    return { result, lanes, labels, logs, reads, events, active, advance,
+      finalize: labels.includes('e2e_integrator:finalize'),
+      afterBoundary: events.filter((e) => e[2]).map((e) => e[1]),
+      paused: (result.state?.history?.ledger || []).filter((l) => l.verdict === 'paused').map((l) => l.direction) };
+  }
+  const flush = () => new Promise(setImmediate);
+  const driveTo = (at) => async (ctx) => { await flush(); ctx.advance(at); await flush(); };
+  const deepRun = await runWf({ ...wfArgsBase, deep_mode: true, deep_converge_streak: 1, time_budget_s: 3600 });
+  ok(deepRun.lanes.length === 1 && deepRun.reads === 1 && deepRun.finalize
+    && deepRun.lanes[0].input.deadline_epoch === EPOCH + 2805
+    && deepRun.lanes[0].input.round_tail_s === 0 && deepRun.lanes[0].input.budget === 3
+    && !!deepRun.lanes[0].input.state_dir,
+  'budgeted deep_mode burst receives deadline_epoch <= reserve (with 15s lateness margin), round_tail_s=0, keeps budget=3 and state_dir');
+  const hangRun = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 1, time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }] } },
+    { hang: true, hangToS: 2921 });
+  ok(hangRun.finalize && hangRun.paused.includes('won') && hangRun.lanes.length === 1,
+    'a stalled non-AgentX lane is abandoned at the reserve boundary, paused, and Finalize runs');
+  const sharedFail = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1', time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+      kernelQueue: [{ short_name: 'a', pct_gpu_time: 20 }, { short_name: 'b', pct_gpu_time: 20 }] } },
+    { clocks: () => null });
+  ok(sharedFail.lanes.length === 0 && sharedFail.finalize && sharedFail.paused.includes('a') && sharedFail.paused.includes('b'),
+    'shared failed clock read pauses parallel non-AgentX lanes and reaches Finalize without launching unguarded');
+  const kfPause = await runWf({ ...wfArgsBase, phases: 'head,final', budget: 1, kernel_fusion: true, time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+      headQueue: [{ device_kernel: 'bad', short_name: 'gemm0', entity_kind: 'gpu_kernel', op_kind: 'gemm', pct_gpu_time: 40 }],
+      kernelQueue: [{ short_name: 'kf_c2', pct_gpu_time: 20, fusion_id: 'c2' }],
+      kernel_fusion: { status: 'profiled', recommended: ['c2'], candidates: [{ id: 'c2', level: 'L1', region: 'norm quant',
+        kernels: ['norm', 'quant'], seam: { target_callable: 'pkg.norm:fused' }, region_pct_device_time: 8,
+        est_gain_pct_expected: 1.5, phases: ['DECODE'] }] } } },
+    { hook: (label, adv) => { if (label === 'extract_op gemm0') adv(35); if (label === 'extract kf_c2') adv(2940); } });
+  ok(kfPause.lanes.length === 0 && kfPause.finalize && kfPause.paused.includes('kf_c2:kf_c2')
+    && !kfPause.result.state.history.ledger.some((l) => l.direction === 'kf_c2:kf_c2' && l.verdict === 'dead_end')
+    && kfPause.result.kernel_fusion.outcomes.some((o) => o.short_name === 'kf_c2:kf_c2' && o.verdict === 'paused')
+    && kfPause.result.state.kernelQueue.some((q) => q.short_name === 'kf_c2'),
+  'KernelFusion reserve skip logs paused (not dead_end), exposes it in outcomes, and restores kernelQueue');
+  const mkTest = fs.readFileSync(path.join(ROOT, 'kernel_workflow', 'tests', 'test_mega.js'), 'utf8');
+  const megaSandbox = new Function('require', '__dirname',
+    mkTest.slice(mkTest.indexOf("'use strict'"), mkTest.indexOf('const pairs =')) + '\nreturn sandbox')(
+    require, path.join(ROOT, 'kernel_workflow', 'tests'));
+  for (const [tag, tbS, megaS, expectS, expectTurnS] of [
+    ['mega < reserve', 25200, 3600, 3600, 900],
+    ['default 8h mega < reserve', 86400, undefined, 28800, 10800],
+    ['reserve < mega', 7200, 28800, 5685, 2985],
+  ]) {
+    const opt = { ...wfArgsBase, phases: 'kernel,final', budget: 1, gpu_ids: '0,1', kernel_fusion: true,
+      kf_mega_mode: true, time_budget_s: tbS, kf_mega_args: megaS ? { mega_time_budget_s: megaS } : {},
+      state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+        kernelQueue: [{ short_name: 'kf_c5', pct_gpu_time: 20, fusion_id: 'c5' }],
+        kernel_fusion: { status: 'profiled', recommended: ['c5'], candidates: [{ id: 'c5', level: 'L3',
+          region: 'GEMM + all-reduce', mega: true, required_gpu_count: 2, kernels: ['gemm', 'reduce'],
+          seam: { target_callable: 'pkg.tp:Row.forward' }, region_pct_device_time: 8,
+          est_gain_pct_expected: 4, phases: ['DECODE'] }] } } };
+    const mr = await runWf(opt);
+    const input = mr.lanes[0] && mr.lanes[0].input;
+    const dlS = input ? input.deadline_epoch - EPOCH : -1;
+    const sb = megaSandbox({ args: input, deadline: input.deadline_epoch, clock: [dlS, dlS, dlS], replies: {
+      'mega:clock': { ok: true, out: String(EPOCH) }, 'clock mega-': { ok: true, out: String(EPOCH) },
+      'mega:calibrate': { positive_control: { control_pairs_pct: [-6, -7, -5.5, -7.1], null_pairs_pct: [0.2, -0.5, 0.1, 0.4] } },
+      'mega:plan r1': { lanes: [{ lane_id: 'a', goal: 'g' }] } } });
+    const before = await sb.MEGA_STRATEGY.beforeRound(1);
+    const plan = await sb.MEGA_STRATEGY.plan(1, 99, before);
+    await sb.MEGA_STRATEGY.author(1, plan.directions[0]);
+    const turnS = Number((/"TURN_S":\s*(\d+)/.exec(sb.calls.find((c) => c.label.startsWith('mega:author')).prompt) || [])[1]);
+    ok(input.mode === 'mega' && input.budget === 99 && dlS === expectS && sb.deadline() - EPOCH === expectS && turnS === expectTurnS,
+      `non-AgentX mega (${tag}): deadline=${dlS}s (expected ${expectS}s), turnS=${turnS}s (expected ${expectTurnS}s)`);
+    if (tag === 'mega < reserve') {
+      // P2.5: clamped mega budget starts at dispatch (360s setup leaves 3240s, below 2700+600 minimum).
+      const sbSetup = megaSandbox({ args: input, deadline: input.deadline_epoch, clock: [3240, 3240, 3240], replies: {
+        'mega:clock': { ok: true, out: String(EPOCH + 360) }, 'clock mega-': { ok: true, out: String(EPOCH + 360) } } });
+      const bSetup = await sbSetup.MEGA_STRATEGY.beforeRound(1);
+      ok(bSetup.stop === true && sbSetup.deadline() - (EPOCH + 360) === 3240,
+        'non-AgentX mega starts its clamped budget at dispatch (360s setup leaves 3240s and stops before round 1)');
+    }
+  }
+
+  // Round-2 regressions (P1.1-P1.4, P2.1-P2.3)
+  console.log('\n# round-2 regressions (fence order, delayed/fractional clock, hung slot, no-budget fallback, deep refusal, late KB)');
+  const hOpts = (extra = {}) => ({ ...wfArgsBase, phases: 'head,final', head_budget: 1,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, headQueue: [{
+      device_kernel: 'live', short_name: 'gemm1', entity_kind: 'gpu_kernel', op_kind: 'gemm', pct_gpu_time: 40 }] }, ...extra });
+  const plan2 = (label) => (label === 'bakeoff gemm1'
+    ? { gate: 'author_recommended', author_plan: [{ language: 'triton', route: 'author' }, { language: 'hip', route: 'author' }] }
+    : undefined);
+  // P1.1a: waiting 2-GPU lease must not run extract b after reserve fires at +400.
+  const qWait = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1', time_budget_s: 500,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+      kernelQueue: [{ short_name: 'won', pct_gpu_time: 20, required_gpu_count: 2 }, { short_name: 'b', pct_gpu_time: 20 }] } },
+    { onLane: () => NEVER, hook: (l) => (l === 'extract b' ? NEVER : undefined), drive: driveTo(400) });
+  ok(qWait.finalize && !qWait.labels.includes('extract b') && qWait.afterBoundary[0] === 'fence:finalize'
+    && qWait.active().length === 0 && qWait.paused.includes('won') && qWait.paused.includes('b'),
+  'P1.1: waiting Milestone lease skips extract b after reserve and enters fence:finalize directly');
+  // P1.1b + P2.3: winning sibling + stalled sibling -> fence first, winner stays pending, late loser cannot mutate kb_recall.kernel.
+  let releaseSib;
+  const sib = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1', time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+      kernelQueue: [{ short_name: 'a', pct_gpu_time: 20 }, { short_name: 'b', pct_gpu_time: 20 }] } },
+    { onLane: (_, n) => (n === 1 ? { final_geomean: 2, final_patch: '/won', warm_start: { slug: 'first' } }
+      : new Promise((res) => { releaseSib = res; })), drive: driveTo(2920) });
+  const sibSnap = JSON.stringify(sib.result);
+  releaseSib({ final_geomean: 2, warm_start: { slug: 'late' }, llm_timeline: { events: ['late'] } });
+  await flush();
+  ok(sib.finalize && sib.afterBoundary[0] === 'fence:finalize' && !sib.labels.includes('integrate a')
+    && !sib.labels.includes('profiler:reprofile m1') && !sib.labels.includes('architect:experience m1')
+    && (sib.result.state?.pending_integrations || []).some((p) => p.short_name === 'a'),
+  'P1.1: mixed Milestone bypasses integrate/reprofile/experience at reserve and keeps winner in pending_integrations');
+  ok(JSON.stringify(sib.result) === sibSnap
+    && (sib.result.kb_recall?.kernel || []).map((e) => e.slug).join(',') === 'first',
+  'P2.3: late abandoned child resolving after return does not mutate kb_recall.kernel');
+  // P1.1c: 300s timed search bypasses hung architect:experience m1 at +210 and preserves final checkpoint writes.
+  const timedExp = await runWf({ ...wfArgsBase, time_budget_s: 300, search_budget_s: 300 },
+    { onLane: () => NEVER, checkpoint: true, hook: (l) => (l === 'architect:experience m1' ? NEVER : undefined), drive: driveTo(210) });
+  ok(timedExp.finalize && !timedExp.labels.includes('architect:experience m1')
+    && timedExp.afterBoundary.includes('fence:finalize') && timedExp.afterBoundary.includes('persist-e2e-checkpoint:final/e2e_validation.json')
+    && timedExp.active().length === 0,
+  'P1.1: 300s timed search bypasses hung experience update and fences while preserving required checkpoints');
+  // P1.1d: deep stalled with on-disk patch bypasses harvest/curate/integrate/feedback.
+  const deepStall = await runWf(hOpts({ deep_mode: true, deep_backends: 'triton:optimize', time_budget_s: 3650 }),
+    { onLane: () => NEVER, drive: driveTo(2920), hook: (l) => (l.startsWith('harvest ')
+      ? { lanes: [{ uid: 'gemm1::triton', has_state: true, cumulative: 2, vs_live: 2, eval_dir: '/state/r1', patch: '/state/r1/patch.diff' }] }
+      : undefined) });
+  ok(deepStall.finalize && deepStall.afterBoundary[0] === 'fence:finalize' && !deepStall.labels.some((l) => /^(harvest|curate|integrate|feedback)/.test(l)),
+    'P1.1: stalled deep mode with on-disk patch skips harvest/curate/integrate/feedback before fence:finalize');
+  // P1.2: delayed +5s ticks stay <= reserve (+2880) and 48h fractional rungs share one cutoff.
+  const late5 = await runWf({ ...wfArgsBase, time_budget_s: 3600 },
+    { timerLagMs: 5000, clocks: (_, adv) => { adv(64); return { epoch: EPOCH + 64 }; } });
+  ok(late5.lanes.length > 0 && late5.lanes.every((l) => l.input.deadline_epoch <= EPOCH + 2880),
+    'P1.2: delayed +5s ticks still produce deadline_epoch <= reserve (+2880)');
+  const h48 = await runWf({ ...wfArgsBase, time_budget_s: 172800 },
+    { onLane: (_, n, ctx) => { if (n === 1) ctx.advance(168.75); return { final_geomean: 1 }; } });
+  ok(h48.lanes.length === 2 && h48.lanes[0].input.deadline_epoch === h48.lanes[1].input.deadline_epoch
+    && h48.lanes[0].input.deadline_epoch === EPOCH + 169100,
+  'P1.2: 48h fractional rungs (84375ms) produce one identical cached deadline_epoch');
+  // P2.2: inner clock timer is cleared immediately on reserve, with zero post-return logs.
+  const stallClk = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 1, time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }] } },
+    { hook: (l, adv) => { if (l === 'extract won') adv(2819); }, clocks: () => NEVER, drive: driveTo(2920) });
+  const clkLogN = stallClk.logs.length;
+  stallClk.advance(2979); await flush();
+  ok(stallClk.finalize && stallClk.active().length === 0 && stallClk.logs.length === clkLogN,
+    'P2.2: stalled clock clears its inner timeout timer at reserve with zero post-return logs');
+  // P1.3: hung parent clock on concurrency=1 does not queue a second retry; run_start_epoch avoids the read entirely.
+  const { createRuntime } = await import(path.resolve(ROOT, 'interface', 'runtime', 'engine', 'run_workflow.mjs'));
+  {
+    const timers = new Set(), queued = []; let now = 0;
+    const rt = createRuntime({ backend: { name: 'claude', runAgent: async ({ label }) => (
+      label === 'clock' ? NEVER : { text: JSON.stringify({ ...wfAnswer(label), editable: true }) }) },
+    concurrency: 1, log: () => {}, schemaRetries: 0 });
+    const set = (fn, d) => { const t = { fn, at: now + d / 1000, unref() {} }; timers.add(t); return t; };
+    execWf(JSON.parse(JSON.stringify({ ...wfArgsBase, phases: 'kernel,final', budget: 1, time_budget_s: 3650,
+      state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }] } })),
+    async (p, o) => { queued.push([now, o.label]); return rt.agent(p, o); },
+    async () => { throw new Error('unexpected lane'); }, rt.parallel, () => {}, () => {},
+    { env: { GEAK_LIVE_TRACE: '0' } }, set, undefined, (t) => timers.delete(t));
+    await flush();
+    for (;;) {
+      const t = [...timers].sort((a, b) => a.at - b.at)[0];
+      if (!t || t.at > 600) break;
+      timers.delete(t); now = t.at; t.fn(); await flush();
+    }
+    ok(queued.filter(([, l]) => l === 'clock').length === 1,
+      'P1.3: hung parent clock on concurrency=1 queues only one clock call (no retry stacked behind hung slot)');
+    const noClk = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 1, time_budget_s: 3650, run_start_epoch: EPOCH,
+      state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }] } });
+    ok(noClk.reads === 0 && noClk.lanes.length === 1 && noClk.lanes[0].input.deadline_epoch === EPOCH + 2920,
+      'P1.3: valid host run_start_epoch bypasses the clock agent entirely');
+  }
+  // P1.4: unbudgeted serial null child retries and tries next language; local fast cap still tries next language.
+  const nbNull = await runWf(hOpts(), { hook: plan2, onLane: (_, n) => (n === 1 ? null : { final_geomean: 1 }) });
+  ok(nbNull.lanes.map((l) => l.input.target_language).join(',') === 'triton,triton,hip'
+    && nbNull.paused.length === 0 && nbNull.logs.some((m) => m.includes('died transiently')),
+  'P1.4: unbudgeted serial genuine null child preserves transient retry and HIP fallback');
+  const nbCap = await runWf(hOpts({ fast_mode: true, fast_head_workflow_ms: 3000 }),
+    { hook: plan2, onLane: (_, n) => (n === 1 ? NEVER : { final_geomean: 1 }), drive: driveTo(4) });
+  ok(nbCap.lanes.map((l) => l.input.target_language).join(',') === 'triton,hip' && nbCap.paused.length === 0,
+    'P1.4: unbudgeted serial fast_head_workflow_ms cap preserves HIP fallback with no reserve pause');
+  const bCap = await runWf(hOpts({ time_budget_s: 3650, fast_mode: true, fast_head_workflow_ms: 60000 }),
+    { hook: plan2, onLane: () => NEVER, drive: async (ctx) => { await flush(); ctx.advance(60); await flush(); ctx.advance(120); await flush(); } });
+  ok(bCap.lanes.map((l) => l.input.target_language).join(',') === 'triton,hip' && bCap.paused.length === 0 && bCap.finalize,
+    'P1.4: budgeted shorter fast_head_workflow_ms cap still tries HIP instead of falsely pausing as reserve');
+  // P2.1: deep refused wave never increments l.ran, harvest/curate, or convergence streak.
+  for (const streak of [1, 2]) {
+    const dr = await runWf(hOpts({ deep_mode: true, deep_backends: 'triton:optimize', time_budget_s: 3650, deep_converge_streak: streak }),
+      { clocks: (i) => (i <= 2 ? null : { epoch: EPOCH }) });
+    ok(dr.lanes.length === 0 && dr.finalize && dr.paused.includes('gemm1::triton')
+      && !dr.labels.some((l) => /^(harvest|curate)/.test(l))
+      && !dr.logs.some((m) => m.includes('CONVERGED')),
+    `P2.1: deep refused wave (converge=${streak}) pauses without harvest/curate or false convergence`);
+  }
+
+  // Round-3 regressions (extraction/bakeoff retries, ordinary winners, deep harvest preserve, 2-slot hung clock, host lag, later mega)
+  console.log('\n# round-3 regressions (retries, ordinary winners, deep preserve, 2-slot hung clock, host lag, later mega)');
+  for (const type of ['baseline', 'null', 'reject']) {
+    let first = true;
+    const rx = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 1, time_budget_s: 3650,
+      state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, kernelQueue: [] } },
+    { hook: (l, a) => {
+      if (l === 'architect:plan m1') { a(30); return { kernel_candidates: [{ short_name: 'won', pct_gpu_time: 20 }] }; }
+      if (l === 'extract won' && first) {
+        first = false; a(2921);
+        if (type === 'reject') return Promise.reject(new Error('transient'));
+        if (type === 'null') return null;
+        return { ...wfAnswer(l), baseline_frozen: false };
+      }
+    } });
+    ok(rx.labels.filter((l) => l === 'extract won').length === 1 && rx.paused.includes('won')
+      && rx.afterBoundary[0] === 'fence:finalize',
+    `R3 P1.1: extraction ${type} crossing reserve skips retry/recapture and pauses straight to fence:finalize`);
+  }
+  let firstEx = true;
+  const t300 = await runWf({ ...wfArgsBase, time_budget_s: 300, search_budget_s: 300 },
+    { checkpoint: true, hook: (l, a) => {
+      if (l === 'architect:re-strategize') a(10);
+      if (l === 'extract won') {
+        if (!firstEx) return NEVER;
+        firstEx = false; a(211); return { ...wfAnswer(l), baseline_frozen: false };
+      }
+    }, drive: driveTo(211) });
+  ok(t300.labels.filter((l) => l === 'extract won').length === 1 && t300.afterBoundary.includes('fence:finalize')
+    && t300.afterBoundary.includes('persist-e2e-checkpoint:final/e2e_validation.json') && t300.active().length === 0,
+  'R3 P1.1: 300s timed search skips extraction recapture past reserve and fences cleanly');
+  for (const kind of ['null', 'reject']) {
+    const bk = await runWf(hOpts({ time_budget_s: 3650 }), { hook: (l, a) => {
+      if (l === 'extract_op gemm1') a(30);
+      if (l === 'bakeoff gemm1') { a(2921); return kind === 'null' ? null : Promise.reject(new Error('transient')); }
+    } });
+    ok(bk.labels.filter((l) => l === 'bakeoff gemm1').length === 1 && bk.afterBoundary[0] === 'fence:finalize',
+      `R3 P1.1: head bakeoff ${kind} crossing reserve skips retry and fences cleanly`);
+  }
+  const kfOrd = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1',
+    kernel_fusion: true, time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+      kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }, { short_name: 'b', pct_gpu_time: 20 }] } },
+  { onLane: (_, n) => (n === 1 ? { final_geomean: 2, final_patch: '/won' } : NEVER), drive: driveTo(2920) });
+  ok((kfOrd.result.state?.pending_integrations || []).some((p) => p.short_name === 'won') && kfOrd.paused.includes('b'),
+    'R3 P1.2: ordinary Milestone winner stays pending when sibling stalls even with kernel_fusion=true');
+  const kfEarly = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1',
+    kernel_fusion: true, time_budget_s: 3650,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+      kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }, { short_name: 'b', pct_gpu_time: 20 }] } },
+  { onLane: (_, n, ctx) => { if (n === 1) return { final_geomean: 2, final_patch: '/won' }; ctx.advance(2830); return { final_geomean: 1 }; } });
+  ok((kfEarly.result.accepted_kernels || []).some((k) => k.short_name === 'won'),
+    'R3 P1.2: ordinary Milestone winner 90s before reserve is still accepted with kernel_fusion=true');
+  const serWin = await runWf(hOpts({ time_budget_s: 3650 }), { hook: (l, a) => {
+    if (l === 'extract_op gemm1') a(330);
+    if (l === 'bakeoff gemm1') { a(2921); return wfAnswer(l); }
+  } });
+  ok((serWin.result.state?.pending_integrations || []).some((p) => p.short_name === 'gemm1' && p.apply_env === 'WIN=1')
+    && serWin.lanes.length === 0 && serWin.afterBoundary[0] === 'fence:finalize',
+  'R3 P1.2: serial direct-light winner returning past reserve is preserved in pending_integrations');
+  for (const at of [2830, 2921]) {
+    const dp = await runWf(hOpts({ deep_mode: true, deep_backends: 'triton:optimize', time_budget_s: 3650, deep_converge_streak: 1 }),
+      { hook: (l, a) => {
+        if (l === 'extract_op gemm1') a(30);
+        if (l.startsWith('harvest ')) {
+          if (l === 'harvest gemm1 w1') a(at);
+          return { lanes: [{ uid: 'gemm1::triton', has_state: true, cumulative: 2, vs_live: 2,
+            eval_dir: '/state/r1', patch: '/state/r1/patch.diff' }] };
+        }
+      }, onLane: () => ({ authored: true, final_geomean: 2, final_patch: '/won', eval_dir: '/eval/winner' }) });
+    ok(!dp.labels.includes('curate gemm1 w1')
+      && (dp.result.state?.pending_integrations || []).some((p) => p.inputs?.KERNEL_RESULT?.code_patch === '/state/r1/patch.diff'),
+    `R3 P1.3: deep harvest at +${at} skips curate and preserves patch in pending_integrations`);
+  }
+  {
+    const deepOpt = hOpts({ gpu_ids: '0,1', serving_gpu: '0,1', tp: 2, deep_mode: true,
+      deep_backends: 'triton:optimize,hip:author', time_budget_s: 3650, deep_converge_streak: 1 });
+    const mkEntry = (lang, g) => ({ uid: `gemm1::${lang}`, has_state: true, vs_live: g, best_ms: 2 / g,
+      cumulative: g, eval_dir: `/eval/gemm1/${lang}/1`, patch: `/eval/gemm1/${lang}/1/final_patch.diff` });
+    const rejected = { gate: 'rejected', ab_complete: true, e2e_throughput_tok_s: 100, ref_med: 100, cand_med: 100,
+      parity_kind: 'byte_exact', output_parity: 'fail', e2e_delta_pct: 0, reason: 'parity fail vs true baseline' };
+    const accepted = { gate: 'accepted', ab_complete: true, output_parity: 'pass', parity_kind: 'accuracy',
+      ref_med: 100, cand_med: 103, e2e_throughput_tok_s: 103, e2e_delta_pct: 3, accepted_overlay: '/overlay/h' };
+    for (const at of [2921, 2830]) {
+      let release;
+      const r = await runWf(deepOpt, {
+        hook: (l, a) => {
+          if (l === 'extract_op gemm1') a(30);
+          if (l === 'bakeoff gemm1') return { ...plan2(l), best_known_ms: 2 };
+          if (l.startsWith('harvest ')) return { lanes: [mkEntry('triton', 2), mkEntry('hip', 1.8)] };
+          if (l === 'integrate gemm1::triton g1') return new Promise((res) => { release = res; });
+        },
+        onLane: (input) => ({ authored: true, final_geomean: 2,
+          eval_dir: mkEntry(input.target_language, 2).eval_dir, final_patch: mkEntry(input.target_language, 2).patch }),
+        drive: async (ctx) => {
+          await flush();
+          if (!release) throw new Error('first deep gate not dispatched');
+          if (at > 2920) { ctx.advance(2920); await flush(); }
+          ctx.advance(at); release(rejected); await flush();
+        },
+      });
+      const patches = (r.result.state?.pending_integrations || []).map((p) => p.inputs?.KERNEL_RESULT?.code_patch);
+      ok(patches.length === 1 && patches[0] === '/eval/gemm1/hip/1/final_patch.diff',
+        `R4 P1: deep completed Triton rejection at +${at} preserves untested HIP (not Triton) in pending_integrations`);
+      const forward = [];
+      const rr = await runWf({ ...deepOpt, phases: 'final', state: r.result.state }, {
+        hook: (l, _, prompt) => {
+          if (l.startsWith('finish-integrate')) {
+            const hasTriton = prompt.includes('/eval/gemm1/triton/1/');
+            const hasHip = prompt.includes('/eval/gemm1/hip/1/');
+            forward.push([l, hasTriton, hasHip]);
+            return hasHip ? accepted : rejected;
+          }
+        },
+      });
+      ok(forward.length === 1 && forward[0][0] === 'finish-integrate gemm1' && !forward[0][1] && forward[0][2]
+        && (rr.result.accepted_heads || []).some((h) => h.backend === 'hip'),
+      `R4 P1: final-only resume after +${at} forwards HIP (not Triton) and accepts hip`);
+    }
+    let releaseInc;
+    const rInc = await runWf(deepOpt, {
+      hook: (l, a) => {
+        if (l === 'extract_op gemm1') a(30);
+        if (l === 'bakeoff gemm1') return { ...plan2(l), best_known_ms: 2 };
+        if (l.startsWith('harvest ')) return { lanes: [mkEntry('triton', 2), mkEntry('hip', 1.8)] };
+        if (l === 'integrate gemm1::triton g1') return new Promise((res) => { releaseInc = res; });
+      },
+      onLane: (input) => ({ authored: true, final_geomean: 2,
+        eval_dir: mkEntry(input.target_language, 2).eval_dir, final_patch: mkEntry(input.target_language, 2).patch }),
+      drive: async (ctx) => {
+        await flush();
+        if (!releaseInc) throw new Error('first deep gate not dispatched');
+        ctx.advance(2920); await flush();
+        ctx.advance(2921); releaseInc({ gate: 'incomplete', ab_complete: false, reason: 'ab incomplete' }); await flush();
+      },
+    });
+    const incPatches = (rInc.result.state?.pending_integrations || []).map((p) => p.inputs?.KERNEL_RESULT?.code_patch);
+    ok(incPatches.length === 1 && incPatches[0] === '/eval/gemm1/triton/1/final_patch.diff',
+      'R4 P1: incomplete Triton A/B at +2921 is still preserved in pending_integrations');
+  }
+  {
+    const timers = new Set(), queued = [], backendCalls = []; let now = 0, complete = false;
+    const set = (fn, d) => { const t = { fn, at: now + d / 1000, unref() {} }; timers.add(t); return t; };
+    const rt = createRuntime({ backend: { name: 'claude', runAgent: async ({ label }) => {
+      backendCalls.push([now, label]);
+      if (label === 'clock') return NEVER;
+      if (label === 'extract b') await new Promise((res) => set(res, 301000));
+      return { text: JSON.stringify({ ...wfAnswer(label), editable: true }) };
+    } }, concurrency: 2, log: () => {}, schemaRetries: 0 });
+    const go = execWf(JSON.parse(JSON.stringify({ ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1', time_budget_s: 3650,
+      state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+        kernelQueue: [{ short_name: 'won', pct_gpu_time: 20 }, { short_name: 'b', pct_gpu_time: 20 }] } })),
+    async (p, o) => { queued.push([now, o.label]); return rt.agent(p, o); },
+    async () => { throw new Error('unexpected lane'); }, rt.parallel, () => {}, () => {},
+    { env: { GEAK_LIVE_TRACE: '0' } }, set, undefined, (t) => timers.delete(t));
+    go.then(() => { complete = true; });
+    await flush();
+    for (;;) {
+      const t = [...timers].sort((a, b) => a.at - b.at)[0];
+      if (!t || t.at > 4551) break;
+      timers.delete(t); now = t.at; t.fn(); await flush();
+    }
+    ok(complete && backendCalls.filter(([, l]) => l === 'clock').length === 1
+      && queued.filter(([, l]) => l === 'clock').length === 1,
+    'R3 P1.4: hung clock on concurrency=2 stays latched across lanes and workflow finishes on slot 2');
+  }
+  const hostLag = await runWf({ ...wfArgsBase, phases: 'kernel,final', budget: 1, time_budget_s: 3650, run_start_epoch: EPOCH,
+    state: { eval_dir: '/eval', baseline_throughput_tok_s: 100, kernelQueue: [] } },
+  { timerLagMs: 5000, hook: (l, a) => {
+    if (l === 'architect:plan m1') { a(30); return { kernel_candidates: [{ short_name: 'won', pct_gpu_time: 20 }] }; }
+    if (l === 'extract won') a(2921);
+  } });
+  ok(hostLag.reads === 0 && hostLag.lanes.length === 0 && hostLag.paused.includes('won'),
+    'R3 P1.5: valid host run_start_epoch still applies elapsed-ladder lag margin on parent admission');
+  for (const [offset, second, host] of [[57, 60, false], [0, 59, false], [0, 59, true]]) {
+    const o = { ...wfArgsBase, phases: 'kernel,final', budget: 2, gpu_ids: '0,1', kernel_fusion: true, kf_mega_mode: true,
+      time_budget_s: 25200, kf_mega_args: { mega_time_budget_s: 3600 }, ...(host ? { run_start_epoch: EPOCH } : {}),
+      state: { eval_dir: '/eval', baseline_throughput_tok_s: 100,
+        kernelQueue: [{ short_name: 'won', pct_gpu_time: 60 }, { short_name: 'kf_c5', pct_gpu_time: 20, fusion_id: 'c5' }],
+        kernel_fusion: { status: 'profiled', recommended: ['c5'], candidates: [{ id: 'c5', level: 'L3',
+          region: 'GEMM + all-reduce', mega: true, required_gpu_count: 2, kernels: ['gemm', 'reduce'],
+          seam: { target_callable: 'pkg.tp:Row.forward' }, region_pct_device_time: 8,
+          est_gain_pct_expected: 4, phases: ['DECODE'] }] } } };
+    const ml = await runWf(o, { clocks: (_, a) => { a(offset); return { epoch: EPOCH + offset }; },
+      onLane: (_, n, ctx) => { if (n === 1) ctx.advance(second); return { final_geomean: 1 }; } });
+    const fromDisp = ml.lanes[1].input.deadline_epoch - EPOCH - second;
+    ok(ml.lanes[1].input.mode === 'mega' && fromDisp <= 3600 && fromDisp > 3000,
+      `R3 P2.1: later mega dispatch (offset=${offset}, at=${second}, host=${host}) stays <= 3600s (${fromDisp}s)`);
+  }
 
   console.log("\n# Validate's deadline: the Director starts no block that cannot finish");
   // The Kimi K3.1 run: the reserve held one canonical pair, the Director started a repeat pair with

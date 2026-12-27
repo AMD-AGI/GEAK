@@ -33,16 +33,17 @@ ok(/\bfastBoundedWorkflow\(ref, wfArgs, label, windowAbs = 0\)/.test(src)
 
 const H = 3600, MIN = 60000, NOW = 1700000000;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-function make({ windowH, guards = true, clock = true, plateau = 2 }) {
+function make({ windowH, guards = true, budget = guards, clock = true, plateau = 2 }) {
   const logs = [];
   const f = new AsyncFunction('env', `
-    const { agentxGuardsOn, searchWindowMs, agentxAbMs, agentxLaneTailMs, AGENTX_LANE_ROUND_S,
-            epochNow, KERNEL_BUDGET, WINDOW_MAX_NO_IMPROVE, log } = env;
+    const { agentxGuardsOn, budgetGuardsOn, searchWindowMs, nonAxWindowMs, agentxAbMs, agentxLaneTailMs,
+            AGENTX_LANE_ROUND_S, epochNow, KERNEL_BUDGET, WINDOW_MAX_NO_IMPROVE, log } = env;
     ${fnSrc}
     return laneDeadlineArgs;`);
   const abMs = (legs) => legs * 30 * MIN;           // a 30min leg
   return f({
-    agentxGuardsOn: () => guards, searchWindowMs: () => windowH * H * 1000,
+    agentxGuardsOn: () => guards, budgetGuardsOn: () => budget, searchWindowMs: () => windowH * H * 1000,
+    nonAxWindowMs: () => windowH * H * 1000,
     agentxAbMs: abMs, agentxLaneTailMs: () => abMs(2) + H * 1000, AGENTX_LANE_ROUND_S: H,
     epochNow: async () => (clock ? NOW : null), KERNEL_BUDGET: 6, WINDOW_MAX_NO_IMPROVE: plateau,
     log: (m) => logs.push(m),
@@ -72,8 +73,16 @@ function make({ windowH, guards = true, clock = true, plateau = 2 }) {
   r = await fn('m1', 'Milestone', 3);
   ok(r.deadline_epoch === NOW + 2.5 * H && !('budget' in r), 'under two rounds of window, a window lane is an ordinary lane');
 
-  ({ fn } = await make({ windowH: 10, guards: false }));
-  ok(Object.keys(await fn('h0:triton', 'HeadKernel', 2)).length === 0, 'off AgentX or without a time budget, nothing is set');
+  ({ fn } = await make({ windowH: 10, guards: false, budget: false }));
+  ok(Object.keys(await fn('h0:triton', 'HeadKernel', 2)).length === 0, 'without a time budget, nothing is set');
+  ({ fn } = await make({ windowH: 10, guards: false, budget: true }));
+  r = await fn('h0:triton', 'HeadKernel', 2);
+  ok(r.deadline_epoch === NOW + 10 * H && r.no_stop_s === 10 * H + 86400 && r.round_tail_s === 0
+    && !('budget' in r) && !('max_no_improve' in r),
+    'off AgentX with a time budget, windowAbs is ignored and the lane stops at the final reserve');
+  ({ fn } = await make({ windowH: 10, guards: false, budget: true, clock: false }));
+  ok((await fn('h0:triton', 'HeadKernel', 2)) === null,
+    'off AgentX with a time budget, an unreadable clock pauses the lane instead of omitting the deadline');
   ({ fn } = await make({ windowH: 10, clock: false }));
   ok(Object.keys(await fn('h0:triton', 'HeadKernel', 2)).length === 0, 'an unreadable clock sets no deadline');
 
