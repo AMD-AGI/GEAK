@@ -44,7 +44,10 @@ function build(argsObj, stubs) {
       trace.workflowCalls.push({ scriptPath: ref.scriptPath, args: a });
       trace.lanes.push({ lang: a.target_language, mode: a.mode, gpus: a.gpu_ids });
       const sp = s.lane && s.lane[a.target_language] !== undefined ? s.lane[a.target_language] : 1.0;
-      return { validation_status: 'accepted', final_speedup: sp };
+      return (sp && typeof sp === 'object')
+        ? sp
+        : { validation_status: 'accepted', final_speedup: sp,
+            final_patch: sp > 1.0 ? `/tmp/eval/bakeoff/${a.target_language}/final_patch.diff` : '' };
     },
     agent: async (p, o) => {
       const label = (o && o.label) || '';
@@ -299,6 +302,32 @@ const lanesOf = (trace) => trace.lanes.map((l) => `${l.lang}:${l.mode}`).sort().
     ok(r && r.validation_status === 'no_winner', 'validation_status=no_winner', r && r.validation_status);
     ok(Array.isArray(r && r.candidates) && r.candidates.length === 3,
       'all 3 candidates still reported for transparency', JSON.stringify(r && (r.candidates || []).length));
+  }
+
+  console.log('\n# K2. accepted lane without a material final_patch cannot win bake-off');
+  {
+    const { run, trace } = build({ ...BASE, mode: 'bakeoff', gpu_ids: '0,1' }, {
+      agent: healthy('triton', [{ language: 'hip', route: 'author' }]),
+      lane: {
+        triton: { validation_status: 'accepted', final_speedup: 1.01, final_patch: '' },
+        hip: { validation_status: 'accepted', final_speedup: 1.005, final_patch: '/hip/good.diff' },
+      },
+    });
+    const r = await run();
+    ok(r && r.winner && r.winner.lang === 'hip' && r.winner.final_patch === '/hip/good.diff',
+      'empty accepted 1.01x triton loses to material accepted 1.005x hip', JSON.stringify(r && r.winner));
+    ok(trace.agentLabels.includes('update_experience'), 'central update_experience runs for material winner');
+  }
+  {
+    const { run, trace } = build({ ...BASE, mode: 'bakeoff', gpu_ids: '0' }, {
+      agent: healthy('triton', []),
+      lane: { triton: { validation_status: 'accepted', final_speedup: 1.01, final_patch: '   ' } },
+    });
+    const r = await run();
+    ok(r && r.winner == null && r.validation_status === 'no_winner',
+      'only empty accepted lane yields winner=null and no_winner', JSON.stringify(r));
+    ok(!trace.agentLabels.includes('update_experience'),
+      'central update_experience is skipped when no material winner exists');
   }
 
   console.log('\n# L. bakeoff forwards expected identity and fail-closes R9700 knowledge before Discover');

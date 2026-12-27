@@ -66,8 +66,10 @@ ok(o.BUDGET === 6, 'BUDGET default 6 is untouched', o.BUDGET);
 ok(o.MAX_NO_IMPROVE === 2, 'MAX_NO_IMPROVE default 2 is untouched', o.MAX_NO_IMPROVE);
 ok(o.MIN_IMPROVE === 0.02, 'MIN_IMPROVE default 0.02 is untouched', o.MIN_IMPROVE);
 ok(o.DEEP_COST === 2, 'DEEP_COST default 2 is untouched', o.DEEP_COST);
-ok(o.PROGRESS_DELTA === o.MIN_IMPROVE,
-   'PROGRESS_DELTA defaults to MIN_IMPROVE, i.e. the historical progress test', o.PROGRESS_DELTA);
+ok(o.PROGRESS_DELTA === 0.001,
+   'PROGRESS_DELTA defaults to 0.001 (decoupled from MIN_IMPROVE)', o.PROGRESS_DELTA);
+ok(knobs({ min_improve: 0.0005 }).PROGRESS_DELTA === 0.0005,
+   'PROGRESS_DELTA default caps at MIN_IMPROVE when MIN_IMPROVE < 0.001');
 
 console.log('\n# it is a caller knob, like the ones next to it');
 ok(knobs({ candidate_floor: 0.5 }).CANDIDATE_FLOOR === 0.5, 'an explicit floor wins');
@@ -78,14 +80,15 @@ ok(knobs({ candidate_floor: 0 }).CANDIDATE_FLOOR === 1.0,
    'and so does a floor of 0, which would admit a broken kernel');
 ok(knobs({ candidate_floor: -1 }).CANDIDATE_FLOOR === 1.0, 'and a negative floor');
 ok(knobs({ progress_delta: -0.05 }).PROGRESS_DELTA === -0.05, 'an explicit progress_delta wins');
-ok(knobs({ progress_delta: 'nonsense' }).PROGRESS_DELTA === o.MIN_IMPROVE,
-   'and garbage falls back to MIN_IMPROVE');
+ok(knobs({ progress_delta: 'nonsense' }).PROGRESS_DELTA === 0.001,
+   'and garbage falls back to the decoupled default (0.001)');
 
 console.log('\n# nothing was left behind on a hard-coded 1.0');
 // A missed site means a lowered floor applies to only part of the pipeline -- e.g. the engineer saves
 // a 0.7x patch that the `verified` filter then drops, which looks exactly like the stall it removes.
-ok(/Save best_patch\.diff[^\n]*geomean>\$\{CANDIDATE_FLOOR_TXT\}/.test(src),
-   'the Optimize prompt tells the engineer to save above CANDIDATE_FLOOR');
+ok(/Save best_patch\.diff[^\n]*when \$\{saveMetricLabel\}>\$\{CANDIDATE_FLOOR_TXT\}/.test(src) &&
+   /const saveMetricLabel = HAS_WORKLOAD \? 'primary speedup \(speedup_weighted\)' : 'geomean';/.test(src),
+   'the Optimize prompt tells the engineer to save above CANDIDATE_FLOOR using the primary metric');
 ok(/trustworthyBelowBaseline = eng && eng\.status !== 'failed' && !\(primSpeedup\(eng\) > CANDIDATE_FLOOR\)/.test(src),
    'the harvest shortcut suppresses against CANDIDATE_FLOOR');
 // Exercise the real shortcut: invalid or unconfirmed experiments must reach Verify
@@ -113,25 +116,34 @@ ok(txt({ candidate_floor: 0.55 }) === '0.55', 'including a non-round one', txt({
 
 console.log('\n# the commit gate is NOT loosened by any of this');
 ok(/const improved = !!\(winner && winner\.geomean > cumulative \* \(1 \+ MIN_IMPROVE\)\)/.test(src),
-   'banking still requires beating cumulative by MIN_IMPROVE');
-ok(/const madeProgress = !!\(winner && bestSeen > 0 && winner\.geomean > bestSeen \* \(1 \+ PROGRESS_DELTA\)\)/.test(src),
-   'the progress signal reads PROGRESS_DELTA against bestSeen, guarded on bestSeen > 0');
+   'mid-loop banking still requires beating cumulative by MIN_IMPROVE');
+ok(/const madeProgress = !!\(winner && \(\s*searchedRounds > 0 && bestSeen > 0/.test(src) &&
+   /winner\.geomean > bestSeen \* \(1 \+ PROGRESS_DELTA\)/.test(src) &&
+   /winner\.geomean > cumulative \* \(1 \+ PROGRESS_DELTA\)/.test(src),
+   'the progress signal reads PROGRESS_DELTA against bestSeen (or cumulative on round 1 when >= 0)');
+ok(/const strictAdvance = !!\(winner && winner\.geomean > Math\.max\(cumulative, bestSeen, 1\.0\)\)/.test(src),
+   'strictAdvance credits only strict wins above cumulative, bestSeen, and 1.0');
 ok(!/cumulative \* \(1 \+ CANDIDATE_FLOOR\)|CANDIDATE_FLOOR\)\s*;?\s*\/\/ commit/.test(src),
    'and the floor is nowhere near the commit decision');
 
 // --- behavioral replay -------------------------------------------------------
 // Mirrors the real round loop: candidate filter, commit gate, progress signal, DEEP_COST, stall counter.
 function replay({ budget, deepCost, maxNoImprove, floor, minImprove, progressDelta }, traj) {
-  let dispatched = 0, round = 0, noImprove = 0, cumulative = 1.0, bestSeen = 0, commits = 0;
+  let dispatched = 0, round = 0, searchedRounds = 0, noImprove = 0, cumulative = 1.0, bestSeen = 0, commits = 0;
   const log = [];
   while (dispatched < budget && noImprove < maxNoImprove && round < traj.length) {
     round++; dispatched += deepCost;
     const raw = traj[round - 1];
     const winner = raw > floor ? raw : null;
     const improved = winner !== null && winner > cumulative * (1 + minImprove);
-    const progress = winner !== null && bestSeen > 0 && winner > bestSeen * (1 + progressDelta);
+    const progress = winner !== null && (
+      searchedRounds > 0 && bestSeen > 0
+        ? winner > bestSeen * (1 + progressDelta)
+        : (progressDelta >= 0 ? winner > cumulative * (1 + progressDelta) : winner > cumulative)
+    );
     if (improved) { cumulative = winner; commits++; }
     if (winner !== null && winner > bestSeen) bestSeen = winner;
+    searchedRounds++;
     noImprove = (progress || improved) ? 0 : noImprove + 1;
     log.push([round, noImprove, +cumulative.toFixed(4)]);
   }
@@ -151,14 +163,13 @@ function legacy({ budget, deepCost, maxNoImprove }, traj) {
   return { rounds: round, commits, final: +cumulative.toFixed(4), log };
 }
 
-console.log('\n# at the defaults the loop is EXHAUSTIVELY equivalent to the pre-knob one');
-// The `bestSeen > 0` guard is what makes this hold: without it a first-round winner in (1.0, 1.02]
-// makes `madeProgress` trivially true (bestSeen is 0), resetting a stall counter main would advance.
-// Values below straddle 1.0 and the 1.02 commit margin, and include no-candidate rounds.
+console.log('\n# with progress_delta=min_improve the loop is EXHAUSTIVELY equivalent to the pre-knob one');
+// When progress_delta is explicitly pinned to min_improve (0.02), bestSeen >= cumulative and
+// round-1 progressBase === cumulative make `madeProgress` imply `improved`, reproducing legacy exactly.
 {
   const VALS = [0.0, 0.5, 0.99, 1.0, 1.005, 1.01, 1.02, 1.021, 1.05, 1.1, 1.3];
   const cfg = { budget: o.BUDGET, deepCost: 1, maxNoImprove: o.MAX_NO_IMPROVE,
-                floor: o.CANDIDATE_FLOOR, minImprove: o.MIN_IMPROVE, progressDelta: o.PROGRESS_DELTA };
+                floor: o.CANDIDATE_FLOOR, minImprove: o.MIN_IMPROVE, progressDelta: o.MIN_IMPROVE };
   let n = 0, diverged = 0, example = null;
   for (const a of VALS) for (const b of VALS) for (const c of VALS) for (const d of VALS) {
     const t = [a, b, c, d]; n++;
@@ -166,8 +177,21 @@ console.log('\n# at the defaults the loop is EXHAUSTIVELY equivalent to the pre-
       diverged++; if (!example) example = t;
     }
   }
-  ok(diverged === 0, `all ${n} default-knob trajectories replay identically to the pre-knob loop`,
+  ok(diverged === 0, `all ${n} trajectories with progress_delta=min_improve replay identically to legacy`,
      example ? `first divergence ${JSON.stringify(example)}` : null);
+}
+console.log('\n# at the decoupled default, small verified gains reset the stall counter while flat stalls still stop');
+{
+  const base = { budget: 12, deepCost: 1, maxNoImprove: o.MAX_NO_IMPROVE,
+                 floor: o.CANDIDATE_FLOOR, minImprove: o.MIN_IMPROVE, progressDelta: o.PROGRESS_DELTA };
+  const climb = replay(base, [1.0303, 1.0375, 1.0377, 1.0450]);
+  ok(climb.rounds === 4 && climb.commits === 1,
+     'sub-2% compounding climb is not cut off at round 3 even with only 1 mid-loop commit',
+     JSON.stringify(climb));
+  const flat = replay(base, [1.0300, 1.0305, 1.0308, 1.0500]);
+  ok(flat.rounds === 3 && flat.commits === 1,
+     'a genuine <=0.1% stall still stops at MAX_NO_IMPROVE',
+     JSON.stringify(flat));
 }
 
 console.log('\n# what each knob buys a port, separately');
@@ -181,10 +205,10 @@ const TRAJ = {
 };
 const PORT = { budget: 20, deepCost: o.DEEP_COST, maxNoImprove: 6, floor: 0.5,
                minImprove: o.MIN_IMPROVE, progressDelta: -0.05 };
-// Same run with the floor lowered but progress_delta left at its default. Measuring progress against
-// bestSeen already rescues a MONOTONE climb at any delta -- each round beats the previous best. The
-// NEGATIVE delta buys the other shape: a trajectory that oscillates, where a round gives ground while
-// exploring. pa_decode is that shape, and it is the one that still dies here.
+// Same run with the floor lowered but progress_delta left at its decoupled 0.001 default. Measuring
+// progress against bestSeen rescues monotone climbs; the NEGATIVE delta rescues oscillating ports
+// that give ground for 5 consecutive rounds. On pa_decode (5 non-improving rounds), both finish at
+// patience 6 (1.25x), whereas at patience 5 only the negative delta finishes.
 const FLOOR_ONLY = { ...PORT, progressDelta: o.PROGRESS_DELTA };
 for (const [name, t] of Object.entries(TRAJ)) {
   const full = replay(PORT, t);
@@ -194,8 +218,17 @@ for (const [name, t] of Object.entries(TRAJ)) {
   ok(full.rounds === t.length, `${name}: the port runs to the end of its budget`, full.rounds);
   ok(full.final > 1.0, `${name}: and closes above the comparator`, full.final);
 }
-ok(replay(FLOOR_ONLY, TRAJ['pa_decode']).rounds < TRAJ['pa_decode'].length,
-   'an OSCILLATING port needs the negative delta too -- pa_decode ends early without it');
+ok(replay(FLOOR_ONLY, TRAJ['pa_decode']).rounds === TRAJ['pa_decode'].length &&
+   replay(FLOOR_ONLY, TRAJ['pa_decode']).final === 1.25,
+   'at patience 6 both negative and decoupled default delta finish pa_decode at 1.25x');
+{
+  const neg5 = replay({ ...PORT, maxNoImprove: 5 }, TRAJ['pa_decode']);
+  const def5 = replay({ ...FLOOR_ONLY, maxNoImprove: 5 }, TRAJ['pa_decode']);
+  ok(neg5.rounds === TRAJ['pa_decode'].length && neg5.final === 1.25 &&
+     def5.rounds === 6 && def5.final === 1.04,
+     'at patience 5 only the negative delta finishes pa_decode (1.25x vs stopping at r6 / 1.04x)',
+     JSON.stringify({ neg5, def5 }));
+}
 // And neither knob can be replaced by simply raising max_no_improve: that counter only resets on a
 // COMMIT, so it would have to pre-guess how many rounds the climb spends under the comparator.
 {

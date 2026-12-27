@@ -255,7 +255,7 @@ if (CONFIG_AWARE) {
   const PARENT_FORWARD = ['exp_root', 'expected_device_name', 'expected_physical_cu_count', 'gpu_perf_level',
     'kb_artifacts_dir', 'kb_mode', 'kb_store_dir', 'kb_framework_version', 'perf_knowledge_dir',
     'use_expert_skills', 'expert_skills_dir', 'llm_stats', 'profile', 'fast_mode', 'max_rounds', 'min_improve',
-    'candidate_floor', 'engineer_minutes', 'deep_cost', 'max_no_improve', 'dra_enabled', 'dra_max_questions',
+    'candidate_floor', 'progress_delta', 'engineer_minutes', 'deep_cost', 'max_no_improve', 'dra_enabled', 'dra_max_questions',
     'dra_blindspot', 'dra_max_blindspots', 'agent_timeout_ms', 'agent_retries'];
   // JSON is rendered here and copied verbatim, so the writer cannot change a status or a number.
   const persist = async (label, files, render) => {
@@ -822,6 +822,8 @@ const results = await Promise.all(lanes.map(l => sem.with(1, async ([gpu]) => {
       use_learned_kb: A.use_learned_kb != null ? String(A.use_learned_kb) : 'true',
       ...(A.llm_stats != null ? { llm_stats: String(A.llm_stats) } : {}),
       ...(A.routing != null ? { routing: String(A.routing) } : {}),
+      ...Object.fromEntries(['min_improve', 'progress_delta', 'candidate_floor', 'max_no_improve']
+        .filter((k) => A[k] != null).map((k) => [k, A[k]])),
       ...Object.fromEntries(['route_conf_escalate', 'route_max_retries_per_lane', 'route_max_top_escalations',
         'route_max_output_tokens', 'route_floors', 'route_decider', 'route_eikos_tau', 'route_eikos_max_consults',
         'route_eikos_carrier_model', 'route_eikos_carrier_timeout_ms', 'route_eikos_probe_failed']
@@ -840,11 +842,20 @@ const results = await Promise.all(lanes.map(l => sem.with(1, async ([gpu]) => {
 })));
 
 phase('Report');
-const cands = results.map(x => ({
-  lang: x.lane.lang, mode: x.lane.mode, kind: 'lane', speedup: x.speedup,
-  validation_status: x.r ? x.r.validation_status : 'failed',
-  eval_dir: x.r ? x.r.eval_dir : '', patch: x.r ? x.r.final_patch : '', apply_env: '', tuning_artifact: '',
-}));
+const cands = results.map(x => {
+  const evStatus = x.r && x.r.final_patch_diff_evidence ? x.r.final_patch_diff_evidence.status : '';
+  const ws = x.r && x.r.warm_start ? x.r.warm_start : null;
+  const freshZeroNoEvidence = !!(x.r && x.lane.mode === 'optimize' && ws &&
+    Number(ws.rounds_committed) === 0 && !ws.adopted && evStatus !== 'material');
+  return {
+    lang: x.lane.lang, mode: x.lane.mode, kind: 'lane', speedup: x.speedup,
+    validation_status: x.r ? x.r.validation_status : 'failed',
+    eval_dir: x.r ? x.r.eval_dir : '',
+    patch: x.r && typeof x.r.final_patch === 'string' ? x.r.final_patch.trim() : '',
+    material: !freshZeroNoEvidence && evStatus !== 'empty',
+    apply_env: '', tuning_artifact: '',
+  };
+});
 // Candidates: every lane (a source patch) plus the tuned env backend from Discover (no patch).
 const tunedSpeedup = Number(bake.tuned_speedup);
 if (Number.isFinite(tunedSpeedup) && tunedSpeedup > 1.0 && bake.winner_backend && bake.winner_backend !== 'none') {
@@ -855,14 +866,16 @@ if (Number.isFinite(tunedSpeedup) && tunedSpeedup > 1.0 && bake.winner_backend &
   });
   log(`tuned env backend ${bake.winner_backend} -> ${tunedSpeedup.toFixed(2)}x (vs frozen baseline)`);
 }
-// A candidate wins only if it beat the frozen baseline (> 1.0x) and, for a lane, the director accepted it.
+// A candidate wins only if it beat the frozen baseline (> 1.0x) and, for a lane, the director accepted it
+// with a non-empty final_patch (env-tune winners carry apply_env instead of a source patch).
 const ACCEPTED = (c) => String(c.validation_status || '').toLowerCase() === 'accepted';
-const ranked = cands.filter(c => c.speedup > 1.0 && (c.kind !== 'lane' || ACCEPTED(c)))
+const HAS_PATCH = (c) => typeof c.patch === 'string' && c.patch.trim().length > 0 && c.material !== false;
+const ranked = cands.filter(c => c.speedup > 1.0 && (c.kind !== 'lane' || (ACCEPTED(c) && HAS_PATCH(c))))
   .sort((a, b) => b.speedup - a.speedup);
-const rejectedByGate = cands.filter(c => c.speedup > 1.0 && c.kind === 'lane' && !ACCEPTED(c));
+const rejectedByGate = cands.filter(c => c.speedup > 1.0 && c.kind === 'lane' && !(ACCEPTED(c) && HAS_PATCH(c)));
 if (rejectedByGate.length) {
   log(`bake-off: ${rejectedByGate.length} lane(s) beat the baseline but are NOT eligible to win ` +
-      `(validation_status != accepted): ${rejectedByGate.map(c => `${c.lang}=${c.validation_status}`).join(', ')}`);
+      `(validation_status != accepted or empty/non-material final_patch): ${rejectedByGate.map(c => `${c.lang}=${c.validation_status}${HAS_PATCH(c) ? '' : (c.material === false ? '(non_material)' : '(no_patch)')}`).join(', ')}`);
 }
 const winner = ranked[0] || null;
 const laneRows = cands;

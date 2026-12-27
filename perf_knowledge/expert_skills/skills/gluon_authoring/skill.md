@@ -101,14 +101,15 @@ them explicitly on the `kernel_workflow` launch, and check them at G0 before any
 | `candidate_floor` | `1.0` | from the measured debt (see below) | a faithful anchor is below the comparator **by construction**, so it never enters the candidate list: no patch saved, no verify, `winner = null` |
 | `max_no_improve` | `2` | `6` | ends the run two rounds in, which is before the recovery round has finished |
 | `budget` | `6` | `20` | `budget` counts **directions**, and a `deep_explore` direction costs 2 — so `budget/2` is the achievable round count. 20 gives 10 rounds; 6 gives 3 |
-| `progress_delta` | `+min_improve` | `-0.05` | progress is measured against the best candidate ever seen, so a monotone climb never stalls at any value — but a port that **gives ground** while exploring reads as a stall. On the measured `pa_decode` run, leaving this at the default ends it at round 7 with 1.04× instead of round 10 with 1.25× |
+| `progress_delta` | `min(min_improve, 0.001)` | `-0.05` | progress is measured against the best candidate ever seen (`0.1%` default heuristic, decoupled from `min_improve`), so a monotone climb whose step gains exceed `progress_delta` (strictly above `bestSeen * (1 + progress_delta)`) does not stall — while sub-threshold drift (<= `progress_delta`) or a port that **gives ground** while exploring reads as a stall. On the measured `pa_decode` run (5 non-improving rounds), both the default and `-0.05` finish at patience `6` (`1.25×`), while at patience `5` only `-0.05` finishes (`1.25×` vs stopping at round 6 / `1.04×`) |
 
 **Run this port at `mode: optimize`.** Author mode writes a fresh seed that *replaces* the source —
 which would overwrite the very kernel being transcribed, since the port needs that kernel's own
 `.ttgir`. So `mode` is not what carries the port's shape; the four args above are. A run that does not
-pass them behaves exactly as it always has. The commit gate is untouched by all of this and still
-requires beating the cumulative best by `min_improve`, so a sub-baseline candidate can be **tracked**
-but can never be **banked**.
+pass them behaves with the stock defaults. The mid-loop commit gate still requires beating the
+cumulative best by `min_improve` (and above-baseline verified winners are retained in
+`RETAINED_BEST` and promoted at loop exit), so a sub-baseline candidate can be **tracked** but can
+never be **banked**.
 
 The whole launch, with the two measured values at their opening guesses — replace both once you have
 numbers, per *Set two of the four from measurement rather than taste* below:

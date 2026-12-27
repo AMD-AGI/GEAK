@@ -72,8 +72,20 @@ Workflow({
     workflow_dir: "<WF_DIR>",  // REQUIRED: same folder as scriptPath (holds roles/ knowledge/ scripts/);
                                //           a JS workflow can't read its own path, so the caller passes it
     budget: 6,                 // optional, default 6
-    min_improve: 0.02,         // optional, default 0.02 (2%): min verified geomean gain over the
-                               //           cumulative best for a round winner to be committed
+    min_improve: 0.02,         // optional, default 0.02 (2%): min strict relative gain on the
+                               //   primary metric (time-weighted when workload_spec_path is set,
+                               //   else geomean) over cumulative for a MID-LOOP commit; lower to
+                               //   match smaller per-round effect sizes (raise on noisy boxes).
+                               //   Better verified winners are retained in RETAINED_BEST for later
+                               //   rounds and promoted at loop exit; if final_patch.diff is empty
+                               //   with verified artifacts present, validation_status becomes
+                               //   "no_patch_banked" (flagged is preserved) and deployable
+                               //   final_patch is "" with best_unbanked_candidate exposed.
+    progress_delta: 0.001,     // optional, default min(min_improve, 0.001) (0.1% heuristic, not
+                               //   derived from verifier SE): strict relative gain over bestSeen
+                               //   (or cumulative on round 1) that resets max_no_improve; an
+                               //   installed mid-loop winner also resets it. e2e_workflow.js
+                               //   manages nested lane args independently.
     deep_cost: 2,              // optional, default 2: budget cost of one deep_explore direction
                                //           (heavyweight; always runs in its own dedicated round)
     max_rounds: 0,             // optional, default 0 = no cap: hard cap on optimization rounds

@@ -75,7 +75,12 @@ absolute per-case latencies. The script trusts only your numbers.
    Do NOT relax or skip this when the flag is set — it is the isolated-stage catch for the
    cuda_graph_capture_unsafe / NO_BINARY_FOR_GPU class that otherwise only surfaces at the costly e2e gate.
 5. Reject if a patch modified the harness/COMMANDMENT/files outside the workspace, or the benchmark
-   shows a regression (the PRIMARY metric ≤ 1.0). Report it as `status:"regression"` with the numbers anyway.
+   shows a regression (the PRIMARY metric ≤ `min(1.0, CANDIDATE_FLOOR)`, default `1.0` when unset in
+   Inputs). Report a regression as `status:"regression"` with the numbers anyway. Any valid, correct
+   measurement with PRIMARY metric > `min(1.0, CANDIDATE_FLOOR)` is reported as `status:"verified"`
+   (when `CANDIDATE_FLOOR > 1.0`, the orchestrator enforces the raised promotion floor while retaining
+   above-baseline results below the floor as diagnostic evidence). Harness/policy violations remain
+   rejected even when `CANDIDATE_FLOOR < 1.0`.
 6. Compute per-case speedup = `BASELINE_PER_CASE.latency / your_optimized_ms`; geomean =
    `exp(mean(log(speedups)))`; arithmetic mean. **If the COMMANDMENT's METRIC is the time-weighted
    ratio-of-sums (workload-aligned), ALSO compute `verified_weighted = Σ weight_i /

@@ -284,10 +284,47 @@ function withoutCanonicalPin(v) {
   const strip = (p) => typeof p !== 'string' ? p : p
     .replace(/\n# Pin the diff base to the canonical[\s\S]*?\.canonical_base\n(```\n)You may commit inside your workspace[^\n]*\n/g, '\n$1')
     .replace(/git diff \$\(cat [^)]*\/\.canonical_base 2>\/dev\/null\) >/g, 'git diff >')
+    .replace(/when primary speedup \(speedup_weighted\)>/g, 'when geomean>')
     .replace(/\n- CANONICAL_STATE: [^\n]*/g, '')
     .replace(/\n- COMMITTED: (true|false)/g, '')
-    .replace(/,\\?"committed\\?":(true|false)/g, '');
-  return { ...v, calls: v.calls.map((c) => ({ ...c, prompt: strip(c.prompt) })) };
+    .replace(/,\\?"committed\\?":(true|false)/g, '')
+    .replace(/You are the TechLead committing round (\d+)'s winning patch into the canonical workspace\.\n```bash\nset -euo pipefail\nexport GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true\npf\(\) [^\n]+\ncd '([^']+)' \|\| pf 'commit: cd failed'\nPRE_HEAD="\$\(git rev-parse --verify HEAD\)" \|\| pf 'commit: rev-parse HEAD failed'\n[\s\S]*?git -c user\.email=team@workflow -c user\.name=team commit -q -m '([^']+)'[\s\S]*?git --no-pager diff "\$\(git rev-list --max-parents=0 HEAD \| tail -n 1\)\.\.HEAD" > '([^']+)'; then[\s\S]*?Return JSON \{committed, current_best_diff, head_sha, preflight_failed, failure_phase, rollback_proven, diff_export_failed, note\}\./g,
+      (m, r, c, msg, out) => {
+        const p1 = (m.match(/git apply '([^']+)'/) || [])[1] || '';
+        return `You are the TechLead committing round ${r}'s winning patch into the canonical workspace.\n\`\`\`bash\n` +
+        `export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true\ncd ${c}\ngit checkout -- .\n` +
+        `# Try a plain apply first, then a 3-way apply (auto-reconciles context-line drift against the blobs)\n` +
+        `# before falling back to a manual reconstruction. --3way resolves most "patch does not apply" cases\n` +
+        `# that are just context offsets, so the manual path is only hit on a genuine semantic conflict.\n` +
+        `git apply ${p1} || git apply --3way ${p1}\n` +
+        `git -c user.email=team@workflow -c user.name=team add -A\n` +
+        `git -c user.email=team@workflow -c user.name=team commit -q -m "${msg}"\n` +
+        `git --no-pager diff "$(git rev-list --max-parents=0 HEAD)..HEAD" > ${out}\n\`\`\`\n` +
+        `If BOTH \`git apply\` and \`git apply --3way\` fail, inspect the patch and apply it manually (edit the\n` +
+        `files to match the patch's intent), then \`add -A\` + commit. The applied source is NOT guaranteed to\n` +
+        `match the patch verbatim after a hand-merge, so after committing, RE-RUN the COMMANDMENT correctness\n` +
+        `check (cd ${c} && the COMMANDMENT CORRECTNESS cmd via gpu_lock); only report committed=true if\n` +
+        `it still passes. (When a clean \`git apply\`/\`--3way\` succeeds, correctness was already verified and a\n` +
+        `re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
+      });
+  const stripSchema = (s) => typeof s !== 'string' ? s : s
+    .replace(/,"final_patch_bytes":\{"type":"number"\},"has_material_diff":\{"type":"boolean"\}/g, '')
+    .replace(/,"state_persisted":\{"type":"boolean"\},"state_generation":\{"type":"number"\},"state_persist_note":\{"type":"string"\}/g, '')
+    .replace(/,"state_generation":\{"type":"number"\}/g, '')
+    .replace(/,"preflight_failed":\{"type":"boolean"\},"failure_phase":\{"type":"string","enum":\["preflight","post_apply","none"\]\},"rollback_proven":\{"type":"boolean"\},"diff_export_failed":\{"type":"boolean"\}/g, '')
+    .replace(/,"head_sha":\{"type":"string"\}/g, '');
+  const stripLog = (l) => typeof l !== 'string' ? l : l
+    .replace(/^(Round \d+ done\. winner=.*?)(\d+\.\d{3})x(, cumulative=)(\d+\.\d{3})x(?:, bestSeen=\d+\.\d{3}x)?(, noImprove=)/,
+      (_, a, w, b, c, d) => `${a}${Number(w).toFixed(2)}x${b}${Number(c).toFixed(2)}x${d}`)
+    .replace(/^(Round \d+ done\. winner=none, cumulative=)(\d+\.\d{3})x(?:, bestSeen=\d+\.\d{3}x)?(, noImprove=)/,
+      (_, a, c, d) => `${a}${Number(c).toFixed(2)}x${d}`)
+    .replace(/^(COMPLETE\. .*? )(\d+\.\d{3})x/, (_, a, g) => `${a}${Number(g).toFixed(2)}x`)
+    .replace(/(\(unweighted geomean )(\d+\.\d{3})x\)/, (_, a, g) => `${a}${Number(g).toFixed(2)}x)`);
+  return {
+    ...v,
+    calls: v.calls.map((c) => ({ ...c, prompt: strip(c.prompt), schema: stripSchema(c.schema) })),
+    logs: Array.isArray(v.logs) ? v.logs.map(stripLog) : v.logs,
+  };
 }
 async function sameAsMain(name, args, answers, expected, what) {
   expected = withoutCanonicalPin(expected);
@@ -337,6 +374,8 @@ const itemsOf = (schema, key) => schema.properties[key].items;
     ok(single.call(label).schema === X[name], `${label} gets the unchanged ${name} object`);
   }
   ok(single.call('director:setup').schema === X.SETUP_SCHEMA, 'director:setup gets SETUP_SCHEMA');
+  ok(single.logs.includes('COMPLETE. mimo: verified time-weighted 1.000x (unweighted geomean 1.000x) (status accepted). Results in /tmp/eval'),
+     'exact 3-decimal COMPLETE log line is emitted without normalization');
   ok(MR_RETURN_KEYS.every((k) => !(k in single.result)), 'the single-GPU return has no multi-rank key');
   ok(single.calls.every((c) => c.wait === 10800000), 'every agent waits the default 3 h');
   {
@@ -363,6 +402,8 @@ const itemsOf = (schema, key) => schema.properties[key].items;
     const tr = await runLane(BODY, TORCHRUN, answers);
     ok(!tr.error && tr.phases.includes('Optimize'), 'the 2-GPU torchrun lane runs an optimization round to its return',
        tr.error && tr.error.message);
+    ok(tr.logs.includes('Round 1 done. winner=engineer d1 1.200x, cumulative=1.200x, noImprove=0'),
+       'exact 3-decimal Round done log line has no spurious bestSeen field');
     await sameAsMain('torchrun', TORCHRUN, answers, plainAsMain(tr, 'torchrun'),
       'gpus_per_job=2, no declaration: every prompt (main\'s multi-GPU block, torchrun kept), schema, wait limit, log line and the return are main\'s');
     const bench = tr.call('benchmark_engineer');
@@ -468,6 +509,20 @@ const itemsOf = (schema, key) => schema.properties[key].items;
     const r = await runLane(BODY, rounds, { 'director:validate': { ...DEFAULTS['director:validate'], timing_receipt: receipt(true) } });
     const eng = r.calls.find((c) => c.label.startsWith('eng '));
     ok(eng && eng.prompt.endsWith(UT_BLOCK), 'the inline Optimize engineer prompt ends with the UT block too');
+    ok(eng && eng.prompt.includes('when primary speedup (speedup_weighted)>1.0.'),
+      'raw weighted Optimize prompt saves by primary speedup (speedup_weighted)');
+    const c1 = r.calls.find((c) => c.label === 'commit r1');
+    ok(c1 && c1.prompt.includes('set -euo pipefail') && /cd '[^']*\/workspace' \|\| pf/.test(c1.prompt) &&
+       c1.prompt.includes('status --porcelain --untracked-files=all') &&
+       c1.prompt.includes('FAILURE_PHASE=preflight') && c1.prompt.includes('FAILURE_PHASE=post_apply') &&
+       c1.prompt.includes('PREFLIGHT_FAILED=true') && !c1.prompt.includes('preceded git apply') &&
+       c1.prompt.includes('ROLLBACK_PROVEN=true') && c1.prompt.includes('COMMITTED_HEAD=') &&
+       c1.prompt.includes('DIFF_EXPORT_FAILED=true') && !!c1.schema.properties.preflight_failed &&
+       !!c1.schema.properties.failure_phase,
+      'raw mid-loop commit r1 prompt uses guarded bash, untracked status check, distinct preflight/post_apply phase markers, rollback proof, and decoupled diff export');
+    ok(!!r.exposed.SETUP_SCHEMA.properties.prior_state.properties.state_generation &&
+       !!r.calls.find((c) => c.label === 'tech_lead:memory r1')?.schema.properties.state_persisted,
+      'SETUP_SCHEMA.prior_state declares state_generation and MEMORY_SCHEMA declares state_persisted');
     await sameAsMain('wf_neg_rounds', rounds, { 'director:validate': { ...DEFAULTS['director:validate'], timing_receipt: receipt(true) } },
       asMain(r, mainBlock), 'with an optimization round: the same differences only (the engineer prompt gains the block)');
 
@@ -616,6 +671,11 @@ const itemsOf = (schema, key) => schema.properties[key].items;
     ok(JSON.stringify(X.BENCH_SCHEMA.required) === JSON.stringify(['commandment_path', 'baseline_per_case', 'baseline_geomean_ms']) &&
        JSON.stringify(X.VALIDATE_SCHEMA.required) === JSON.stringify(['director_verified_speedup_geomean', 'validation_status']),
        'the base required lists are the historical ones');
+    for (const name of ['REPORT_SCHEMA', 'VALIDATE_SCHEMA']) {
+      ok('final_patch_bytes' in X[name].properties && 'has_material_diff' in X[name].properties &&
+         !required(X[name]).includes('final_patch_bytes') && !required(X[name]).includes('has_material_diff'),
+         `${name} declares optional final_patch_bytes and has_material_diff`);
+    }
     for (const name of ['perCase', 'BENCH_SCHEMA', 'REPORT_SCHEMA', 'VALIDATE_SCHEMA']) {
       ok(!/rank_ms|alignment|timing_receipt|rank_timing_source/.test(JSON.stringify(X[name])), `${name} declares no multi-rank field`);
     }

@@ -54,19 +54,42 @@ non-empty `EXPECTED_DEVICE_NAME`, and positive `EXPECTED_PHYSICAL_CU_COUNT`.
 ### DEEP-MODE resume (ONLY when `STATE_DIR` is in your inputs — otherwise ignore this entire section)
 `STATE_DIR` is a stable per-(kernel,backend) directory carried ACROSS deep-mode waves. It lets a
 continued wave build on the cumulative best instead of restarting. Handle it as follows:
+- **Interrupted-migration pre-check (MANDATORY whenever `STATE_DIR` is set and exists)**:
+  Before checking whether `$STATE_DIR/best/` exists (especially if `best/` is absent while
+  `.legacy_best_backup`, `best.old_*`, or `current` exists), run the lock-protected reconciler:
+  ```bash
+  bash "${WORKFLOW_DIR:-$SKILL_DIR}/scripts/publish_state.sh" --reconcile --state-dir "$STATE_DIR"
+  ```
+  If `--reconcile` exits non-zero (a live publisher holds the lock or migration state is corrupt),
+  **fail closed** (do NOT mistake an absent `best/` for a first wave).
 - **If `STATE_DIR` is set AND `$STATE_DIR/best/` exists and is non-empty** (a prior wave's cumulative-best
   workspace — it contains the optimized `kernel_src/` AND the immutable oracle `unittest.py`/`meta.json`/
-  `reference_io.pt`): create `EVAL_DIR` as usual, but **seed `baseline/` and `workspace/` by copying from
-  `$STATE_DIR/best/`** (same tar-pipe excludes as the optimize-mode copy) instead of from
-  `KERNEL_PATH_ORIG`. (The golden rides in `best/` as an absolute symlink → `KERNEL_PATH_ORIG/reference_io.pt`;
-  the tar-pipe carries it verbatim — do NOT add `-h/--dereference`, and do NOT re-copy it.) Re-apply
-  `chmod -w` to the oracle files. `git init` + commit this seeded state as
-  HEAD (so this wave's patches diff from the cumulative best). Then read `$STATE_DIR/STATE.json` if present
-  and return `resumed: true` plus `prior_state` (its `cumulative`, `insights`, `ledger`, `bottleneck_now`,
-  `best_per_case`). Verify the oracle is intact: `reference_io.pt` sha256 must still match `meta.json`'s
-  `reference_io_sha256` (if present) — if it was tampered, fall back to seeding from `KERNEL_PATH_ORIG` and
-  set `resumed: false`.
-- **If `STATE_DIR` is set but `$STATE_DIR/best/` is absent** (the FIRST wave): proceed with the normal
+  `reference_io.pt`): first validate `$STATE_DIR/STATE.json` (must exist, parse as JSON, and contain a
+  positive finite numeric `cumulative`) and verify the oracle (`reference_io.pt` sha256 must still match
+  `meta.json`'s `reference_io_sha256` if present). If `STATE.json` is missing/invalid or the oracle was
+  tampered, fall back to seeding from `KERNEL_PATH_ORIG` and set `resumed: false` (do NOT return
+  `resumed: true` without valid `prior_state`). Otherwise create `EVAL_DIR` as usual, **seed `baseline/`
+  from `$STATE_DIR/best/`** (same tar-pipe excludes as the optimize-mode copy; do NOT add
+  `-h/--dereference`), and initialize `workspace/` as a two-commit git repo built from a clean
+  `KERNEL_PATH_ORIG` so prior additions never contaminate Commit 1 and prior deletions are never missed:
+  1. Record the original task path (`printf '%s\n' "$KERNEL_PATH_ORIG" > "$EVAL_DIR/original_kernel_path.txt"`),
+     copy a clean `KERNEL_PATH_ORIG` into `workspace/` (via `materialize_workspace.sh` or the same
+     tar-pipe excludes preserving symlinks), write the standard `.gitignore` (including `'/test_harness.py'`),
+     `git init -q`, `git add -A`, commit as `"original_task_base"`,
+     and write `git rev-parse --verify HEAD > "$EVAL_DIR/.original_base"`.
+  2. Mirror `$STATE_DIR/best/` onto `workspace/` cleanly (removing all existing entries except `.git`
+     and `.gitignore` before copying, or `rsync -a --delete --exclude='.git' --exclude='.gitignore' "$STATE_DIR/best/" "$EVAL_DIR/workspace/"`,
+     preserving symlinks without `-h`), re-apply `chmod -w` to oracle files, `git add -A`, commit with
+     `--allow-empty` as `"resumed_prior_best"`, and write `git rev-parse --verify HEAD > "$EVAL_DIR/.wave_base"`.
+     If `KERNEL_PATH_ORIG/test_harness.py` does not exist and `$STATE_DIR/best/test_harness.py` is a file,
+     save an immutable copy at `$EVAL_DIR/generated_test_harness.py` (`chmod 444`) for fresh validation.
+  Then derive `prior_state.state_generation` directly from `$STATE_DIR/current/GENERATION` (`0` only when no
+  `current/GENERATION` marker exists yet on a legacy checkpoint; if `current/GENERATION` exists and is
+  non-numeric or disagrees with `STATE.json`'s `state_generation`, fall back to `resumed: false`), and
+  return `resumed: true` plus `prior_state` (`cumulative`, `insights`, `ledger`, `bottleneck_now`,
+  `best_per_case`, `state_generation`).
+- **If `STATE_DIR` is set, does not exist (or `--reconcile` exited `0`), AND `best/`, `current`,
+  `.legacy_best_backup`, and `best.old_*` are all absent** (the FIRST wave): proceed with the normal
   copy from `KERNEL_PATH_ORIG` below, and return `resumed: false` (no `prior_state`). Do NOT create
   `$STATE_DIR/best` here — `update_memory` populates it after the first improving round.
 - Never write anything outside `EVAL_DIR` except reading `$STATE_DIR` (and, on the first wave, nothing in it).
@@ -91,7 +114,7 @@ Do this instead of the optimize-mode steps below:
      [ -d "$EVAL_DIR/workspace/$d" ] && chmod -R -w "$EVAL_DIR/workspace/$d" 2>/dev/null || true
    done
    cd "$EVAL_DIR/workspace"
-   printf '%s\n' 'build/' '__pycache__/' '*.pyc' 'results.*' '*.so' '.torch_ext/' '.rocprofv3/' '*.o' '/.geak/' > .gitignore
+   printf '%s\n' 'build/' '__pycache__/' '*.pyc' 'results.*' '*.so' '.torch_ext/' '.rocprofv3/' '*.o' '/.geak/' '/test_harness.py' > .gitignore
    export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
    git init -q
    # Commit the task as extracted first: final_patch.diff (root..HEAD) must apply to the original.
@@ -147,7 +170,7 @@ Steps:
    [ -e "$KERNEL_PATH_ORIG/reference_io.pt" ] && ln -sfn "$KERNEL_PATH_ORIG/reference_io.pt" "$EVAL_DIR/workspace/reference_io.pt"
    cd "$EVAL_DIR/workspace"
    # Keep build artifacts out of git so patches (git diff) stay clean source-only across all roles.
-   printf '%s\n' 'build/' '__pycache__/' '*.pyc' 'results.*' '*.so' '.torch_ext/' '.rocprofv3/' '*.o' '/.geak/' > .gitignore
+   printf '%s\n' 'build/' '__pycache__/' '*.pyc' 'results.*' '*.so' '.torch_ext/' '.rocprofv3/' '*.o' '/.geak/' '/test_harness.py' > .gitignore
    # Avoid git hangs/failures in non-interactive agents: no pager, no prompts, and ALWAYS pass an
    # identity (the machine may have no global git user). Fresh repo (the source .git was never copied
    # in) so HEAD is exactly this baseline.
@@ -278,7 +301,9 @@ Return JSON:
 (`baseline_frozen`/`baseline_callable` are REQUIRED — the orchestrator aborts the run if `baseline_frozen`
 is false AND `baseline_callable` is empty, to avoid timing the candidate against `kernel_src/`.)
 (DEEP-MODE resume only: also include `"resumed": true` and `"prior_state": {cumulative, insights, ledger,
-bottleneck_now, best_per_case}` when you seeded from `$STATE_DIR/best/`; omit both on a normal/first run.)
+bottleneck_now, best_per_case, state_generation}` when you seeded from `$STATE_DIR/best/`, deriving
+`state_generation` directly from `$STATE_DIR/current/GENERATION` (`0` only if no prior marker exists);
+omit both on a normal/first run.)
 
 ---
 
@@ -320,6 +345,14 @@ no-op. A clean benchmark of the reverted original does not validate the discarde
    git -c user.email=team@workflow -c user.name=team add -A
    git -c user.email=team@workflow -c user.name=team commit -q -m "validation_baseline"
    git apply "$EVAL_DIR/final_patch.diff"
+   # If benchmark setup generated a standalone test_harness.py (excluded from final_patch.diff),
+   # provision the immutable runner copy into validation_workspace without overwriting any original runner.
+   if [ ! -e "$VWS/test_harness.py" ] && [ -f "$EVAL_DIR/generated_test_harness.py" ]; then
+     cp "$EVAL_DIR/generated_test_harness.py" "$VWS/test_harness.py"
+     chmod 444 "$VWS/test_harness.py"
+   fi
+   # On resumed deep-mode waves, final_patch.diff is the cumulative patch against KERNEL_PATH_ORIG;
+   # wave_delta.diff (if present) is diagnostic only.
    # Soft reclaim of prior validation_workspace.old_* (keeps disk bounded across re-validates).
    bash "${WORKFLOW_DIR:-$SKILL_DIR}/scripts/reclaim_eval_artifacts.sh" --eval-dir "$EVAL_DIR" --keep-round 0 2>/dev/null || true
    # (OPT-IN, GEAK_FREEZE_HARNESS=1 only) ENFORCE the immutable measurement contract (COMMANDMENT:
@@ -461,6 +494,8 @@ no-op. A clean benchmark of the reverted original does not validate the discarde
      git -c user.email=team@workflow -c user.name=team commit -q -m "pre_team_baseline"
    fi
    git apply "$EVAL_DIR/final_patch.diff"
+   # On resumed deep-mode waves, final_patch.diff is the cumulative patch against KERNEL_PATH_ORIG;
+   # wave_delta.diff (if present) is diagnostic only.
    ```
    Otherwise leave the original untouched.
 8. After all of your own GPU commands have exited, stop lease jobs this run left behind (a
@@ -470,7 +505,7 @@ no-op. A clean benchmark of the reverted original does not validate the discarde
    ```
    If it found any, say so in `arbitration_note`: the run produced a measurement that is not in the
    report, and it may have contended with the numbers you just validated.
-9. Write `EVAL_DIR/director_validation.json` with the full result.
+9. Measure `FINAL_PATCH_BYTES=$(wc -c < "$EVAL_DIR/final_patch.diff" | tr -d ' ')` (0 if missing) and write `EVAL_DIR/director_validation.json` with the full result, including `final_patch_bytes` and `has_material_diff` (`true` iff `final_patch_bytes > 0`).
 
 Return JSON:
 ```json
@@ -487,7 +522,9 @@ Return JSON:
   "per_case": [{"name": "...", "baseline_ms": 0.0, "optimized_ms": 0.0, "speedup": 0.0}],
   "applied_to_original": "true|false",
   "arbitration_note": "accept reason, or what to re-task if flagged",
-  "final_patch": "<EVAL_DIR>/final_patch.diff"
+  "final_patch": "<EVAL_DIR>/final_patch.diff",
+  "final_patch_bytes": 0,
+  "has_material_diff": false
 }
 ```
 (When `GPUS_PER_JOB` is listed in your `## Inputs`: `timing_receipt` is the MULTI-GPU RECEIPT object

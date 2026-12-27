@@ -23,11 +23,12 @@ const pin = lane.indexOf('# Pin the diff base to the canonical');
 const mat = lane.indexOf('--src ${CANONICAL} --dst ${d.out_dir}/workspace');
 ok(mat !== -1 && pin > mat && /git rev-parse HEAD > \$\{d\.out_dir\}\/\.canonical_base/.test(lane.slice(pin, pin + 800)),
   'the engineer pins .canonical_base right after materializing the canonical');
-ok(lane.includes('git diff $(cat ${d.out_dir}/.canonical_base 2>/dev/null) > ${d.out_dir}/best_patch.diff'),
+ok(lane.includes('git diff ${savePinExpr} > ${saveDiffExpr}') &&
+  lane.includes('const savePinExpr = `$(cat ${needsShq(savePinPath) ? shq(savePinPath) : savePinPath} 2>/dev/null)`;'),
   'the engineer saves best_patch.diff against .canonical_base');
 for (const role of ['engineer.md', 'deep_engineer.md']) {
   const r = fs.readFileSync(path.join(__dirname, '..', 'roles', role), 'utf8');
-  ok(r.includes('git diff $(cat $OUTPUT_DIR/.canonical_base 2>/dev/null) > $OUTPUT_DIR/best_patch.diff'),
+  ok(/git diff \$\(cat "?\$OUTPUT_DIR\/\.canonical_base"? 2>\/dev\/null\) > "?\$OUTPUT_DIR\/best_patch\.diff"?/.test(r),
     `roles/${role} saves the patch against .canonical_base`);
 }
 ok(/committedRounds\.push\(\{ round, source: winner\.source, geomean: winner\.geomean \}\)/.test(lane)

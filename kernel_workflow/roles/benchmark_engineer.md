@@ -128,6 +128,41 @@ that latter case it is the PERFORMANCE harness only; correctness stays on the or
 warmup), `--full-benchmark` (100 iters/10 warmup). Use CUDA events for timing. Print one line per case:
 `GEAK_RESULT_LATENCY_MS=<float>` plus a case id.
 
+Keep the canonical Git tree clean after creating `WORKSPACE/test_harness.py`: when it is not already
+tracked by git, record `/test_harness.py` in `$WORKSPACE/.git/info/exclude` (so commits see a clean
+status, generated harness code stays out of candidate diffs, and `git clean -fd` rollbacks preserve it)
+AND save an immutable copy outside `WORKSPACE` at `$EVAL_DIR/generated_test_harness.py` when
+`KERNEL_PATH_ORIG` does not already ship a `test_harness.py` (so fresh validation can provision it):
+```bash
+if [ -d "$WORKSPACE/.git" ] && ! git -C "$WORKSPACE" ls-files --error-unmatch test_harness.py >/dev/null 2>&1; then
+  grep -qxF '/test_harness.py' "$WORKSPACE/.git/info/exclude" 2>/dev/null || printf '%s\n' '/test_harness.py' >> "$WORKSPACE/.git/info/exclude"
+  if [ -n "${EVAL_DIR:-}" ] && [ -d "$EVAL_DIR" ] && [ -f "$WORKSPACE/test_harness.py" ]; then
+    ORIG_DIR="$(cat "$EVAL_DIR/original_kernel_path.txt" 2>/dev/null || true)"
+    if [ -n "$ORIG_DIR" ] && [ -d "$ORIG_DIR" ]; then
+      if [ ! -e "$ORIG_DIR/test_harness.py" ]; then
+        chmod u+w "$EVAL_DIR/generated_test_harness.py" 2>/dev/null || true
+        cp "$WORKSPACE/test_harness.py" "$EVAL_DIR/generated_test_harness.py"
+        chmod 444 "$EVAL_DIR/generated_test_harness.py"
+      fi
+    elif [ -f "$EVAL_DIR/generated_test_harness.py" ]; then
+      chmod u+w "$EVAL_DIR/generated_test_harness.py" 2>/dev/null || true
+      cp "$WORKSPACE/test_harness.py" "$EVAL_DIR/generated_test_harness.py"
+      chmod 444 "$EVAL_DIR/generated_test_harness.py"
+    elif [ -e "$EVAL_DIR/baseline/test_harness.py" ]; then
+      echo "benchmark_engineer: ambiguous test_harness.py provenance (missing original_kernel_path.txt while baseline/test_harness.py exists)" >&2
+      exit 1
+    else
+      cp "$WORKSPACE/test_harness.py" "$EVAL_DIR/generated_test_harness.py"
+      chmod 444 "$EVAL_DIR/generated_test_harness.py"
+    fi
+  fi
+fi
+```
+If you update `WORKSPACE/test_harness.py` while validating or fixing relocation in Step 3, re-run the
+guard above before freezing `COMMANDMENT.md` so `$EVAL_DIR/generated_test_harness.py` stays in sync.
+Never overwrite a pre-existing original `test_harness.py`, and do not leave any other untracked files
+in `WORKSPACE` (keep build/overlay helpers under `build/`, and baselines/reports under `EVAL_DIR`).
+
 **Cases:**
 - WORKLOAD_SPEC present → one case per spec case, inputs built with each tensor's own `dims`+`dtype`
   (+ scalar params + `quant` operands), random values. Emit the per-case `weight` (and `weight_source`)

@@ -377,29 +377,23 @@ them as JSON so the script can thread them into the next `plan_round`:
 
 **DEEP-MODE persistence + sharing (do these ONLY if the named input is present; a normal run passes
 none of them, so skip this whole block then):**
-- `STATE_DIR` (+ `CANONICAL`, `CUMULATIVE_SPEEDUP`, `BEST_PER_CASE`): persist this wave's progress so a
-  re-invocation CONTINUES instead of restarting. After updating the blackboard, run:
+- `STATE_DIR` (+ `CANONICAL`, `CUMULATIVE_SPEEDUP`, `BEST_PER_CASE`, `EXPECTED_STATE_GENERATION`, `STATE_GENERATION`): persist this
+  wave's progress so a re-invocation CONTINUES instead of restarting. After updating the blackboard, run
+  the shared atomic publisher (no inline heredoc indentation dependency; enforces expected-gen CAS and
+  flips `best/` + `STATE.json` through one `current` symlink):
   ```bash
-  mkdir -p "$STATE_DIR"
-  # sync the cumulative-best workspace (code + immutable oracle) to STATE_DIR/best (tar-pipe, exclude
-  # .git/build/__pycache__/.torch_ext/*.so) so the next wave's director seeds from it. The golden
-  # (reference_io.pt, if present) is an absolute symlink in CANONICAL; this tar carries it verbatim so
-  # best/ shares the one physical file — never add -h/--dereference. NO `rm` (it
-  # prompts and blocks autonomous runs): stage into a UNIQUE tmp, then atomically swap with mv-aside.
-  # Issue #429: materialize_workspace.sh (recursive *.so exclude + optional aiter share). Never -h.
-  TMP="$STATE_DIR/best.tmp_$(date +%s)_$$"
-  bash "${WORKFLOW_DIR:-$SKILL_DIR}/scripts/materialize_workspace.sh" \
-    --src "$CANONICAL" --dst "$TMP" \
-    --shared-root "${EVAL_DIR:-$STATE_DIR}/_shared" --link-aiter
-  [ -e "$STATE_DIR/best" ] && mv "$STATE_DIR/best" "$STATE_DIR/best.old_$(date +%s)_$$" 2>/dev/null || true
-  mv "$TMP" "$STATE_DIR/best"
-  # Soft reclaim of prior best.old_* trees (keep latest one for rollback).
-  bash "${WORKFLOW_DIR:-$SKILL_DIR}/scripts/reclaim_eval_artifacts.sh" --eval-dir "${EVAL_DIR:-$STATE_DIR}" --keep-round 0 2>/dev/null || true
+  printf '%s\n' '<STATE_JSON>' | bash "${WORKFLOW_DIR:-$SKILL_DIR}/scripts/publish_state.sh" \
+    --state-dir "$STATE_DIR" --canonical "$CANONICAL" \
+    --eval-dir "${EVAL_DIR:-$STATE_DIR}" --workflow-dir "${WORKFLOW_DIR:-$SKILL_DIR}" \
+    --expected-gen "${EXPECTED_STATE_GENERATION:-$(( ${STATE_GENERATION:-1} - 1 ))}" \
+    --generation "${STATE_GENERATION:-1}"
   ```
-  Then write `$STATE_DIR/STATE.json` = `{cumulative: <CUMULATIVE_SPEEDUP>, insights, ledger,
-  bottleneck_now, best_per_case: <BEST_PER_CASE>, last_round: <ROUND>}` (the full carried-forward state).
-  Do this EVERY round (even non-improving) so a kill mid-wave never loses the ledger; only refresh
-  `best/` when the cumulative best actually advanced this wave.
+  Replace `<STATE_JSON>` with single-line JSON `{cumulative: <CUMULATIVE_SPEEDUP>, insights, ledger, bottleneck_now, best_per_case: <BEST_PER_CASE>, last_round: <ROUND>, state_generation: <STATE_GENERATION>}` (the full carried-forward state; escape any single quotes as `'\''`).
+  Do this EVERY round (even non-improving) so a kill mid-wave never loses the ledger. Fail closed if
+  `publish_state.sh` exits non-zero (never ignore CAS, validation, or destination errors) so `STATE.json`
+  and `best/` stay a single consistent generation. When `STATE_DIR` is supplied, Return JSON MUST include
+  `"state_persisted": true, "state_generation": <STATE_GENERATION>` ONLY if `publish_state.sh` exited `0`;
+  otherwise return `"state_persisted": false, "state_generation": <EXPECTED_STATE_GENERATION>, "state_persist_note": "<error>"`.
 - `SHARED_KB` (+ `TARGET_LANGUAGE`): APPEND this wave's distilled, EVIDENCE-BACKED findings for your
   backend into the shared blackboard file so the OTHER backends learn from you next wave — each entry:
   technique → measured effect (Xx on which shape class) → your backend → and dead-ends with evidence.
@@ -425,13 +419,82 @@ Return JSON:
 Inputs: `EVAL_DIR`, `WORKSPACE`, full `HISTORY` (all rounds), the final winner's verified per-case
 table, `BASELINE_TIMING`, and `BASELINE_GEOMEAN_MS`.
 
-1. Write the cumulative final patch:
+1. Write the cumulative final patch (and on resumed deep-mode waves, keep the wave-local delta alongside it):
    ```bash
+   set -euo pipefail
    export GIT_PAGER=cat
    cd "$WORKSPACE"
-   git --no-pager diff "$(git rev-list --max-parents=0 HEAD)..HEAD" > "$EVAL_DIR/final_patch.diff"
+   # When director:setup seeded a two-commit resumed workspace, .original_base..HEAD is the cumulative
+   # patch against KERNEL_PATH_ORIG and .wave_base..HEAD is this wave's diagnostic delta. Never emit
+   # an absolute-path `git diff --no-index` fallback as a deployable patch.
+   if [ "${RESUMED_WAVE:-false}" = "true" ]; then
+     ORIG_SHA=""
+     WAVE_SHA=""
+     [ -s "$EVAL_DIR/.original_base" ] && ORIG_SHA="$(git rev-parse --verify --quiet "$(cat "$EVAL_DIR/.original_base")^{commit}" 2>/dev/null || true)"
+     [ -s "$EVAL_DIR/.wave_base" ] && WAVE_SHA="$(git rev-parse --verify --quiet "$(cat "$EVAL_DIR/.wave_base")^{commit}" 2>/dev/null || true)"
+     if [ -n "$ORIG_SHA" ] && [ -n "$WAVE_SHA" ]; then
+       TMP_PATCH="$(mktemp "${EVAL_DIR}/.final_patch.XXXXXX")"
+       CHK_DIR=""
+       trap '[ -n "$CHK_DIR" ] && rm -rf "$CHK_DIR"; rm -f "$TMP_PATCH"' EXIT
+       git --no-pager diff "$ORIG_SHA..HEAD" > "$TMP_PATCH"
+       git --no-pager diff "$WAVE_SHA..HEAD" > "$EVAL_DIR/wave_delta.diff"
+       if [ -s "$TMP_PATCH" ] && ! grep -q '[^[:space:]]' "$TMP_PATCH"; then
+         : > "$TMP_PATCH"
+       fi
+       if [ -s "$TMP_PATCH" ]; then
+         if [ -z "${KERNEL_PATH_ORIG:-}" ] || [ ! -d "${KERNEL_PATH_ORIG}" ]; then
+           echo "tech_lead:report: KERNEL_PATH_ORIG missing or inaccessible for resumed patch verification; failing closed" >&2
+           : > "$EVAL_DIR/final_patch.diff"
+         else
+           PATCH_ABS="$(cd "$(dirname "$TMP_PATCH")" && pwd)/$(basename "$TMP_PATCH")"
+           CHK_DIR="$(mktemp -d "${EVAL_DIR}/.patch_check.XXXXXX")"
+           if [ -n "${WORKFLOW_DIR:-${SKILL_DIR:-}}" ] && [ -f "${WORKFLOW_DIR:-${SKILL_DIR:-}}/scripts/materialize_workspace.sh" ]; then
+             bash "${WORKFLOW_DIR:-${SKILL_DIR:-}}/scripts/materialize_workspace.sh" \
+               --src "$KERNEL_PATH_ORIG" --dst "$CHK_DIR" \
+               --shared-root "${EVAL_DIR}/_shared" --link-aiter >/dev/null
+           else
+             ( cd "$KERNEL_PATH_ORIG" && tar --exclude='./.git' --exclude='*/.git' \
+                 --exclude='*.so' --exclude='*.o' --exclude='./build' --exclude='*/build' \
+                 --exclude='./__pycache__' --exclude='*/__pycache__' \
+                 --exclude='./.torch_ext' --exclude='*/.torch_ext' \
+                 --exclude='./reference_io.pt' --exclude='*/reference_io.pt' -cf - . ) | ( cd "$CHK_DIR" && tar -xf - )
+           fi
+           rm -rf "$CHK_DIR/.git"
+           if env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR bash -c '
+             set -euo pipefail
+             git -C "$1" init -q
+             git -C "$1" apply --check "$2"
+           ' _ "$CHK_DIR" "$PATCH_ABS"; then
+             mv -f "$TMP_PATCH" "$EVAL_DIR/final_patch.diff"
+           else
+             echo "tech_lead:report: final_patch.diff failed git apply --check against KERNEL_PATH_ORIG; failing closed" >&2
+             : > "$EVAL_DIR/final_patch.diff"
+           fi
+         fi
+       else
+         : > "$EVAL_DIR/final_patch.diff"
+       fi
+       [ -n "$CHK_DIR" ] && rm -rf "$CHK_DIR"
+       rm -f "$TMP_PATCH"
+       trap - EXIT
+     else
+       echo "tech_lead:report: missing/invalid .original_base or .wave_base on resumed wave; failing closed" >&2
+       : > "$EVAL_DIR/final_patch.diff"
+       ROOT_SHA="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+       git --no-pager diff "$ROOT_SHA..HEAD" > "$EVAL_DIR/wave_delta.diff"
+     fi
+   else
+     git --no-pager diff "$(git rev-list --max-parents=0 HEAD | tail -n 1)..HEAD" > "$EVAL_DIR/final_patch.diff"
+   fi
+   if [ -s "$EVAL_DIR/final_patch.diff" ] && ! grep -q '[^[:space:]]' "$EVAL_DIR/final_patch.diff"; then
+     : > "$EVAL_DIR/final_patch.diff"
+   fi
+   FINAL_PATCH_BYTES=$(wc -c < "$EVAL_DIR/final_patch.diff" | tr -d ' ')
+   # Any benchmark-generated test_harness.py stays excluded from final_patch.diff and is provisioned
+   # separately into validation_workspace from $EVAL_DIR/generated_test_harness.py.
    mkdir -p "$EVAL_DIR/optimized" && cp <kernel + wrapper + binding files> "$EVAL_DIR/optimized/" 2>/dev/null || true
    ```
+   Include `final_patch_bytes` (`$FINAL_PATCH_BYTES`) and `has_material_diff` (`true` iff `final_patch_bytes > 0` and non-whitespace) in the Return JSON below.
 2. Write `EVAL_DIR/tech_lead_report.md`. Keep it concise but COMPLETE. Required sections:
    - **Summary**: kernel, type, final speedup, rounds, budget used / total. When the run is
      workload-aligned (COMMANDMENT METRIC = time-weighted ratio-of-sums), report the **time-weighted
@@ -469,6 +532,8 @@ Return JSON:
   "budget_used": 0,
   "report_path": "<EVAL_DIR>/tech_lead_report.md",
   "final_patch": "<EVAL_DIR>/final_patch.diff",
+  "final_patch_bytes": 0,
+  "has_material_diff": false,
   "per_case": [{"name": "...", "baseline_ms": 0.0, "optimized_ms": 0.0, "speedup": 0.0}]
 }
 ```

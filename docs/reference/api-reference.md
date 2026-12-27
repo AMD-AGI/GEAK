@@ -153,7 +153,8 @@ budget-controlled, each patch independently verified.
 | `kernel_path` | — (**required**) | Kernel task directory (or a kernel source to wrap). |
 | `workflow_dir` | — (**required**) | This folder (`kernel_workflow/`). |
 | `budget` | `6` | Optimization-task budget. |
-| `min_improve` | `0.02` | Minimum accepted improvement (2%). |
+| `min_improve` | `0.02` | Minimum strict relative gain on the primary metric (time-weighted when `workload_spec_path` is set, else geomean) over `cumulative` for a mid-loop canonical commit (2%). Lower to match smaller per-round effect sizes (e.g. `0.005` for ~1% levers); raise on noisy boxes. Better verified winners are retained in `RETAINED_BEST` for later rounds and promoted at loop exit; when the deliverable diff is empty with verified un-banked artifacts present, an `accepted` verdict becomes `no_patch_banked` (`flagged` is preserved), deployable `final_patch` is `""`, and `best_unbanked_candidate` records the artifact. |
+| `progress_delta` | `min(min_improve, 0.001)` | Strict relative gain over `bestSeen` (or `cumulative` on round 1; negative values require beating `cumulative` on round 1) that resets `max_no_improve`, decoupled from `min_improve` (the `0.001` default is a heuristic, not measured verifier SE). An actual mid-loop install also resets `max_no_improve`. Note: `e2e_workflow.js` manages nested lane args independently. |
 | `deep_cost` | `2` | Budget cost of a deep-explore engineer. |
 | `max_rounds` | unlimited | Hard cap on optimization rounds (`0`/unset = no cap). Budget alone does not bound rounds. |
 | `fast_mode` | `false` | Time-boxed runs: skip the re-profile and memory update after the last round, and give optimize engineers a wall-clock time box. See `kernel_workflow/README.md` → *Time-boxed runs*. |

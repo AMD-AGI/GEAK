@@ -122,8 +122,7 @@ function fastModeEngineerBlock(outDir) {
    the worker_result immediately. A correct result on time beats a marginally faster one delivered late.`;
 }
 // Minimum verified geomean improvement over the cumulative best for a round winner to be COMMITTED
-// into the canonical workspace (default 2%). Kept as a knob rather than a hard-coded constant so the
-// gate is tunable per run (e.g. raise it on a noisy box, lower it to bank small compounding wins).
+// (default 2%); best verified win promotes at exit.
 const MIN_IMPROVE = (() => {
   const v = parseFloat(A.min_improve != null ? A.min_improve : 0.02);
   return Number.isFinite(v) && v >= 0 ? v : 0.02;
@@ -142,15 +141,11 @@ const CANDIDATE_FLOOR = (() => {
 // prompt that has always said "geomean>1.0". Keeps the default run byte-identical.
 const CANDIDATE_FLOOR_TXT = Number.isInteger(CANDIDATE_FLOOR)
   ? CANDIDATE_FLOOR.toFixed(1) : String(CANDIDATE_FLOOR);
-// How far BELOW the best candidate ever seen a round may land and still count as "the search is
-// advancing" (default +MIN_IMPROVE = the historical test). A knob because a climb that starts under
-// the comparator advances for many rounds without ever clearing `cumulative`, and scoring those as
-// stalls ends it at MAX_NO_IMPROVE however much budget was given -- and no static counter substitutes,
-// since it would have to pre-guess how many rounds the climb takes. Negative admits a round that gives
-// ground (a layout experiment that does not pay is information, not a stall).
+// Relative gain over bestSeen (or cumulative on r1 when >=0) resetting noImprove (default min(MIN_IMPROVE, 0.001)).
 const PROGRESS_DELTA = (() => {
-  const v = parseFloat(A.progress_delta != null ? A.progress_delta : MIN_IMPROVE);
-  return Number.isFinite(v) && v > -1 ? v : MIN_IMPROVE;
+  const def = Math.min(MIN_IMPROVE, 0.001);
+  const v = parseFloat(A.progress_delta != null ? A.progress_delta : def);
+  return Number.isFinite(v) && v > -1 ? v : def;
 })();
 // Budget cost of ONE `deep_explore` direction. The deep-explore engineer does far more than a single
 // specialist — broad rewrite authority, its own multi-iteration measure→profile→rewrite loop — so it
@@ -563,7 +558,7 @@ const SETUP_SCHEMA = obj({
   prior_state: obj({
     cumulative: { type: 'number' }, insights: { type: 'array', items: { type: 'string' } },
     ledger: { type: 'array', items: { type: 'object', additionalProperties: true } },
-    bottleneck_now: { type: 'string' }, best_per_case: perCase,
+    bottleneck_now: { type: 'string' }, best_per_case: perCase, state_generation: { type: 'number' },
   }, []),
 }, ['eval_dir', 'workspace', 'kernel_name', 'device_gfx', 'device_target', 'physical_cu_count', 'task_declaration']);
 
@@ -724,10 +719,13 @@ const MEMORY_SCHEMA = obj({
   insights: { type: 'array', items: { type: 'string' } },
   ledger: { type: 'array', items: { type: 'object', additionalProperties: true } },
   bottleneck_now: { type: 'string' }, suggest_next: { type: 'string' },
+  state_persisted: { type: 'boolean' }, state_generation: { type: 'number' }, state_persist_note: { type: 'string' },
 }, ['insights']);
 
 const COMMIT_SCHEMA = obj({
-  committed: { type: 'boolean' }, current_best_diff: { type: 'string' }, note: { type: 'string' },
+  committed: { type: 'boolean' }, current_best_diff: { type: 'string' }, head_sha: { type: 'string' },
+  preflight_failed: { type: 'boolean' }, failure_phase: { type: 'string', enum: ['preflight', 'post_apply', 'none'] },
+  rollback_proven: { type: 'boolean' }, diff_export_failed: { type: 'boolean' }, note: { type: 'string' },
 }, ['committed']);
 
 // eikos v2 E1 (R4 round-4 / Astra re-review #4): the round-3 PRECOMMIT_SCHEMA + RECOVERY_SCHEMA were
@@ -749,6 +747,7 @@ const REPORT_SCHEMA = obj({
   final_speedup_weighted: { type: 'number' }, // time-weighted ratio-of-sums (PRIMARY when workload_aligned)
   rounds: { type: 'number' }, budget_used: { type: 'number' },
   report_path: { type: 'string' }, final_patch: { type: 'string' }, per_case: perCase,
+  final_patch_bytes: { type: 'number' }, has_material_diff: { type: 'boolean' },
 }, ['final_speedup_geomean', 'report_path', 'final_patch']);
 
 const UPDATE_EXPERIENCE_SCHEMA = obj({
@@ -769,6 +768,7 @@ const VALIDATE_SCHEMA = obj({
   timing_basis: { type: 'string' },
   per_case: perCase, applied_to_original: { type: 'string' },
   arbitration_note: { type: 'string' }, final_patch: { type: 'string' },
+  final_patch_bytes: { type: 'number' }, has_material_diff: { type: 'boolean' },
 }, ['director_verified_speedup_geomean', 'validation_status']);
 
 // ---------------------------------------------------------------------------
@@ -2083,14 +2083,36 @@ function __p1WorkerOutcome(scope, ok, evidence, kind, source, label, dispatchId)
 // committed verdict -> infrastructure/AMBIGUOUS (kind no_result, which moves nothing) — NEVER mis-booked as
 // a work_product failure. (A null was already reported no_result by agentT; __p1WorkerOutcome DEDUPLICATES
 // by dispatch id, so this is idempotent.) Routed-only — routing=false never reaches the commit salvage.
+const isPfNote = (n) => {
+  const r = String(n || '');
+  if (/(?:^|[\n;:=`'">]|\bstatus\b[^\n]{0,120}?)\s*\?\?\s+\S/i.test(r) ||
+      /(?:^|\n|; )(?:[MADRCUT]{2}| [MADRCUT]|[MADRCUT] ) \S/.test(r) ||
+      /(?:[Ss]tatus|--porcelain)[^;\n]*?(?:[:=>] *|\b(?:returned|output|showed|printed)\b +)(?:(?:(?: +|[`'"]) [MADRCUT]|[`'"]?(?:[MADRCUT]{2}|[MADRCUT] |[MDRCUT])) \S|[`'"]?A \S+[./\\]\S*)/.test(r)) return true;
+  const s = r
+    .replace(/--[a-z0-9-]+(?:=[^\s,;:'":]+)?/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\b(?:no|zero|without|0)\s+(?:untracked|dirty)\b|\bclean\s*(?:\(\s*|,\s*)including\s+untracked(?:\s+files?)?(?=\s*(?:[).,;]|$))\s*\)?|\bpreflight(?:\s+checks?)?\s+(?:passed|ok|succeeded|clean)\b/gi, 'clean');
+  return /(?:^|[^a-z0-9])(?:preflight|dirty|not[\s_-]*clean|unclean|untracked|status[\s_:=-]+(?:fail\w*|err\w*|non[\s_-]*zero|(?:exit(?:ed)?|return(?:ed)?|rc|code)[\s_:=-]+(?:(?:with|code|status|exit)[\s_:=-]+){0,2}(?:0*[1-9]\d*|non[\s_-]*zero))|head[\s_-]+(?:moved|mismatch\w*|changed|drift\w*)|missing[\s_-]+(?:expected|pre|head|pin)|write[\s_-]+pre[\s_-]*head|pre[\s_-]*head[\s_-]+(?:fail\w*|miss\w*|mismatch\w*)|rev-parse[\s_-]+(?:head[\s_-]+)?fail\w*|cd[\s_-]+fail\w*)/i.test(s);
+};
+function classifyCommitReceipt(res) {
+  if (res == null || typeof res !== 'object') return 'no_result';
+  const hasPf = res.preflight_failed === true || res.failure_phase === 'preflight' || isPfNote(res.note);
+  const badPhase = typeof res.failure_phase === 'string' && res.failure_phase !== '' && res.failure_phase !== 'none';
+  const hasFail = hasPf || badPhase || res.rollback_proven === true;
+  if (res.committed === true) return hasFail ? 'contradictory_success' : 'confirmed';
+  if (hasPf) return 'preflight_fail';
+  if (res.committed === false) return (res.failure_phase === 'post_apply' && res.rollback_proven === true) ? 'clean_rollback' : 'unproven_rollback';
+  return hasFail ? 'contradictory_fail' : 'no_verdict';
+}
 function __commitAttemptOutcome(receipt, route, scopeLabel) {
   if (!ROUTING_ON) return;
   const did = (route && route.dispatch_id) || null;
   const sc = __routeScope(scopeLabel);
-  if (receipt != null && receipt.committed === true) {
+  const cls = classifyCommitReceipt(receipt);
+  if (cls === 'confirmed') {
     __p1WorkerOutcome(sc, true, 'committed=true', 'work_product', 'host', scopeLabel, did);
-  } else if (receipt != null && receipt.committed === false) {
-    __p1WorkerOutcome(sc, false, 'committed=false', 'work_product', 'host', scopeLabel, did);
+  } else if (cls !== 'no_result' && cls !== 'no_verdict') {
+    __p1WorkerOutcome(sc, false, receipt.committed === false ? 'committed=false' : `commit_${cls}`, 'work_product', 'host', scopeLabel, did);
   } else {
     __p1WorkerOutcome(sc, false,
       receipt == null ? 'no_result: no transcript/ambiguous (writer termination unconfirmed)'
@@ -3481,6 +3503,17 @@ let dispatched = 0;          // counts ONLY optimization-direction engineers (th
 let round = 0;
 let cumulative = 1.0;        // best verified geomean speedup vs the TRUE baseline
 let bestSeen = 0;            // best verified geomean of any candidate, committed or not
+let bestSeenCandidate = null; // best verified candidate object seen in any round, committed or not
+let bestDiagnosticCandidate = null; // best verified correct >1.0 candidate below CANDIDATE_FLOOR > 1.0
+let waveBestCandidate = null; // best verified candidate with usable patch in this wave (even if <= prior cumulative)
+let searchedRounds = 0; // non-strategy rounds searched in this invocation (guards round-1 negative progress_delta)
+let confirmedStateGen = (setup.resumed && setup.prior_state &&
+  Number.isSafeInteger(setup.prior_state.state_generation) &&
+  setup.prior_state.state_generation > 0) ? setup.prior_state.state_generation : 0;
+let unresolvedStateWriter = null;
+let expectedCanonicalHead = (setup && typeof setup.canonical_head === 'string' &&
+  /^[0-9a-f]{7,40}$/i.test(setup.canonical_head.trim())) ? setup.canonical_head.trim() : '';
+const needsShq = (s) => !/^[A-Za-z0-9_./:-]+$/.test(String(s || ''));
 let noImprove = 0;
 let bestPerCase = BASELINE_PER_CASE;
 let finalWinner = null;      // {geomean, arithmetic, per_case, patch, source} — also set by a warm-start adopt
@@ -3502,6 +3535,117 @@ function canonicalState() {
       `inside that engineer's best_patch.diff.`,
   };
 }
+const pendingCanonicalBest = () => (!STRATEGY && bestSeenCandidate && !bestSeenCandidate.committed &&
+  bestSeenCandidate.patch && bestSeenCandidate.geomean > cumulative && bestSeenCandidate.geomean > 1.0 &&
+  bestSeenCandidate.canonical_rounds_committed === roundsCommitted)
+  ? { round: bestSeenCandidate.round, id: bestSeenCandidate.id, source: bestSeenCandidate.source,
+      geomean: bestSeenCandidate.geomean, patch: bestSeenCandidate.patch } : null;
+const uncommittedBest = () => (EVO ? null : pendingCanonicalBest());
+const buildCommitPrompt = (heading, commitMsg, patchPath, preHeadFile) =>
+  `${heading}\n\`\`\`bash\nset -euo pipefail\nexport GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true\n` +
+  `pf() { echo "$1" >&2; echo "FAILURE_PHASE=preflight"; echo "PREFLIGHT_FAILED=true"; echo "ROLLBACK_PROVEN=false"; exit 1; }\n` +
+  `cd ${shq(CANONICAL)} || pf 'commit: cd failed'\n` +
+  `PRE_HEAD="$(git rev-parse --verify HEAD)" || pf 'commit: rev-parse HEAD failed'\n` +
+  `S="$(git status --porcelain --untracked-files=all)" || pf 'commit: git status failed'\n` +
+  `[ -z "$S" ] || pf 'commit: canonical workspace not clean'\n` +
+  `printf '%s\\n' "$PRE_HEAD" > ${shq(preHeadFile)} || pf 'commit: write pre-head failed'\n` +
+  `rb() {\n  git merge --abort 2>/dev/null || true\n  git reset --hard "$PRE_HEAD" >/dev/null 2>&1 || true\n` +
+  `  git clean -fd >/dev/null 2>&1 || true\n  local h s\n  echo "FAILURE_PHASE=post_apply"\n` +
+  `  h="$(git rev-parse --verify HEAD 2>/dev/null || true)"\n` +
+  `  s="$(git status --porcelain --untracked-files=all 2>/dev/null)" || { echo "ROLLBACK_PROVEN=false"; exit 1; }\n` +
+  `  if [ "$h" = "$PRE_HEAD" ] && [ -z "$s" ]; then echo "ROLLBACK_PROVEN=true"; else echo "ROLLBACK_PROVEN=false"; fi\n  exit 1\n}\n` +
+  `if ! ( git apply ${shq(patchPath)} || git apply --3way ${shq(patchPath)} ); then rb; fi\n` +
+  `if ! git -c user.email=team@workflow -c user.name=team add -A; then rb; fi\n` +
+  `if ! git -c user.email=team@workflow -c user.name=team commit -q -m ${shq(commitMsg)}; then rb; fi\n` +
+  `POST_HEAD="$(git rev-parse --verify HEAD)"\necho "COMMITTED_HEAD=$POST_HEAD"\n` +
+  `if ! git --no-pager diff "$(git rev-list --max-parents=0 HEAD | tail -n 1)..HEAD" > ${shq(`${EVAL_DIR}/current_best.diff`)}; then\n  echo "DIFF_EXPORT_FAILED=true" >&2\nfi\n\`\`\`\n` +
+  `If COMMITTED_HEAD=<sha> printed, return committed:true, failure_phase:"none", head_sha (diff_export_failed:true if DIFF_EXPORT_FAILED=true). Else do NOT hand-merge; return committed:false with failure_phase:"preflight", preflight_failed:true, rollback_proven:false if PREFLIGHT_FAILED=true, or failure_phase:"post_apply", preflight_failed:false, rollback_proven:true ONLY if FAILURE_PHASE=post_apply and ROLLBACK_PROVEN=true printed. Return JSON {committed, current_best_diff, head_sha, preflight_failed, failure_phase, rollback_proven, diff_export_failed, note}.`;
+async function commitCandidateToCanonical(candidate, opts) {
+  const { label, roundNum, prompt, isFinal, preHeadFile } = opts;
+  const pf = preHeadFile || `${EVAL_DIR}/.commit_pre_head_${isFinal ? 'final' : `r${roundNum}`}`;
+  const did = (r) => (r && r.dispatch_id) || null;
+  const recordHead = (res) => { const h = res && typeof res.head_sha === 'string' ? res.head_sha.trim() : ''; expectedCanonicalHead = /^[0-9a-f]{7,40}$/i.test(h) ? h : ''; };
+  delete __routeSkipped[label]; TIMED_OUT_LABELS.delete(label);
+  const commitRoute = {};
+  const commitRes = await agentT(prompt, { phase: 'Merge', label, schema: COMMIT_SCHEMA, max_retries: 1 }, commitRoute);
+  const cls = classifyCommitReceipt(commitRes);
+  const committed = cls === 'confirmed';
+  const auditBase = { round: roundNum, ...(isFinal ? { stage: 'final', improved: false, promoted: true } : { improved: true }), source: candidate.source, geomean: candidate.geomean };
+  const isSkipped = (lbl, r, res) => ROUTING_ON && !!__routeSkipped[lbl] && !did(r) && res == null;
+  if (isSkipped(label, commitRoute, commitRes)) {
+    __routeAudit.push({ event: 'commit_skipped', ...auditBase, label });
+    log(`Round ${roundNum}: '${label}' skipped by router — no writer ran; canonical untouched.`);
+    return { committed: false, skipped: true, note: 'commit_skipped_by_router' };
+  }
+  __routeAudit.push({ event: 'commit_outcome', ...auditBase, committed });
+  __commitAttemptOutcome(commitRes, commitRoute, label);
+  const abort = (stoppedBy, failure, recovery) => ({
+    mode: MODE, llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
+    eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME, validation_status: 'failed', status: 'failed',
+    stopped_by: stoppedBy, commit_failure: failure, ...(recovery ? { retained_candidate: recovery } : {}),
+    cumulative_at_failure: cumulative, rounds: round, budget_used: dispatched, budget_total: BUDGET,
+    routing: ROUTING_ON ? __routeReport() : undefined,
+  });
+  const ref = (scope, r) => ({ dispatch_id: did(r), scope, timeline: `${EVAL_DIR}/reports/trace/agent_timeline.json`, ledger: `${EVAL_DIR}/reports/trace/llm_calls.jsonl` });
+  const rec = (stage, note) => ({ retained: true, stage, workspace: CANONICAL, round: roundNum, verified_patch: candidate.patch, source: candidate.source, geomean: candidate.geomean, integrate_dir: `${EVAL_DIR}/round_${roundNum}/integrate`, note });
+  const qb = (r, res, reason, extra) => ({ reason, quarantined: true, workspace: CANONICAL, round: roundNum, ...(isFinal ? { stage: 'final' } : {}), source: candidate.source, geomean: candidate.geomean, committed: false, dispatch_id: did(r), receipt: res || null, ...extra });
+  const retainQ = (stage, atR, atRes, o = {}) => {
+    const reason = o.reason || 'commit_ambiguous_unconfirmed_termination', why = o.why || 'unconfirmed writer stop';
+    const recovery = rec(stage, o.note || 'verified winner RETAINED — ambiguous commit; no second writer launched');
+    __routeAudit.push({ event: 'commit_retain', ...auditBase, quarantined: true, reason, stage, dispatch_id: did(atR), receipt: atRes || null, recovery, workspace: CANONICAL });
+    log(`Round ${roundNum}: commit UNCONFIRMED at '${stage}' (${why}). NOT launching a second writer; QUARANTINE + RETAIN (${candidate.source} ${candidate.geomean.toFixed(3)}x, patch ${candidate.patch}). Incumbent stays ${cumulative.toFixed(3)}x; STOPPING AS FAILED.`);
+    return { committed: false, abortResult: abort('commit_ambiguous_quarantine', qb(atR, atRes, reason, { ambiguous: true, retained_candidate: recovery, receipt_ref: ref(o.receiptScope || stage, atR) }), recovery) };
+  };
+  const failQ = (tR, tRes, scope) => {
+    const ambiguous = tRes == null, recovery = isFinal ? rec(scope, 'verified winner RETAINED — routed commit failed') : null;
+    const initial_attempt = { dispatch_id: did(commitRoute), receipt: commitRes || null }, receipt_ref = ref(scope, tR);
+    __routeAudit.push({ event: 'commit_failed', ...auditBase, ...qb(tR, tRes, 'commit_failed', { ambiguous, receipt_ref, initial_attempt }) });
+    log(`Round ${roundNum}: commit ${ambiguous ? 'AMBIGUOUS' : 'FAILED'} at '${scope}' under routing — ABORT-AND-QUARANTINE (canonical left AS-IS); incumbent stays ${cumulative.toFixed(3)}x; STOPPING AS FAILED.`);
+    return { committed: false, abortResult: abort('commit_failed', qb(tR, tRes, 'commit_failed', { ambiguous, ...(recovery ? { retained_candidate: recovery } : {}), receipt_ref, initial_attempt }), recovery) };
+  };
+  if (cls === 'confirmed') {
+    recordHead(commitRes);
+    if (commitRes.diff_export_failed) log(`Round ${roundNum}: '${label}' committed; current_best.diff export failed.`);
+    return { committed: true };
+  }
+  if (commitRes == null) return retainQ(label, commitRoute, commitRes, { why: TIMED_OUT_LABELS.has(label) ? 'timed out' : 'no receipt' });
+  if (cls !== 'no_verdict') {
+    if (ROUTING_ON) return failQ(commitRoute, commitRes, label);
+    if (cls === 'clean_rollback') return { committed: false, explicitFail: true, note: commitRes.note ? String(commitRes.note) : 'commit_returned_false' };
+    const rMap = {
+      preflight_fail: ['commit_preflight_failed', 'commit preflight failed'],
+      unproven_rollback: ['commit_failed_unproven_rollback', 'unproven post-apply rollback'],
+      no_result: ['commit_unconfirmed_no_verdict', 'non-object commit receipt'],
+    };
+    const [reason, why] = rMap[cls] || ['commit_contradictory_receipt', 'contradictory commit receipt'];
+    return retainQ(label, commitRoute, commitRes, { reason, why, note: `verified winner RETAINED — ${why}` });
+  }
+  if (ROUTING_ON) {
+    const rLbl = `${label} retry`, rR = {};
+    delete __routeSkipped[rLbl]; TIMED_OUT_LABELS.delete(rLbl);
+    const guard = `EXPECTED_HEAD="$(cat ${shq(pf)} 2>/dev/null || true)"\nif [ -z "$EXPECTED_HEAD" ]; then EXPECTED_HEAD=${shq(expectedCanonicalHead)}; fi\n` +
+      `[ -n "$EXPECTED_HEAD" ] || pf 'commit_retry: missing expected pre-attempt HEAD pin'\n` +
+      `CUR_HEAD="$(git rev-parse --verify HEAD)" || pf 'commit_retry: rev-parse HEAD failed'\n` +
+      `[ "$CUR_HEAD" = "$EXPECTED_HEAD" ] || pf "commit_retry: HEAD moved ($CUR_HEAD != $EXPECTED_HEAD)"\n` +
+      `STATUS="$(git status --porcelain --untracked-files=all)" || pf 'commit_retry: git status failed'\n` +
+      `[ -z "$STATUS" ] || pf 'commit_retry: canonical workspace is not clean'`;
+    const rBody = prompt.replace(`printf '%s\\n' "$PRE_HEAD" > ${shq(pf)} || pf 'commit: write pre-head failed'\n`, '').replace(`cd ${shq(CANONICAL)} || pf 'commit: cd failed'\n`, `cd ${shq(CANONICAL)} || pf 'commit: cd failed'\n${guard}\n`);
+    const rRes = await agentT(`Retry check after unconfirmed commit receipt. If the guard below exits non-zero, do NOT modify the repo — return \`{"committed": false, "preflight_failed": true, "failure_phase": "preflight", "rollback_proven": false, "note": "canonical_not_clean"}\`.\n\n${rBody}`,
+      { phase: 'Merge', label: rLbl, schema: COMMIT_SCHEMA, max_retries: 1 }, rR);
+    if (isSkipped(rLbl, rR, rRes)) {
+      __routeAudit.push({ event: 'commit_retry_skipped', ...auditBase, label: rLbl, initial_dispatch_id: did(commitRoute) });
+      return retainQ(rLbl, commitRoute, commitRes, { reason: 'commit_retry_skipped', why: 'retry skipped', note: 'verified winner RETAINED — retry skipped', receiptScope: label });
+    }
+    const rCls = classifyCommitReceipt(rRes), rOk = rCls === 'confirmed', rFail = rCls !== 'confirmed' && rCls !== 'no_result' && rCls !== 'no_verdict';
+    __routeAudit.push({ event: 'commit_retry', ...auditBase, committed: rOk, explicit_fail: rFail, ambiguous: rRes == null, dispatch_id: did(rR), receipt: rRes || null });
+    __commitAttemptOutcome(rRes, rR, rLbl);
+    if (rOk) { recordHead(rRes); log(`Round ${roundNum}: '${label}' was unconfirmed; one-shot retry confirmed committed=true.`); return { committed: true }; }
+    if (rFail) return failQ(rR, rRes, rLbl);
+    if (rRes == null) return retainQ(rLbl, rR, rRes, { why: TIMED_OUT_LABELS.has(rLbl) ? 'retry timed out' : 'retry no receipt' });
+    return retainQ(rLbl, rR, rRes, { reason: 'commit_unconfirmed_no_verdict', why: 'retry had no verdict', note: 'verified winner RETAINED — no committed verdict' });
+  }
+  return retainQ(label, commitRoute, commitRes, { reason: 'commit_unconfirmed_no_verdict', why: 'no committed verdict', note: 'verified winner RETAINED — workspace state uncertain' });
+}
 // One row per KB-seeded direction, joined against what the verifier measured (see the push site in
 // the round loop). Fed to update_experience and returned to the caller: a driver aggregating these
 // is how anyone notices the KB has been cited fifty times and never once carried a round.
@@ -3510,9 +3654,24 @@ const citations = [];
 // DEEP-MODE resume: restore cumulative speedup + insight/ledger history from the prior wave so this
 // continuation builds ON the cumulative best (canonical was already seeded from STATE_DIR/best by the
 // director) and does not re-explore dead directions. No-op on a fresh run (prior_state undefined).
+if (setup.resumed && (!setup.prior_state || !Number.isFinite(setup.prior_state.cumulative) || !(setup.prior_state.cumulative > 0))) {
+  const msg = 'setup returned resumed=true with missing or invalid prior_state.cumulative — failing closed instead of treating resumed workspace as fresh';
+  log(`ERROR: ${msg}`);
+  return {
+    mode: MODE,
+    llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
+    eval_dir: EVAL_DIR, kernel_name: KERNEL_NAME,
+    validation_status: 'failed', status: 'failed',
+    stopped_by: 'resumed_missing_prior_state', reason: msg,
+    final_patch: '', cumulative_at_failure: cumulative,
+    rounds: 0, budget_used: 0, budget_total: BUDGET,
+    routing: ROUTING_ON ? __routeReport() : undefined,
+  };
+}
 if (setup.resumed && setup.prior_state) {
   const ps = setup.prior_state;
   if (Number.isFinite(ps.cumulative) && ps.cumulative > cumulative) cumulative = ps.cumulative;
+  if (cumulative > 1.0 && bestSeen < cumulative) bestSeen = cumulative;
   if (Array.isArray(ps.insights)) history.insights = ps.insights;
   if (Array.isArray(ps.ledger)) history.ledger = ps.ledger;
   if (ps.bottleneck_now) history.bottleneck_now = ps.bottleneck_now;
@@ -3714,7 +3873,7 @@ correctness check; only report committed=true if it still passes. Return JSON {c
             bestPerCase = (ver.per_case && ver.per_case.length) ? ver.per_case : bestPerCase;
             finalWinner = { source: `warm_start:${c.slug}`, geomean: sp,
               arithmetic: ver.verified_arithmetic || sp, per_case: bestPerCase, patch: c.patch_path };
-            if (bestSeen < sp) bestSeen = sp;
+            if (bestSeen < sp) { bestSeen = sp; bestSeenCandidate = null; }
             warm_start.adopted = true;
             warm_start.adopted_speedup = sp;
             warm_start.slug = c.slug;
@@ -3828,6 +3987,7 @@ while (!skipLoop && dispatched < BUDGET && (STRATEGY || noImprove < MAX_NO_IMPRO
     BASELINE_GEOMEAN_MS, SKILL_DIR: WORKFLOW_DIR, PROFILE_SUMMARY: profileSummary,
     CURRENT_BEST_PER_CASE: bestPerCase, HISTORY: history,
     ...(STRATEGY ? {} : { CANONICAL_STATE: canonicalState() }),
+    ...(uncommittedBest() ? { RETAINED_BEST: uncommittedBest() } : {}),
     KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE, KK_REFS,
     GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
     ...COUNTER_INPUTS,
@@ -3948,6 +4108,7 @@ while (!skipLoop && dispatched < BUDGET && (STRATEGY || noImprove < MAX_NO_IMPRO
   log(`Round ${round}: ${directions.length} direction(s) [${directions.map(d => d.specialty).join(', ')}], cost ${roundCost}, budget ${dispatched}/${BUDGET}`);
 
   // --- (b,c) Optimize -> Verify, pipelined per direction ----------------
+  const retainedSeed = uncommittedBest();
   const results = await pipeline(
     directions,
     async (d) => {
@@ -3981,11 +4142,18 @@ while (!skipLoop && dispatched < BUDGET && (STRATEGY || noImprove < MAX_NO_IMPRO
           expected_speedup: Number.isFinite(xs) && xs > 0 ? xs : null,
           focus_files: (d.focus_files || []).map(String), prompt: String(d.prompt || '') };
       }
+      const saveWsPath = `${d.out_dir}/workspace`;
+      const savePinPath = `${d.out_dir}/.canonical_base`;
+      const saveDiffPath = `${d.out_dir}/best_patch.diff`;
+      const saveDirExpr = needsShq(saveWsPath) ? shq(saveWsPath) : '<KERNEL_PATH>';
+      const savePinExpr = `$(cat ${needsShq(savePinPath) ? shq(savePinPath) : savePinPath} 2>/dev/null)`;
+      const saveDiffExpr = needsShq(saveDiffPath) ? shq(saveDiffPath) : saveDiffPath;
+      const saveMetricLabel = HAS_WORKLOAD ? 'primary speedup (speedup_weighted)' : 'geomean';
       return agentT(
       `You are Engineer ${d.id} (specialty=${d.specialty}) for round ${round}.
 ${EVO ? 'Your selected-parent workspace is already prepared. Do not recreate it.\n' : `First create YOUR private workspace, then optimize.
 \`\`\`bash
-# Issue #429: ALWAYS use materialize_workspace.sh — do NOT inline tar/cp. Agents that omitted
+${!retainedSeed ? `# Issue #429: ALWAYS use materialize_workspace.sh — do NOT inline tar/cp. Agents that omitted
 # --exclude='*.so' previously copied multi-GiB aiter/jit/*.so into every engineer/verify clone.
 # The script excludes nested *.so/*.o and aiter/jit, preserves symlinks (never -h), and may
 # share an immutable aiter tree via --link-aiter under EVAL_DIR/_shared. Candidate builds still
@@ -3999,13 +4167,36 @@ bash ${WORKFLOW_DIR}/scripts/materialize_workspace.sh \\
 # any earlier round's patch your direction tells you to start from (apply that AFTER this pin).
 cd ${d.out_dir}/workspace && git init -q && git add -A && \\
   git -c user.email=team@workflow -c user.name=team commit -q -m "canonical r${round}" && \\
-  git rev-parse HEAD > ${d.out_dir}/.canonical_base
+  git rev-parse HEAD > ${d.out_dir}/.canonical_base` : `set -euo pipefail
+export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
+mkdir -p ${shq(d.out_dir)}
+bash ${shq(`${WORKFLOW_DIR}/scripts/materialize_workspace.sh`)} \\
+  --src ${shq(CANONICAL)} --dst ${shq(`${d.out_dir}/workspace`)} \\
+  --shared-root ${shq(`${EVAL_DIR}/_shared`)} --link-aiter
+cd ${shq(`${d.out_dir}/workspace`)}
+# Pin the diff base to the canonical inside this private clone BEFORE applying RETAINED_BEST.
+git init -q
+git add -A
+git -c user.email=team@workflow -c user.name=team commit -q -m ${shq(`canonical r${round}`)}
+PIN_HEAD="$(git rev-parse --verify HEAD)"
+[ -n "$PIN_HEAD" ]
+printf '%s\\n' "$PIN_HEAD" > ${shq(`${d.out_dir}/.canonical_base`)}
+[ -s ${shq(`${d.out_dir}/.canonical_base`)} ]
+[ "$(cat ${shq(`${d.out_dir}/.canonical_base`)})" = "$PIN_HEAD" ]
+# Seed with retained uncommitted winner (r${retainedSeed.round}, ${retainedSeed.geomean.toFixed(3)}x) after pinning .canonical_base.
+if git apply ${shq(retainedSeed.patch)} || git apply --3way ${shq(retainedSeed.patch)}; then
+  git -c user.email=team@workflow -c user.name=team add -A
+  git -c user.email=team@workflow -c user.name=team commit -q -m ${shq(`seed retained r${retainedSeed.round} (${retainedSeed.geomean.toFixed(3)}x)`)}
+else
+  git merge --abort 2>/dev/null || true
+  git reset --hard "$PIN_HEAD"
+fi`}
 \`\`\`
 You may commit inside your workspace as you go; the patch is always taken against .canonical_base.
 `}${readLine} If KK_OPERATOR is non-empty, also consult the operator/language SOTA cards under
 KERNEL_KNOWLEDGE_DIR per your role's "operator/language SOTA knowledge (REFERENCE ONLY)" section
 (facts/how-to only; measure everything; never go below baseline).
-Save best_patch.diff via \`cd <KERNEL_PATH> && git diff $(cat ${d.out_dir}/.canonical_base 2>/dev/null) > ${d.out_dir}/best_patch.diff\` when geomean>${CANDIDATE_FLOOR_TXT}.
+Save best_patch.diff via \`cd ${saveDirExpr} && git diff ${savePinExpr} > ${saveDiffExpr}\` when ${saveMetricLabel}>${CANDIDATE_FLOOR_TXT}.
 
 ## Inputs
 ${cfg({
@@ -4022,6 +4213,8 @@ ${cfg({
         baseline_per_case: BASELINE_PER_CASE,
         INSIGHTS: history.insights,
         ...(STRATEGY || EVO ? {} : { CANONICAL_STATE: canonicalState() }),
+        ...(retainedSeed ? { RETAINED_BEST: retainedSeed } : {}),
+        ...(CANDIDATE_FLOOR !== 1.0 ? { CANDIDATE_FLOOR: CANDIDATE_FLOOR_TXT } : {}),
         KERNEL_KNOWLEDGE_DIR, KK_OPERATOR, KK_LANGUAGE,
         KK_REFS: (d.kk_refs && d.kk_refs.length ? d.kk_refs : KK_REFS),
         GFX, DEVICE_TARGET, PHYSICAL_CU_COUNT, ROOFLINE_STATUS,
@@ -4084,6 +4277,7 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
           EVAL_DIR, WORKFLOW_DIR, GPU_ID: d.gpu_id, SKILL_DIR: WORKFLOW_DIR, COMMANDMENT, BASELINE_PER_CASE,
           ...(HARNESS_ADDENDUM ? { HARNESS_ADDENDUM } : {}),
           ...(REQUIRE_GRAPH_CAPTURE ? { REQUIRE_GRAPH_CAPTURE: '1' } : {}),
+          ...(CANDIDATE_FLOOR !== 1.0 ? { CANDIDATE_FLOOR: CANDIDATE_FLOOR_TXT } : {}),
         }),
         { phase: 'Verify', label: vlabel, schema: VERIFY_SCHEMA }, vroute
       ).then((ver) => stopAfterTimeout(ver, vlabel, `${d.out_dir}/verify`, 'Verify')).then((ver) => {
@@ -4126,6 +4320,20 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   // A strategy selects from its own candidates below; nothing is merged.
   const verified = STRATEGY ? [] : clean.filter(r => r.ver && says(r.ver.status, 'verified') &&
     says(r.ver.correctness, 'pass') && primSpeedup(r.ver) > CANDIDATE_FLOOR);
+  if (!STRATEGY && CANDIDATE_FLOOR > 1.0) {
+    for (const r of clean) {
+      if (!r.ver || !says(r.ver.status, 'verified') || !says(r.ver.correctness, 'pass') || !r.patch) continue;
+      const sp = primSpeedup(r.ver);
+      if (sp > 1.0 && sp <= CANDIDATE_FLOOR && (!bestDiagnosticCandidate || sp > bestDiagnosticCandidate.geomean)) {
+        bestDiagnosticCandidate = {
+          round, id: r.d.id, source: `engineer ${r.d.id}`, geomean: sp,
+          geomean_unweighted: r.ver.verified_geomean,
+          weighted: r.ver.verified_weighted != null ? r.ver.verified_weighted : null,
+          patch: r.patch, below_candidate_floor: true,
+        };
+      }
+    }
+  }
   // Routing: a direction that did not produce a verified, correct, above-floor patch is a failed cycle
   // for its lane. Honest below-floor counts too — the task was the speedup, not a clean return.
   if (ROUTING_ON) for (const r of clean) {
@@ -4188,15 +4396,22 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
     const integPrim = integrate && integrate.best ? primSpeedup({
       verified_weighted: integrate.best.weighted, verified_geomean: integrate.best.geomean,
     }) : 0;
+    const integPatch = EVO
+      ? (integrateCustody ? integrateCustody.patch_object_path : '')
+      : (integrate && integrate.best && typeof integrate.best.patch_file === 'string'
+          ? integrate.best.patch_file.trim() : '');
     if (integrate && (!EVO || integrateCustody) && integrate.conclusion === 'improved' && integrate.best &&
-      integPrim > Math.max(...candidates.map(c => c.geomean))) {
+      integPatch && integPrim > Math.max(...candidates.map(c => c.geomean))) {
       candidates.push({
         source: 'integrated', id: `r${round}_integrated`, title: 'integrated', specialty: 'integrate',
         geomean: integPrim, geomean_unweighted: integrate.best.geomean,
         weighted: integrate.best.weighted != null ? integrate.best.weighted : null,
         arithmetic: integrate.best.arithmetic || integrate.best.geomean,
-        per_case: integrate.best.per_case || [], patch: EVO ? integrateCustody.patch_object_path : integrate.best.patch_file,
+        per_case: integrate.best.per_case || [], patch: integPatch,
       });
+    } else if (integrate && integrate.conclusion === 'improved' && integrate.best && !integPatch &&
+      integPrim > Math.max(...candidates.map(c => c.geomean))) {
+      log(`Round ${round}: integrate claimed improved (${integPrim.toFixed(3)}x) without a usable patch_file — keeping verified individual candidate.`);
     }
   }
 
@@ -4204,11 +4419,16 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
   const selected = STRATEGY ? STRATEGY.select() : null;
   const winner = STRATEGY ? selected && STRATEGY.winnerOf(selected) : candidates[0] || null;
   const improved = !!(winner && winner.geomean > cumulative * (1 + MIN_IMPROVE));
-  // Separate question from `improved`: is the SEARCH advancing, not did it beat the incumbent. The
-  // `bestSeen > 0` guard keeps round 1 deciding on `improved` alone; from then on bestSeen >= cumulative
-  // at the default floor, so at the default PROGRESS_DELTA this implies `improved` and changes nothing.
+  // Progress vs bestSeen (r1: cumulative if >=0), decoupled from MIN_IMPROVE.
   // A round with NO candidate is never progress, so a dead round still counts against MAX_NO_IMPROVE.
-  const madeProgress = !!(winner && bestSeen > 0 && winner.geomean > bestSeen * (1 + PROGRESS_DELTA));
+  const madeProgress = !!(winner && (
+    searchedRounds > 0 && bestSeen > 0
+      ? winner.geomean > bestSeen * (1 + PROGRESS_DELTA)
+      : (PROGRESS_DELTA >= 0
+          ? winner.geomean > cumulative * (1 + PROGRESS_DELTA)
+          : winner.geomean > cumulative)
+  ));
+  const strictAdvance = !!(winner && winner.geomean > Math.max(cumulative, bestSeen, 1.0));
   // eikos v2 E1 (R3): did the winner ACTUALLY get installed into the canonical workspace this round? This
   // is the only thing that may reset the stagnation stop below besides genuine new search progress. A
   // rediscovered-but-uninstalled candidate (improved, yet the commit failed) must NOT reset it.
@@ -4216,210 +4436,24 @@ Return ONLY the worker_result.json structure as StructuredOutput.` +
 
   // --- (e) Commit the winner into the canonical workspace ---------------
   // A strategy records its winner instead (a mega candidate tree is the artifact; nothing is applied).
+  const higherRetained = pendingCanonicalBest();
+  const deferredByHigherRetained = !!(improved && higherRetained && winner && winner.geomean <= higherRetained.geomean);
   if (STRATEGY) {
     STRATEGY.recordWinner(winner, improved);
+  } else if (deferredByHigherRetained) {
+    log(`Round ${round}: deferring weaker mid-loop install (${winner.source} ${winner.geomean.toFixed(3)}x <= retained uncommitted ${higherRetained.source} ${higherRetained.geomean.toFixed(3)}x) so the stronger patch keeps its canonical base for final promotion.`);
   } else if (improved) {
-    // eikos v2 E1 (R4 round-4 / Astra re-review #4): ABORT-AND-QUARANTINE replaces the round-3
-    // restore-and-continue recovery, so there is NO pre-attempt snapshot/capture op here. A restore could
-    // not be proven safe against a possibly-still-live committer (Astra defect #1), and a filename snapshot
-    // could not preserve pre-existing untracked contents (defect #2); the host now simply aborts the run and
-    // quarantines the workspace on a failed/ambiguous commit (below) rather than reconstructing it. Removing
-    // the capture keeps the commit request byte-identical to legacy (R4) and leaves routing=false untouched
-    // (it never enters the quarantine branch — its gate `!ROUTING_ON || committed` always advances).
-    const commitRoute = {};   // eikos v2 E1 (bug 1): carries the host dispatch id so the commit's outcome binds to P1
-    // eikos v2 E1 (R7 — commit-salvage): hoist the committer request to a const so the ONE-SHOT RETRY below
-    // re-dispatches the BYTE-IDENTICAL committer prompt (there is no second copy to drift). The prompt text
-    // is UNCHANGED from legacy, so routing-off request parity + the static/parity byte-identity checks that
-    // extract this exact literal are preserved.
-    const commitPrompt =
-      `You are the TechLead committing round ${round}'s winning patch into the canonical workspace.
-\`\`\`bash
-export GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true
-cd ${CANONICAL}
-git checkout -- .
-# Try a plain apply first, then a 3-way apply (auto-reconciles context-line drift against the blobs)
-# before falling back to a manual reconstruction. --3way resolves most "patch does not apply" cases
-# that are just context offsets, so the manual path is only hit on a genuine semantic conflict.
-git apply ${winner.patch} || git apply --3way ${winner.patch}
-git -c user.email=team@workflow -c user.name=team add -A
-git -c user.email=team@workflow -c user.name=team commit -q -m "round ${round} winner: ${winner.source} (${winner.geomean.toFixed(2)}x)"
-git --no-pager diff "$(git rev-list --max-parents=0 HEAD)..HEAD" > ${EVAL_DIR}/current_best.diff
-\`\`\`
-If BOTH \`git apply\` and \`git apply --3way\` fail, inspect the patch and apply it manually (edit the
-files to match the patch's intent), then \`add -A\` + commit. The applied source is NOT guaranteed to
-match the patch verbatim after a hand-merge, so after committing, RE-RUN the COMMANDMENT correctness
-check (cd ${CANONICAL} && the COMMANDMENT CORRECTNESS cmd via gpu_lock); only report committed=true if
-it still passes. (When a clean \`git apply\`/\`--3way\` succeeds, correctness was already verified and a
-re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
-    const commitRes = await agentT(
-      commitPrompt,
-      { phase: 'Merge', label: `commit r${round}`, schema: COMMIT_SCHEMA }, commitRoute);
-    // observability only (eikos v2): one terminal outcome per completed commit dispatch, before `cumulative` advances.
-    // eikos v2 E1 (R7 — commit-salvage): `let`, not `const`: a successful RETRY or HOST-SIDE salvage below may
-    // flip this to true for the CONTROL-FLOW decision (advance vs abort). The original committer outcome fed to
-    // P1 + the `commit_outcome` audit still use this FIRST value (the committer's own self-report), unchanged.
-    let committed = !!(commitRes && commitRes.committed);
-    __routeAudit.push({ event: 'commit_outcome', round, improved: true,
-                        committed,
-                        geomean: winner.geomean, source: winner.source });
-    // eikos v2 E1 (bug 1 / R8 Astra re-review #9 BUG 3): feed the committer's attributable terminal outcome
-    // to P1 (shadow by default; the gated live-P1 handler under route_decider=p1) through the ONE verdict
-    // table. committed===true -> success; committed===false EXPLICIT -> work_product failure; a null OR a
-    // non-null receipt WITHOUT an explicit committed verdict -> infrastructure/no_result (NOT a work_product
-    // failure — the prior `committed=false` booking mis-classified a verdict-less receipt). Every dispatched
-    // attempt (initial / retry) routes through this, so ALL reach __p1WorkerOutcome. This
-    // NEVER touches the legacy sonnet/eikos ladder.
-    __commitAttemptOutcome(commitRes, commitRoute, `commit r${round}`);
-
-    // eikos v2 E1 (R7 round-7 / commit-salvage — user-APPROVED Option A; Astra re-review #7-commit): do NOT
-    // let a TRANSIENT/AMBIGUOUS null commit vaporize a fully-verified run. SHADOW_FAILURE2 was a round-1
-    // commit dispatch that returned null/no-transcript (a $0, 0-token SYNTHETIC placeholder — NOT a real
-    // work-product failure); the host read committed=false and the ROUTING abort-and-quarantine returned
-    // terminal BEFORE director:validate, nuking a correctness-PASS 4.28x winner that was ALREADY integrated
-    // and sitting in round_${round}/integrate/. Option A keeps the Astra-cleared INTENT (never advance from
-    // an UNPROVEN workspace) but first tries to SALVAGE the already-verified winner safely, and only aborts
-    // on a GENUINE failure.
-    //
-    // CLASSIFY. A GENUINE committer failure is a NON-NULL receipt that explicitly reports {committed:false}
-    // (the committer ran and reported a real failure) — that is NOT salvaged and still aborts-and-quarantines
-    // verbatim below (its quarantine is preserved; we never paper over a real commit failure). Everything
-    // else that is not {committed:true} is AMBIGUOUS/transient: commitRes==null (no transcript / hung /
-    // synthetic 0-token) OR a receipt with no explicit committed verdict. ONLY the ambiguous case is salvaged.
-    // routing=false NEVER enters here: the guard SHORT-CIRCUITS on ROUTING_ON, so routing-off runs NONE of
-    // this salvage code (no extra dispatch, no audit) and stays BYTE-IDENTICAL to legacy.
-    // eikos v2 E1 (R8 / Astra re-review #9 BUG 1 — the dispatch mechanism is branch (b)): agentTCore guards a
-    // dispatch with a bare `Promise.race` + `setTimeout(resolve null)`; it holds NO AbortController and NO
-    // child handle, and the native Workflow `agent()` primitive exposes no cancellation, so a TIMED-OUT commit
-    // CANNOT be cancelled and its writer's termination CANNOT be confirmed. Therefore auto-salvage (retry /
-    // host-commit — each launches a NEW writer whose prompt runs `git checkout -- .`) is permitted ONLY from
-    // an authoritatively-safe state: the dispatch was confirmed NOT-STARTED (the router never issued it) or
-    // confirmed TERMINATED (its receipt RESOLVED -> the one-shot subprocess exited => exclusive ownership). An
-    // AMBIGUOUS (receipt-less / timed-out) dispatch may still have a LIVE writer: we do NOT launch a second
-    // writer; we QUARANTINE and RETAIN the already-verified winner as RECOVERABLE (fixes the original
-    // $31-loss motivation without the concurrent-mutation hazard).
-    const __commitExclusiveOwnership = (receipt, atRoute) =>
-      // 'not_started' | 'terminated' | 'ambiguous'. A non-null receipt means agent() RESOLVED, so the
-      // one-shot writer subprocess exited; a null with no issued dispatch id means the router never launched a
-      // writer; a null WITH a dispatch id is a timed-out/abandoned dispatch whose writer may still be LIVE.
-      (!(atRoute && atRoute.dispatch_id)) ? 'not_started' : (receipt != null ? 'terminated' : 'ambiguous');
-    const __retainQuarantine = (stage, atRoute, atReceipt, opts) => {
-      // QUARANTINE + RETAIN: persist a recovery reference to the verified integrated winner (its patch lives
-      // on disk under round_${round}/integrate|engineer_*) so the verified work is RECOVERABLE, not discarded.
-      // eikos v2 E1 (R9 / Astra re-review #10, Finding 2 — shortest route): with the host-side salvage REMOVED
-      // this is the ONLY non-advance commit outcome besides an explicit terminal {committed:false}. An
-      // unconfirmed commit is NEVER installed host-side from agent-reported evidence; `opts` lets the caller
-      // record an accurate reason/note (ambiguous timeout vs. terminated-without-a-verdict).
-      const o = opts || {};
-      const reason = o.reason || 'commit_ambiguous_unconfirmed_termination';
-      const why = o.why || 'timed out — CANNOT confirm the writer stopped';
-      const note = o.note || 'verified winner RETAINED for recovery — ambiguous commit (writer termination UNCONFIRMED): no second writer launched';
-      const recovery = {
-        retained: true, stage, workspace: CANONICAL, round,
-        verified_patch: winner.patch, source: winner.source, geomean: winner.geomean,
-        integrate_dir: `${EVAL_DIR}/round_${round}/integrate`,
-        note,
-      };
-      __routeAudit.push({ event: 'commit_retain', round, improved: true, quarantined: true,
-                          reason, stage,
-                          dispatch_id: (atRoute && atRoute.dispatch_id) || null, receipt: atReceipt || null,
-                          recovery, source: winner.source, geomean: winner.geomean, workspace: CANONICAL });
-      log(`Round ${round}: commit UNCONFIRMED at '${stage}' (${why}). ` +
-          `NOT launching a second writer; QUARANTINE + RETAIN the verified winner (${winner.source} ` +
-          `${winner.geomean.toFixed(2)}x, patch ${winner.patch}) as RECOVERABLE. Incumbent stays ` +
-          `${cumulative.toFixed(2)}x; STOPPING THE RUN AS FAILED.`);
-      return {
-        mode: MODE,
-        llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
-        eval_dir: EVAL_DIR,
-        kernel_name: KERNEL_NAME,
-        validation_status: 'failed',
-        status: 'failed',
-        stopped_by: 'commit_ambiguous_quarantine',
-        commit_failure: {
-          reason, quarantined: true, workspace: CANONICAL,
-          round, source: winner.source, geomean: winner.geomean, committed: false, ambiguous: true,
-          dispatch_id: (atRoute && atRoute.dispatch_id) || null, receipt: atReceipt || null,
-          retained_candidate: recovery,
-          receipt_ref: {
-            dispatch_id: (atRoute && atRoute.dispatch_id) || null,
-            scope: stage,
-            timeline: `${EVAL_DIR}/reports/trace/agent_timeline.json`,
-            ledger: `${EVAL_DIR}/reports/trace/llm_calls.jsonl`,
-          },
-        },
-        retained_candidate: recovery,
-        cumulative_at_failure: cumulative,
-        rounds: round,
-        budget_used: dispatched,
-        budget_total: BUDGET,
-        routing: ROUTING_ON ? __routeReport() : undefined,
-      };
-    };
-    // eikos v2 E1 (R9 / Astra re-review #10, Finding 3 residual — terminal-failure provenance): track the
-    // ACTUAL attempt that produces the terminal verdict so the terminal commit_failure reports the LAST failing
-    // attempt (e.g. d2), NOT the initial dispatch (d1). Defaults to the initial committer; the EXPLICIT-false
-    // RETRY below reassigns it. The per-attempt audit (commit_outcome/commit_retry) is left intact.
-    let termRoute = commitRoute, termRes = commitRes, termScope = `commit r${round}`;
-    if (ROUTING_ON && !committed && !(commitRes != null && commitRes.committed === false)) {
-      // BUG 1 GATE: the FIRST commit dispatch must grant EXCLUSIVE ownership before we launch any salvage
-      // writer. An AMBIGUOUS (timed-out) initial commit => retain + quarantine (never a second writer).
-      if (__commitExclusiveOwnership(commitRes, commitRoute) === 'ambiguous') {
-        return __retainQuarantine(`commit r${round}`, commitRoute, commitRes);
-      }
-      // (1) RETRY the commit dispatch ONCE — the initial dispatch is confirmed TERMINATED or NOT-STARTED, so
-      // a second writer has EXCLUSIVE ownership. BYTE-IDENTICAL committer request (the hoisted commitPrompt):
-      // routing-off request parity is untouched.
-      const retryRoute = {};
-      const commitRetry = await agentT(
-        commitPrompt,
-        { phase: 'Merge', label: `commit r${round} retry`, schema: COMMIT_SCHEMA }, retryRoute);
-      // BUG 3 verdict table: committed===true -> success; committed===false (EXPLICIT) -> terminal (NO host
-      // salvage); null / no-verdict -> AMBIGUOUS (infra). Each attempt reaches __p1WorkerOutcome, correctly bound.
-      const retryCommitted = commitRetry != null && commitRetry.committed === true;
-      const retryExplicitFail = commitRetry != null && commitRetry.committed === false;
-      __routeAudit.push({ event: 'commit_retry', round, improved: true, committed: retryCommitted,
-                          explicit_fail: retryExplicitFail, ambiguous: commitRetry == null, source: winner.source,
-                          geomean: winner.geomean, dispatch_id: (retryRoute && retryRoute.dispatch_id) || null,
-                          receipt: commitRetry || null });
-      __commitAttemptOutcome(commitRetry, retryRoute, `commit r${round} retry`);
-      if (retryCommitted) {
-        committed = true;
-        log(`Round ${round}: commit was AMBIGUOUS/null; the ONE-SHOT RETRY confirmed committed=true — ` +
-            `continuing to director:validate (no abort).`);
-      } else if (retryExplicitFail) {
-        // BUG 3: an EXPLICIT {committed:false} retry is a GENUINE failure. R9 (Finding 2 — shortest route):
-        // there is NO host-side salvage to enter, so this is TERMINAL. Carry THIS attempt (the LAST verdict, e.g.
-        // d2) as the terminal-failure provenance (Finding 3 residual), then fall through to the retained gate
-        // -> abort-and-quarantine (committed stays false).
-        termRoute = retryRoute; termRes = commitRetry; termScope = `commit r${round} retry`;
-        log(`Round ${round}: the commit RETRY returned an EXPLICIT {committed:false} — a genuine failure; ` +
-            `TERMINAL (host-side salvage removed in R9). ABORT-AND-QUARANTINE below.`);
-      } else if (__commitExclusiveOwnership(commitRetry, retryRoute) === 'ambiguous') {
-        // BUG 1: the retry TIMED OUT (receipt-less) — its writer may be live; do NOT launch another writer.
-        return __retainQuarantine(`commit r${round} retry`, retryRoute, commitRetry);
-      } else {
-        // eikos v2 E1 (R9 / Astra re-review #10, Finding 2 — SHORTEST ROUTE): the automatic HOST-SIDE salvage
-        // commit has been REMOVED. The retry is confirmed TERMINATED/NOT-STARTED (exclusive ownership) but
-        // returned WITHOUT a committed verdict — the commit is STILL-UNCONFIRMED. A host-side apply/commit
-        // could only ever be honoured on AGENT-REPORTED evidence (Astra: a patch merely applying does NOT
-        // prove identity with the verified candidate; the committed-tree equivalence was vs the CURRENT HEAD,
-        // not a pinned verified baseline; and acceptance consumed returned flags/strings — accepted with an
-        // empty reported post-HEAD). So there is NO host-install path: we do NOT launch another writer and do
-        // NOT apply/commit anything host-side; we QUARANTINE + RETAIN the already-verified winner as RECOVERABLE.
-        return __retainQuarantine(`commit r${round} retry`, retryRoute, commitRetry,
-          { reason: 'commit_unconfirmed_no_verdict',
-            why: 'the retry resolved WITHOUT a committed verdict (still-unconfirmed); host-side salvage removed in R9',
-            note: 'verified winner RETAINED for recovery — commit UNCONFIRMED (retry returned no committed verdict; host-side salvage removed): no second writer, no host-install' });
-      }
-    }
-    // eikos v2 E1 (R3/R4 — SHARED HARNESS, BOTH ARMS): a FAILED commit did NOT install the winner, so the
-    // tracked incumbent must not advance on it. This is a user-APPROVED behavior change to commit/progress
-    // semantics applied to BOTH routed arms (sonnet AND eikos), so E1 compares routing on a common, correct
-    // commit/stopping harness instead of confounding it with different commit handling. R4: the gate is
-    // ROUTING_ON (was ROUTE_P1_ON, which only covered route_decider=p1) — the correctness fix applies
-    // whenever ROUTING is on, while the LEGACY unconditional advance is preserved only when routing is
-    // globally OFF (routing=false). With routing off, `installed` therefore tracks `improved` exactly.
-    if (!ROUTING_ON || committed) {
+    // ABORT-AND-QUARANTINE: ambiguous commits quarantine; non-routed clean rollback leaves cumulative unchanged.
+    const midPreHeadFile = `${EVAL_DIR}/.commit_pre_head_r${round}`;
+    const commitPrompt = buildCommitPrompt(
+      `You are the TechLead committing round ${round}'s winning patch into the canonical workspace.`,
+      `round ${round} winner: ${winner.source} (${winner.geomean.toFixed(2)}x)`,
+      winner.patch, midPreHeadFile);
+    const commitOutcome = await commitCandidateToCanonical(winner, {
+      label: `commit r${round}`, roundNum: round, prompt: commitPrompt, isFinal: false, preHeadFile: midPreHeadFile,
+    });
+    if (commitOutcome.abortResult) return commitOutcome.abortResult;
+    if (commitOutcome.committed) {
       cumulative = winner.geomean;
       bestPerCase = winner.per_case && winner.per_case.length ? winner.per_case : bestPerCase;
       finalWinner = winner;
@@ -4440,109 +4474,32 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
             { phase: 'Optimize', label: `reprofile r${round}`, schema: PROFILE_SCHEMA });
         }
       }
-    } else {
-      // eikos v2 E1 (R4 round-4 / Astra re-review #4): ABORT-AND-QUARANTINE (replaces round-3 recovery). The
-      // round was `improved` and a commit was attempted under ROUTING_ON, but it FAILED or is AMBIGUOUS —
-      // a {committed:false} receipt, a null/unverified return, a committer timeout we CANNOT confirm stopped
-      // (Astra defect #1), a failed correctness recheck, or index.lock contention all funnel here via
-      // `!committed`. Astra re-review #4 rejected restore-and-continue: a host-dispatched restore cannot be
-      // proven race-free against a possibly-still-live committer (defect #1), and a filename snapshot cannot
-      // preserve pre-existing untracked CONTENTS (defect #2). So we do NOT touch the workspace — no reset,
-      // no clean, no snapshot — and we do NOT continue the optimize loop. The canonical workspace is left
-      // EXACTLY as the failed attempt left it, QUARANTINED for post-mortem (clearly flagged), and the run
-      // STOPS, returning a terminal FAILED result. We RETURN before the progress accounting below, so
-      // `cumulative`/`finalWinner`/`installed`/`noImprove` are NOT advanced: a failed commit produces NO
-      // false progress (the retained R3 progress-accounting fix). A terminal `commit_failed` audit carries
-      // the committer's typed receipt/transcript + the attempt identity (Astra's retained-evidence point).
-      // ROUTED RUNS ONLY — routing=false advanced above (its gate `!ROUTING_ON` is true), so it is
-      // byte-identical in BOTH accounting AND request/prompt and never quarantines.
-      const ambiguous = termRes == null;   // the TERMINAL attempt's verdict (R9 Finding 3 residual: not commitRes)
-      __routeAudit.push({ event: 'commit_failed', round, improved: true, committed: false,
-                          ambiguous, quarantined: true, reason: 'commit_failed',
-                          // provenance FIX (R9 / Astra re-review #10, Finding 3 residual): the ACTUAL failing
-                          // attempt (the LAST verdict that terminated the run, e.g. d2) — NOT the initial dispatch.
-                          dispatch_id: (termRoute && termRoute.dispatch_id) || null,
-                          receipt: termRes || null, workspace: CANONICAL,
-                          // NIT (Astra re-review #5): `receipt` is the committer's TYPED return, not its full
-                          // tool transcript. Retain a LINK to the underlying execution evidence — reachable by
-                          // dispatch id in the persisted agent timeline/ledger even when `receipt` is null.
-                          receipt_ref: { dispatch_id: (termRoute && termRoute.dispatch_id) || null,
-                                         scope: termScope,
-                                         timeline: `${EVAL_DIR}/reports/trace/agent_timeline.json`,
-                                         ledger: `${EVAL_DIR}/reports/trace/llm_calls.jsonl` },
-                          // the INITIAL committer attempt retained for the per-attempt audit trail (differs from
-                          // the terminal attempt only when a d1 no-verdict was followed by a d2 explicit-false).
-                          initial_attempt: { dispatch_id: (commitRoute && commitRoute.dispatch_id) || null,
-                                             receipt: commitRes || null },
-                          source: winner.source, geomean: winner.geomean });
-      log(`Round ${round}: commit ${ambiguous ? 'AMBIGUOUS (committer timed out/unverified — cannot confirm ' +
-          'it stopped)' : 'FAILED'} under routing — ABORT-AND-QUARANTINE: the canonical workspace is left ` +
-          `AS-IS (NOT restored, NOT continued) for post-mortem; incumbent stays ${cumulative.toFixed(2)}x; ` +
-          `STOPPING THE RUN AS FAILED rather than recovering-and-continuing from a workspace we cannot prove ` +
-          `is intact.`);
-      return {
-        mode: MODE,
-        // eikos v2 E1 (R5 / Astra re-review #5 — failed-run ACCOUNTING): carry the TERMINAL agent timeline so
-        // the parent dispatcher persists it and runs the token/time/cost ledger + report for an ABORTED run
-        // too. kernel_workflow.js REQUIRES `r.eval_dir && r.llm_timeline` (optimize/author passthrough ~:94)
-        // before it writes agent_timeline.json + invokes geak_report.py, and the bakeoff path (~:598) only
-        // NESTS a lane's timeline when `r.llm_timeline` is present — without this field an aborted run's SPEND
-        // was never ledgered (automatic reporting was skipped). Built byte-identically to the normal return
-        // (…LLM_TL + instance=EVAL_DIR); LLM_TL already holds every attempt dispatched up to the abort, which
-        // is what the ledger later attributes (including a late-finishing worker's spend, by dispatch id).
-        // ADDITIVE accounting ONLY — no recovery, no resume, no workspace mutation; routing=false NEVER reaches
-        // this branch (its gate `!ROUTING_ON` advanced above), so routing-off accounting is unchanged.
-        llm_timeline: LLM_STATS ? { ...LLM_TL, instance: EVAL_DIR } : undefined,
-        eval_dir: EVAL_DIR,
-        kernel_name: KERNEL_NAME,
-        // Failure/validation metadata so the scorer + report classify this as a TERMINAL FAILED run (not
-        // 'unknown') while its spend is still counted; N stays not-completed / not-accepted downstream.
-        validation_status: 'failed',
-        // TERMINAL FAILURE (eikos v2 E1, R4): a routed commit could not be confirmed installed. The canonical
-        // workspace is QUARANTINED as-is (NOT restored) for post-mortem; no false progress was recorded.
-        status: 'failed',
-        stopped_by: 'commit_failed',
-        commit_failure: {
-          reason: 'commit_failed', quarantined: true, workspace: CANONICAL,
-          round, source: winner.source, geomean: winner.geomean,
-          committed: false, ambiguous,
-          // provenance FIX (R9 / Astra re-review #10, Finding 3 residual): the terminal failure now points to
-          // the ACTUAL failing attempt (the LAST verdict that terminated the run, e.g. d2) — NOT the initial
-          // dispatch (d1). With a d1 no-verdict + d2 explicit-false, this reports d2.
-          dispatch_id: (termRoute && termRoute.dispatch_id) || null,
-          receipt: termRes || null,             // the ACTUAL failing attempt's typed receipt/transcript
-          // NIT (Astra re-review #5): a LINK to the committer's FULL execution evidence (its tool transcript),
-          // not just the typed `receipt` above — reachable by dispatch id in the persisted timeline/ledger that
-          // geak_report.py renders under the eval dir, so a post-mortem has evidence even when receipt is null.
-          receipt_ref: {
-            dispatch_id: (termRoute && termRoute.dispatch_id) || null,
-            scope: termScope,
-            timeline: `${EVAL_DIR}/reports/trace/agent_timeline.json`,
-            ledger: `${EVAL_DIR}/reports/trace/llm_calls.jsonl`,
-          },
-          // the INITIAL committer attempt retained for the per-attempt audit trail (R5 NIT evidence link);
-          // differs from the terminal attempt only when a d1 no-verdict was followed by a d2 explicit-false.
-          initial_attempt: {
-            dispatch_id: (commitRoute && commitRoute.dispatch_id) || null,
-            receipt: commitRes || null,
-          },
-        },
-        cumulative_at_failure: cumulative,      // the incumbent did NOT advance
-        rounds: round,
-        budget_used: dispatched,
-        budget_total: BUDGET,
-        routing: ROUTING_ON ? __routeReport() : undefined,   // carries the terminal commit_failed audit + identity
-      };
     }
   }
 
-  if (winner && winner.geomean > bestSeen) bestSeen = winner.geomean;
-  // eikos v2 E1 (R3): reset the stagnation stop ONLY on genuine new search progress (a candidate better
-  // than any seen before) or a REAL install (the winner actually committed into the canonical workspace).
-  // A rediscovered-but-uninstalled candidate (`improved` yet the commit failed) no longer resets it, so a
-  // run that keeps re-finding the same uninstallable 2x candidate still stagnates and stops. When routing
-  // is OFF, `installed === improved` (every improved round advances), so this reduces to the legacy
-  // `madeProgress || improved` and the default non-routed behavior is preserved exactly.
+  if (winner && winner.geomean > bestSeen) {
+    bestSeen = winner.geomean;
+    if (!STRATEGY && winner.patch && typeof winner.patch === 'string' && winner.patch.trim()) {
+      bestSeenCandidate = {
+        ...winner,
+        round,
+        committed: installed,
+        canonical_rounds_committed: roundsCommitted,
+      };
+    }
+  }
+  if (!STRATEGY && winner && winner.patch && typeof winner.patch === 'string' && winner.patch.trim()) {
+    if (!waveBestCandidate || winner.geomean > waveBestCandidate.geomean) {
+      waveBestCandidate = {
+        ...winner,
+        round,
+        committed: installed,
+        canonical_rounds_committed: roundsCommitted,
+      };
+    }
+  }
+  if (!STRATEGY) searchedRounds++;
+  // Reset stagnation only on search progress or real install (failed commit leaves installed=false).
   if (STRATEGY) STRATEGY.roundCounters(turns, improved);
   else if (madeProgress || installed) { noImprove = 0; } else { noImprove++; }
   if (EIKOS_SHADOW_ON) {
@@ -4562,7 +4519,17 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
     stopReason = strategyStop;
     break;
   }
-  const mem = STRATEGY ? null : (FAST_MODE && (dispatched >= BUDGET || round >= MAX_ROUNDS)) ? null : await agentT(
+  const memLabel = `tech_lead:memory r${round}`;
+  const memDispatched = !STRATEGY && !(FAST_MODE && (dispatched >= BUDGET || round >= MAX_ROUNDS)) && !(STATE_DIR && unresolvedStateWriter);
+  let memRoute = null, memGen = null, memExpGen = null;
+  if (STATE_DIR && memDispatched) {
+    delete __routeSkipped[memLabel];
+    TIMED_OUT_LABELS.delete(memLabel);
+    memRoute = {};
+    memExpGen = confirmedStateGen;
+    memGen = confirmedStateGen + 1;
+  }
+  const mem = !memDispatched ? null : await agentT(
     roleAgent('tech_lead', 'update_memory', 'Distill durable insights + update the hypothesis ledger.', {
       EVAL_DIR, ROUND: round, SKILL_DIR: WORKFLOW_DIR,
       ROUND_RESULTS: clean.map(r => ({ id: r.d.id, title: r.d.title, specialty: r.d.specialty,
@@ -4573,10 +4540,28 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
       IMPROVED: improved, COMMITTED: installed, CANONICAL_STATE: canonicalState(),
       REPROFILE_SHIFT: profileSummary ? profileSummary.shift_note : '',
       PRIOR_HISTORY: history,
-      ...(STATE_DIR ? { STATE_DIR, CANONICAL, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase } : {}),
+      ...(STATE_DIR ? { STATE_DIR, CANONICAL, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase,
+        EXPECTED_STATE_GENERATION: memExpGen, STATE_GENERATION: memGen } : {}),
       ...(SHARED_KB ? { SHARED_KB, TARGET_LANGUAGE } : {}),
     }),
-    { phase: 'Optimize', label: `tech_lead:memory r${round}`, schema: MEMORY_SCHEMA });
+    { phase: 'Optimize', label: memLabel, schema: MEMORY_SCHEMA, ...(STATE_DIR ? { max_retries: 1 } : {}) }, memRoute || undefined);
+  if (STATE_DIR && memDispatched) {
+    const memSkipped = ROUTING_ON && !!__routeSkipped[memLabel] && !(memRoute && memRoute.dispatch_id) && mem == null;
+    if (!memSkipped) {
+      const memTo = TIMED_OUT_LABELS.has(memLabel);
+      const memAck = !!(mem && !memTo && mem.ok !== false && mem.state_persisted === true && mem.state_generation === memGen);
+      if (memAck) confirmedStateGen = memGen;
+      else {
+        const reason = memTo ? 'timeout' : mem == null ? 'no_result'
+          : (mem.ok === false || mem.state_persisted === false) ? String(mem.state_persist_note || mem.note || 'memory_persist_failed')
+          : mem.state_persisted === true ? 'memory_persist_generation_mismatch'
+          : 'memory_persist_unacknowledged';
+        unresolvedStateWriter = { label: memLabel, round, generation: memGen, expected_generation: memExpGen,
+          reason, dispatch_id: (memRoute && memRoute.dispatch_id) || null };
+        log(`WARNING: ${memLabel} persistence unconfirmed (${reason}); halting further mutations.`);
+      }
+    }
+  }
   if (mem) {
     if (mem.insights) history.insights = mem.insights;
     if (mem.ledger) history.ledger = history.ledger.concat(mem.ledger);
@@ -4621,11 +4606,8 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
         // encoding "no evidence" as 0 charged a card for a verifier that crashed or timed out.
         cited_then_verified: r.ver && Number.isFinite(r.ver.verified_geomean)
           ? r.ver.verified_geomean : null,
-        // `winner` is only the best candidate OF THIS ROUND; `improved` is whether it beat the
-        // incumbent by MIN_IMPROVE. Crediting on `winner` alone let a 1.5x round winner confirm a
-        // card while the committed best already sat at 2x — a confirmation for advancing nothing,
-        // which is precisely what the three-state scoring was written to avoid. Require both.
-        became_winner: !!(winner && winner.id === r.d.id && improved),
+        // Strict credit: won and beat pre-round incumbent, bestSeen, and 1.0.
+        became_winner: !!(winner && winner.id === r.d.id && strictAdvance),
       });
     }
   }
@@ -4639,7 +4621,8 @@ re-check is not required.) Return JSON {committed, current_best_diff, note}.`;
     winner: winner ? { source: winner.source, geomean: winner.geomean } : null,
     improved, committed: installed, cumulative,
   });
-  log(`Round ${round} done. winner=${winner ? winner.source + ' ' + winner.geomean.toFixed(2) + 'x' : 'none'}, cumulative=${cumulative.toFixed(2)}x, noImprove=${noImprove}`);
+  log(`Round ${round} done. winner=${winner ? winner.source + ' ' + winner.geomean.toFixed(3) + 'x' : 'none'}, cumulative=${cumulative.toFixed(3)}x${bestSeen > cumulative ? `, bestSeen=${bestSeen.toFixed(3)}x` : ''}, noImprove=${noImprove}`);
+  if (!STRATEGY && STATE_DIR && unresolvedStateWriter) break;
   // A strategy keeps every round's artifacts (its candidates' Verify evidence) and ends on its stop rule.
   if (STRATEGY) {
     if (STRATEGY.stop(round, turns, selected)) break;
@@ -4679,18 +4662,129 @@ if (STRATEGY) {
   if (r) return r.exit;
 }
 
+// Promote best uncommitted verified candidate beating incumbent at exit.
+let finalPromotionFailed = false;
+let finalPromotionError = '';
+let statePersist = null;
+const hasUnbankedBetter = !!pendingCanonicalBest() && !(STATE_DIR && unresolvedStateWriter);
+if (hasUnbankedBetter) {
+  phase('Merge');
+  log(`Post-loop promotion: best verified candidate ${bestSeenCandidate.source} ` +
+      `(round ${bestSeenCandidate.round}, ${bestSeenCandidate.geomean.toFixed(3)}x) beats incumbent ` +
+      `${cumulative.toFixed(3)}x (missed MIN_IMPROVE=${MIN_IMPROVE} mid-loop) — promoting into canonical.`);
+  const finalPreHeadFile = `${EVAL_DIR}/.commit_pre_head_final`;
+  const promoPrompt = buildCommitPrompt(
+    `You are the TechLead promoting the run's best verified candidate (round ${bestSeenCandidate.round}, ` +
+    `${bestSeenCandidate.source}, ${bestSeenCandidate.geomean.toFixed(3)}x vs incumbent ${cumulative.toFixed(3)}x) ` +
+    `into the canonical workspace before final report and validation.`,
+    `promote best verified winner: round ${bestSeenCandidate.round} ${bestSeenCandidate.source} (${bestSeenCandidate.geomean.toFixed(3)}x)`,
+    bestSeenCandidate.patch, finalPreHeadFile);
+  const promoOutcome = await commitCandidateToCanonical(bestSeenCandidate, {
+    label: 'commit final', roundNum: bestSeenCandidate.round, prompt: promoPrompt, isFinal: true, preHeadFile: finalPreHeadFile,
+  });
+  if (promoOutcome.abortResult) return promoOutcome.abortResult;
+  if (promoOutcome.committed) {
+    cumulative = bestSeenCandidate.geomean;
+    bestPerCase = bestSeenCandidate.per_case && bestSeenCandidate.per_case.length
+      ? bestSeenCandidate.per_case : bestPerCase;
+    finalWinner = bestSeenCandidate;
+    roundsCommitted += 1;
+    bestSeenCandidate.committed = true;
+    committedRounds.push({
+      round: bestSeenCandidate.round,
+      source: bestSeenCandidate.source,
+      geomean: bestSeenCandidate.geomean,
+      promoted_at_end: true,
+    });
+    const promoRound = history.rounds.find(r => r.round === bestSeenCandidate.round);
+    if (promoRound) { promoRound.promoted_at_end = true; promoRound.committed = true; }
+    log(`Post-loop promotion committed: canonical now at ${cumulative.toFixed(3)}x (${bestSeenCandidate.source}).`);
+    if (STATE_DIR) {
+      const lastCompletedRound = history.rounds.length
+        ? history.rounds[history.rounds.length - 1].round : bestSeenCandidate.round;
+      const persistExpGen = confirmedStateGen;
+      const persistGen = confirmedStateGen + 1;
+      const stateJson = JSON.stringify({
+        cumulative, insights: history.insights, ledger: history.ledger,
+        bottleneck_now: history.bottleneck_now, best_per_case: bestPerCase,
+        last_round: lastCompletedRound, state_generation: persistGen,
+      });
+      const persistLabel = 'state:persist final';
+      delete __routeSkipped[persistLabel];
+      TIMED_OUT_LABELS.delete(persistLabel);
+      const persistRoute = {};
+      const persistRes = await agentT(
+        `Persist promoted canonical and STATE.json (gen ${persistGen}).\n` +
+        `\`\`\`bash\nset -euo pipefail\nmkdir -p ${shq(STATE_DIR)}\n` +
+        `TMP_JSON="$(mktemp ${shq(`${STATE_DIR}/.state_final.XXXXXX`)})"\ntrap 'rm -f "$TMP_JSON"' EXIT\n` +
+        `cat <<'GEAK_STATE_JSON_EOF' > "$TMP_JSON"\n${stateJson}\nGEAK_STATE_JSON_EOF\n` +
+        `bash ${shq(`${WORKFLOW_DIR}/scripts/publish_state.sh`)} --state-dir ${shq(STATE_DIR)} --canonical ${shq(CANONICAL)} --eval-dir ${shq(EVAL_DIR)} --workflow-dir ${shq(WORKFLOW_DIR)} --expected-gen ${persistExpGen} --generation ${persistGen} --state-json-file "$TMP_JSON"\n\`\`\`\n` +
+        `Return {"ok":false,"state_dir":${JSON.stringify(STATE_DIR)},"note":"<reason>"} on non-zero exit, else {"ok":true,"state_dir":${JSON.stringify(STATE_DIR)}}.\n\n## Inputs\n${cfg({ STATE_DIR, CANONICAL, CUMULATIVE_SPEEDUP: cumulative, BEST_PER_CASE: bestPerCase, EXPECTED_STATE_GENERATION: persistExpGen, STATE_GENERATION: persistGen })}`,
+        { phase: 'Merge', label: persistLabel,
+          schema: obj({ ok: { type: 'boolean' }, state_dir: { type: 'string' }, note: { type: 'string' } }, ['ok']),
+          max_retries: 1 }, persistRoute);
+      const persistSkipped = ROUTING_ON && !!__routeSkipped[persistLabel] && !(persistRoute && persistRoute.dispatch_id) && persistRes == null;
+      const persistOk = !!(persistRes && persistRes.ok === true);
+      if (persistOk) confirmedStateGen = persistGen;
+      const persistReason = persistOk ? null : persistSkipped ? 'skipped_by_router'
+        : TIMED_OUT_LABELS.has(persistLabel) ? 'timeout' : persistRes == null ? 'no_result'
+        : (persistRes.note ? String(persistRes.note) : 'persist_returned_false');
+      statePersist = {
+        ok: persistOk, state_dir: STATE_DIR, last_round: lastCompletedRound, cumulative, state_generation: persistGen,
+        expected_generation: persistExpGen,
+        ...(persistReason ? { reason: persistReason } : {}),
+        ...(persistRoute && persistRoute.dispatch_id ? { dispatch_id: persistRoute.dispatch_id } : {}),
+      };
+      if (!persistOk) log(`WARNING: ${persistLabel} failed (${persistReason}) — continuation state at ${STATE_DIR} may be stale.`);
+    }
+  } else {
+    finalPromotionFailed = true;
+    finalPromotionError = promoOutcome.note || 'final_commit_failed';
+    log(`Post-loop promotion NOT committed (${finalPromotionError}); keeping canonical at ${cumulative.toFixed(3)}x ` +
+        `and recording un-banked artifact ${bestSeenCandidate.patch}.`);
+  }
+}
+if (STATE_DIR && unresolvedStateWriter && !statePersist) {
+  statePersist = {
+    ok: false, state_dir: STATE_DIR,
+    last_round: history.rounds.length ? history.rounds[history.rounds.length - 1].round : round,
+    cumulative, reason: `unresolved_predecessor_writer:${unresolvedStateWriter.label}`,
+    unresolved_writer: unresolvedStateWriter,
+  };
+}
+const candSnap = (c, extra) => ({
+  round: c.round, id: c.id, source: c.source, geomean: c.geomean,
+  geomean_unweighted: c.geomean_unweighted != null ? c.geomean_unweighted : c.geomean,
+  weighted: c.weighted != null ? c.weighted : null, patch: c.patch || '',
+  ...(c.geomean <= 1.0 ? { below_baseline: true } : {}), ...extra,
+});
+const promotableUnbanked = (!STRATEGY && bestSeenCandidate && !bestSeenCandidate.committed)
+  ? candSnap(bestSeenCandidate, finalPromotionFailed ? { promotion_error: finalPromotionError || 'final_commit_failed' } : {}) : null;
+const isResumedWave = !!(setup.resumed && setup.prior_state);
+const bestWaveCandidate = (!STRATEGY && !promotableUnbanked && roundsCommitted === 0 &&
+  waveBestCandidate && !waveBestCandidate.committed && isResumedWave)
+  ? candSnap(waveBestCandidate, waveBestCandidate.geomean <= cumulative ? { below_prior_best: true } : {}) : null;
+
+const bestUnbanked = promotableUnbanked ||
+  (!STRATEGY && !bestWaveCandidate && roundsCommitted === 0 && bestDiagnosticCandidate ? bestDiagnosticCandidate : null);
+const belowFloorDiagnostic = (!STRATEGY && bestWaveCandidate && roundsCommitted === 0 && bestDiagnosticCandidate)
+  ? bestDiagnosticCandidate : null;
+
 // ===========================================================================
 // PHASE: Final report (TechLead)
 // ===========================================================================
 phase('Report');
 const report = await agentT(
   roleAgent('tech_lead', 'report', 'Write the final report and the cumulative final patch.' +
+    (isResumedWave ? ' Resumed deep-mode wave: require valid .original_base and .wave_base pins, write the task-relative cumulative patch verified with git apply --check against KERNEL_PATH_ORIG to final_patch.diff (empty if pins missing or check fails), and keep the wave-local diff in wave_delta.diff.' : '') +
     (UT_MR ? ' Multi-GPU job: copy each case\'s per-rank baseline times and alignment from ' +
       'BASELINE_PER_CASE (rank_ms, alignment) into its per_case row (baseline_rank_ms, alignment) when ' +
       'they are there; a case with only the merged time keeps it.' : ''), {
     EVAL_DIR, WORKSPACE: CANONICAL, SKILL_DIR: WORKFLOW_DIR,
     HISTORY: history, FINAL_WINNER: finalWinner, BASELINE_PER_CASE,
     BASELINE_GEOMEAN_MS, CUMULATIVE_SPEEDUP: cumulative,
+    ...(isResumedWave ? { KERNEL_PATH_ORIG, RESUMED_WAVE: 'true' } : {}),
+    ...((bestUnbanked || bestWaveCandidate) ? { BEST_UNBANKED_CANDIDATE: bestUnbanked || bestWaveCandidate } : {}),
     ...MR_INPUTS,
   }),
   { phase: 'Report', label: 'tech_lead:report', schema: UT_MR ? REPORT_SCHEMA_MR : REPORT_SCHEMA });
@@ -4717,6 +4811,7 @@ const validation = await agentT(
     ...(HAS_WORKLOAD && report && report.final_speedup_weighted != null
         ? { TECH_LEAD_REPORTED_WEIGHTED: report.final_speedup_weighted } : {}),
     BASELINE_TIMING: BASELINE_PER_CASE,
+    ...(bestUnbanked ? { BEST_UNBANKED_CANDIDATE: bestUnbanked } : {}),
     ...MR_INPUTS,
   }),
   { phase: 'Validate', label: 'director:validate', schema: UT_MR ? VALIDATE_SCHEMA_MR : VALIDATE_SCHEMA });
@@ -4750,9 +4845,44 @@ const finalGeomean = validation ? validation.director_verified_speedup_geomean :
 const finalWeighted = validation && validation.director_verified_speedup_weighted != null
   ? validation.director_verified_speedup_weighted : null;
 const finalPrimary = HAS_WORKLOAD && Number.isFinite(finalWeighted) ? finalWeighted : finalGeomean;
-log(`COMPLETE. ${KERNEL_NAME}: verified ${HAS_WORKLOAD ? 'time-weighted' : 'geomean'} ${finalPrimary ? finalPrimary.toFixed(2) : '?'}x` +
-    `${HAS_WORKLOAD && Number.isFinite(finalGeomean) ? ` (unweighted geomean ${finalGeomean.toFixed(2)}x)` : ''}` +
-    ` (status ${validation ? validation.validation_status : '?'}). Results in ${EVAL_DIR}`);
+const readDiffEv = (o, source) => {
+  if (!o || typeof o !== 'object') return null;
+  const bytes = Number.isFinite(o.final_patch_bytes) && o.final_patch_bytes >= 0 ? o.final_patch_bytes : null;
+  const flag = typeof o.has_material_diff === 'boolean' ? o.has_material_diff : null;
+  return bytes == null && flag == null ? null : { hasMaterial: flag != null && bytes != null ? flag && bytes > 0 : (flag != null ? flag : bytes > 0), bytes, flag, source };
+};
+const reconcileDiffEvidence = (repObj, valObj) => {
+  const r = readDiffEv(repObj, 'tech_lead:report'), v = readDiffEv(valObj, 'director:validate');
+  if (!r || !v) return (r || v) ? { hasMaterial: (r || v).hasMaterial, bytes: (r || v).bytes, source: (r || v).source } : null;
+  if (v.bytes != null) return { hasMaterial: v.bytes > 0 && v.flag !== false, bytes: v.bytes, source: 'director:validate' };
+  if (r.bytes === 0) return { hasMaterial: false, bytes: 0, source: 'tech_lead:report+director:validate' };
+  if (v.flag === false || r.hasMaterial === false) return { hasMaterial: false, bytes: r.bytes, source: 'tech_lead:report+director:validate' };
+  return { hasMaterial: true, bytes: r.bytes, source: 'director:validate' };
+};
+const measuredDiffEvidence = reconcileDiffEvidence(report, validation);
+const canonicalHasMaterialCommit = roundsCommitted > 0 || !!warm_start.adopted || MODE === 'author';
+const deliverableEmpty = measuredDiffEvidence != null
+  ? !measuredDiffEvidence.hasMaterial
+  : !canonicalHasMaterialCommit;
+const rawFinalPatch = report ? report.final_patch : `${EVAL_DIR}/final_patch.diff`;
+const hasUsableFinalPatch = typeof rawFinalPatch === 'string' && rawFinalPatch.trim().length > 0;
+const waveLocalEmptyDelta = isResumedWave && roundsCommitted === 0 && deliverableEmpty;
+const bankedNothingWithVerified = !STRATEGY && deliverableEmpty && !!(bestUnbanked || bestWaveCandidate);
+const knownEmptyDeliverable = !STRATEGY && (bankedNothingWithVerified || waveLocalEmptyDelta || !hasUsableFinalPatch || (measuredDiffEvidence != null && !measuredDiffEvidence.hasMaterial));
+const statePersistFailed = !!(statePersist && !statePersist.ok);
+const rawValidationStatus = validation ? validation.validation_status : 'unknown';
+const effectiveValidationStatus = (statePersistFailed && String(rawValidationStatus || '').toLowerCase() === 'accepted') ? 'state_persist_failed'
+  : (bankedNothingWithVerified && String(rawValidationStatus || '').toLowerCase() === 'accepted') ? 'no_patch_banked' : rawValidationStatus;
+if (bankedNothingWithVerified) {
+  const diagCand = promotableUnbanked || bestWaveCandidate || bestUnbanked;
+  log(`WARNING: ${waveLocalEmptyDelta ? 'resumed wave-local diff' : 'final_patch.diff'} is empty (rounds_committed=${roundsCommitted}), ` +
+      `but a verified un-banked candidate exists: ${diagCand.source} (round ${diagCand.round}, ` +
+      `${diagCand.geomean.toFixed(3)}x, patch=${diagCand.patch}). ` +
+      `Reporting validation_status='${effectiveValidationStatus}' (raw director status='${rawValidationStatus}').`);
+}
+log(`COMPLETE. ${KERNEL_NAME}: verified ${HAS_WORKLOAD ? 'time-weighted' : 'geomean'} ${finalPrimary ? finalPrimary.toFixed(3) : '?'}x` +
+    `${HAS_WORKLOAD && Number.isFinite(finalGeomean) ? ` (unweighted geomean ${finalGeomean.toFixed(3)}x)` : ''}` +
+    ` (status ${effectiveValidationStatus}). Results in ${EVAL_DIR}`);
 
 // ===========================================================================
 // PHASE: UpdateExperience — distill ONE reusable card into this workflow's knowledge/learned/
@@ -4776,8 +4906,8 @@ if (kbGate) log(`[kb] not distilling: ${kbGate}.`);
 // `flagged` result means the director found a reason not to believe the number (patch install
 // no-op, correctness fail, contended box), and curating from it teaches the next run a lesson this
 // run did not earn. Reported in review of #411.
-const kbAccepted = String((validation && validation.validation_status) || '').toLowerCase() === 'accepted';
-if (!kbGate && UPDATE_EXPERIENCE_ON && kbAccepted && Number.isFinite(finalPrimary) && finalPrimary > 1.0) {
+const kbAccepted = String(effectiveValidationStatus || '').toLowerCase() === 'accepted';
+if (!kbGate && UPDATE_EXPERIENCE_ON && kbAccepted && !knownEmptyDeliverable && !(deliverableEmpty && BUDGET > 0) && Number.isFinite(finalPrimary) && finalPrimary > 1.0) {
   try {
     learned_card = await agentT(
       roleAgent('update_experience', 'Validate',
@@ -4857,7 +4987,8 @@ Return {"filed": <the "citations" number the command printed, or 0>}.`,
 // pre-check just avoids spending an agent on a run that cannot pass the gate anyway.
 // ===========================================================================
 let kb_written = null;
-if (KB_WRITE_OK && GFX && Number.isFinite(finalPrimary) && finalPrimary > 1.0) {
+const kbWriteAllowed = MEGA || (kbAccepted && !knownEmptyDeliverable);
+if (KB_WRITE_OK && kbWriteAllowed && GFX && Number.isFinite(finalPrimary) && finalPrimary > 1.0) {
   const kernelClass = (analysis && analysis.kernel_type) || 'unknown';
   const finalPatch = report ? report.final_patch : `${EVAL_DIR}/final_patch.diff`;
   const reportPath = report && report.report_path ? report.report_path : `${EVAL_DIR}/tech_lead_report.md`;
@@ -4957,7 +5088,20 @@ return {
   final_geomean: finalGeomean,
   final_arithmetic: validation ? validation.director_verified_speedup_arithmetic : null,
   tech_lead_reported_geomean: report ? report.final_speedup_geomean : cumulative,
-  validation_status: validation ? validation.validation_status : 'unknown',
+  validation_status: effectiveValidationStatus,
+  ...((bankedNothingWithVerified || statePersistFailed) ? { raw_validation_status: rawValidationStatus } : {}),
+  ...(statePersist ? { state_persist: statePersist } : {}),
+  ...(bestUnbanked ? { best_unbanked_candidate: bestUnbanked } : {}),
+  ...(bestWaveCandidate ? { best_wave_candidate: bestWaveCandidate } : {}),
+  ...(belowFloorDiagnostic ? { below_floor_diagnostic_candidate: belowFloorDiagnostic } : {}),
+  ...(waveLocalEmptyDelta && knownEmptyDeliverable ? { wave_local_empty_delta: true } : {}),
+  ...(measuredDiffEvidence != null
+    ? { final_patch_diff_evidence: { status: measuredDiffEvidence.hasMaterial ? 'material' : 'empty',
+        bytes: measuredDiffEvidence.bytes, source: measuredDiffEvidence.source } }
+    : (knownEmptyDeliverable || bestUnbanked || bestWaveCandidate)
+      ? { final_patch_diff_evidence: { status: 'unreported', inferred_empty: deliverableEmpty,
+          ...(waveLocalEmptyDelta ? { wave_local_empty_delta: true } : {}) } }
+      : {}),
   // What KIND of number `final_speedup` is, so bake-off ranking and campaign summaries don't read a
   // host_bound/unprimed float as a clean device-time win. 'not_applicable' = this lane's own baseline
   // ratio, no frozen-oracle receipt behind it.
@@ -4969,7 +5113,8 @@ return {
   budget_used: dispatched,
   budget_total: BUDGET,
   report_path: report ? report.report_path : `${EVAL_DIR}/tech_lead_report.md`,
-  final_patch: report ? report.final_patch : `${EVAL_DIR}/final_patch.diff`,
+  final_patch: knownEmptyDeliverable ? '' : rawFinalPatch,
+  ...(knownEmptyDeliverable ? { diagnostic_final_patch: rawFinalPatch } : {}),
   // mode=mega: whether code installed a version that held at the final re-measure, and the most fused one beside it.
   ...(MEGA ? { mega_deliverable: !!finalWinner,
     ...(megaDelivered.fused ? { final_fused_patch: megaDelivered.fused.patch } : {}) } : {}),
@@ -4981,6 +5126,7 @@ return {
   // can tell a run that used its budget from one that gave up.
   stopped_by: deadlineHit ? 'deadline'
     : (ROUTING_ON && __routeKilled) ? 'route_output_cap'
+    : (STATE_DIR && unresolvedStateWriter) ? 'state_persist_failed'
     : (dispatched >= BUDGET) ? 'budget'
     : (noImprove >= MAX_NO_IMPROVE) ? 'no_improve'
     : (plannerStopReason || 'tech_lead_stop'),
