@@ -1,0 +1,56 @@
+{
+  "skip_all_reduce": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "tensor-parallel all-reduce replaced by identity, each rank keeps its partial sum"
+  },
+  "scale_input_layernorm": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "input_layernorm.weight scaled by 1.5 during forward"
+  },
+  "scale_post_attention_layernorm": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "post_attention_layernorm.weight scaled by 1.5 during forward"
+  },
+  "wrong_experts": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "mlp.topk.tid2eid (id -> experts table) rows rolled by one, each token id routed to the experts of the id before it"
+  },
+  "drop_attention_sink": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "self_attn.attn_sink set to -10000 during forward (e^(sink - max) == 0), the sink term drops out of the softmax"
+  },
+  "wrong_index_topk": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "self_attn.indexer.weights_proj.weight scaled by -1 during forward: the c4 indexer ranks its compressed entries in reverse and selects the bottom index_topk (a wrong top-k selection; contexts with more compressed entries than index_topk)"
+  }
+}

@@ -1,0 +1,23 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.prefix_rank",
+ "title": "facts/prefix_rank<r>.json",
+ "description": "Per-rank prefix generator record (method record; fixed code reads none of it; the validator checks n_steps).",
+ "type": "object",
+ "required": [],
+ "properties": {
+  "rank": {
+   "type": "integer"
+  },
+  "n_steps": {
+   "type": "integer"
+  },
+  "cases": {
+   "type": "array"
+  },
+  "index": {
+   "type": "integer"
+  }
+ },
+ "additionalProperties": true
+}

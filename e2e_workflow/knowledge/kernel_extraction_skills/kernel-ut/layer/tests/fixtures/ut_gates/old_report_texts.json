@@ -1,0 +1,20 @@
+{
+ "_doc": "every distinct error / warning text (normalised on digits) of the OLD verify_freeze reports under p3*/mk/*/eval/verify (111 reports, 2026-12-21)",
+ "texts": [
+  {
+   "kind": "warnings",
+   "text": "UT-lite prefix: two generations are not byte-identical (ranks [0, 1]; first: [{'rank': 0, 'where': '.steps[28].extra.kv_caches[0].kv_window[2].pages'}, {'rank': 0, 'where': '.steps[29].extra.kv_caches[0].kv_window[2].pages'}]): a framework prefill kernel accumulates in a run-dependent order. Accepted as reproducible in distribution: identical schema, every recorded output's RMS within 1.05x (max 1.0000); layer inputs byte-identical on [('0', 49, 49)] steps; every leg reads the one cached reference; differing steps: rank 0: 7 of 49 steps differ (first step 28); rank 1: 7 of 49 steps differ (fir",
+   "report": "p3/mk/la_ds_fl_v032a_csa_hash/eval/verify/la_ds_fl_v032a_csa_hash_csa_hash_tp2_task.controls.json"
+  },
+  {
+   "kind": "warnings",
+   "text": "layer output differs across ranks (rel 1.73); expected replicated after all-reduce",
+   "report": "p3/mk/la_glm_51v32_moe/eval/verify/la_glm_51v32_moe_moe_tp2_task.controls.json"
+  },
+  {
+   "kind": "warnings",
+   "text": "framework_src /sgl-workspace/sglang is at 385262cabbae but the installed sglang is 512127045d: an adapter patch made against framework_src may not match the code that runs",
+   "report": "p3/mk/la_mm_mx8_s26na/eval/verify/la_mm_mx8_s26na_sparse_moe_tp2_task.json"
+  }
+ ]
+}

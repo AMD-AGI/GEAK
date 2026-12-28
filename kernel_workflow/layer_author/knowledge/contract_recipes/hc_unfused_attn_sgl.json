@@ -1,0 +1,168 @@
+{
+ "id": "hc_unfused_attn_sgl",
+ "about": "SGLang DeepSeek-V4 (5d9c, gfx942) stream-mixing residual ahead of attention, UNFUSED: aiter mhc_pre on the layer's hc_mult input streams (no norm), then the attention-input RMSNorm as its own module. Matched only on SGLang DSv4 facts (sgl_dsv4) with the unfused mHC path (sgl_dsv4_hc_unfused) and the projected hc_pre / hc_post boundaries (2 calls each per step). sglang-only sibling of hc_stream_attn (vLLM's fused post + pre); other_framework_skip silent keeps vLLM drafts byte-identical.",
+ "match": {
+  "require_boundaries": [
+   "hc_pre",
+   "hc_post"
+  ],
+  "require_boundary_calls": {
+   "hc_pre": 2,
+   "hc_post": 2
+  },
+  "require_weight_roles": [
+   "hc.attn_fn",
+   "hc.attn_base",
+   "hc.attn_scale"
+  ],
+  "require_facts": [
+   "sgl_dsv4",
+   "sgl_dsv4_hc_unfused"
+  ]
+ },
+ "frameworks": [
+  "sglang"
+ ],
+ "written_for": {
+  "framework": "sglang",
+  "version": "0.0.0+g5d9c956f8e",
+  "commit": "5d9c956f8e",
+  "gfx": "gfx942",
+  "model": "DeepSeek-V4-Flash (MKE2E / MKUT8 T05)",
+  "evidence": "the about text (5d9c, gfx942); matched only on the facts sgl_dsv4 / sgl_dsv4_hc_unfused of layer-contract examples/sglang/dsv4_sglang_5d9c956f8e.py (WRITTEN_FOR 5d9c956f8e); the sglang tables it names were read at their own source.commit (knowledge_recheck.py recipes)",
+  "rederive": "after an SGLang bump: knowledge_recheck.py recipes --framework sglang --src <python root>; re-read the DSv4 decoder layer and its boundaries at the new commit, write a new recipe (new id + written_for) or update this one with its tables (references/backend_tables.md); never in a run"
+ },
+ "other_framework_skip": "silent",
+ "skip_report": "partial",
+ "order": 5,
+ "stages": [
+  {
+   "id": "hc_pre_attn",
+   "tp": 1,
+   "native_op": "stream-mix pre (attn sub-block): aiter mhc_pre on the hc_mult residual streams with hc_attn_fn / hc_attn_base / hc_attn_scale (RMS of the flattened streams, sigmoid pre / post weights, Sinkhorn-normalised comb, the pre-mixed row), no norm weight",
+   "inputs": [
+    {
+     "name": "residual",
+     "shape": "[w,$hc_mult,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "hc_x",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "post_mix1",
+     "shape": "[w,$hc_mult]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "res_mix1",
+     "shape": "[w,$hc_mult,$hc_mult]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "hc.attn_fn",
+    "hc.attn_base",
+    "hc.attn_scale"
+   ],
+   "consumes": [
+    "layer_in"
+   ],
+   "produces": [
+    "stream"
+   ],
+   "template": null,
+   "reference_templates": [
+    "rmsnorm"
+   ],
+   "note": "outputs in SGLang's hc_pre order (the pre-mixed row, post [T, hc_mult] = aiter's [T, hc_mult, 1] squeezed, comb); the call's scalars (rms eps, hc eps, post multiplier 2.0, Sinkhorn iterations) are the layer's config. SGLang DSv4 on gfx942 runs mHC unfused: aiter mhc_pre (no norm weight) and aiter mhc_post per sub-block (backend table sgl_aiter_mhc). hc_pre / hc_post are decoder-layer methods, not submodules: the DSv4 capture records them under the step key hc_calls and the contract projects them as captured boundaries with 2 calls per step (contract_sgl_dsv4.hc_projection, RECONCILE_D R3). No reference family yet (stub) and the stage gate cannot replay a method boundary (REPORT).",
+   "native": {
+    "backend": "sgl_aiter_mhc",
+    "op": "hc_pre"
+   },
+   "ref_helpers": [
+    "L.hc_pre",
+    "L.sinkhorn"
+   ],
+   "ref_note": "L.hc_pre(streams, W(hc_attn_fn), W(hc_attn_scale), W(hc_attn_base), Sinkhorn $hc_sinkhorn_iters iterations, eps $hc_eps, post multiplier 2.0, no norm weight): post, comb and the bf16 pre-mixed row. aiter picks the mix GEMM's split-K from T (fact splitk_by_m); the bf16 store rounding of aiter 2bb549102 is UNKNOWN (fact store_round_unknown, GPU item G9). The attention-input norm is the next stage (attn_norm).",
+   "ref_weights": {
+    "fn": "hc.attn_fn",
+    "base": "hc.attn_base",
+    "scale": "hc.attn_scale"
+   },
+   "ref": "hc_pre_attn"
+  },
+  {
+   "id": "attn_norm",
+   "tp": 1,
+   "native_op": "RMSNorm (input_layernorm) of the pre-mixed row, no residual (SGLang RMSNorm.forward_aiter on gfx942)",
+   "inputs": [
+    {
+     "name": "hc_x",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "ln1_out",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "input_layernorm.weight"
+   ],
+   "consumes": [
+    "stream"
+   ],
+   "produces": [
+    "core_in"
+   ],
+   "template": {
+    "op": "rmsnorm",
+    "backend": "$norm_backend_path",
+    "weight": "input_layernorm"
+   },
+   "native": {
+    "backend": "$norm_backend",
+    "op": "rmsnorm"
+   },
+   "note": "gfx942: the norm is not folded into mHC (fused rmsnorm-fp8-quant needs gfx95 / gfx1250).",
+   "ref": "attn_norm"
+  }
+ ],
+ "checks": [
+  {
+   "name": "hc_pre_attn",
+   "stages": [
+    "hc_pre_attn"
+   ],
+   "boundary": "hc_pre",
+   "call": 0
+  },
+  {
+   "name": "input_layernorm",
+   "stages": [
+    "attn_norm"
+   ],
+   "boundary": "input_layernorm"
+  }
+ ]
+}

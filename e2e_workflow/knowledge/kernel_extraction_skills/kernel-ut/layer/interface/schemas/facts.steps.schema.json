@@ -1,0 +1,110 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.steps",
+ "title": "facts/steps.json",
+ "description": "One entry per captured step (mk.facts/1). Readers: ut_gates.facts_check (steps non-empty; verify steps num_reqs x q_per_req == tokens; draft steps: num_reqs x Q / num_reqs == tokens), family env 'steps'.",
+ "type": "object",
+ "required": [
+  "steps"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "n_steps": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "bucket_rule": {
+   "type": "string"
+  },
+  "steps": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "index",
+     "case",
+     "phase",
+     "width"
+    ],
+    "properties": {
+     "index": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "case": {
+      "type": "string",
+      "description": "cases.json layer_cases[].sig"
+     },
+     "phase": {
+      "type": "string",
+      "enum": [
+       "decode",
+       "target_verify",
+       "draft_extend",
+       "draft_decode"
+      ]
+     },
+     "width": {
+      "type": "integer",
+      "description": "requests in the step",
+      "minimum": 1
+     },
+     "num_reqs": {
+      "type": "integer"
+     },
+     "q_per_req": {
+      "type": "integer"
+     },
+     "tokens": {
+      "type": "integer"
+     },
+     "bucket": {
+      "type": "integer"
+     },
+     "seq_lens": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "boundary_calls": {
+      "type": "object"
+     },
+     "seed_distinct_rows": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "draft_decode step of a drafter task: distinct rows of the seed top-k the step consumed (its first num_reqs rows; family informativeness seed_rows_differ); REQUIRED on every draft_decode step when facts.draft.seed.reuse, absent otherwise (ut_gates.draft_steps_problems)"
+     },
+     "seed_rows_with_pad": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "draft_decode step: seed rows holding at least one pad entry (family informativeness seed_has_pad); required / absent like seed_distinct_rows"
+     },
+     "hidden_distinct_rows": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "drafter step: distinct rows of the hidden input h over its tokens rows (family informativeness hidden_rows_differ); REQUIRED on every drafter step, 1..tokens (ut_gates.draft_steps_problems)"
+     },
+     "positions": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "description": "drafter step: the positions the capture saw (the extend rows rule was checked against them); REQUIRED on every drafter step (MKDRAFT5-1): seq_lens == mt_cases.draft_seq_lens of them under facts.draft.seq_lens_semantics of the step's phase (ut_gates.draft_steps_problems)"
+     },
+     "chain_step": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "drafter step (MKDRAFT5-1): the step's index in its draft cycle (draft_extend 0, draft_decode 1..chain); REQUIRED on draft_decode steps when facts.draft.seq_lens_semantics.draft_decode is chain_base (seq_lens = position - chain_step + 1); checked when present"
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

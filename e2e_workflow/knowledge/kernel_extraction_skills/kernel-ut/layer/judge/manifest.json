@@ -1,0 +1,55 @@
+{
+ "extracted_from": "feat/geak_monokernel_pr@044c6464",
+ "families": {
+  "decoder_attn_indexer_2pool": "2aaeadcd70dfd2e809a2b9222c182e6cbe5350415fdaac8ba7020f6b4d01c346",
+  "decoder_residual_1pool": "f6ab8c2eebe61cd7b49f748aa6fd63f276a8f5865894f0c16d97c6061c354ad3",
+  "dsa_topk_consumer_vllm": "960d68d5524115f89a1606d10f9dc40df1112cc5331a2121d0d5b1c0178b7021",
+  "dsv4_hc_fused_sglang": "d3c2f3a50f7632a371ab001cff45acbdf92d3f843544953ec0fa41daad6e1686",
+  "dsv4_hc_unfused_sglang": "80826462d6022ba3c3e523d91787cbf88cab382fc441129c94db2ffb0012d7d6",
+  "dsv4_hc_vllm": "05dc2552ebd690bdb896122679ec070ae48555b9535c0657c684c66ff67027bd",
+  "linear_state_decoder": "40c43c81f408c615506c6089235bcfb648149340836d3170095c1ccdbd70aeeb",
+  "sglang_dsa_decoder": "d07c75f1d957e834c8bb95cf93b95a89e2cb9011162563e6e3a969347429b4f2",
+  "sglang_dsa_draft": "2094921d3a1b502db9a09cd68edad7528f2c64053a6ff446dff7e2a057dfc337"
+ },
+ "files": {
+  "families/family.schema.json": "37132dd47ce17083939aedae78f646e2a2511d4c4ff4effc96b640dd7dee018c",
+  "judge/CONSTANTS.json": "2d27fffea2c15ca662d4986028f370777e70c685a4ee41b31e231e5a25fa2f50",
+  "judge/CONSTANTS.md": "456b4ce2ffae8c19a2215f5d768b2cef111465c97279024e235d3fe4b921c0ec",
+  "judge/cold_verify.py": "d62aa3cb2cafca0c2edfbb26155904e898865d287de5a67d8f6e4eb718d1858f",
+  "judge/compare.py": "626749159844b13107b9c90f2d4ce75151822fb8f5b2fcd62f4bba777a561210",
+  "judge/controls.py": "22ed622bfbb3d20f89088bf5ef7aa50939e64b29763daf444a0cd9d81d0367d7",
+  "judge/controls_rt.py": "fe2544a1bd298a724c5cafcfd8525c574f56c18d84038711898a712baff09089",
+  "judge/family.py": "f576aa8da6f1a0a321a83e554c09ec82f29bbffd2bc28f17061a3bb22a929ce6",
+  "judge/harness_lib.py": "fe0764223e016e6cd7db91e205962b2b462d21462a9a0de2e9a58606cb9d13db",
+  "judge/integrity.py": "d4f7b1446e2a6e7ab1ec144217c5b37dccc10980a35e6efebcdaeef3c5b00116",
+  "judge/leg_runner.py": "153896b4c9455eb679de01000d93b5f5e7018486c6d2ddb86cdbe056f13c258b",
+  "judge/mt_cases.py": "d6e7b8b9609e5adcef9b56ce1bbf979a74edff1fc4784aa30ff75dc4e28f4905",
+  "judge/overlay_setup.py": "3b2818f7faba65184076fabef728fd05f284d73fd8389915bbeb5c79aa80c494",
+  "judge/rank_exec.py": "233a0567ca5896cc638acd173f850d6e8785c3b7f3dd4e1134ce27429b7fe15f",
+  "judge/synth_ref.py": "0a285955aa2b56c67cd445f1a60d09f65bce528d14898e1c0fa9d8a960ca53b4",
+  "judge/ut_gates.py": "452a711437df208ebc6d6a102992081e749c6fdd0e158957119db2f9452c1ba3",
+  "mkut.py": "a8b6b61a4020ca33faa86c1d026f2e57b5eda20bacc3fd68bd54a8327a7e69bc",
+  "task_template/unittest.py": "af89b8cfac5e53bc3a4bc29d2c7d81661524228e95ccd86993496736ab8856c1"
+ },
+ "module": "kernel-ut/layer",
+ "runtime": [
+  "judge/harness_lib.py",
+  "judge/leg_runner.py",
+  "judge/overlay_setup.py",
+  "judge/rank_exec.py",
+  "judge/compare.py",
+  "judge/synth_ref.py",
+  "judge/controls_rt.py",
+  "judge/family.py",
+  "judge/integrity.py",
+  "judge/CONSTANTS.json"
+ ],
+ "schema": "mk.judge_manifest/1",
+ "signed": {
+  "by": "MKDRAFT5 (AUTONOMY.md)",
+  "date": "2026-12-24",
+  "review": "$S/design/DECISIONS.md MKDRAFT5-1..8 (feat/mk_mtp_int, NOT merged into feat/mk_skills): drafter seed rows in topk_verify_rows (MKDRAFT5-2), per-phase draft seq_lens + chain layout, controls re-record, case phase, static hint (MKDRAFT5-4/5); fresh review $T/scratch/mkmtp/draft5/REVIEW_judge.md 0 BLOCKER 0 MAJOR",
+  "status": "PINNED"
+ },
+ "version": "1.0.0-s1"
+}

@@ -1,0 +1,431 @@
+{
+ "schema": 1,
+ "framework": "sglang",
+ "backend": "sgl_aiter_mhc",
+ "identify": {
+  "method": "sglang.srt.models.deepseek_v4.DeepseekV4DecoderLayerBase.hc_pre / hc_post (HIP: aiter.ops.mhc.mhc_pre / mhc_post) called by NonCudaDecoderMixin.forward",
+  "note": "knowledge table without a template (D4): the unfused mHC of an SGLang 5d9c DeepSeek-V4 layer on gfx942 (two hc_pre, two hc_post calls per layer step, separate RMSNorms). The hc_stream template is the fused post + pre (+ norm) call only. hc_pre / hc_post are layer methods: the DSv4 capture records them under the step key hc_calls and the contract projects them as boundaries (RECONCILE_D R3)."
+ },
+ "source": {
+  "repo": "sglang",
+  "commit": "5d9c956f8e",
+  "read_on": "2026-12-04",
+  "external": "aiter 2bb549102 (source copy $R/src/aiter_2bb549102; installed in w3-dsv4p as amd-aiter 0.1.26.dev0+g2bb549102)",
+  "installed": "w3-dsv4p: sglang 0.0.0+g5d9c956f8e (editable checkout of 5d9c956f8e), amd-aiter 0.1.26.dev0+g2bb549102"
+ },
+ "ops": {
+  "hc_pre": {
+   "template": null,
+   "native_sources": [
+    {
+     "file": "sglang/srt/models/deepseek_v4.py",
+     "symbol": "DeepseekV4DecoderLayerBase.hc_pre",
+     "role": "the HIP branch calls aiter mhc_pre"
+    },
+    {
+     "external": "aiter 2bb549102:aiter/ops/mhc.py:291-705",
+     "symbol": "mhc_pre, get_mhc_pre_splitk",
+     "role": "mix GEMM + sqrsum (split-K by m), sigmoid pre / post, Sinkhorn comb, collapse to the layer input"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    },
+    "use_aiter": {
+     "how": "SGLANG_USE_AITER of the deployment (facts sglang_use_aiter)",
+     "default": "False"
+    },
+    "flashinfer_mhc": {
+     "how": "env SGLANG_OPT_USE_FLASHINFER_MHC (default False, environ.py:1699)",
+     "default": "False"
+    },
+    "hc_pre_from_prev_sublayer": {
+     "how": "config hc_pre_from_prev_sublayer (default False)",
+     "default": "False"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'"
+   },
+   "op_params": {},
+   "out_of_scope": [
+    {
+     "when": "gfx95 and use_aiter",
+     "why": "gfx95 + SGLANG_USE_AITER: the cross-layer fused mhc_fused_post_pre with the norm folded and a deferred FFN hc_post (fact fused_gfx95); SGLang calls it as a free function (no capture boundary); not modelled"
+    },
+    {
+     "when": "gfx != 'gfx942' and not (gfx95 and use_aiter)",
+     "why": "read for gfx942 (MI300X, the deployed W3 serve) only; another arch is not described (an unrecorded arch, gfx '', counts as another arch: fail closed)"
+    },
+    {
+     "when": "flashinfer_mhc",
+     "why": "SGLANG_OPT_USE_FLASHINFER_MHC: the flashinfer mHC pre is checked before the aiter call (fact hip_dispatch): not read"
+    },
+    {
+     "when": "hc_pre_from_prev_sublayer",
+     "why": "hc_pre_from_prev_sublayer moves the pre mix to the previous sub-layer: not modelled"
+    }
+   ],
+   "facts": [
+    {
+     "id": "path",
+     "claim": "gfx942: use_fused_mhc_post_pre is False (the aiter fused path needs SGLANG_USE_AITER and gfx95; the TileLang mHC flags are forced off by the DSv4 HIP model hook): each layer calls hc_pre / hc_post itself",
+     "source": [
+      "sglang/srt/models/deepseek_common/amd/deepseek_v4_fused_mhc.py:70-101",
+      "sglang/srt/arg_groups/model_hook.py:495-507",
+      "sglang/srt/models/deepseek_v4.py:2989-2994"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; deepseek_v4_fused_mhc.py:84-101, model_hook.py:495-507, M:2985-2996 re-read"
+    },
+    {
+     "id": "call",
+     "claim": "hc_pre on HIP: aiter.ops.mhc.mhc_pre(residual=x, fn, hc_scale, hc_base, rms_eps=rms_norm_eps, hc_pre_eps=hc_eps, hc_sinkhorn_eps=hc_eps, hc_post_mult_value=2.0, sinkhorn_repeat=hc_sinkhorn_iters), no norm weight; aiter returns (post_mix [T, hc, 1] fp32, comb_mix [T, hc, hc] fp32, layer_input [T, H] bf16) and SGLang returns (y, post.squeeze(-1) [T, hc], comb, norm_fused False)",
+     "source": [
+      "sglang/srt/models/deepseek_v4.py:3142-3150",
+      "sglang/srt/models/deepseek_v4.py:3240-3254",
+      "sglang/srt/models/deepseek_v4_mhc.py:55"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:611-705"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; M:3142-3150, 3240-3254 and aiter mhc.py:611-705 re-read"
+    },
+    {
+     "id": "splitk_by_m",
+     "claim": "aiter mhc_pre picks split-K and tile_k from m = T (get_mhc_pre_splitk: tile_m 64, tile_k 128 / 64 with 2 / 4 x CU workgroups on gfx9, the split that best fills them): the fp32 reduction order of the mix GEMM and of the sum of squares depends on T and the CU count",
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:291-344",
+      "aiter 2bb549102:aiter/ops/mhc.py:638-660"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; aiter mhc.py:291-344 re-read"
+    },
+    {
+     "id": "tp_replicated",
+     "claim": "The hc parameters (hc_*_fn [24, 28672] fp32, hc_*_base [24], hc_*_scale [3]) are full parameters on every rank and every mHC input is replicated (the attention output is all-reduced in wo_b, the MoE output in the mlp): no split, no all-reduce inside mHC",
+     "source": [
+      "sglang/srt/models/deepseek_v4.py:588-603",
+      "sglang/srt/models/deepseek_v4.py:2971-2985",
+      "sglang/srt/models/deepseek_v2.py:1419-1420"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "norm_after",
+     "claim": "On gfx942 the input / post-attention RMSNorm runs as its own RMSNorm module after hc_pre (fused_rmsnorm_fp8_quant needs gfx95 / gfx1250)",
+     "source": [
+      "sglang/srt/models/deepseek_v4_platform_stage.py:276-294",
+      "sglang/srt/models/deepseek_v4_platform_stage.py:81-94",
+      "sglang/srt/models/deepseek_common/amd/deepseek_v4_gfx95_dense.py:45-72",
+      "sglang/srt/models/deepseek_common/amd/deepseek_v4_hip.py:203-227"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; deepseek_v4_platform_stage.py:276-324 re-read"
+    },
+    {
+     "id": "splitk_reduce_unknown",
+     "claim": "UNKNOWN: how mhc_pre's HIP kernels reduce the split-K partial mix products / sums of squares (the partials are written [splitk, m, 24] / [splitk, m] and summed inside mhc_pre_big_fuse; order not read) -- GPU item G9",
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:651-705"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked"
+    },
+    {
+     "id": "store_round_unknown",
+     "claim": "UNKNOWN: the rounding of mhc_pre's bf16 layer_input store and the Sinkhorn arithmetic order on aiter 2bb549102 (HIP kernel source not read; the vllm/aiter_mhc truncation facts were read for the fused post+pre kernel on aiter 0.1.26) -- GPU item G9",
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:77-125"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked"
+    },
+    {
+     "id": "gfx95_paths",
+     "claim": "On gfx95x the DSv4 HIP path differs from gfx942: SGLANG_DSV4_UNIFIED_KV_FP8 selects an fp8 two-pool unified KV (e4m3 + E8M0 tile scales; gfx942 falls back to the bf16 pool), the verify step stores fp8 in the fused kernel, the decode may take FlyDSL / asm kernels, wo_a may run as an mxfp8 GEMM, and the fp4 indexer exists; none is modelled",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/env_gate.py:18-35",
+      "sglang/srt/models/deepseek_v4.py:2053-2061",
+      "sglang/srt/models/deepseek_v4.py:2215-2216",
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/runtime.py:571-748",
+      "sglang/srt/models/deepseek_v4.py:2701-2734",
+      "sglang/srt/arg_groups/serving_hook.py:443-449"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; env_gate.py:18-35 re-read"
+    },
+    {
+     "id": "hip_dispatch",
+     "claim": "On HIP the unfused hc_pre reaches the aiter call without any SGLANG_USE_AITER check: the DSv4 HIP model hook forces SGLANG_OPT_USE_TILELANG_MHC_PRE / _POST off unconditionally, so after the (default-off) SGLANG_OPT_USE_FLASHINFER_MHC branch the `if _is_hip:` branch imports aiter.ops.mhc.mhc_pre. SGLANG_USE_AITER does not gate this op (it only gates the gfx95 fused post + pre path).",
+     "source": [
+      "sglang/srt/arg_groups/model_hook.py:497-504",
+      "sglang/srt/models/deepseek_v4.py:3206-3241",
+      "sglang/srt/environ.py:1697-1699"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e) by the D2 fixer after review d2-contract#3, CPU only; not GPU-checked; replaces the earlier 'not use_aiter' scope rule"
+    }
+   ],
+   "ref": {
+    "note": "D4 interface: no mHC reference family exists for SGLang (REPORT); these are the parameters one would read. Port shapes: post [T, hc] (SGLang squeezes aiter's [T, hc, 1]), comb [T, hc, hc].",
+    "post_mult": {
+     "value": 2.0,
+     "facts": [
+      "call"
+     ]
+    },
+    "sinkhorn_iters_fact": {
+     "value": "hc_sinkhorn_iters",
+     "facts": [
+      "call"
+     ]
+    },
+    "eps_fact": {
+     "value": "hc_eps",
+     "facts": [
+      "call"
+     ]
+    },
+    "rms_eps_fact": {
+     "value": "eps",
+     "facts": [
+      "call"
+     ]
+    },
+    "norm_fused": {
+     "value": false,
+     "facts": [
+      "call",
+      "norm_after"
+     ]
+    },
+    "port_shapes": {
+     "value": {
+      "y": "[T, H] bf16",
+      "post": "[T, hc] fp32",
+      "comb": "[T, hc, hc] fp32"
+     },
+     "facts": [
+      "call"
+     ]
+    },
+    "splitk": {
+     "value": null,
+     "facts": [
+      "splitk_by_m",
+      "splitk_reduce_unknown"
+     ],
+     "note": "UNKNOWN as a reference rule: the split-K / tile_k choice is read (get_mhc_pre_splitk) but how the partial sums are reduced is in the HIP kernel, not read"
+    },
+    "store_round": {
+     "value": null,
+     "facts": [
+      "store_round_unknown"
+     ]
+    }
+   }
+  },
+  "hc_post": {
+   "template": null,
+   "native_sources": [
+    {
+     "file": "sglang/srt/models/deepseek_v4_mhc.py",
+     "symbol": "post",
+     "role": "the HIP branch calls aiter mhc_post"
+    },
+    {
+     "external": "aiter 2bb549102:aiter/ops/mhc.py:707-731",
+     "symbol": "mhc_post",
+     "role": "streams' = comb^T streams + post * x"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    },
+    "use_aiter": {
+     "how": "SGLANG_USE_AITER of the deployment (facts sglang_use_aiter)",
+     "default": "False"
+    },
+    "flashinfer_mhc": {
+     "how": "env SGLANG_OPT_USE_FLASHINFER_MHC (default False, environ.py:1699)",
+     "default": "False"
+    },
+    "hc_pre_from_prev_sublayer": {
+     "how": "config hc_pre_from_prev_sublayer (default False)",
+     "default": "False"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'"
+   },
+   "op_params": {},
+   "out_of_scope": [
+    {
+     "when": "gfx95 and use_aiter",
+     "why": "gfx95 + SGLANG_USE_AITER: the cross-layer fused mhc_fused_post_pre with the norm folded and a deferred FFN hc_post (fact fused_gfx95); SGLang calls it as a free function (no capture boundary); not modelled"
+    },
+    {
+     "when": "gfx != 'gfx942' and not (gfx95 and use_aiter)",
+     "why": "read for gfx942 (MI300X, the deployed W3 serve) only; another arch is not described (an unrecorded arch, gfx '', counts as another arch: fail closed)"
+    },
+    {
+     "when": "flashinfer_mhc",
+     "why": "SGLANG_OPT_USE_FLASHINFER_MHC: the flashinfer mHC post is checked before the aiter call (fact hip_dispatch): not read"
+    },
+    {
+     "when": "hc_pre_from_prev_sublayer",
+     "why": "hc_pre_from_prev_sublayer moves the pre mix to the previous sub-layer: not modelled"
+    }
+   ],
+   "facts": [
+    {
+     "id": "call",
+     "claim": "hc_post on HIP: mhc.post -> aiter.ops.mhc.mhc_post(out = empty_like(residual), x, residual, post_mix [T, hc], comb [T, hc, hc]): new streams [T, hc, H] bf16",
+     "source": [
+      "sglang/srt/models/deepseek_v4.py:3302-3309",
+      "sglang/srt/models/deepseek_v4_mhc.py:455-543"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:707-731"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; deepseek_v4_mhc.py:515-530 and aiter mhc.py:707-731 re-read"
+    },
+    {
+     "id": "no_fused_ar",
+     "claim": "The fused all-reduce + hc_post kernels need V4.1 / hidden 5120 / tp 4 / gfx95 (or Blackwell): at TP8 the attention and MoE outputs arrive all-reduced and hc_post runs alone",
+     "source": [
+      "sglang/srt/models/deepseek_common/amd/deepseek_v4_fused_mhc.py:501-519",
+      "sglang/srt/models/deepseek_v4_platform_stage.py:123-130",
+      "sglang/srt/models/deepseek_v4.py:3311-3320",
+      "sglang/srt/models/deepseek_v4_mhc.py:546-565"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "layer_out",
+     "claim": "gfx942 layer output: (streams [T, hc, H], None, None, None) after the FFN hc_post",
+     "source": [
+      "sglang/srt/models/deepseek_v4_platform_stage.py:316-322"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; deepseek_v4_platform_stage.py:316-324 re-read"
+    },
+    {
+     "id": "store_round_unknown",
+     "claim": "UNKNOWN: mhc_post's bf16 store rounding and its accumulation order on aiter 2bb549102 (GPU item G9)",
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:707-731"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked"
+    },
+    {
+     "id": "gfx95_paths",
+     "claim": "On gfx95x the DSv4 HIP path differs from gfx942: SGLANG_DSV4_UNIFIED_KV_FP8 selects an fp8 two-pool unified KV (e4m3 + E8M0 tile scales; gfx942 falls back to the bf16 pool), the verify step stores fp8 in the fused kernel, the decode may take FlyDSL / asm kernels, wo_a may run as an mxfp8 GEMM, and the fp4 indexer exists; none is modelled",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/env_gate.py:18-35",
+      "sglang/srt/models/deepseek_v4.py:2053-2061",
+      "sglang/srt/models/deepseek_v4.py:2215-2216",
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/runtime.py:571-748",
+      "sglang/srt/models/deepseek_v4.py:2701-2734",
+      "sglang/srt/arg_groups/serving_hook.py:443-449"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; env_gate.py:18-35 re-read"
+    },
+    {
+     "id": "hip_dispatch",
+     "claim": "On HIP the unfused hc_post reaches the aiter call without any SGLANG_USE_AITER check: the DSv4 HIP model hook forces SGLANG_OPT_USE_TILELANG_MHC_PRE / _POST off unconditionally, so after the (default-off) SGLANG_OPT_USE_FLASHINFER_MHC branch the `if _is_hip:` branch imports aiter.ops.mhc.mhc_post. SGLANG_USE_AITER does not gate this op (it only gates the gfx95 fused post + pre path).",
+     "source": [
+      "sglang/srt/arg_groups/model_hook.py:497-504",
+      "sglang/srt/models/deepseek_v4_mhc.py:494-526",
+      "sglang/srt/environ.py:1697-1699"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e) by the D2 fixer after review d2-contract#3, CPU only; not GPU-checked; replaces the earlier 'not use_aiter' scope rule"
+    }
+   ],
+   "ref": {
+    "note": "D4 interface (no reference family yet).",
+    "store_round": {
+     "value": null,
+     "facts": [
+      "store_round_unknown"
+     ]
+    },
+    "order": {
+     "value": null,
+     "facts": [
+      "store_round_unknown"
+     ]
+    }
+   }
+  },
+  "hc_post_pre": {
+   "template": null,
+   "native_sources": [
+    {
+     "file": "sglang/srt/models/deepseek_common/amd/deepseek_v4_fused_mhc.py",
+     "symbol": "try_aiter_fused_mhc_post_pre, apply_mhc_post_pre_boundary",
+     "role": "gfx95 cross-layer fused post + pre (documentation only)"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'"
+   },
+   "op_params": {},
+   "out_of_scope": [
+    {
+     "when": "True",
+     "why": "documentation of the gfx95 fused path (fact fused_gfx95); the gfx942 SGLang layer runs hc_pre / hc_post unfused and no recipe requests this op"
+    }
+   ],
+   "facts": [
+    {
+     "id": "fused_gfx95",
+     "claim": "gfx95 + SGLANG_USE_AITER: layers >= 1 run aiter mhc_fused_post_pre with the input / post-attention norm folded (apply_mhc_post_pre_boundary, a free function: no per-layer capture boundary) and defer the FFN hc_post to the next layer; layer 0 takes the unfused hc_pre + the fused rmsnorm-fp8-quant",
+     "source": [
+      "sglang/srt/models/deepseek_v4_platform_stage.py:248-272",
+      "sglang/srt/models/deepseek_v4_platform_stage.py:53-80",
+      "sglang/srt/models/deepseek_common/amd/deepseek_v4_fused_mhc.py:249-463",
+      "sglang/srt/models/deepseek_v4.py:4304-4307"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/ops/mhc.py:859-930"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "gfx95_paths",
+     "claim": "On gfx95x the DSv4 HIP path differs from gfx942: SGLANG_DSV4_UNIFIED_KV_FP8 selects an fp8 two-pool unified KV (e4m3 + E8M0 tile scales; gfx942 falls back to the bf16 pool), the verify step stores fp8 in the fused kernel, the decode may take FlyDSL / asm kernels, wo_a may run as an mxfp8 GEMM, and the fp4 indexer exists; none is modelled",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/env_gate.py:18-35",
+      "sglang/srt/models/deepseek_v4.py:2053-2061",
+      "sglang/srt/models/deepseek_v4.py:2215-2216",
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/runtime.py:571-748",
+      "sglang/srt/models/deepseek_v4.py:2701-2734",
+      "sglang/srt/arg_groups/serving_hook.py:443-449"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; env_gate.py:18-35 re-read"
+    }
+   ]
+  }
+ }
+}

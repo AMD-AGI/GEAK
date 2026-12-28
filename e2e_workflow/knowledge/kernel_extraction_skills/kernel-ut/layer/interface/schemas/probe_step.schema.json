@@ -1,0 +1,64 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/probe_step",
+ "title": "probe_sequences() step (case dict)",
+ "description": "One element of layer_hooks.probe_sequences(env, kind, phase, n) (projection: tensors -> {tensor, dtype}; the KV object args[2] -> its repr / attribute dict). Reader: LA/judge/probe.py (_probe_call, _state_write, j_p6).",
+ "type": "object",
+ "required": [
+  "args"
+ ],
+ "properties": {
+  "args": {
+   "type": "array",
+   "description": "what the hook's call(args) takes; for a KV layer args[2] is the KV object (bufs/tables/slots/seq_lens, or cache/slots/seq_lens, or kv_buffers/rows/slots)"
+  },
+  "src": {
+   "type": [
+    "integer",
+    "null"
+   ],
+   "description": "captured step index whose extra is the base record; null = none"
+  },
+  "window": {
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "type": "object",
+    "required": [
+     "seq_len",
+     "first_block",
+     "base",
+     "n"
+    ],
+    "properties": {
+     "seq_len": {
+      "type": "integer"
+     },
+     "first_block": {
+      "type": "integer"
+     },
+     "base": {
+      "type": "integer"
+     },
+     "n": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  "mwin": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "description": "per-cache windows {cache: [{first_block, n, ...}]} (multi-cache layer)"
+  },
+  "sig": {
+   "type": "string",
+   "description": "case sig (documentation only)"
+  }
+ },
+ "additionalProperties": true
+}

@@ -1,0 +1,156 @@
+{
+  "kind": "csa_hash",
+  "target": "sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer",
+  "index": 2,
+  "layer_indices": [
+    2
+  ],
+  "model": "/nfs/data/DeepSeek-V4-Flash",
+  "tp": 2,
+  "tp_groups": "0+1",
+  "gpu_pool": "0",
+  "contexts": [
+    1022,
+    8190
+  ],
+  "widths": [
+    1,
+    4
+  ],
+  "prefix": "",
+  "steps": 8,
+  "capture_args": [],
+  "framework": {
+    "name": "sglang",
+    "commit": "5d9c956f8e",
+    "src_commit": "5d9c956f8e309a2f60bfd4472bb25447e9b63129",
+    "image_digest": "",
+    "version": "0.0.0+g5d9c956f8e",
+    "packages": {
+      "aiter": {
+        "dist": "amd-aiter",
+        "version": "0.1.26.dev0+g2bb549102",
+        "commit": "2bb549102ba2d9e51da8ef21107361827075d8b6"
+      },
+      "triton": {
+        "dist": "triton",
+        "version": "3.7.0+amd.rocm7.2.0.git89002410",
+        "commit": ""
+      },
+      "torch": {
+        "dist": "torch",
+        "version": "2.9.1+rocm7.2.0.lw.git7e1940d4",
+        "commit": ""
+      }
+    }
+  },
+  "gfx": "gfx942",
+  "env": {
+    "SGLANG_W3_UNBALANCED_LOAD_TIMEOUT_S": "3600",
+    "PYTHONNOUSERSITE": "1",
+    "SGLANG_TIMEOUT_KEEP_ALIVE": "900",
+    "SGLANG_DEFAULT_THINKING": "1",
+    "SGLANG_DSV4_REASONING_EFFORT": "high",
+    "SGLANG_USE_ROCM700A": "0",
+    "SGLANG_HACK_FLASHMLA_BACKEND": "unified_kv_triton",
+    "SGLANG_DSV4_UNIFIED_KV_FP8": "1",
+    "AITER_BF16_FP8_MOE_BOUND": "0",
+    "TORCH_BLAS_PREFER_HIPBLASLT": "1",
+    "HSA_NO_SCRATCH_RECLAIM": "0",
+    "SGLANG_OPT_USE_AITER_BATCHED_GEMM": "1",
+    "SGLANG_OPT_FP8_WO_A_FUSED_INVROPE": "1",
+    "SGLANG_ENABLE_UNIFIED_RADIX_TREE": "1",
+    "SGLANG_OPT_UNIFIED_CACHE_FREE_OUT_OF_WINDOW_SLOTS": "1",
+    "GPU_MAX_HW_QUEUES": "2",
+    "SGLANG_HIP_DSV4_C4_INDEXER_ROWGROUP": "1",
+    "SGLANG_W3_GFX942_A16W4_MOE": "1"
+  },
+  "workload": "",
+  "tol": 0.02,
+  "gpu_lock": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3s_tree/kernel_workflow/scripts/gpu_lock.sh",
+  "serve_flags": [
+    "--trust-remote-code",
+    "--tensor-parallel-size",
+    "2",
+    "--data-parallel-size",
+    "1",
+    "--expert-parallel-size",
+    "1",
+    "--attention-backend",
+    "dsv4",
+    "--page-size",
+    "256",
+    "--swa-full-tokens-ratio",
+    "0.1",
+    "--kv-cache-dtype",
+    "fp8_e4m3",
+    "--enforce-shared-experts-fusion",
+    "--tool-call-parser",
+    "deepseekv4",
+    "--reasoning-parser",
+    "deepseek-v4",
+    "--chunked-prefill-size",
+    "16384",
+    "--mem-fraction-static",
+    "0.86",
+    "--prefill-decode-interval",
+    "20",
+    "--speculative-algorithm",
+    "EAGLE",
+    "--speculative-num-steps",
+    "3",
+    "--speculative-eagle-topk",
+    "1",
+    "--speculative-num-draft-tokens",
+    "4",
+    "--watchdog-timeout",
+    "3600",
+    "--enable-metrics",
+    "--max-running-requests",
+    "8",
+    "--cuda-graph-max-bs-decode",
+    "8",
+    "--cuda-graph-backend-prefill",
+    "disabled"
+  ],
+  "ut_mode": "lite",
+  "weights_source": "checkpoint",
+  "input_source": "prefix",
+  "tokens": "text",
+  "compress_ratios": [],
+  "ctx_mix": [
+    [
+      1020,
+      2048,
+      4096,
+      8190
+    ]
+  ],
+  "phases": [
+    "decode",
+    "target_verify"
+  ],
+  "q_per_req": 4,
+  "verify_num_reqs": [
+    1,
+    4,
+    8
+  ],
+  "verify_ctx_mix": [
+    [
+      1120,
+      2048,
+      4096,
+      8150
+    ]
+  ],
+  "verify_contexts": [
+    1010,
+    8180
+  ],
+  "speculative": {
+    "algorithm": "EAGLE",
+    "num_draft_tokens": 4,
+    "topk": 1
+  }
+}

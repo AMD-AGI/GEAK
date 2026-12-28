@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.weight_stats",
+ "title": "facts/weight_stats.json",
+ "description": "Per-tensor seeding policy (weights_source seeded). Reader: ut_gates.facts_check (ranks.*.{params,buffers,attrs,deep}.*.policy != unsupported).",
+ "type": "object",
+ "required": [
+  "ranks"
+ ],
+ "properties": {
+  "ranks": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

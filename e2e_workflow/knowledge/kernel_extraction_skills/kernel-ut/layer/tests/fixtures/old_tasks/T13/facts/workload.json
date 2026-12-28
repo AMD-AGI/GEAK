@@ -1,0 +1,64 @@
+{
+ "schema": "mk.facts/1",
+ "contexts": [
+  1024,
+  8192
+ ],
+ "widths": [
+  1,
+  4
+ ],
+ "runs": [
+  {
+   "ctx": 1024,
+   "width": 1,
+   "steps": 7,
+   "sig": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1
+  },
+  {
+   "ctx": 8192,
+   "width": 1,
+   "steps": 7,
+   "sig": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1
+  },
+  {
+   "ctx": 1024,
+   "width": 4,
+   "steps": 7,
+   "sig": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1
+  },
+  {
+   "ctx": 8192,
+   "width": 4,
+   "steps": 7,
+   "sig": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1
+  },
+  {
+   "ctx": 8192,
+   "width": 4,
+   "steps": 7,
+   "sig": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1
+  }
+ ],
+ "capture_steps": 8,
+ "workload": null,
+ "weighting": "uniform",
+ "phases": [
+  "decode"
+ ]
+}

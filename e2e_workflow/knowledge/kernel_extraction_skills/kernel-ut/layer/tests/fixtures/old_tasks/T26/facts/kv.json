@@ -1,0 +1,83 @@
+{
+ "schema": "mk.facts/1",
+ "multi_cache": true,
+ "caches": [
+  {
+   "key": "model.layers.1.self_attn.attn",
+   "path": "self_attn",
+   "legacy": false,
+   "framework": null,
+   "layer_name": "model.layers.1.self_attn.attn",
+   "attn_module": "self_attn",
+   "registered_by_prefix": false,
+   "block_size": 16,
+   "kv_block_dim": 0,
+   "window": null,
+   "window_source": "none",
+   "tokens_per_entry": 1,
+   "entries_per_block": 16,
+   "seq_lens_source": "own",
+   "page_shape": [
+    16,
+    576
+   ],
+   "page_dtype": "bfloat16",
+   "kv_cache_dtype": "torch.bfloat16",
+   "value_format": "bf16",
+   "spec": {
+    "cls": "MLAAttentionSpec",
+    "block_size": 16,
+    "tokens_per_state": 1,
+    "dtype": "torch.bfloat16",
+    "cache_dtype_str": "auto",
+    "page_size_bytes": 18432,
+    "num_kv_heads": 1,
+    "head_size": 576
+   },
+   "cls": "vllm.models.deepseek_v32.amd.rocm:DeepseekV32MLAAttention",
+   "metadata_cls": "ROCMAiterMLASparseMetadata",
+   "scales": {
+    "k_scale": 1.0,
+    "v_scale": 1.0,
+    "q_scale": 1.0,
+    "prob_scale": 1.0
+   }
+  },
+  {
+   "key": "model.layers.1.self_attn.indexer.k_cache",
+   "path": "self_attn.indexer.k_cache",
+   "legacy": false,
+   "framework": null,
+   "layer_name": "model.layers.1.self_attn.indexer.k_cache",
+   "attn_module": "self_attn.indexer.k_cache",
+   "registered_by_prefix": false,
+   "block_size": 16,
+   "kv_block_dim": 0,
+   "window": null,
+   "window_source": "none",
+   "tokens_per_entry": 1,
+   "entries_per_block": 16,
+   "seq_lens_source": "own",
+   "page_shape": [
+    16,
+    132
+   ],
+   "page_dtype": "uint8",
+   "kv_cache_dtype": "torch.uint8",
+   "value_format": "bytes:uint8",
+   "spec": {
+    "cls": "MLAAttentionSpec",
+    "block_size": 16,
+    "tokens_per_state": 1,
+    "dtype": "torch.uint8",
+    "page_size_bytes": 2112,
+    "num_kv_heads": 1,
+    "head_size": 132
+   },
+   "cls": "vllm.models.deepseek_v32.amd.rocm:DeepseekV32ROCmIndexerCache",
+   "metadata_cls": "DeepseekV32IndexerMetadata",
+   "scales": {}
+  }
+ ],
+ "seq_lens_source": "model.layers.1.self_attn.attn"
+}

@@ -1,0 +1,29 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.sglang_capture",
+ "title": "facts/sglang_capture.json",
+ "description": "FRAMEWORK-KEYED: required only when meta.framework.name == 'sglang' (ut_gates.facts_check:917); presence only. Neutral meaning: the framework's per-layer capture metadata (first step's extra + residual-stream semantics).",
+ "type": "object",
+ "required": [],
+ "properties": {
+  "extra": {
+   "type": "object"
+  },
+  "stream_in": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "stream_out": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "layer_flags": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

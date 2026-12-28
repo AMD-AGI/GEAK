@@ -1,0 +1,82 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "linear_state_decoder",
+ "_s1d_note": "S1d draft. Rows: T16 (Qwen3.5-27B linear_dense, vLLM 0.32, cases_vllm_mt), T17 (Qwen3.5-122B linear_moe, vLLM 0.32, cases_vllm, state_guard 1). Generalises OLD cases_vllm Mamba-style state capture (layer-ut.md OLD :78-84) + state_guard (QW-I2, freeze_layer generate :770-776 of layer-ut.md). Not validated by any code.",
+ "description": "A vLLM hybrid-model decoder layer whose token mixer is linear attention (GDN / KDA / Mamba-style, a MambaBase module such as Qwen3.5 linear_attn) with a recurrent STATE cache (conv + ssm state pages) instead of a paged KV cache. Interface (hidden_states, residual[, positions]) -> (hidden_states, residual), compare form decoder_residual; MoE kinds use the router near-tie rule with the state guard (each near-tie alternative call starts from the pre-call state). vLLM target_verify of such a layer: the tv1 hybrid verify generation (meta.vllm_tv.hybrid, phases [target_verify] alone, accept-all spec-decode state rows; OLD efb9aa57 c89819e9, MKSYNC).",
+ "applies_to": {
+  "framework": ["vllm"],
+  "model_type": ["qwen3_5", "qwen3_5_moe", "qwen3_next"],
+  "config_subkeys": ["text_config"],
+  "layer_role": {"name": "linear_attention_layer", "when": [{"cfg": "layer_types[j]", "eq": "linear_attention"}]},
+  "layer_index_min": 0,
+  "refuse_when": [
+   {"deploy": "framework == 'sglang'", "why": "SGLang RadixLinearAttention state caches are not captured (QW-I8, layer-ut.md OLD :84-86)"},
+   {"deploy": "phase target_verify together with phase decode", "why": "a hybrid model's spec deployment has no plain decode row: --phases target_verify alone (cases_vllm_tv.HYBRID_DECODE_TEXT, OLD efb9aa57; MKSYNC)"},
+   {"deploy": "phase target_verify and framework != 'vllm' or layer_hooks.py does not install the tv1 generation", "why": "only vLLM tv1 builds hybrid verify rows (meta.vllm_tv.hybrid, OLD efb9aa57)"},
+   {"deploy": "phase target_verify and the layer's state cache builder is not GDNAttentionMetadataBuilder (KDA / Mamba2 / short-conv)", "why": "the hybrid verify generation builds GDN spec-decode state metadata only (prefix_live_vllm_tv STATE_BUILDER_TEXT, OLD efb9aa57)"},
+   {"deploy": "phase target_verify and a cache of the vehicle records a token window", "why": "a verify-only task records no decode window W (prefix_live_vllm_tv STATE_WINDOW_TEXT, OLD efb9aa57)"},
+   {"deploy": "serve flags carry --speculative-config and phases == [decode]", "why": "decode rows of a spec-decode deployment of a hybrid model are spec rows (FD-REFUSAL-VLLM-TV-HYBRID-SPEC-DECODE, layer-ut.md OLD :386-389)"},
+   {"deploy": "prefix caching enabled", "why": "hybrid prefix caching copies states the prefix engine does not model (GLM-5.3-Flash BASELINE_NOISE 60.99): deploy --no-enable-prefix-caching for the freeze (layer-ut.md OLD :80-82, :657-660)"}
+  ]
+ },
+ "frameworks": {"vllm": {"versions_seen": ["0.32.1rc1.dev602+g5d35"], "target_classes": ["Qwen3_5DecoderLayer (linear_attention kinds)"], "quirks_doc": "references/layer-ut.md §6.2 (state caches)"}},
+ "phases_supported": ["decode", "target_verify"],
+ "call": {"args": ["hidden_states", "residual", "positions?"], "order": "from_signature", "kwargs_only": false, "framework_args": {"vllm": []}, "aliases": {}, "returns": "tuple"},
+ "inputs": {
+  "hidden_states": {"role": "stream", "shape": ["T", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true},
+  "residual": {"role": "residual", "shape": ["T", "H"], "dtype": "like:hidden_states", "draw": "mined", "clone_before_call": true, "null_when": "layer_index == 0"},
+  "positions": {"role": "position", "shape": ["T"], "dtype": "int64", "draw": "keep_captured", "optional": true}
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {"name": "linear_state", "path_hint": "linear_attn", "kind": "recurrent", "fmt": "bytes", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "state_layout": "from_capture (facts/kv.json state_layout)", "replay": {"rows": "captured", "page_order": "captured_relative", "restore_before_each_call": true}, "compare": "bytes"}
+  ],
+  "shared_state": [],
+  "deferred_state": null,
+  "in_place": {"may_write": ["hidden_states", "residual"], "must_not_write": []}
+ },
+ "outputs": [
+  {"name": "hidden_states", "shape_like": "hidden_states", "compare": {"rule": "decoder_branch"}},
+  {"name": "residual", "shape_like": "hidden_states", "compare": {"rule": "decoder_residual"}}
+ ],
+ "outputs_derived": [],
+ "compare": {"form": "decoder_residual", "router": "auto", "router_state_guard": "required_when_router", "index_sets": [], "topk_out": false, "_src": "meta.compare.router.state_guard 1 (T17); verify_freeze check_state_guard:3171"},
+ "informativeness": [
+  {"id": "state_carried", "require": "exists step: index >= 1 and state_in.linear_state is not null and state_in.linear_state != steps[0].state_in.linear_state", "at": ["capture", "verify"], "hint": "a sequence that re-seeds the state each step cannot see a kernel that ignores the recurrent state (same argument as docs/direct_layer.md:285-286 fresh_sequence)", "record_only": true, "_status": "new rule, record_only until S2 (signature U-D7)"}
+ ],
+ "negative_controls": {
+  "required_categories": [
+   {"category": "tp_allreduce", "when": "iface.tp > 1", "_src": "plan_controls:1284; QW-I13 fused all-reduce + RMSNorm: skip_all_reduce must also disable the fused gate"},
+   {"category": "norm", "when": "iface.norms >= 1", "_src": "plan_controls:1284 (negate_linear_attn_norm in T16 T17)"},
+   {"category": "router", "when": "iface.router != null", "_src": "plan_controls:1284 wrong_experts (T17)"},
+   {"category": "kv_write@linear_state", "when": "true", "_src": "generic skip_kv_write (verify_freeze CONTROLS:885-893, sequence section); for a state cache the KV-write judge compares bytes (mp_harness correct_kv_bytes:1675, differ == 0)"},
+   {"category": "tv", "when": "'target_verify' in task.phases", "_src": "vllm_tv pinned control tv_decode_metadata (verify_freeze _vllm_tv_control_pin, any_check=False); tv_skip_last_kv_slot is not applicable to a state cache (cases_vllm_tv.control_not_applicable). MKSYNC"},
+   {"category": "tv_state", "when": "'target_verify' in task.phases", "_src": "OLD efb9aa57 hybrid verify: verify_freeze VLLM_TV_STATE_CONTROLS judged on every meta.vllm_tv.hybrid task with a target-layer state cache (always, for this family). MKSYNC"}
+  ],
+  "controls": [
+   {"id": "tv_decode_metadata", "category": "tv", "target": "framework:attn_metadata", "kind": "custom", "params": {}, "checks": ["eager", "random", "sequence"], "required": true, "when": "'target_verify' in task.phases", "_src": "cases_vllm_tv control (a state builder gets a host is_prefilling, as the worker); OLD CONTROL_CHECKS"},
+   {"id": "tv_state_accepted", "category": "tv_state", "target": "pool:linear_state", "kind": "custom", "params": {}, "checks": ["eager", "random", "sequence"], "required": true, "when": "'target_verify' in task.phases", "_src": "cases_vllm_tv STATE_CONTROL (accepted a -> a % Q + 1); body: the hook's control_body('tv_state_accepted') = vllm_tv_guard.state_accepted"},
+   {"id": "tv_state_columns", "category": "tv_state", "target": "pool:linear_state", "kind": "custom", "params": {}, "checks": ["eager", "random", "sequence"], "required": true, "when": "'target_verify' in task.phases", "_src": "cases_vllm_tv STATE_CONTROL (the Q state columns rotated in the block table); body: vllm_tv_guard.state_columns"}
+  ]
+ },
+ "param_aliases": {},
+ "vehicle": {"min_layers_after_target": 0},
+ "facts_required": [
+  {"file": "kv.json", "keys": ["caches[0].state_layout"], "about": "in-page conv / ssm layout; OLD guard_record recorded it"},
+  {"file": "verify.json", "when": "'target_verify' in task.phases", "keys": ["q_per_req", "layer_builders"], "about": "vllm_tv chain verify facts (hybrid verify generation)"},
+  {"file": "kv.json", "when": "'target_verify' in task.phases", "keys": ["caches[0].state"], "about": "facts_writer marks the Mamba-style state cache (state: true); the tv state control plan selects by it (OLD facts.py efb9aa57)"}
+ ],
+ "contract_hints": {"recipes": ["linear_attn_gdn", "dense_mlp", "moe_routed"]},
+ "probe_hints": [
+  {"name": "mixer_out", "after": "linear-attention output", "observe": {"fn": "linear_attn", "site_by": "meta.stage_boundaries_captured"}, "carries": [], "state_write": false, "why": "observed natively"},
+  {"name": "state_write", "after": "recurrent state update of the current token", "observe": {"fn": "kv_entries(env, step)['linear_state']", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5; OLD per-cache probe did not settle whether the recurrent state is modelled end to end (regression_plan.md §4: partial)"},
+  {"name": "router_logits", "after": "router gate (MoE kinds)", "observe": {"fn": "mlp.gate", "site_by": "meta.compare.router.module"}, "carries": [], "state_write": false, "why": "discrete decision"}
+ ],
+ "pitfalls": [
+  "QW-I2: a near-tie alternative call must start from the pre-call state and restore the post-primary state afterwards, on both legs; else the second call reads a state the first already advanced.",
+  "QW-I3: Qwen3.5 refs books ~45 GB per rank; set MK_RANK_MAX_FILE_MB.",
+  "HYB-TV (OLD efb9aa57): a hybrid model's tv task is verify-only; every verify step of a state cache is a spec-decode build (accepted 1 after the prefill, Q after a verify step; drafts Q - 1; Q distinct state columns). Never freeze a plain decode row next to a spec deployment.",
+  "QW-I13: AITER fused all-reduce + gemma RMSNorm hides the TP all-reduce from the skip_all_reduce patch: the control must turn off the fused gate too, else it is hollow."
+ ]
+}

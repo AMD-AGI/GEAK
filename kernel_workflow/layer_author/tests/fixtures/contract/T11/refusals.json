@@ -1,0 +1,60 @@
+{
+ "schema": "mk_refusals/1",
+ "refusals": [
+  {
+   "what": "expert parallel",
+   "reason": "the stages assume TP-sharded experts (each rank holds 256 experts x its 1024-wide intermediate shard) and a per-rank partial output; EP changes the expert placement and the combine",
+   "fallback": "native"
+  },
+  {
+   "what": "speculative decoding (verify / draft steps)",
+   "reason": "the task was frozen for decode only (meta.mt phases ['decode']); multi-token verify rows, tree verify and the MTP draft layer are not covered",
+   "fallback": "native"
+  },
+  {
+   "what": "prefill / chunked prefill / extend steps",
+   "reason": "only decode steps (one query token per request) were captured; the sparse MHA prefill path (use_sparse_mha) is not a stage",
+   "fallback": "native"
+  },
+  {
+   "what": "widths other than 1 and 4",
+   "reason": "widths_feasible = [1, 4], the frozen decode widths",
+   "fallback": "native"
+  },
+  {
+   "what": "contexts above 8193 tokens",
+   "reason": "captured contexts reach 8193 tokens (max_model_len 8456); longer contexts were not checked",
+   "fallback": "native"
+  },
+  {
+   "what": "fp8 KV cache (kv_cache_dtype fp8 / fp8_ds_mla / nvfp4_ds_mla)",
+   "reason": "the stages model the bf16 latent cache (kv_cache_dtype auto); fp8 caches change the cache write, the query packing (quantize_mqa) and the attention kernel",
+   "fallback": "native"
+  },
+  {
+   "what": "other quantization formats",
+   "reason": "the stages model fp8 e4m3fnuz block-scaled [128,128] weights with dynamic 1x128 activation quant (GLM-5.1-FP8); fp4 / int / per-tensor schemes are not covered",
+   "fallback": "native"
+  },
+  {
+   "what": "AITER MoE / AITER linear / AITER custom all-reduce enabled",
+   "reason": "the contract follows the frozen regime (VLLM_ROCM_USE_AITER_MOE=0, VLLM_ROCM_USE_AITER_LINEAR=0, VLLM_ROCM_USE_AITER_CUSTOM_AR=0); other backends round differently (fused AR + RMSNorm, aiter fp8 MoE)",
+   "fallback": "native"
+  },
+  {
+   "what": "decode context parallel (DCP) / prefill context parallel (PCP)",
+   "reason": "the indexer and attention stages assume every rank holds the whole KV cache",
+   "fallback": "native"
+  },
+  {
+   "what": "LoRA",
+   "reason": "no adapter path in the stages",
+   "fallback": "native"
+  },
+  {
+   "what": "pipeline parallel boundary layers",
+   "reason": "the layer output is a per-rank partial summed by the next layer's input all-reduce; a PP boundary reduces it differently",
+   "fallback": "native"
+  }
+ ]
+}

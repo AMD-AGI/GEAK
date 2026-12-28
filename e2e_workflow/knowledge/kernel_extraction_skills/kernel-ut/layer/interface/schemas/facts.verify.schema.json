@@ -1,0 +1,105 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.verify",
+ "title": "facts/verify.json",
+ "description": "The target_verify batch the capture recorded (mk.facts/1). Reader: ut_gates.verify_fact_problems (all keys below); direct_gate.phase_supported (presence).",
+ "type": "object",
+ "required": [
+  "schema",
+  "phase",
+  "framework",
+  "spec_algorithm",
+  "q_per_req",
+  "topk",
+  "ragged_verify_mode",
+  "seq_lens_semantics",
+  "num_reqs",
+  "widths",
+  "source"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "phase": {
+   "type": "string",
+   "const": "target_verify"
+  },
+  "framework": {
+   "type": "string",
+   "description": "== meta.framework.name (framework-keyed)"
+  },
+  "spec_algorithm": {
+   "type": "string"
+  },
+  "spec_input_class": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "'<module>:<class>' (required when framework is sglang)"
+  },
+  "q_per_req": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "draft_token_num": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "topk": {
+   "type": "integer"
+  },
+  "gamma": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "ragged_verify_mode": {
+   "type": "string"
+  },
+  "seq_lens_semantics": {
+   "type": "string",
+   "description": "prefix_plus_q | prefix_excl_q: whether seq_lens include the Q verify tokens",
+   "enum": [
+    "prefix_plus_q",
+    "prefix_excl_q"
+   ]
+  },
+  "seq_lens_cpu_includes_q": {
+   "type": "boolean"
+  },
+  "backend_self_adds_q": {
+   "type": "boolean"
+  },
+  "num_reqs": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   }
+  },
+  "widths": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   }
+  },
+  "source": {
+   "type": "object",
+   "required": [
+    "meta_mt_verify"
+   ],
+   "properties": {
+    "meta_mt_verify": {
+     "type": "object"
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

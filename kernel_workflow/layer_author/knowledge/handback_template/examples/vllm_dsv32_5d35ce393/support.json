@@ -1,0 +1,14 @@
+{
+ "phases": ["decode", "target_verify"],
+ "widths": [1, 4, 16],
+ "max_context": 8192,
+ "tp": [2],
+ "ep": [1],
+ "required_gpu_count": 2,
+ "dtypes": {"activations": "bf16", "weights": "fp8 e4m3fnuz block 128x128", "kv_cache": "bf16 MLA latent 576, page 16; indexer K uint8 132, page 16"},
+ "layers": [1, 2],
+ "cases": [{"phase": "decode", "width": 1, "q_per_req": 1}, {"phase": "decode", "width": 4, "q_per_req": 1},
+           {"phase": "target_verify", "width": 4, "q_per_req": 4}, {"phase": "target_verify", "width": 16, "q_per_req": 4}],
+ "refusals": ["prefill / mixed / chunked prefill", "target_verify Q != 4", "tp != 2",
+              "the MTP draft block (same class DeepseekV32DecoderLayer, layer_idx 78 = num_hidden_layers) and every other layer not in layers"]
+}

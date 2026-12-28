@@ -1,0 +1,11 @@
+{
+  "schema": "mk.facts/1",
+  "multi_cache": false,
+  "caches": [
+    {
+      "key": "model.layers.1.self_attn.attn",
+      "path": "self_attn.attn",
+      "status": null
+    }
+  ]
+}

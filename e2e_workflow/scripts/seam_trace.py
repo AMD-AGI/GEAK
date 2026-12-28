@@ -6,7 +6,6 @@ import functools
 import importlib
 import inspect
 import os
-import socket
 import sys
 import threading
 import types
@@ -51,16 +50,11 @@ def _rank():
     return "unknown"
 
 
-def _host():
-    return socket.gethostname().split(".")[0]
-
-
 def _trace_path(trace_index):
     template = os.environ.get("GEAK_SELECTION_TRACE", "").strip()
     if not template:
         return ""
-    # Multinode: host after pid, as ranks on two machines can share a pid on the shared mount.
-    pid = f"{os.getpid()}.host-{_host()}" if os.environ.get("GEAK_MN_ENGINE") else os.getpid()
+    pid = os.getpid()
     if "{pid}" in template or "{rank}" in template:
         path = template.format(pid=pid, rank=_rank())
     else:

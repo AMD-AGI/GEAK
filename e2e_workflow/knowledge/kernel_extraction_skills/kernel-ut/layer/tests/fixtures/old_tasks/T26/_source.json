@@ -1,0 +1,12 @@
+{
+ "task": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3/mk/la_vtv_G1_q4/eval/layers/la_vtv_G1_q4_dense_tp2_task",
+ "row": "T26 la_vtv_G1_q4 (vLLM 0.32 GLM-5.1-FP8 dense layer 1, decode + target_verify MTP Q 4, meta.vllm_tv tv1)",
+ "ut_manifest.json": "copied as cases.json (D-4)",
+ "copied": ["meta.json", "freeze_spec.json", "facts/verify.json", "layer_weights/rank0.json -> layer_weights_rank0.json",
+            "controls/controls.json", "controls/<name>/mk_adapter.py -> controls/adapters/<name>.py.txt"],
+ "reduced": {
+  "facts/kv.json": "value_profile / profiles / pools / rms dropped (the tv control plan reads the cache geometry only)",
+  "ref_summary_rank0.json": "layer/tools/ref_summary.summarize of cache/ref.rank0.aeae780de6440ea69800.pt, boundary entries emptied ({} per call), extra.kv_caches of step 0 only (key / path / cls / spec / legacy / layer_name / attn_module / metadata_cls); plan_controls gives the same controls as with the full summary",
+  "model_config.json": "/nfs/data/GLM-5.1-FP8/config.json without quantization_config"
+ }
+}

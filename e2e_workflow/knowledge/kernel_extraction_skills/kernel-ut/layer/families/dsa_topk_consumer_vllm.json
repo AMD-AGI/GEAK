@@ -1,0 +1,332 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "dsa_topk_consumer_vllm",
+ "_s1d_note": "S1d: copied from mks0b/families/stk.json; file renamed to the family id (loader rule F-L2: file name == family id). No row of the 26-row campaign uses this family; it is validated only by a re-freeze (S2 optional) or S4. mks0b note kept below.",
+ "_mks0b_note": "S0b revision of mks0/families/stk.json (route=direct only): stage_boundaries dropped (no stage legs; OLD refusal STG:stk_stage_refusal:162-178 has nothing left to refuse); recipes -> contract_hints; probe_hints added. Facts A1-A46 in mks0/_notes/family_facts.md. Not validated by any code.",
+ "description": "A decoder layer that runs DSA sparse attention over a top-k index set it does NOT compute: the model allocates one int [max_num_batched_tokens, index_topk] buffer, hands it to every decoder layer's constructor, the nearest lower layer that runs its own indexer (the producer) writes rows [:num_tokens] earlier in the same forward, and this layer (the consumer) only reads them. A UT that rebuilds the layer without that buffer replays attention over token 0 x k (the OLD harness zeroed ctor extras, cases_vllm.py ctor_kwargs:346-401). GLM-5.x shared-indexer layers on vLLM.",
+ "applies_to": {
+  "framework": [
+   "vllm"
+  ],
+  "model_type": [
+   "glm_moe_dsa",
+   "deepseek_v32"
+  ],
+  "config_subkeys": [
+   "text_config"
+  ],
+  "layer_role": {
+   "name": "topk_consumer",
+   "when": [
+    {
+     "cfg": "indexer_types[j]",
+     "eq": "shared"
+    },
+    {
+     "cfg": "index_topk_pattern[j]",
+     "eq": "S",
+     "guard": "cli_factor is null or cli_factor == 1"
+    }
+   ]
+  },
+  "layer_index_min": 1,
+  "refuse_when": [
+   {
+    "deploy": "phase == 'target_verify'",
+    "why": "vLLM verify replay of a consumer layer is not modelled (MTP row permutation), CVS:verify_phase:285-288"
+   },
+   {
+    "deploy": "producer unresolvable",
+    "why": "no lower layer runs its own indexer (CVS:producer_of:190-199)"
+   }
+  ],
+  "_open": "model_type list: OLD keyed the role on config fields only, not model_type; the two ids here are the GLM-5.3 config's (unverified in S0)."
+ },
+ "frameworks": {
+  "vllm": {
+   "versions_seen": [
+    "0.32.1rc1 (w3-rb-vllm032)"
+   ],
+   "target_classes": [
+    "vllm.models.deepseek_v32.amd.model:DeepseekV32DecoderLayer"
+   ],
+   "quirks_doc": "skills/layer-ut/quirks/vllm-0.32.md (sparse-MLA builder shared buffers: rebuild metadata per batch; remapped_buf/remapped_epoch memo invalidation)"
+  }
+ },
+ "phases_supported": [
+  "decode"
+ ],
+ "call": {
+  "args": [
+   "positions",
+   "hidden_states",
+   "residual"
+  ],
+  "kwargs_only": false,
+  "framework_args": [],
+  "aliases": {},
+  "returns": "tuple"
+ },
+ "inputs": {
+  "positions": {
+   "role": "position",
+   "shape": [
+    "T"
+   ],
+   "dtype": "int64",
+   "draw": "keep_captured"
+  },
+  "hidden_states": {
+   "role": "stream",
+   "shape": [
+    "T",
+    "H"
+   ],
+   "dtype": "bf16",
+   "draw": "mined",
+   "clone_before_call": true
+  },
+  "residual": {
+   "role": "residual",
+   "shape": [
+    "T",
+    "H"
+   ],
+   "dtype": "bf16",
+   "draw": "mined",
+   "clone_before_call": true
+  }
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {
+    "name": "mla",
+    "path_hint": "self_attn (MLA latent cache of the layer)",
+    "kind": "paged",
+    "fmt": "from_capture",
+    "page_size": "from_capture",
+    "entries_per_block": "from_capture",
+    "layout": "from_capture",
+    "replay": {
+     "rows": "captured",
+     "page_order": "captured_relative"
+    },
+    "compare": "kv_write",
+    "single_cache": true
+   }
+  ],
+  "shared_state": [
+   {
+    "name": "topk_indices_buffer",
+    "origin": "ctor_kwarg",
+    "share": "model_wide",
+    "dtype": "int32",
+    "shape": [
+     "max_num_batched_tokens",
+     "index_topk"
+    ],
+    "width_from": "cfg.index_topk",
+    "access": "read_only",
+    "rows": "[:num_tokens]",
+    "producer": "nearest_lower_with_role(indexer)",
+    "match": {
+     "source": "ctor.extras",
+     "dtype": "int",
+     "rank": 2,
+     "dim1": "index_topk"
+    },
+    "canonical": "sorted_rows_negative_last",
+    "pad": -1,
+    "invariants": [
+     "per row: count(entry >= 0) == min(seq_len, index_topk)",
+     "per row: every entry < seq_len",
+     "per row: seq_len <= index_topk => row[:seq_len] == arange(seq_len)"
+    ],
+    "synth": {
+     "rule": "arange_seq_len_negative_pad",
+     "for": "batches with no recorded rows (fresh_sequence / kv_write cases)",
+     "refuse_if": "seq_len > index_topk"
+    },
+    "capture": {
+     "when": "pre_forward",
+     "slice": "[:num_tokens]",
+     "only_if": "num_tokens <= max(case widths)"
+    },
+    "record_key": "shared_topk_in",
+    "reset": -1,
+    "materialise": {
+     "when": "before_each_call",
+     "tail": -1
+    },
+    "graph": "refill_before_each_replay",
+    "draw": "keep_captured",
+    "require": {
+     "held_by_layer": true,
+     "producer_resolvable": true
+    }
+   }
+  ],
+  "deferred_state": null,
+  "in_place": {
+   "may_write": [],
+   "must_not_write": [
+    "topk_indices_buffer"
+   ]
+  }
+ },
+ "outputs": [
+  {
+   "name": "hidden_states",
+   "shape_like": "hidden_states",
+   "compare": {
+    "rule": "decoder_branch"
+   }
+  },
+  {
+   "name": "residual",
+   "shape_like": "residual",
+   "compare": {
+    "rule": "decoder_residual"
+   }
+  }
+ ],
+ "outputs_derived": [],
+ "compare": {
+  "form": "decoder_residual",
+  "router": "auto",
+  "index_sets": [],
+  "topk_out": false
+ },
+ "informativeness": [
+  {
+   "id": "selecting_step",
+   "require": "exists step: max(seq_lens) > index_topk",
+   "at": [
+    "init",
+    "capture",
+    "verify",
+    "probe"
+   ],
+   "hint": "rows of a request with seq_len <= index_topk are arange: sparse == dense attention, a layer ignoring the buffer passes. Put a decode context >= 2 * index_topk in the grid (CVS:grid_coverage_problem:338-351).",
+   "_s0b": "added 'probe': the probe's fresh/cached sequences must contain a selecting step too, else the probe cannot see the buffer either (proposal, no OLD equivalent: OLD never probed stk1)"
+  }
+ ],
+ "negative_controls": {
+  "required_categories": [
+   "state:topk_indices_buffer"
+  ],
+  "controls": [
+   {
+    "id": "stk_zero",
+    "category": "state:topk_indices_buffer",
+    "target": "shared_state.topk_indices_buffer",
+    "kind": "zero",
+    "params": {},
+    "checks": [
+     "eager",
+     "random",
+     "sequence",
+     "graph_replay?"
+    ],
+    "required": true
+   },
+   {
+    "id": "stk_shift",
+    "category": "state:topk_indices_buffer",
+    "target": "shared_state.topk_indices_buffer",
+    "kind": "shift",
+    "params": {
+     "amount": "max(1, index_topk // 2)",
+     "clamp": "seq_len - 1"
+    },
+    "checks": [
+     "eager",
+     "random"
+    ],
+    "required": true
+   },
+   {
+    "id": "stk_stale",
+    "category": "state:topk_indices_buffer",
+    "target": "shared_state.topk_indices_buffer",
+    "kind": "stale_prev_step",
+    "params": {},
+    "checks": [
+     "random"
+    ],
+    "required": false
+   },
+   {
+    "id": "stk_drop_last",
+    "category": "state:topk_indices_buffer",
+    "target": "shared_state.topk_indices_buffer",
+    "kind": "drop_last",
+    "params": {},
+    "checks": [
+     "random"
+    ],
+    "required": false
+   }
+  ],
+  "_open": "OLD ran the probe on one chosen informative step per rank (CVS:probe:1140-1201) with no per-section list; the checks lists above are an S0 proposal (eager+random at least), to be confirmed against an OLD stk freeze record in S2."
+ },
+ "param_aliases": {},
+ "vehicle": {
+  "min_layers_after_target": 0,
+  "keep_layers": "producer..target"
+ },
+ "facts_required": [
+  {
+   "file": "consumer_topk.rank{r}.json",
+   "keys": [
+    "buffers",
+    "producer",
+    "index_topk",
+    "steps",
+    "informative_steps",
+    "rows_sha256"
+   ]
+  }
+ ],
+ "contract_hints": {
+  "recipes": [
+   "attn_mla_indexed",
+   "moe_routed"
+  ],
+  "_note": "informative; read by skills/layer-contract (was stage_boundaries.recipes in S0)"
+ },
+ "probe_hints": [
+  {
+   "name": "attn_out",
+   "after": "MLA sparse attention over the shared top-k rows (before o_proj / all-reduce)",
+   "observe": {
+    "fn": "self_attn forward output (pre o_proj)",
+    "site_by": "layer.self_attn"
+   },
+   "carries": [
+    "shared_state.topk_indices_buffer"
+   ],
+   "state_write": false,
+   "why": "the first point downstream of where the shared rows enter; a probe build that replays a zero / stale buffer fails J-P3 / J-P6 here instead of passing L1 by luck on short contexts"
+  },
+  {
+   "name": "kv_write",
+   "after": "the layer's MLA latent cache write of the current token",
+   "observe": {
+    "fn": "kv cache rows at the current slots after the native call",
+    "site_by": "state.kv_pools.mla"
+   },
+   "carries": [],
+   "state_write": true,
+   "why": "J-P5: the multi-step probe needs the write as a port (task C item 2, docs/direct_layer.md:89-90)"
+  }
+ ],
+ "pitfalls": [
+  "The OLD generic harness rebuilt every constructor tensor extra as zeros: a consumer layer then attends token 0 x k and still runs. Restore every declared shared state in build_env; the judge's write/read coverage refuses undeclared ctor state.",
+  "Rows of a request with seq_len <= index_topk are arange(seq_len): such steps cannot distinguish reading the buffer from dense attention. Freeze a context >= 2*index_topk.",
+  "vLLM 0.32 ROCm sparse-MLA metadata builders write into long-lived buffers on every build: an earlier batch's metadata points at a later build. Rebuild metadata per batch before each call (quirks doc).",
+  "Under CUDA graphs nothing is copied during capture: refill the rows before every replay, from the batch the graph was captured with.",
+  "Direct probe (S0b): OLD's stage_probe refused stk1 outright (stage_probe.py:_refuse_stk:1158). The task hook's probe_sequences must materialise the shared rows before every probe call (eager and graph) exactly as replay does; a fresh sequence starting at position 0 stays at seq_len <= index_topk for the first index_topk steps, so seed the cached sequence from a selecting captured step."
+ ]
+}

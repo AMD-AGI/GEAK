@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
 TIMEOUT_EXIT_CODE = 124
+# a waiting request from another pid namespace is dropped only when its heartbeat is older than this (seconds)
+REQUEST_STALE_S = 60.0
 
 # Command-line tokens that identify a leaked child of one of our dead leases. A process is
 # reaped only if it is reparented (ppid==1), in our pid namespace, has its cwd under the
@@ -39,6 +41,16 @@ def _orphan_signatures() -> Tuple[str, ...]:
         token.strip() for token in extra.split(",") if token.strip()
     )
 
+
+
+def _open_lock_file(path) -> int:
+    """Open a lock file read-write, creating it only when missing. An existing file is opened WITHOUT O_CREAT: with
+    fs.protected_regular=2 the kernel refuses O_CREAT on a file another uid owns in a sticky world-writable dir
+    (/tmp/team_gpu_locks: root-created lock files, host-side uid -> EACCES; MKE2E T15 optimize lane)."""
+    try:
+        return os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
 
 class GpuRequest:
     def __init__(
@@ -171,16 +183,9 @@ class GpuLease:
         reap_root: Optional[Path] = None,
         reap_interval_s: float = 10.0,
         stale_idle_checker: Optional[Callable[[int], bool]] = None,
-        host_scope: str = "",
     ):
         self.request = request
         self.lock_dir = Path(lock_dir)
-        # A lock dir shared by several machines (a multinode run's lease dir on the shared mount)
-        # needs every file named per host: request/lease liveness is probed through this host's
-        # /proc, so another host's live files would read as dead and be deleted. The GPU lock name
-        # must match mn.py's lease_file (<host>.gpu<N>.lock), which serving legs hold.
-        self.host_scope = host_scope
-        self._file_prefix = f"{host_scope}." if host_scope else ""
         self.wait_timeout_s = max(0.0, float(wait_timeout_s))
         self.poll_interval_s = max(0.001, float(poll_interval_s))
         self.idle_checker = idle_checker
@@ -195,25 +200,15 @@ class GpuLease:
         self._gpu_fds = []
         self._selected_ids = None
         self.lease_id = f"{os.getpid()}-{time.time_ns()}"
-        self.metadata_path = self.lock_dir / f"{self._file_prefix}lease_{self.lease_id}.json"
-        self.request_path = self.lock_dir / f"{self._file_prefix}request_{self.lease_id}.json"
-        # Held (flock) for as long as the request waits: the liveness proof that managers in
-        # other PID namespaces can check, since our pid means nothing to them. Named like the
-        # request json (with_suffix(".lock")), which is how _probe_request_lock finds it.
-        self.request_lock_path = self.lock_dir / f"{self._file_prefix}request_{self.lease_id}.lock"
-        self._request_lock_fd = None
-        self._request = None
+        self.metadata_path = self.lock_dir / f"lease_{self.lease_id}.json"
+        self.request_path = self.lock_dir / f"request_{self.lease_id}.json"
+        self._request_started_ns: Optional[int] = None
         self._metadata = {
             "lease_id": self.lease_id,
             "manager_pid": os.getpid(),
             "pid_namespace": _pid_namespace(),
             "started_at_ns": time.time_ns(),
         }
-
-    def gpu_lock_path(self, gpu_id: int) -> Path:
-        if self.host_scope:
-            return self.lock_dir / f"{self.host_scope}.gpu{gpu_id}.lock"
-        return self.lock_dir / f"gpu_{gpu_id}.lock"
 
     @property
     def selected_ids(self) -> Tuple[int, ...]:
@@ -242,20 +237,16 @@ class GpuLease:
         deadline = time.monotonic() + self.wait_timeout_s
         attempted = False
         rejected_groups = set()
+        self._write_request()
+        # Clear OUR OWN leaked orphans up front so a self-inflicted busy pool does not
+        # turn into a dead-wait to timeout. Foreign/unattributable procs are untouched.
+        self._maybe_reap()
         try:
-            self._open_request()
-            # Clear OUR OWN leaked orphans up front so a self-inflicted busy pool does not
-            # turn into a dead-wait to timeout. Foreign/unattributable procs are untouched.
-            self._maybe_reap()
             while True:
                 if attempted and time.monotonic() >= deadline:
                     self._raise_timeout()
                 attempted = True
-                if not self.request_path.exists():
-                    # Deleted by another manager (gpu_lease.py from before the request lock
-                    # deletes requests from other PID namespaces): restore it unchanged, so it
-                    # keeps its original started_at_ns and its place in the queue.
-                    self._write_request()
+                self._refresh_request()
                 acquired = self._try_acquire_group(excluded=rejected_groups)
                 if acquired:
                     if (
@@ -284,7 +275,7 @@ class GpuLease:
             self.release()
             raise
         finally:
-            self._close_request()
+            self.request_path.unlink(missing_ok=True)
 
     def _maybe_reap(self) -> None:
         if self.reap_root is None:
@@ -343,45 +334,33 @@ class GpuLease:
         temporary.write_text(json.dumps(self._metadata, sort_keys=True))
         os.replace(temporary, self.metadata_path)
 
-    def _open_request(self) -> None:
-        # Lock request_<id>.lock first, then write request_<id>.json. The lock is taken on a
-        # temporary name and renamed into place, so the lock file is never visible unlocked
-        # while we live (the orphan sweep in _is_request_turn relies on that).
-        temporary = self.lock_dir / f"{self.request_lock_path.name}.tmp"
-        self._request_lock_fd = os.open(temporary, os.O_CREAT | os.O_RDWR, 0o666)
-        try:
-            fcntl.flock(self._request_lock_fd, fcntl.LOCK_EX)
-            os.replace(temporary, self.request_lock_path)
-        finally:
-            temporary.unlink(missing_ok=True)  # only left if the rename did not happen
-        self._request = {
+    def _write_request(self) -> None:
+        if self._request_started_ns is None:
+            self._request_started_ns = time.time_ns()
+        request = {
             "request_id": self.lease_id,
             "manager_pid": os.getpid(),
             "pid_namespace": _pid_namespace(),
             "pool_ids": list(self.request.pool_ids),
             "count": self.request.count,
-            "started_at_ns": time.time_ns(),
+            "started_at_ns": self._request_started_ns,
         }
-        self._write_request()
-
-    def _close_request(self) -> None:
-        # The json first, then the lock: a request json whose lock nobody holds is a dead one.
-        self.request_path.unlink(missing_ok=True)
-        fd, self._request_lock_fd = self._request_lock_fd, None
-        if fd is not None:
-            try:
-                self.request_lock_path.unlink(missing_ok=True)
-            finally:
-                os.close(fd)
-
-    def _write_request(self) -> None:
         temporary = self.request_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self._request, sort_keys=True))
+        temporary.write_text(json.dumps(request, sort_keys=True))
         os.replace(temporary, self.request_path)
+
+    def _refresh_request(self) -> None:
+        """Heartbeat of a waiting request: waiters in another pid namespace (another container sharing the lock dir)
+        cannot probe our pid and age our request out by its mtime; re-write it (same start time, same queue place)
+        if it was removed."""
+        try:
+            os.utime(self.request_path)
+        except FileNotFoundError:
+            self._write_request()
 
     def _has_live_stale_overlap(self) -> bool:
         requested = set(self.selected_ids)
-        for path in self.lock_dir.glob(f"{self._file_prefix}lease_*.json"):
+        for path in self.lock_dir.glob("lease_*.json"):
             if path == self.metadata_path:
                 continue
             try:
@@ -411,11 +390,7 @@ class GpuLease:
 
     def _try_acquire_group(self, *, excluded: Optional[set] = None) -> bool:
         excluded = excluded or set()
-        allocator_fd = os.open(
-            self.lock_dir / f"{self._file_prefix}allocator.lock",
-            os.O_CREAT | os.O_RDWR,
-            0o666,
-        )
+        allocator_fd = _open_lock_file(self.lock_dir / "allocator.lock")
         allocator_locked = False
         try:
             try:
@@ -430,11 +405,7 @@ class GpuLease:
                     continue
                 self._selected_ids = candidate
                 for gpu_id in sorted(candidate):
-                    fd = os.open(
-                        self.gpu_lock_path(gpu_id),
-                        os.O_CREAT | os.O_RDWR,
-                        0o666,
-                    )
+                    fd = _open_lock_file(self.lock_dir / f"gpu_{gpu_id}.lock")
                     try:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
@@ -451,15 +422,9 @@ class GpuLease:
             os.close(allocator_fd)
 
     def _is_request_turn(self) -> bool:
-        # Runs under the allocator lock, so every "try a request lock -> delete" below is
-        # serialized with the queue scans of all other managers.
         requested_pool = set(self.request.pool_ids)
-        # Ours counts with its original priority even if its file was just deleted by another
-        # manager (acquire() restores the file on every poll).
-        contenders = [(int(self._request["started_at_ns"]), self.lease_id)]
-        for path in self.lock_dir.glob(f"{self._file_prefix}request_*.json"):
-            if path == self.request_path:
-                continue
+        contenders = []
+        for path in self.lock_dir.glob("request_*.json"):
             try:
                 data = json.loads(path.read_text())
                 manager_pid = int(data["manager_pid"])
@@ -467,52 +432,32 @@ class GpuLease:
                 pool_ids = {int(gpu_id) for gpu_id in data["pool_ids"]}
                 request_id = str(data["request_id"])
                 priority = (int(data["started_at_ns"]), request_id)
-            except OSError:
-                continue  # gone, or unreadable for us: no proof of anything
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
                 path.unlink(missing_ok=True)
                 continue
-            # A request for other GPUs is never touched, whatever state its manager is in.
-            if requested_pool & pool_ids and self._request_is_live(
-                path, manager_pid, namespace, started_at_ns=priority[0]
-            ):
-                contenders.append(priority)
-        # A request lock without its json that nobody holds was left by a manager that died
-        # (or whose json a gpu_lease.py from before the lock deleted). A live manager holds its
-        # lock from before its json exists until after it is gone, so this never hits one.
-        for lock_path in self.lock_dir.glob(f"{self._file_prefix}request_*.lock"):
-            json_path = lock_path.with_suffix(".json")
-            if lock_path != self.request_lock_path and not json_path.exists():
-                _probe_request_lock(json_path)
-        return min(contenders)[1] == self.lease_id
-
-    def _request_is_live(
-        self, path: Path, manager_pid: int, namespace: str, *, started_at_ns: int
-    ) -> bool:
-        """Whether another manager's request still waits; a dead one is deleted."""
-        own_namespace = self._request["pid_namespace"]
-        if namespace == own_namespace and own_namespace != "unknown":
-            # Same PID namespace: judged by its pid, as before. A gpu_lease.py from before the
-            # request lock may be queueing here without one, so the lock must not decide.
-            probed = _pid_namespace_for_pid(manager_pid)
-            if probed is not None or _pid_is_dead(manager_pid):
-                if probed == namespace and _pid_is_live(manager_pid):
-                    return True
-                path.unlink(missing_ok=True)
-                _probe_request_lock(path)  # drops its lock file too, if nobody holds it
-                return False
-            # /proc/<pid>/ns/pid is unreadable (e.g. another user's process): that is no proof
-            # of death, so judge it like a request from another namespace.
-        # Another PID namespace: its pid means nothing here, the lock its manager holds does.
-        held = _probe_request_lock(path)
-        if held is not None:
-            return held
-        # No lock file: a gpu_lease.py from before the request lock. It queues like any other
-        # request until it is older than twice our own wait limit; then it is stale.
-        if time.time_ns() - started_at_ns <= 2e9 * self.wait_timeout_s:
-            return True
-        path.unlink(missing_ok=True)
-        return False
+            if namespace == _pid_namespace():
+                if _pid_namespace_for_pid(manager_pid) != namespace or not _pid_is_live(
+                    manager_pid
+                ):
+                    path.unlink(missing_ok=True)
+                    continue
+            else:
+                # Another container: its pid cannot be probed from here (deleting it on that ground made two
+                # containers delete each other's requests, after which nobody was next in line). Age it out only
+                # when its heartbeat (mtime, refreshed every poll) is older than REQUEST_STALE_S.
+                try:
+                    age = time.time() - path.stat().st_mtime
+                except OSError:
+                    continue
+                if age > max(REQUEST_STALE_S, 20 * self.poll_interval_s):
+                    path.unlink(missing_ok=True)
+                    continue
+            if requested_pool & pool_ids:
+                contenders.append((priority, request_id))
+        if not contenders:
+            return False
+        _, winner = min(contenders)
+        return winner == self.lease_id
 
 
 def _read_int(path: Path) -> Optional[int]:
@@ -542,41 +487,6 @@ def _pid_is_live(pid: int) -> bool:
         return suffix.strip().split()[0] != "Z"
     except (OSError, IndexError):
         return False
-
-
-def _pid_is_dead(pid: int) -> bool:
-    """Proof of death: /proc/<pid> is gone or a zombie. An unreadable process is not dead."""
-    try:
-        suffix = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1]
-    except (FileNotFoundError, ProcessLookupError):
-        return True
-    except (OSError, IndexError):
-        return False
-    return suffix.split()[:1] == ["Z"]
-
-
-def _probe_request_lock(request_path: Path) -> Optional[bool]:
-    """Probe the lock a waiting manager holds on request_<id>.lock; call under the allocator lock.
-
-    None: no lock file (a gpu_lease.py from before the request lock). True: held, so its manager
-    is alive. False: nobody holds it, so its manager is gone; the request json is then deleted,
-    followed by the lock file.
-    """
-    lock_path = request_path.with_suffix(".lock")
-    try:
-        fd = os.open(lock_path, os.O_RDONLY)
-    except OSError:
-        return None
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
-        request_path.unlink(missing_ok=True)
-        lock_path.unlink(missing_ok=True)
-        return False
-    finally:
-        os.close(fd)
 
 
 def _proc_ppid(pid: int) -> Optional[int]:
@@ -699,7 +609,6 @@ def run_command(
     reap_root: Optional[Path] = None,
     stale_idle_checker: Optional[Callable[[int], bool]] = None,
     use_log: Optional[Path] = None,
-    host_scope: str = "",
 ) -> int:
     if not command:
         raise ValueError("command must not be empty")
@@ -728,7 +637,6 @@ def run_command(
             idle_checker=idle_checker,
             reap_root=reap_root,
             stale_idle_checker=stale_idle_checker,
-            host_scope=host_scope,
         ) as lease:
             visible = ",".join(str(gpu_id) for gpu_id in lease.selected_ids)
             if use_log is not None:
@@ -943,14 +851,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("GEAK_GPU_LOCK_DIR", "/tmp/team_gpu_locks"),
     )
     run.add_argument(
-        "--host-scope",
-        default="",
-        help=(
-            "name every lock/lease file after this host (<host>.gpu<N>.lock, "
-            "<host>.lease_*.json, ...); required when the lock dir is shared by machines"
-        ),
-    )
-    run.add_argument(
         "--reap-root",
         default=os.environ.get("GEAK_GPU_REAP_ROOT"),
         help=(
@@ -1063,7 +963,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             reap_root=Path(args.reap_root) if args.reap_root else None,
             stale_idle_checker=stale_idle_checker,
             use_log=Path(args.use_log) if args.use_log else None,
-            host_scope=args.host_scope,
         )
     except CommandStartError as error:
         print(f"ERROR: {error}", file=sys.stderr)

@@ -1,0 +1,23 @@
+{
+ "schema": "mk.layer_iface/1",
+ "family": "decoder_residual_1pool",
+ "family_sha": "0000000000000000000000000000000000000000000000000000000000000000",
+ "framework": {"name": "vllm", "commit": "5d35ce393", "image_digest": "sha256:fixture", "gfx": "gfx942"},
+ "layer": {"target_callable": "vllm.model_executor.models.qwen3:Qwen3DecoderLayer.forward",
+           "class": "vllm.model_executor.models.qwen3:Qwen3DecoderLayer", "index": 1, "prefix": "model.layers.1"},
+ "call": {"positional": ["positions", "hidden_states", "residual"], "framework_args": [], "returns": "tuple"},
+ "inputs": {"positions": {"shape": [4], "dtype": "int64"},
+            "hidden_states": {"shape": [4, 5120], "dtype": "bfloat16"},
+            "residual": {"shape": [4, 5120], "dtype": "bfloat16"}},
+ "pools": [{"name": "attn", "path": "self_attn.attn", "kind": "paged", "fmt": "bf16", "page_size": 16,
+            "entries_per_block": 16}],
+ "state": {"shared": [], "deferred": null},
+ "outputs": [{"name": "hidden_states", "shape": [4, 5120], "dtype": "bfloat16"},
+             {"name": "residual", "shape": [4, 5120], "dtype": "bfloat16"}],
+ "compare": {"form": "decoder_residual", "router": null, "index_sets": [], "topk_out": false},
+ "iface": {"tp": 2, "norms": 2, "router": null, "kv_fp8": false, "attention_sink": false, "attn_output_gate": false,
+           "own_indexer": false, "hash_router": false},
+ "refusals_checked": [{"why": "SGLang linear-attention / state-cache layer is refused (QW-I8, layer-ut.md OLD :84-86)",
+                       "holds": false, "evidence": "framework vllm"}],
+ "probe_observed": []
+}

@@ -1,0 +1,183 @@
+{
+ "_what": "Validated deterministic-reference env combos for a Freeze (USER_DECISIONS F7, QW-I9 class): served framework + model where AITER kernels make the native reference process-nondeterministic and turning the listed switches off was VALIDATED (native noise 0.0, verify PASS). Method knowledge, not judged: references/layer-ut.md section 9 says how to use it (suggest_env -> scaffold --env, the AITER-on production env -> --speed-env; drop_flags / serve_flags -> the run regime's serve flags). The KUT judge refuses meta.freeze_overrides source=deterministic (ut_gates S11r: this table is not in the judge).",
+ "_written_for": "each row's written_for (framework build / image the evidence was measured on). A row says nothing about another build: on a different framework or AITER version measure the native noise first.",
+ "_source": "REPRO_COMBOS + U3_WHEN of kernel_workflow/layer_author/skills/layer-contract/tools/aiter_env.py @c3832199 (moved here by MKSLIM3-T4; data unchanged, test_aiter_repro_combos.py), = OLD feat/geak_monokernel_pr @044c6464 kernel_workflow/layer/scripts/aiter_env.py:178-207; u3_rules = OLD doctor_rules.py:223-236 VERDICT_REINIT_PINNED[*].when (freeze_doctor's automatic AITER-off re-init; no freeze_doctor in this tree).",
+ "_match": "a row matches a model config when one of model_types is config.json model_type at the top level or in text_config / language_config / llm_config, or architectures[0] is in architectures; and, when quant is set, quantization_config.quant_method (same levels, lower case) equals it. gfx (when non-empty): validated only there. u3 false: no automatic AITER-off re-init rescues the combo (PD4). For vLLM the suggestion applies only when VLLM_ROCM_USE_AITER is on ('1' / 'true'); a row whose suggest_env is already all set is satisfied.",
+ "_not_listed": "known negatives: GLM-5.1 ca4 on SGLang (capture fails with AITER off), stock-1126 DeepSeek-V4 (weight load fails); untried: MiMo, MM-I3. No env is suggested for them.",
+ "_rederive": "after a framework / AITER / image bump, a row is unverified for the new build. Re-derive: freeze the layer in the AITER-on deployment regime and read the native noise (mkut capture / smoke BASELINE_NOISE vs tol); if it is above tol, re-freeze with the row's suggest_env in --env (+ serve_flags) and the AITER-on env in --speed-env, and require native noise 0.0 and a verify PASS. Then APPEND a row (new key, written_for = the exact framework version + image + gfx + aiter version, evidence = task path, noise numbers, verdict); never edit an existing row's evidence; a combo that no longer reproduces gets a new row or a _not_listed entry, not a silent change. Rows are only ever appended (OLD U3 pins cite rows by index).",
+ "rows": [
+  {
+   "key": "sglang-repro-0",
+   "framework": "sglang",
+   "index": 0,
+   "model_types": [
+    "qwen3_5",
+    "qwen3_5_text",
+    "qwen3_5_moe",
+    "qwen3_5_moe_text"
+   ],
+   "architectures": [],
+   "quant": null,
+   "gfx": [],
+   "suggest_env": {
+    "SGLANG_USE_AITER": "0"
+   },
+   "drop_flags": [],
+   "serve_flags": [],
+   "u3": true,
+   "written_for": "SGLang build '1126' as named in the evidence (unverified: probably 0.5.23.dev20261126+g512127045d, the MKE2E build of layer-contract examples/sglang/draft_facts_sglang.py; confirm from the frozen task's meta.framework); AITER version unrecorded",
+   "evidence": "Qwen3.5-27B-FP8 full_dense / 35B-A3B full_moe on SGLang 1126: AITER FP8 linear 1-2.6 % process-nondeterministic (native noise 0.0862 / 0.0094); with SGLANG_USE_AITER=0 noise 0.0 (QW-I9 class)"
+  },
+  {
+   "key": "sglang-repro-1",
+   "framework": "sglang",
+   "index": 1,
+   "model_types": [
+    "minimax_m3",
+    "minimax_m3_vl"
+   ],
+   "architectures": [],
+   "quant": null,
+   "gfx": [],
+   "suggest_env": {
+    "SGLANG_USE_AITER": "0"
+   },
+   "drop_flags": [],
+   "serve_flags": [],
+   "u3": true,
+   "written_for": "SGLang build '1126' as named in the evidence (unverified: probably 0.5.23.dev20261126+g512127045d, the MKE2E build of layer-contract examples/sglang/draft_facts_sglang.py; confirm from the frozen task's meta.framework); AITER version unrecorded",
+   "evidence": "MiniMax-M3-MXFP8 sparse_moe on SGLang 1126: AITER MXFP8 MoE 2-37 % apart run to run; with SGLANG_USE_AITER=0 noise 0.0 and verify_freeze PASS"
+  },
+  {
+   "key": "sglang-repro-2",
+   "framework": "sglang",
+   "index": 2,
+   "model_types": [
+    "qwen3_moe"
+   ],
+   "architectures": [],
+   "quant": null,
+   "gfx": [],
+   "suggest_env": {
+    "SGLANG_USE_AITER": "0"
+   },
+   "drop_flags": [],
+   "serve_flags": [],
+   "u3": true,
+   "written_for": "SGLang build '1126' as named in the evidence (unverified: probably 0.5.23.dev20261126+g512127045d, the MKE2E build of layer-contract examples/sglang/draft_facts_sglang.py; confirm from the frozen task's meta.framework); AITER version unrecorded",
+   "evidence": "Qwen3-30B-A3B moe on SGLang 1126 (QW-I9): with SGLANG_USE_AITER=0 PASS, noise 0.0"
+  },
+  {
+   "key": "vllm-repro-0",
+   "framework": "vllm",
+   "index": 0,
+   "model_types": [
+    "glm_moe_dsa"
+   ],
+   "architectures": [],
+   "quant": "fp8",
+   "gfx": [],
+   "suggest_env": {
+    "VLLM_ROCM_USE_AITER_LINEAR": "0",
+    "VLLM_ROCM_USE_AITER_MOE": "0"
+   },
+   "drop_flags": [],
+   "serve_flags": [],
+   "u3": true,
+   "written_for": "vLLM 0.32 as named in the evidence (unverified: probably 0.32.1rc1+g5d35ce393, layer/examples/README.md WRITTEN FOR; confirm from the frozen task's meta.framework); AITER version unrecorded",
+   "evidence": "GLM-5.1-FP8 moe on vLLM 0.32: with VLLM_ROCM_USE_AITER_LINEAR=0 VLLM_ROCM_USE_AITER_MOE=0 PASS (nightly: + VLLM_ROCM_USE_AITER_CUSTOM_AR=0)"
+  },
+  {
+   "key": "glm5next-gfx942-vllm",
+   "framework": "vllm",
+   "index": 1,
+   "model_types": [
+    "glm5_next",
+    "glm5_next_text"
+   ],
+   "architectures": [
+    "Glm5NextForConditionalGeneration"
+   ],
+   "quant": null,
+   "gfx": [
+    "gfx942"
+   ],
+   "suggest_env": {
+    "VLLM_ROCM_USE_AITER_MOE": "0",
+    "VLLM_ROCM_USE_AITER_LINEAR": "0",
+    "MK_SORTED_MOE_TOPK": "1"
+   },
+   "drop_flags": [
+    "--enable-prefix-caching"
+   ],
+   "serve_flags": [
+    "--no-enable-prefix-caching"
+   ],
+   "u3": false,
+   "written_for": "image vllm-openai-rocm nightly-rocm101-70b67cf8 (2026-11-30), gfx942, TP4 (from the evidence); AITER version unrecorded",
+   "evidence": "GLM-5.3-Flash kda_moe layer 4, TP4 gfx942, image vllm-openai-rocm nightly-rocm101-70b67cf8 (2026-11-30): BASELINE_NOISE 0.0, FREEZE_VERIFY PASS; the AITER deployment regime (AITER MoE / linear on, prefix caching on) gave BASELINE_NOISE 60.99 (tol 0.02)",
+   "note": "lm 18206da3 / 78e84d1d (public GEAK, verified entry glm5next-gfx942-vllm); docs/framework_versions.md nightly-rocm101-70b67cf80 GLM-5.3-Flash row. The evidence is the 2026-11-30 DECODE freeze, measured before lm 78e84d1d with the cases_vllm.py bytes this tree pins (lm b2e6c88e == pr 5715de8f), i.e. with the pinned MK_SORTED_MOE_TOPK sort and without lm's tie-breaking stable_topk. lm's later k=5 MTP verify evidence (which needed stable_topk) is not claimed: that task is lm-form / hybrid verify, refused in this tree; the tie-break exists only as the tv2 moe_topk_stable sidecar (opt-in, non-hybrid target_verify)."
+  }
+ ],
+ "u3_rules": {
+  "FD-AITER-OFF-REINIT": [
+   {
+    "framework": [
+     "sglang"
+    ]
+   },
+   {
+    "model_arch_suffix": [
+     "Qwen3MoeForCausalLM",
+     "Qwen3_5ForConditionalGeneration",
+     "Qwen3_5MoeForConditionalGeneration",
+     "Qwen3_5ForCausalLM",
+     "Qwen3_5MoeForCausalLM",
+     "MiniMaxM3SparseForConditionalGeneration"
+    ]
+   },
+   {
+    "spec_lacks": [
+     "env.SGLANG_USE_AITER",
+     "speed_baseline_env",
+     "doctor_reinit"
+    ]
+   }
+  ],
+  "FD-AITER-OFF-REINIT-VLLM": [
+   {
+    "framework": [
+     "vllm"
+    ]
+   },
+   {
+    "model_arch_suffix": [
+     "GlmMoeDsaForCausalLM"
+    ]
+   },
+   {
+    "model_quant": [
+     "fp8"
+    ]
+   },
+   {
+    "spec_eq": {
+     "kind": "moe"
+    }
+   },
+   {
+    "spec_eq": {
+     "env.VLLM_ROCM_USE_AITER": "1"
+    }
+   },
+   {
+    "spec_lacks": [
+     "env.VLLM_ROCM_USE_AITER_LINEAR",
+     "env.VLLM_ROCM_USE_AITER_MOE",
+     "speed_baseline_env",
+     "doctor_reinit"
+    ]
+   }
+  ]
+ }
+}

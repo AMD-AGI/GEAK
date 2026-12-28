@@ -1,0 +1,141 @@
+{
+ "params": {
+  "self_attn.qkv_proj.weight": [
+   [
+    5120,
+    5120
+   ],
+   "bfloat16",
+   [
+    5120,
+    1
+   ]
+  ],
+  "self_attn.o_proj.weight": [
+   [
+    5120,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.q_norm.weight": [
+   [
+    128
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.k_norm.weight": [
+   [
+    128
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "mlp.gate_up_proj.weight": [
+   [
+    25600,
+    5120
+   ],
+   "bfloat16",
+   [
+    5120,
+    1
+   ]
+  ],
+  "mlp.down_proj.weight": [
+   [
+    5120,
+    12800
+   ],
+   "bfloat16",
+   [
+    12800,
+    1
+   ]
+  ],
+  "input_layernorm.weight": [
+   [
+    5120
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "post_attention_layernorm.weight": [
+   [
+    5120
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ]
+ },
+ "buffers": {
+  "self_attn.rotary_emb.cos_sin_cache": [
+   [
+    40960,
+    128
+   ],
+   "bfloat16",
+   [
+    128,
+    1
+   ]
+  ],
+  "self_attn.attn._k_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.attn._v_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.attn._q_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.attn._prob_scale": [
+   [],
+   "float32",
+   []
+  ]
+ },
+ "attrs": {
+  "self_attn.attn.kv_cache": [
+   [
+    0
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.attn._k_scale_cpu": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.attn._v_scale_cpu": [
+   [],
+   "float32",
+   []
+  ]
+ },
+ "deep": {},
+ "layer_class": "vllm.model_executor.models.qwen3:Qwen3DecoderLayer",
+ "nbytes": 498094616
+}

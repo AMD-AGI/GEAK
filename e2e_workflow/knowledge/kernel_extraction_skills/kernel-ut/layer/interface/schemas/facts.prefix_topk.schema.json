@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.prefix_topk",
+ "title": "facts/prefix_topk.json",
+ "description": "Prefix top-k pin (hook method record; read by the task's own hooks, not by fixed code).",
+ "type": "object",
+ "required": [],
+ "properties": {
+  "schema": {
+   "type": "string"
+  },
+  "declaration": {
+   "type": "object"
+  },
+  "ranks": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

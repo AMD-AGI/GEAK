@@ -1,0 +1,44 @@
+{
+ "schema": "mk.facts/1",
+ "multi_cache": true,
+ "seq_lens_source": "model.layers.3.self_attn.attn",
+ "caches": [
+  {
+   "key": "model.layers.3.self_attn.attn",
+   "block_size": 64,
+   "page_shape": [
+    64,
+    576
+   ],
+   "page_dtype": "bfloat16",
+   "value_format": "bf16",
+   "registered_by_prefix": false,
+   "window": null,
+   "kv_block_dim": 0,
+   "tokens_per_entry": 1,
+   "entries_per_block": 64,
+   "path": "self_attn",
+   "cls": "vllm.models.deepseek_v32.amd.rocm:DeepseekV32MLAAttention",
+   "value_profile": {
+    "_reduced": true
+   }
+  },
+  {
+   "key": "model.layers.3.self_attn.indexer.k_cache",
+   "block_size": 64,
+   "page_shape": [
+    64,
+    132
+   ],
+   "page_dtype": "uint8",
+   "value_format": "bytes:uint8",
+   "registered_by_prefix": false,
+   "window": null,
+   "kv_block_dim": 0,
+   "tokens_per_entry": 1,
+   "entries_per_block": 64,
+   "path": "self_attn.indexer.k_cache",
+   "cls": "vllm.models.deepseek_v32.amd.rocm:DeepseekV32ROCmIndexerCache"
+  }
+ ]
+}

@@ -1,0 +1,11 @@
+{
+ "schema": "mk.ut_manifest/1",
+ "_doc": "The case manifest (OLD ut_manifest.json schema, DESIGN_DELTAS D-4). The agent fills layer_cases / sequence / inputs from the freeze spec; ut_gates S14 judges it (MIN_STEPS, EAGER_PER_SIG, SLACK in judge/CONSTANTS.json).",
+ "dims": ["regime", "width", "ctx"],
+ "seed": 0,
+ "input_source": "prefix",
+ "layer_cases": [],
+ "sequence": {"steps": 5, "min_steps": 4, "from": null},
+ "eager_per_sig": 2,
+ "inputs": {}
+}

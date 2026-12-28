@@ -1,0 +1,266 @@
+{
+  "schema": "mk.ut_manifest/1",
+  "dims": [
+    "regime",
+    "width",
+    "ctx"
+  ],
+  "seed": 0,
+  "input_source": "prefix",
+  "layer_cases": [
+    {
+      "sig": "w1_ctx1024",
+      "regime": "decode",
+      "width": 1,
+      "ctx": 1024,
+      "steps": 7,
+      "seeds": [
+        0
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w1_ctx8192",
+      "regime": "decode",
+      "width": 1,
+      "ctx": 8192,
+      "steps": 7,
+      "seeds": [
+        1
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w4_ctx1024",
+      "regime": "decode",
+      "width": 4,
+      "ctx": 1024,
+      "steps": 7,
+      "seeds": [
+        2
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w4_ctx8192",
+      "regime": "decode",
+      "width": 4,
+      "ctx": 8192,
+      "steps": 7,
+      "seeds": [
+        3
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w4_ctx8192_mix",
+      "regime": "decode",
+      "width": 4,
+      "num_reqs": 4,
+      "q_per_req": 1,
+      "ctx_list": [
+        1024,
+        2048,
+        4096,
+        8192
+      ],
+      "steps": 7,
+      "seeds": [
+        4
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "tv_r1q4_ctx1024",
+      "regime": "target_verify",
+      "width": 4,
+      "num_reqs": 1,
+      "q_per_req": 4,
+      "ctx_list": [
+        1024
+      ],
+      "steps": 7,
+      "seeds": [
+        5
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "tv_r1q4_ctx8192",
+      "regime": "target_verify",
+      "width": 4,
+      "num_reqs": 1,
+      "q_per_req": 4,
+      "ctx_list": [
+        8192
+      ],
+      "steps": 7,
+      "seeds": [
+        6
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "tv_r4q4_ctx1024",
+      "regime": "target_verify",
+      "width": 16,
+      "num_reqs": 4,
+      "q_per_req": 4,
+      "ctx_list": [
+        1024,
+        1024,
+        1024,
+        1024
+      ],
+      "steps": 7,
+      "seeds": [
+        7
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "tv_r4q4_ctx8192",
+      "regime": "target_verify",
+      "width": 16,
+      "num_reqs": 4,
+      "q_per_req": 4,
+      "ctx_list": [
+        8192,
+        8192,
+        8192,
+        8192
+      ],
+      "steps": 7,
+      "seeds": [
+        8
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "tv_r4q4_ctx8192_mix",
+      "regime": "target_verify",
+      "width": 16,
+      "num_reqs": 4,
+      "q_per_req": 4,
+      "ctx_list": [
+        1024,
+        2048,
+        4096,
+        8192
+      ],
+      "steps": 7,
+      "seeds": [
+        9
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    }
+  ],
+  "sequence": {
+    "steps": 5,
+    "min_steps": 4,
+    "from": "w1_ctx1024"
+  },
+  "eager_per_sig": 2,
+  "inputs": {
+    "tokens": {
+      "kind": "text",
+      "sha256": "176986c50897116d338ea4d07e23b2562cd00099cd440db57290e00b1da399ea",
+      "chars": 1555,
+      "order": "cycle_shuffle",
+      "split": "(?<=[.])\\s+",
+      "sentences": 11,
+      "shuffle_seed": 1000
+    },
+    "layer_args": "the truncated model's own call of the layer (prefix layers 0..L-1)"
+  },
+  "kv": {
+    "fill": "prefill",
+    "writer": "the layer itself (prefill of the case's token history, every cache)",
+    "block_table": "contiguous from position 0",
+    "pages": "post_write (recorded after the native step's own KV write, as a capture)"
+  },
+  "weights_source": "checkpoint",
+  "workload": {
+    "weighting": "uniform",
+    "weights": {
+      "w1_ctx1024": 0.1,
+      "w1_ctx8192": 0.1,
+      "w4_ctx1024": 0.1,
+      "w4_ctx8192": 0.1,
+      "w4_ctx8192_mix": 0.1,
+      "tv_r1q4_ctx1024": 0.1,
+      "tv_r1q4_ctx8192": 0.1,
+      "tv_r4q4_ctx1024": 0.1,
+      "tv_r4q4_ctx8192": 0.1,
+      "tv_r4q4_ctx8192_mix": 0.1
+    },
+    "evidence": "uniform over the deployed buckets"
+  },
+  "multi_rank": {
+    "tp": 2,
+    "required_gpu_count": 2
+  },
+  "generator": {
+    "script": "prefix_live.py",
+    "version": "3",
+    "synth_ref": "2",
+    "mt": {
+      "version": "1",
+      "files": {
+        "mt_cases.py": "506dcde76f8f3688d44c725770014d29e37a20c6c400a8ff4418dfa08b475226",
+        "prefix_live_mt.py": "2f30bc2c5bbd120ae758fa18ca28640632b3aeabb70d5d72e5118fe628aae432",
+        "prefix_live_sglang_mt.py": "ae9b60bf2e5e5ee5d315041bed717ab18c4ffade63f869bfb9353ac7f2455e9b",
+        "cases_sglang_mt.py": "d8709371ab6a0322364a48951ada157ae3f91d3bf4f610b5be00951a6d1d1818",
+        "cases_vllm_mt.py": "486eb2d824ed076827eb52b1d0fd4df7885e1ee3d522124d65d6c17d7d094698",
+        "fw_sglang_verify.py": "b0c615e3342fd75720f342b2b406ed1a6d5a430b70dbcf419d81ab2e420fb349",
+        "fw_vllm_verify.py": "588f84261760bf9234be99892b5207381720b22b2c9eb8ed4b783f2bca0b6fb8",
+        "layer_capture_sglang_mt.py": "3a4ba84547c800286628e5bb90be2e057c9cc1c49fb3fb6c8f5cd2047a7b76a6"
+      }
+    },
+    "vllm_tv": {
+      "generation": "tv1",
+      "version": "1",
+      "files": {
+        "cases_vllm_tv.py": "263351024a00f42e398731f1c1514e36f6ff64afa14e42eeeaa578d99d5fba92",
+        "vllm_tv_guard.py": "78836df086054b544d12daf3442a124e9e3eff3434535465b06ea3f14dba7516",
+        "fw_vllm_tv.py": "fcc747e7f2c71a5ad3e4e118fdfd324a9c23802de6b5eb676ddb4469d85b42cb",
+        "prefix_live_vllm_tv.py": "373b1ec8036c8406165bee432be9a5a4b4b8d04c9394908d534819453727e8cb"
+      }
+    },
+    "prefix_topk": {
+      "rule": "logit_desc_index_asc",
+      "version": 1,
+      "src_sha256": "56feefc6674bcdaf1a2d2f74c2fe53e7515c173f7ae0395ce83f57bb00167a4d"
+    }
+  }
+}

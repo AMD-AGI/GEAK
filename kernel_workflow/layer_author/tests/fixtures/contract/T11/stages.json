@@ -1,0 +1,1796 @@
+{
+ "layer_kind": "moe",
+ "layer": "vllm.models.deepseek_v32.amd.model:DeepseekV32DecoderLayer",
+ "tp": 2,
+ "widths": [
+  1,
+  4
+ ],
+ "note": "Contract stages from the draft (recipes attn_mla_indexed + moe_routed), cut fixed by hand: input_ar added (the layer input is a per-rank partial), experts_ar without all-reduce (the layer output is a per-rank partial), index_kw = the fused wk | weights_proj GEMM [w,160]. Numerics derived (_work/make_stages.py).",
+ "widths_feasible": [
+  1,
+  4
+ ],
+ "stages": [
+  {
+   "id": "input_ar",
+   "tp": 2,
+   "native_op": "tensor_model_parallel_all_reduce of the incoming per-rank MoE partial (fused_allreduce_rms_norm fallback: aiter custom AR off, VLLM_ROCM_USE_AITER_CUSTOM_AR=0)",
+   "weights": [],
+   "consumes": [
+    "layer_in"
+   ],
+   "produces": [
+    "layer_in_reduced"
+   ],
+   "inputs": [
+    {
+     "name": "hidden_part",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded (this rank's partial)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "hidden",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated after all-reduce)"
+    }
+   ],
+   "allreduce": {
+    "round": "rne",
+    "fit": {
+     "by": "fit-params",
+     "fields": {
+      "@allreduce.round": {
+       "from": "trunc",
+       "to": "rne"
+      }
+     },
+     "framework": "vllm 0.34.1rc1.dev173+g5aea30579.rocm100",
+     "table": "vllm/tp_all_reduce",
+     "table_commit": "f09d5e30c",
+     "report": "fit_params.json"
+    }
+   },
+   "template": null,
+   "template_skip": "no template: a standalone TP all-reduce of the layer's incoming partial; the op templates cover an all-reduce only as the epilogue of linear / moe_experts, and rmsnorm refuses a norm whose input is still being reduced across ranks (template.md: that is the all-reduce stage's output)",
+   "note": "new stage (cut changed against the draft): the layer input hidden_states is the previous layer's per-rank MoE partial (its experts skip the final all-reduce; model.py DeepseekV32DecoderLayer.forward calls fused_allreduce_rms_norm(hidden_states, residual, input_layernorm)); the capture confirms input_layernorm's arg 0 = the bf16 sum of the two ranks' step arg 1. fit-params: @allreduce.round 'trunc' -> 'rne' fitted from the Freeze capture on vllm 0.34.1rc1.dev173+g5aea30579.rocm100; knowledge table vllm/tp_all_reduce is based on f09d5e30c (/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/t6b/mk_proto/la_glm_51vnt_moec/eval/contracts/moe/fit_params.json, /nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/t6b/mk_proto/la_glm_51vnt_moec/eval/contracts/moe/table_delta.json).",
+   "numerics": {
+    "tol": 0.015625168587394045,
+    "derivation": [
+     "all-reduce sum: K=2 in fp32, sqrt(K)*u=8.43e-08",
+     "all-reduce output truncated to bf16 (stages.json allreduce.round trunc): one ulp 2u",
+     "x2 safety -> tol 0.0156"
+    ]
+   }
+  },
+  {
+   "id": "input_norm",
+   "tp": 1,
+   "native_op": "input_layernorm(all-reduced input, residual): vLLM fused_add_rms_norm",
+   "inputs": [
+    {
+     "name": "hidden",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "residual",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "ln1_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "residual_in",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "input_layernorm.weight"
+   ],
+   "consumes": [
+    "layer_in"
+   ],
+   "produces": [
+    "core_in"
+   ],
+   "template": {
+    "op": "rmsnorm",
+    "backend": "vllm/ir_rms_norm",
+    "weight": "input_layernorm",
+    "deploy": {
+     "gfx": "gfx942",
+     "norm_class": "RMSNorm",
+     "residual": true,
+     "x_dtype": "bf16",
+     "param_dtype": "bf16",
+     "eps": 1e-05,
+     "inductor": false,
+     "cudagraph": false,
+     "use_aiter": true,
+     "priority": [
+      "vllm_c",
+      "native"
+     ],
+     "per_head": false,
+     "norm_quant_fused": false
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "norm_class": "model_attr_class",
+     "residual": "expr",
+     "x_dtype": "fact",
+     "param_dtype": "weight_dtype",
+     "eps": "fact",
+     "inductor": "golden",
+     "cudagraph": "golden",
+     "use_aiter": "env",
+     "priority": "expr",
+     "per_head": "expr",
+     "norm_quant_fused": "expr"
+    },
+    "op_params": {
+     "eps": 1e-05,
+     "unit_offset": false,
+     "weight_fmt": "bf16",
+     "sum_fmt": "bf16",
+     "norm_fmt": ""
+    },
+    "resolve_ok": true
+   },
+   "numerics": {
+    "ln1_out": {
+     "tol": 0.007822082480403073,
+     "derivation": [
+      "sum of squares: K=6144 in fp32, sqrt(K)*u=4.67e-06",
+      "rsqrt + scale multiply in fp32",
+      "rmsnorm output rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00782"
+     ]
+    },
+    "residual_in": {
+     "tol": 0.0078125,
+     "derivation": [
+      "new residual = bf16(x + residual) rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00781"
+     ]
+    }
+   },
+   "note": "its hidden input is input_ar's all-reduced output (the layer input is a per-rank partial)."
+  },
+  {
+   "id": "qkv_a",
+   "tp": 1,
+   "native_op": "fused q_a | kv_a low-rank projection (replicated): [q_lora | kv_lora | rope] per token",
+   "inputs": [
+    {
+     "name": "ln1_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "qkv_lora",
+     "shape": "[w,2624]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "self_attn.fused_qkv_a_proj.weight",
+    "self_attn.fused_qkv_a_proj.weight_scale_inv"
+   ],
+   "consumes": [
+    "core_in"
+   ],
+   "produces": [
+    "mla_lora"
+   ],
+   "template": {
+    "op": "linear",
+    "backend": "vllm/fp8_block_linear",
+    "weight": "self_attn.fused_qkv_a_proj",
+    "deploy": {
+     "gfx": "gfx942",
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "weight_block": [
+      128,
+      128
+     ],
+     "act_group": 128,
+     "out_dtype": "bf16",
+     "bias": false,
+     "weight_stride": [
+      6400,
+      1
+     ],
+     "scale_stride": [
+      48,
+      1
+     ],
+     "situ_linear_beta": null
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "weight_block": "config",
+     "act_group": "config",
+     "out_dtype": "fact",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "scale_stride": "weight_stride",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "fp8_e4m3fnuz",
+     "w_strides": {
+      "row": 6400,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "block": {
+      "n": 128,
+      "k": 128
+     },
+     "scale_strides": {
+      "row": 48,
+      "col": 1
+     },
+     "act_fmt": "fp8_e4m3fnuz",
+     "act_group": 128,
+     "act_scale": "fp32",
+     "act_eps": 1e-10,
+     "bias_fmt": "",
+     "act_scale_op": "div",
+     "act_q_op": "mul_recip",
+     "act_max": 224.0,
+     "acc": "fp32",
+     "epilogue": "",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": true
+   },
+   "note": "one packed output: the split into q_lora / kv_lora / k_pe is a view where norm_rope reads it.",
+   "numerics": {
+    "tol": 0.007821963271113522,
+    "derivation": [
+     "gemm accumulate: K=6144 in fp32, sqrt(K)*u=4.67e-06",
+     "gemm output rounded to bf16: u=0.00391",
+     "fp32 dequant scale multiply in fp32",
+     "x2 safety -> tol 0.00782"
+    ]
+   }
+  },
+  {
+   "id": "index_kw",
+   "tp": 1,
+   "native_op": "the indexer's fused index-key | head-weight projection of the layer input (replicated)",
+   "inputs": [
+    {
+     "name": "ln1_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "index_kw",
+     "shape": "[w,160]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "self_attn.indexer.wk.weight",
+    "self_attn.indexer.weights_proj.weight"
+   ],
+   "consumes": [
+    "core_in"
+   ],
+   "produces": [
+    "index_kw"
+   ],
+   "template": {
+    "op": "linear",
+    "backend": "vllm/unquantized_linear",
+    "weight": "self_attn.index_k_proj",
+    "deploy": {
+     "gfx": "gfx942",
+     "x_dtype": "bf16",
+     "m": 160,
+     "k": 6144,
+     "bias": false,
+     "weight_stride": [
+      6144,
+      1
+     ],
+     "weight_contiguous": true,
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "situ_linear_beta": null,
+     "n": 1
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "x_dtype": "fact",
+     "m": "weight_shape",
+     "k": "weight_shape",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "weight_contiguous": "weight_contiguous",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "bf16",
+     "w_strides": {
+      "row": 6144,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "bias_fmt": "",
+     "acc": "fp32",
+     "epilogue": "",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": true
+   },
+   "note": "one packed output [index_head_dim key 128 | index_n_heads raw head weights 32] = indexer.wk_weights_proj, ONE bf16 GEMM over the rows of wk (dequantised to bf16 at load) and weights_proj (sparse_attn_indexer.init_indexer_wk_weights_proj): the draft's output [w,128] dropped the 32 head-weight columns q_rope_quant reads. deploy n (missing in the draft: Freeze did not record fact 'width') = 1, the smallest decode width ($BACKEND_TABLE resolve gives the same op_params); op_params = that resolve's (vllm/unquantized_linear, version_mismatch: unverified).",
+   "numerics": {
+    "tol": 0.007821844061823971,
+    "derivation": [
+     "gemm accumulate: K=6144 in fp32, sqrt(K)*u=4.67e-06",
+     "gemm output rounded to bf16: u=0.00391",
+     "x2 safety -> tol 0.00782"
+    ]
+   }
+  },
+  {
+   "id": "norm_rope",
+   "tp": 1,
+   "native_op": "q_a RMSNorm -> q_c; kv_a RMSNorm -> the current token's latent; interleaved RoPE of the current token's k_pe; index-key LayerNorm (weight + bias) + interleaved RoPE on the first rope dims (fp32, before quantisation)",
+   "inputs": [
+    {
+     "name": "positions",
+     "shape": "[w]",
+     "dtype": "int64",
+     "layout": "row",
+     "rank": "all (replicated)",
+     "draw": "keep"
+    },
+    {
+     "name": "qkv_lora",
+     "shape": "[w,2624]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "index_kw",
+     "shape": "[w,128]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "q_c",
+     "shape": "[w,2048]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "kv_latent",
+     "shape": "[w,512]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "k_pe",
+     "shape": "[w,64]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "index_k",
+     "shape": "[w,128]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "self_attn.q_a_layernorm.weight",
+    "self_attn.kv_a_layernorm.weight",
+    "self_attn.indexer.k_norm.weight",
+    "self_attn.indexer.k_norm.bias",
+    "self_attn.rotary_emb.cos_sin_cache"
+   ],
+   "consumes": [
+    "mla_lora",
+    "index_kw"
+   ],
+   "produces": [
+    "mla_q_c",
+    "mla_kv_new",
+    "index_k_new"
+   ],
+   "template": null,
+   "template_skip": "no template: one fused norm / rope call over three row kinds (q_a and kv_a RMSNorm, the latent's interleaved RoPE, the index key's LayerNorm with bias + interleaved RoPE); rmsnorm has no LayerNorm with bias and no rope, rope_kv has no latent or index-key row layout",
+   "reference_templates": [
+    "sparse_indexer",
+    "rmsnorm",
+    "rope_kv"
+   ],
+   "note": "the native call also writes both caches (latent row and quantised index key); in this cut the attn stage writes the latent row (mla_decode kv_write fold) and the indexer stage quantises and writes the index key (sparse_indexer kv_write fold), so this stage hands off the pre-write rows.",
+   "numerics": {
+    "q_c": {
+     "tol": 0.007818133215188495,
+     "derivation": [
+      "sum of squares: K=2048 in fp32, sqrt(K)*u=2.7e-06",
+      "rsqrt + scale multiply in fp32",
+      "rmsnorm output rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00782"
+     ]
+    },
+    "kv_latent": {
+     "tol": 0.0078154358168838,
+     "derivation": [
+      "sum of squares: K=512 in fp32, sqrt(K)*u=1.35e-06",
+      "rsqrt + scale multiply in fp32",
+      "rmsnorm output rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00782"
+     ]
+    },
+    "k_pe": {
+     "tol": 0.007812976837158203,
+     "derivation": [
+      "interleaved rope products / sums in fp32 (bf16 table values exact): 4 u_fp32",
+      "k_pe rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00781"
+     ]
+    },
+    "index_k": {
+     "tol": 2.42158275830564e-06,
+     "derivation": [
+      "LayerNorm mean / variance: K=128 in fp32, sqrt(K)*u=6.74e-07",
+      "rsqrt, affine and rope in fp32: 8 u_fp32",
+      "index_k port rounded to fp32: u=5.96e-08",
+      "x2 safety -> tol 2.42e-06"
+     ]
+    }
+   }
+  },
+  {
+   "id": "q_b",
+   "tp": 1,
+   "native_op": "q_b_proj (column-parallel: this rank's heads x (nope + rope))",
+   "inputs": [
+    {
+     "name": "q_c",
+     "shape": "[w,2048]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "q",
+     "shape": "[w,8192]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    }
+   ],
+   "weights": [
+    "self_attn.q_b_proj.weight",
+    "self_attn.q_b_proj.weight_scale_inv"
+   ],
+   "consumes": [
+    "mla_q_c"
+   ],
+   "produces": [
+    "mla_q"
+   ],
+   "template": {
+    "op": "linear",
+    "backend": "vllm/fp8_block_linear",
+    "weight": "self_attn.q_b_proj",
+    "deploy": {
+     "gfx": "gfx942",
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "weight_block": [
+      128,
+      128
+     ],
+     "act_group": 128,
+     "out_dtype": "bf16",
+     "bias": false,
+     "weight_stride": [
+      2304,
+      1
+     ],
+     "scale_stride": [
+      16,
+      1
+     ],
+     "situ_linear_beta": null
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "weight_block": "config",
+     "act_group": "config",
+     "out_dtype": "fact",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "scale_stride": "weight_stride",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "fp8_e4m3fnuz",
+     "w_strides": {
+      "row": 2304,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "block": {
+      "n": 128,
+      "k": 128
+     },
+     "scale_strides": {
+      "row": 16,
+      "col": 1
+     },
+     "act_fmt": "fp8_e4m3fnuz",
+     "act_group": 128,
+     "act_scale": "fp32",
+     "act_eps": 1e-10,
+     "bias_fmt": "",
+     "act_scale_op": "div",
+     "act_q_op": "mul_recip",
+     "act_max": 224.0,
+     "acc": "fp32",
+     "epilogue": "",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": true
+   },
+   "numerics": {
+    "tol": 0.007818014005898944,
+    "derivation": [
+     "gemm accumulate: K=2048 in fp32, sqrt(K)*u=2.7e-06",
+     "gemm output rounded to bf16: u=0.00391",
+     "fp32 dequant scale multiply in fp32",
+     "x2 safety -> tol 0.00782"
+    ]
+   }
+  },
+  {
+   "id": "index_q",
+   "tp": 1,
+   "native_op": "the indexer's q projection of q_c (replicated: every index head on every rank)",
+   "inputs": [
+    {
+     "name": "q_c",
+     "shape": "[w,2048]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "index_q_raw",
+     "shape": "[w,4096]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "self_attn.indexer.wq_b.weight",
+    "self_attn.indexer.wq_b.weight_scale_inv"
+   ],
+   "consumes": [
+    "mla_q_c"
+   ],
+   "produces": [
+    "index_q_raw"
+   ],
+   "template": {
+    "op": "linear",
+    "backend": "vllm/fp8_block_linear",
+    "weight": "self_attn.index_q_proj",
+    "deploy": {
+     "gfx": "gfx942",
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "weight_block": [
+      128,
+      128
+     ],
+     "act_group": 128,
+     "out_dtype": "bf16",
+     "bias": false,
+     "weight_stride": [
+      2304,
+      1
+     ],
+     "scale_stride": [
+      16,
+      1
+     ],
+     "situ_linear_beta": null
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "weight_block": "config",
+     "act_group": "config",
+     "out_dtype": "fact",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "scale_stride": "weight_stride",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "fp8_e4m3fnuz",
+     "w_strides": {
+      "row": 2304,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "block": {
+      "n": 128,
+      "k": 128
+     },
+     "scale_strides": {
+      "row": 16,
+      "col": 1
+     },
+     "act_fmt": "fp8_e4m3fnuz",
+     "act_group": 128,
+     "act_scale": "fp32",
+     "act_eps": 1e-10,
+     "bias_fmt": "",
+     "act_scale_op": "div",
+     "act_q_op": "mul_recip",
+     "act_max": 224.0,
+     "acc": "fp32",
+     "epilogue": "",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": true
+   },
+   "numerics": {
+    "tol": 0.007818014005898944,
+    "derivation": [
+     "gemm accumulate: K=2048 in fp32, sqrt(K)*u=2.7e-06",
+     "gemm output rounded to bf16: u=0.00391",
+     "fp32 dequant scale multiply in fp32",
+     "x2 safety -> tol 0.00782"
+    ]
+   }
+  },
+  {
+   "id": "q_rope_quant",
+   "tp": 1,
+   "native_op": "split q into nope | rope per head and RoPE the rope part; index q interleaved RoPE + per (token, head) ue8m0 fp8 quantisation; head weights scaled by the q scale, index_head_dim^-0.5 and index_n_heads^-0.5 (fp32)",
+   "inputs": [
+    {
+     "name": "positions",
+     "shape": "[w]",
+     "dtype": "int64",
+     "layout": "row",
+     "rank": "all (replicated)",
+     "draw": "keep"
+    },
+    {
+     "name": "q",
+     "shape": "[w,8192]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    },
+    {
+     "name": "index_q_raw",
+     "shape": "[w,4096]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "index_kw",
+     "shape": "[w,160]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "q_nope",
+     "shape": "[w,32,192]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    },
+    {
+     "name": "q_pe",
+     "shape": "[w,32,64]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    },
+    {
+     "name": "index_q",
+     "shape": "[w,32,128]",
+     "dtype": "fp8_e4m3fnuz",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "index_weights",
+     "shape": "[w,32]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "self_attn.rotary_emb.cos_sin_cache"
+   ],
+   "consumes": [
+    "mla_q",
+    "index_q_raw",
+    "index_kw"
+   ],
+   "produces": [
+    "mla_q_rot",
+    "index_q_fp8",
+    "index_w"
+   ],
+   "template": null,
+   "template_skip": "no template: the per (token, head) ue8m0 fp8 quantisation of the index query with its scale folded into fp32 head weights is in no library template (rope_kv rotates and rounds to bf16, linear quantises per 1x128 activation group)",
+   "reference_templates": [
+    "sparse_indexer",
+    "rope_kv"
+   ],
+   "numerics": {
+    "q_nope": {
+     "tol": 0.0,
+     "max_abs": 0.0,
+     "derivation": [
+      "exact: q_nope is a split of the bf16 q (no arithmetic)"
+     ]
+    },
+    "q_pe": {
+     "tol": 0.007812976837158203,
+     "derivation": [
+      "interleaved rope in fp32: 4 u_fp32",
+      "q_pe rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00781"
+     ]
+    },
+    "index_q": {
+     "tol": 0.125,
+     "derivation": [
+      "ue8m0 fp8 quant of the fp32 rope result: the reference repeats the fp32 value, scale and rounding; an element whose fp32 rope value differs from the float64 one by an ulp at an fp8 rounding tie moves one fp8 step, at most 2u_fp8 of the element",
+      "x1 safety -> tol 0.125"
+     ]
+    },
+    "index_weights": {
+     "tol": 4.76837158203125e-07,
+     "derivation": [
+      "three fp32 products (q scale, 128^-0.5, 32^-0.5) of the bf16 head weight: 3 u_fp32",
+      "index_weights port rounded to fp32: u=5.96e-08",
+      "x2 safety -> tol 4.77e-07"
+     ]
+    }
+   }
+  },
+  {
+   "id": "indexer",
+   "tp": 1,
+   "native_op": "index-key ue8m0 fp8 quantisation + write into the indexer cache at the slot mapping; per row fp32 logits sum_h w_h relu(k_scale_p q_h . k_p) over every cached position; the top-2048 positions (an unordered index set)",
+   "inputs": [
+    {
+     "name": "index_q",
+     "shape": "[w,32,128]",
+     "dtype": "fp8_e4m3fnuz",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "index_weights",
+     "shape": "[w,32]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "index_k",
+     "shape": "[w,128]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "topk_indices",
+     "shape": "[w,2048]",
+     "dtype": "int32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [],
+   "kv": true,
+   "cache": "self_attn.indexer.k_cache",
+   "kv_write_skip": "no kv_write form declares this write (the kv_write layout describes paged K / V caches of bf16 / fp8 elements; the indexer cache is packed fp8 values in 16-token shuffled groups followed by one fp32 scale per token): this stage quantises and writes the current token's index key into self_attn.indexer.k_cache. The write is checked by the layer unittest's sequence cases (the next step's scores read it), not by the stage gate.",
+   "consumes": [
+    "index_q_fp8",
+    "index_w",
+    "index_k_new"
+   ],
+   "produces": [
+    "index_set",
+    "kv_written"
+   ],
+   "template": null,
+   "numerics": {
+    "topk_indices": {
+     "index_set": {
+      "rule": "sorted_rows_negative_last",
+      "buffer": "topk_indices_buffer",
+      "width": 2048
+     },
+     "tol": 1.0,
+     "derivation": [
+      "an unordered index set (meta.index_sets topk_indices_buffer): judged as a set against the float64 scores of every candidate with their bands (ref_stage_lib.index_set_violations; contract_stage.compare numerics index_set), the count of offending places must be 0; the reference returns ref_stage_lib.index_set_ref(scores, band) [rows, 3, N], not a selection",
+      "band per candidate (stage inputs as captured): (128 + 32 + 2) u_fp32 * kscale_p * sum_h |w_h| sum_d |q_hd k_pd| (fp8 x fp8 products exact in fp32; the 128-term dot, relu, weight multiply and 32-head sum in fp32, worst case gamma_n)"
+     ]
+    }
+   },
+   "note": "stage cut: the index-key cache write is folded into this stage (template deploy k_write_in_stage true -> sparse_indexer kv_write fold, k_quant ue8m0): norm_rope hands off the fp32 pre-quantisation key and this stage quantises it, writes it at the slot mapping and scores the current position from the bits it wrote. The output is the top-k buffer Freeze canonicalised (sorted ascending, -1 last; meta.index_sets), which the sparse_indexer template emits in that order.",
+   "reference_templates": [
+    "sparse_indexer"
+   ],
+   "template_skip": "no template: the sparse_indexer request (reference_templates) has no backend table for this deployment (table_unresolved: no indexer backend recorded; candidates MINIMAX_M3_SPARSE_INDEXER / rocm_aiter_sparse_indexer describe other caches); the indexer here is vLLM's rocm_aiter_sparse_attn_indexer over a shuffled ue8m0 fp8 cache"
+  },
+  {
+   "id": "attn",
+   "tp": 1,
+   "native_op": "latent cache write of the current token (kv_latent | k_pe); q_nope absorbed through W_UK_T; MLA decode over the positions the indexer selected (the first min(L, topk) entries of the row); o_lat projected through W_UV",
+   "inputs": [
+    {
+     "name": "q_pe",
+     "shape": "[w,32,64]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    },
+    {
+     "name": "q_nope",
+     "shape": "[w,32,192]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    },
+    {
+     "name": "kv_latent",
+     "shape": "[w,512]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "k_pe",
+     "shape": "[w,64]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "topk_indices",
+     "shape": "[w,2048]",
+     "dtype": "int32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "attn",
+     "shape": "[w,8192]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    }
+   ],
+   "weights": [
+    "self_attn.W_UK_T",
+    "self_attn.W_UV"
+   ],
+   "kv": true,
+   "cache": "self_attn.attn",
+   "consumes": [
+    "mla_q_rot",
+    "mla_kv_new",
+    "index_set"
+   ],
+   "produces": [
+    "attn_partial",
+    "kv_written"
+   ],
+   "template": {
+    "op": "mla_decode",
+    "backend": "vllm/ROCM_AITER_MLA_SPARSE",
+    "deploy": {
+     "gfx": "gfx942",
+     "model_dtype": "bf16",
+     "kv_cache_dtype": "auto",
+     "kv_lora_rank": 512,
+     "kv_cache_stride": [
+      36864,
+      576,
+      1
+     ],
+     "block_size": 64,
+     "block_table_stride": 17,
+     "softmax_scale": 0.0625,
+     "w_uk_t_stride": [
+      229376,
+      512,
+      1
+     ],
+     "w_uv_stride": [
+      229376,
+      1,
+      512
+     ],
+     "cu_count": 304,
+     "max_query_len": 1,
+     "aiter_bmm": false
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "model_dtype": "fact",
+     "kv_cache_dtype": "fact",
+     "kv_lora_rank": "fact",
+     "kv_cache_stride": "fact",
+     "block_size": "fact",
+     "block_table_stride": "fact",
+     "softmax_scale": "fact",
+     "w_uk_t_stride": "fact",
+     "w_uv_stride": "fact",
+     "cu_count": "fact",
+     "max_query_len": "expr",
+     "aiter_bmm": "fact"
+    },
+    "op_params": {},
+    "resolve_ok": false
+   },
+   "note": "mla_decode with kv_select index_list (the indexer's topk_indices hand-off, logical positions in canonical order), kv_write fold and W_UV in the kernel ([w, heads * v] output). W_UK_T / W_UV are the views the attention module registers after loading. Template request kept, not resolvable (template_skip). kv_write declaration replaced by kv_write_skip (per-cache replay).",
+   "reference_templates": [
+    "mla_decode"
+   ],
+   "numerics": {
+    "tol": 0.07415539178485088,
+    "derivation": [
+     "q_nope @ W_UK_T: K=192 in fp32, sqrt(K)*u=8.26e-07",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=8.26e-07 (not repeated by the reference): p<=min(1, delta/u)=0.000211 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.000114 (replaces delta)",
+     "q . k over 576: K=576 in fp32, sqrt(K)*u=1.43e-06",
+     "exp / max / sum of the softmax in fp32: 4 u_fp32",
+     "softmax numerator P before the PV MFMA (aiter asm, asm_p_fmt unknown; the reference keeps it exact) rounded to bf16: u=0.00391",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=0.00402 (not repeated by the reference): p<=min(1, delta/u)=1 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00781 (replaces delta)",
+     "o_lat @ W_UV: K=512 in fp32, sqrt(K)*u=1.35e-06",
+     "x4.24521: max over 8192 compared elements of a ~Gaussian error: sqrt(2 ln n)",
+     "attn output rounded to bf16: u=0.00391",
+     "x2 safety -> tol 0.0742"
+    ]
+   },
+   "template_skip": "resolve fails: vllm/ROCM_AITER_MLA_SPARSE mla_decode needs asm_tile and asm_p_fmt, MEASURED facts of aiter's asm MLA kernel that Freeze did not record (draft_report resolve_notes missing ['asm_tile', 'asm_p_fmt'])",
+   "kv_write_skip": "the deployed layer writes the current token's latent | rope row into self_attn.attn inside fused_norm_rope (the same call also writes the quantised index key into self_attn.indexer.k_cache); this cut hands those rows to attn, whose reference attends over its own write of the current row. The layer has two KV caches, so the stage harness replays it per cache and cannot check a kv_write declaration (stage_cases: kv_write on a layer replayed per KV cache is not supported); both cache writes are checked by the layer unittest's sequence cases (the next step reads them), not by the stage gate."
+  },
+  {
+   "id": "o_proj_ar",
+   "tp": 2,
+   "native_op": "o_proj (RowParallelLinear, reduce_results=False) + the post-attention all-reduce of fused_allreduce_rms_norm (tensor_model_parallel_all_reduce fallback)",
+   "inputs": [
+    {
+     "name": "attn",
+     "shape": "[w,8192]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "attn_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated after all-reduce)"
+    }
+   ],
+   "weights": [
+    "self_attn.o_proj.weight",
+    "self_attn.o_proj.weight_scale_inv"
+   ],
+   "consumes": [
+    "attn_partial"
+   ],
+   "produces": [
+    "core_out"
+   ],
+   "allreduce": {
+    "round": "trunc"
+   },
+   "template": {
+    "op": "linear",
+    "backend": "vllm/fp8_block_linear",
+    "weight": "self_attn.o_proj",
+    "deploy": {
+     "gfx": "gfx942",
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "weight_block": [
+      128,
+      128
+     ],
+     "act_group": 128,
+     "out_dtype": "bf16",
+     "bias": false,
+     "weight_stride": [
+      8448,
+      1
+     ],
+     "scale_stride": [
+      64,
+      1
+     ],
+     "situ_linear_beta": null
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "weight_block": "config",
+     "act_group": "config",
+     "out_dtype": "fact",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "scale_stride": "weight_stride",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "fp8_e4m3fnuz",
+     "w_strides": {
+      "row": 8448,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "block": {
+      "n": 128,
+      "k": 128
+     },
+     "scale_strides": {
+      "row": 64,
+      "col": 1
+     },
+     "act_fmt": "fp8_e4m3fnuz",
+     "act_group": 128,
+     "act_scale": "fp32",
+     "act_eps": 1e-10,
+     "bias_fmt": "",
+     "act_scale_op": "div",
+     "act_q_op": "mul_recip",
+     "act_max": 224.0,
+     "acc": "fp32",
+     "epilogue": "",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": true
+   },
+   "numerics": {
+    "tol": 0.018050556662125666,
+    "derivation": [
+     "o_proj accumulate over 8192: K=8192 in fp32, sqrt(K)*u=5.39e-06",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=5.39e-06 (not repeated by the reference): p<=min(1, delta/u)=0.00138 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00029 (replaces delta)",
+     "x4.1769: max over 6144 compared elements of a ~Gaussian error: sqrt(2 ln n)",
+     "all-reduce sum: K=2 in fp32, sqrt(K)*u=8.43e-08",
+     "all-reduce output truncated to bf16 (allreduce.round trunc): one ulp 2u",
+     "x2 safety -> tol 0.0181"
+    ]
+   }
+  },
+  {
+   "id": "post_norm",
+   "tp": 1,
+   "native_op": "fused add + RMSNorm after attention (residual stream)",
+   "inputs": [
+    {
+     "name": "attn_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "residual",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "ln2_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "residual_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "post_attention_layernorm.weight"
+   ],
+   "consumes": [
+    "core_out"
+   ],
+   "produces": [
+    "mlp_in"
+   ],
+   "template": {
+    "op": "rmsnorm",
+    "backend": "vllm/ir_rms_norm",
+    "weight": "post_attention_layernorm",
+    "deploy": {
+     "gfx": "gfx942",
+     "norm_class": "RMSNorm",
+     "residual": true,
+     "x_dtype": "bf16",
+     "param_dtype": "bf16",
+     "eps": 1e-05,
+     "inductor": false,
+     "cudagraph": false,
+     "use_aiter": true,
+     "priority": [
+      "vllm_c",
+      "native"
+     ],
+     "per_head": false,
+     "norm_quant_fused": false
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "norm_class": "model_attr_class",
+     "residual": "expr",
+     "x_dtype": "fact",
+     "param_dtype": "weight_dtype",
+     "eps": "fact",
+     "inductor": "golden",
+     "cudagraph": "golden",
+     "use_aiter": "env",
+     "priority": "expr",
+     "per_head": "expr",
+     "norm_quant_fused": "expr"
+    },
+    "op_params": {
+     "eps": 1e-05,
+     "unit_offset": false,
+     "weight_fmt": "bf16",
+     "sum_fmt": "bf16",
+     "norm_fmt": ""
+    },
+    "resolve_ok": true
+   },
+   "numerics": {
+    "ln2_out": {
+     "tol": 0.007822082480403073,
+     "derivation": [
+      "sum of squares: K=6144 in fp32, sqrt(K)*u=4.67e-06",
+      "rsqrt + scale multiply in fp32",
+      "rmsnorm output rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00782"
+     ]
+    },
+    "residual_out": {
+     "tol": 0.0078125,
+     "derivation": [
+      "new residual = bf16(x + residual): the fp32 sum of two bf16 values is the exact sum the reference rounds (or, past a 16-bit exponent gap, rounds to the same neighbour); envelope one rounding rounded to bf16: u=0.00391",
+      "x2 safety -> tol 0.00781"
+     ]
+    }
+   }
+  },
+  {
+   "id": "router",
+   "tp": 1,
+   "native_op": "MoE router logits + top-k (scoring / bias / renormalize from the backend table)",
+   "inputs": [
+    {
+     "name": "ln2_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "topk_ids",
+     "shape": "[w,8]",
+     "dtype": "int32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "topk_weights",
+     "shape": "[w,8]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [
+    "mlp.gate.weight",
+    "mlp.gate.e_score_correction_bias"
+   ],
+   "consumes": [
+    "mlp_in"
+   ],
+   "produces": [
+    "route"
+   ],
+   "template": null,
+   "note": "GateLinear out_dtype fp32 (_get_moe_router_dtype: glm_moe_dsa -> float32); grouped_topk torch path on ROCm (VLLM_USE_FUSED_MOE_GROUPED_TOPK is CUDA / XPU only): sigmoid, e_score_correction_bias for the pick, unbiased weights renormalised, x routed_scaling_factor 2.5 (RoutedScaleMode.ROUTER). topk_weights dtype fp32 (the draft left it None). ids (and their weights) are handed on in ascending expert id; the reference repeats grouped_topk's fp32 chain (sigmoid, bias add, renormalisation, scale) because the selection is discrete.",
+   "reference_templates": [
+    "router_topk"
+   ],
+   "numerics": {
+    "topk_ids": {
+     "tol": 0.0,
+     "max_abs": 0.0,
+     "derivation": [
+      "exact: the 8 experts of the largest fp32(sigmoid(fp32 logit) + bias) (the native fp32 chain repeated; exact ties to the lower id), in ascending expert id; a near tie of the fp32 logits may still flip (layer compare excuses router ties)"
+     ]
+    },
+    "topk_weights": {
+     "tol": 1.0416945429928504e-05,
+     "derivation": [
+      "router logits (fp32 GEMM over 6144): K=6144 in fp32, sqrt(K)*u=4.67e-06",
+      "sigmoid, renormalising sum / divide and the 2.5 scale in fp32: 8 u_fp32",
+      "topk_weights port rounded to fp32: u=5.96e-08",
+      "x2 safety -> tol 1.04e-05"
+     ]
+    }
+   },
+   "template_skip": "no template: the router_topk request (reference_templates) has no backend table for this deployment: VLLM_ROCM_USE_AITER_MOE=0 runs vLLM's Triton fp8 w8a8 block MoE with the torch grouped_topk router (fused_moe/router/grouped_topk_router.py), which none of the candidate tables (aiter_fp8_block_moe, aiter_w4a16_moe, post_norm_moe, triton_unfused_mxfp4_moe, unquantized_moe) describes (table_unresolved: no MoE backend line, no regime moe_backend)"
+  },
+  {
+   "id": "shared_gate_up",
+   "tp": 1,
+   "native_op": "Shared (always-on) expert: merged gate_up projection + its act-and-mul (shared expert's act_fn) as the linear epilogue (V9)",
+   "inputs": [
+    {
+     "name": "ln2_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "shared_act",
+     "shape": "[w,1024]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    }
+   ],
+   "weights": [
+    "mlp.shared_experts.gate_up_proj.weight",
+    "mlp.shared_experts.gate_up_proj.weight_scale_inv"
+   ],
+   "consumes": [
+    "mlp_in"
+   ],
+   "produces": [
+    "shared_act"
+   ],
+   "template": {
+    "op": "linear",
+    "backend": "vllm/fp8_block_linear",
+    "weight": "mlp.shared_experts.gate_up_proj",
+    "act": "mlp.shared_experts",
+    "deploy": {
+     "gfx": "gfx942",
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "weight_block": [
+      128,
+      128
+     ],
+     "act_group": 128,
+     "out_dtype": "bf16",
+     "bias": false,
+     "weight_stride": [
+      6400,
+      1
+     ],
+     "scale_stride": [
+      48,
+      1
+     ],
+     "situ_linear_beta": null,
+     "epilogue_act": "silu"
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "weight_block": "config",
+     "act_group": "config",
+     "out_dtype": "fact",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "scale_stride": "weight_stride",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "fp8_e4m3fnuz",
+     "w_strides": {
+      "row": 6400,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "block": {
+      "n": 128,
+      "k": 128
+     },
+     "scale_strides": {
+      "row": 48,
+      "col": 1
+     },
+     "act_fmt": "fp8_e4m3fnuz",
+     "act_group": 128,
+     "act_scale": "fp32",
+     "act_eps": 1e-10,
+     "bias_fmt": "",
+     "act_scale_op": "div",
+     "act_q_op": "mul_recip",
+     "act_max": 224.0,
+     "acc": "fp32",
+     "epilogue": "silu_mul",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "bf16",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": false
+   },
+   "numerics": {
+    "tol": 0.052207782863253116,
+    "derivation": [
+     "shared gate_up accumulate: K=6144 in fp32, sqrt(K)*u=4.67e-06",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=4.67e-06 (not repeated by the reference): p<=min(1, delta/u)=0.0012 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00027 (replaces delta)",
+     "silu in fp32: 4 u_fp32",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=0.00027 (not repeated by the reference): p<=min(1, delta/u)=0.0692 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00206 (replaces delta)",
+     "silu(g) store if the C++ silu_and_mul rounds it (epi_act_fmt '' in the table: not repeated) rounded to bf16: u=0.00391",
+     "x3.7233: max over 1024 compared elements of a ~Gaussian error: sqrt(2 ln n)",
+     "shared_act rounded to bf16: u=0.00391",
+     "x2 safety -> tol 0.0522"
+    ]
+   },
+   "note": "deploy epilogue_act (missing in the draft: no `self.act_fn = <Class>` read) = 'silu': DeepseekV2MLP sets act_fn = SiluAndMul() (model_executor/models/deepseek_v2.py); $BACKEND_TABLE resolve with it gives epilogue silu_mul, epi_in_fmt bf16, epi_act_fmt '' (the other op_params unchanged)."
+  },
+  {
+   "id": "shared_down",
+   "tp": 1,
+   "native_op": "Shared expert down projection (no all-reduce here: under TP its partial sum is added to the routed output before the experts' all-reduce)",
+   "inputs": [
+    {
+     "name": "shared_act",
+     "shape": "[w,1024]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "shared_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded"
+    }
+   ],
+   "weights": [
+    "mlp.shared_experts.down_proj.weight",
+    "mlp.shared_experts.down_proj.weight_scale_inv"
+   ],
+   "consumes": [
+    "shared_act"
+   ],
+   "produces": [
+    "shared"
+   ],
+   "template": {
+    "op": "linear",
+    "backend": "vllm/fp8_block_linear",
+    "weight": "mlp.shared_experts.down_proj",
+    "deploy": {
+     "gfx": "gfx942",
+     "use_aiter": true,
+     "use_aiter_linear": false,
+     "weight_block": [
+      128,
+      128
+     ],
+     "act_group": 128,
+     "out_dtype": "bf16",
+     "bias": false,
+     "weight_stride": [
+      1280,
+      1
+     ],
+     "scale_stride": [
+      8,
+      1
+     ],
+     "situ_linear_beta": null
+    },
+    "deploy_sources": {
+     "gfx": "fact",
+     "use_aiter": "env",
+     "use_aiter_linear": "env",
+     "weight_block": "config",
+     "act_group": "config",
+     "out_dtype": "fact",
+     "bias": "weight_present",
+     "weight_stride": "weight_stride",
+     "scale_stride": "weight_stride",
+     "situ_linear_beta": "config"
+    },
+    "op_params": {
+     "weight_fmt": "fp8_e4m3fnuz",
+     "w_strides": {
+      "row": 1280,
+      "col": 1
+     },
+     "w_preshuffle": false,
+     "block": {
+      "n": 128,
+      "k": 128
+     },
+     "scale_strides": {
+      "row": 8,
+      "col": 1
+     },
+     "act_fmt": "fp8_e4m3fnuz",
+     "act_group": 128,
+     "act_scale": "fp32",
+     "act_eps": 1e-10,
+     "bias_fmt": "",
+     "act_scale_op": "div",
+     "act_q_op": "mul_recip",
+     "act_max": 224.0,
+     "acc": "fp32",
+     "epilogue": "",
+     "gate_up_layout": "concat",
+     "epi_in_fmt": "",
+     "epi_act_fmt": "",
+     "epi_alpha": 0.0,
+     "epi_limit": 0.0,
+     "epi_beta": 0.0,
+     "epi_linear_beta": null
+    },
+    "resolve_ok": true
+   },
+   "numerics": {
+    "tol": 0.007816433906555176,
+    "derivation": [
+     "gemm accumulate: K=1024 in fp32, sqrt(K)*u=1.91e-06",
+     "gemm output rounded to bf16: u=0.00391",
+     "fp32 dequant scale multiply in fp32",
+     "x2 safety -> tol 0.00782"
+    ]
+   }
+  },
+  {
+   "id": "experts_ar",
+   "tp": 1,
+   "native_op": "routed experts (vLLM Triton fused_experts, fp8 w8a8 block [128,128]) of this rank's intermediate shard + the shared expert's partial; NO all-reduce (moe skip_final_all_reduce: the layer returns the per-rank partial)",
+   "inputs": [
+    {
+     "name": "ln2_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "topk_ids",
+     "shape": "[w,8]",
+     "dtype": "int32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "topk_weights",
+     "shape": "[w,8]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "shared_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded",
+     "role": "addend"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "mlp_out",
+     "shape": "[w,6144]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "sharded (this rank's partial; the next layer's input_ar sums it)"
+    }
+   ],
+   "weights": [
+    "mlp.experts.routed_experts.w13_weight",
+    "mlp.experts.routed_experts.w13_weight_scale_inv",
+    "mlp.experts.routed_experts.w2_weight",
+    "mlp.experts.routed_experts.w2_weight_scale_inv"
+   ],
+   "consumes": [
+    "route",
+    "mlp_in",
+    "shared"
+   ],
+   "produces": [
+    "layer_out"
+   ],
+   "template": null,
+   "note": "cut changed against the draft: no all-reduce in this stage (tp 1). DeepseekV32DecoderLayer sets moe_cfg.skip_final_all_reduce = True; the layer's output 0 is this rank's partial (the capture: mlp out == step out0, different per rank); the sum happens in the next layer's input all-reduce (stage input_ar). Kept id experts_ar for the draft's request bookkeeping. Act quant switches (hard-coded in ref_stages.py, no template): vLLM per_token_group_quant_fp8 as the fp8_block_linear table states it for this image -- fp32 scale = amax / 224 (div, FNUZ max 224), quotient x * (1 / scale) (mul_recip), amax floor 1e-10; group 128 (weight_block_size).",
+   "reference_templates": [
+    "moe_experts"
+   ],
+   "numerics": {
+    "tol": 0.16722516701378823,
+    "derivation": [
+     "w13 accumulate: K=6144 in fp32, sqrt(K)*u=4.67e-06",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=4.67e-06 (not repeated by the reference): p<=min(1, delta/u)=0.0012 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00027 (replaces delta)",
+     "silu in fp32",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=0.00027 (not repeated by the reference): p<=min(1, delta/u)=0.0692 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00206 (replaces delta)",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=0.00206 (not repeated by the reference): p<=min(1, delta/u)=0.526 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00567 (replaces delta)",
+     "fp8_e4m3fnuz re-rounding of a value the reference computes in float64 rounds to fp8_e4m3fnuz a value off by delta=0.00567 (not repeated by the reference): p<=min(1, delta/u)=0.0907 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.0376 (replaces delta)",
+     "w2 accumulate: K=1024 in fp32, sqrt(K)*u=1.91e-06",
+     "routing-weight multiply rounded to fp32: u=5.96e-08",
+     "bf16 re-rounding of a value the reference computes in float64 rounds to bf16 a value off by delta=0.0376 (not repeated by the reference): p<=min(1, delta/u)=1 of the elements move one step <=2u=0.00781; the next sum: sqrt(p)*2u=0.00781 (replaces delta)",
+     "top-k sum of the 8 bf16 rows: the native may accumulate in bf16 (moe_sum scalar_t accumulate; the reference sums exactly and rounds once): sqrt(7) u_bf16 (independent roundings)",
+     "x4.1769: max over 6144 compared elements of a ~Gaussian error: sqrt(2 ln n)",
+     "routed sum store rounded to bf16: u=0.00391",
+     "shared + routed (bf16 add) rounded to bf16: u=0.00391",
+     "x2 safety -> tol 0.167"
+    ]
+   },
+   "template_skip": "no template: the moe_experts request (reference_templates) has no backend table for vLLM's Triton fp8 w8a8 block fused_experts (VLLM_ROCM_USE_AITER_MOE=0); the candidate tables describe aiter / mxfp4 / unquantized MoE (table_unresolved: no MoE backend line, no regime moe_backend)"
+  }
+ ],
+ "numerics": {
+  "layer_derived": 0.4142971303030819,
+  "layer_derivation": [
+   "LAYER = input_ar + input_norm + the attention chain + post_norm feed ln2_out (relative errors add); the MoE's fp8 act quants of that chained ln2_out are replaced by their requant_flip_bound; then the MoE chain",
+   "input_ar: stage tol 0.01563",
+   "input_norm.ln1_out: stage tol 0.007822",
+   "qkv_a: stage tol 0.007822",
+   "norm_rope.q_c: stage tol 0.007818",
+   "q_b fp8 act quant of the chained q_c rounds to fp8_e4m3fnuz a value off by delta=0.0156 (not repeated by the reference): p<=min(1, delta/u)=0.25 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.0625 (replaces delta)",
+   "q_b: stage tol 0.007818",
+   "q_rope_quant.q_pe: stage tol 0.007813",
+   "qkv_a: stage tol 0.007822",
+   "norm_rope.kv_latent: stage tol 0.007815",
+   "attn: stage tol 0.07416 (the attention propagates a relative q / k error first-order: |dP/P| <= |ds|, taken at 1x; a weak point of the envelope)",
+   "o_proj fp8 act quant of the chained attention rounds to fp8_e4m3fnuz a value off by delta=0.168 (not repeated by the reference): p<=min(1, delta/u)=1 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.125 (replaces delta)",
+   "o_proj_ar: stage tol 0.01805",
+   "post_norm.ln2_out: stage tol 0.007822",
+   "shared / experts fp8 act quant of the chained ln2_out rounds to fp8_e4m3fnuz a value off by delta=0.174 (not repeated by the reference): p<=min(1, delta/u)=1 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.125 (replaces delta)",
+   "shared_gate_up: stage tol 0.05221",
+   "shared down_proj fp8 act quant of the chained shared_act rounds to fp8_e4m3fnuz a value off by delta=0.0522 (not repeated by the reference): p<=min(1, delta/u)=0.835 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.114 (replaces delta)",
+   "shared_down: stage tol 0.007816",
+   "experts_ar: stage tol 0.1672",
+   "router weights tol"
+  ],
+  "input_layernorm_composed": {
+   "hidden": {
+    "tol": 0.015625168587394045,
+    "derivation": [
+     "all-reduce sum: K=2 in fp32, sqrt(K)*u=8.43e-08",
+     "all-reduce output truncated to bf16 (stages.json allreduce.round trunc): one ulp 2u",
+     "x2 safety -> tol 0.0156"
+    ]
+   },
+   "ln1_out": {
+    "tol": 0.023447251067797117,
+    "derivation": [
+     "input_ar: stage tol 0.01563",
+     "input_norm.ln1_out: stage tol 0.007822",
+     "first-order composition: input_ar then input_norm"
+    ]
+   },
+   "residual_in": {
+    "tol": 0.023437668587394045,
+    "derivation": [
+     "input_ar: stage tol 0.01563",
+     "input_norm.residual_in: stage tol 0.007812",
+     "first-order composition"
+    ]
+   }
+  },
+  "self_attn_composed": {
+   "topk_indices": {
+    "index_set": {
+     "rule": "sorted_rows_negative_last",
+     "buffer": "topk_indices_buffer",
+     "width": 2048
+    },
+    "tol": 1.0,
+    "derivation": [
+     "an unordered index set (meta.index_sets topk_indices_buffer): judged as a set against the float64 scores of every candidate with their bands (ref_stage_lib.index_set_violations; contract_stage.compare numerics index_set), the count of offending places must be 0; the reference returns ref_stage_lib.index_set_ref(scores, band) [rows, 3, N], not a selection",
+     "band per candidate (stage inputs as captured): (128 + 32 + 2) u_fp32 * kscale_p * sum_h |w_h| sum_d |q_hd k_pd| (fp8 x fp8 products exact in fp32; the 128-term dot, relu, weight multiply and 32-head sum in fp32, worst case gamma_n)"
+    ]
+   },
+   "attn_out": {
+    "tol": 0.14305055666212566,
+    "derivation": [
+     "qkv_a: stage tol 0.007822",
+     "norm_rope.q_c: stage tol 0.007818",
+     "q_b fp8 act quant of the chained q_c rounds to fp8_e4m3fnuz a value off by delta=0.0156 (not repeated by the reference): p<=min(1, delta/u)=0.25 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.0625 (replaces delta)",
+     "q_b: stage tol 0.007818",
+     "q_rope_quant.q_pe: stage tol 0.007813",
+     "qkv_a: stage tol 0.007822",
+     "norm_rope.kv_latent: stage tol 0.007815",
+     "attn: stage tol 0.07416 (the attention propagates a relative q / k error first-order: |dP/P| <= |ds|, taken at 1x; a weak point of the envelope)",
+     "o_proj fp8 act quant of the chained attention rounds to fp8_e4m3fnuz a value off by delta=0.168 (not repeated by the reference): p<=min(1, delta/u)=1 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.125 (replaces delta)",
+     "o_proj_ar: stage tol 0.01805",
+     "first-order composition along qkv_a -> norm_rope -> q_b -> q_rope_quant -> attn -> o_proj_ar, each fp8 act quant of a chained value replaced by its requant_flip_bound"
+    ]
+   }
+  },
+  "mlp_composed": {
+   "mlp_out": {
+    "tol": 0.2892971303030819,
+    "derivation": [
+     "shared_gate_up: stage tol 0.05221",
+     "shared down_proj fp8 act quant of the chained shared_act rounds to fp8_e4m3fnuz a value off by delta=0.0522 (not repeated by the reference): p<=min(1, delta/u)=0.835 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.114 (replaces delta)",
+     "shared_down: stage tol 0.007816",
+     "experts_ar: stage tol 0.1672",
+     "router weights tol",
+     "first-order composition: shared_gate_up -> shared_down (flip of its act quant) + experts_ar + router weights; the router ids are exact on the captured mlp input (a near tie flip is not excused here)"
+    ]
+   }
+  },
+  "indexer_chain": {
+   "rel": 0.13282202287575828,
+   "derivation": [
+    "qkv_a: stage tol 0.007822",
+    "norm_rope.q_c: stage tol 0.007818",
+    "wq_b fp8 act quant of the chained q_c rounds to fp8_e4m3fnuz a value off by delta=0.0156 (not repeated by the reference): p<=min(1, delta/u)=0.25 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.0625 (replaces delta)",
+    "index_q: stage tol 0.007818",
+    "index q rope in fp32",
+    "ue8m0 fp8 quant of the chained index q rounds to fp8_e4m3fnuz a value off by delta=0.0703 (not repeated by the reference): p<=min(1, delta/u)=1 of the elements move one step <=2u=0.125; the next sum: sqrt(p)*2u=0.125 (replaces delta)",
+    "index_kw: stage tol 0.007822",
+    "head weight products in fp32",
+    "relative error of the chained dequantised index q (+ head weights) against the native's: the indexer band's Cauchy-Schwarz term in the checks / LAYER (0 in the stage gate)"
+   ]
+  }
+ },
+ "draft": {
+  "recipes": [
+   "attn_mla_indexed",
+   "moe_routed"
+  ],
+  "facts": {
+   "hidden": 6144,
+   "nh": 32,
+   "nkv": 32,
+   "hd": 64,
+   "vhd": 256,
+   "rotary_dim": 64,
+   "window": null,
+   "has_sinks": false,
+   "ar_round": "trunc"
+  }
+ }
+}

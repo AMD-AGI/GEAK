@@ -1,0 +1,352 @@
+{
+ "params": {
+  "self_attn.W_UV": [
+   [
+    32,
+    512,
+    256
+   ],
+   "bfloat16",
+   [
+    229376,
+    1,
+    512
+   ]
+  ],
+  "self_attn.W_UK_T": [
+   [
+    32,
+    192,
+    512
+   ],
+   "bfloat16",
+   [
+    229376,
+    512,
+    1
+   ]
+  ],
+  "self_attn.kv_b_proj.weight": [
+   [
+    14336,
+    512
+   ],
+   "float8_e4m3fnuz",
+   [
+    768,
+    1
+   ]
+  ],
+  "self_attn.kv_b_proj.weight_scale_inv": [
+   [
+    112,
+    4
+   ],
+   "float32",
+   [
+    4,
+    1
+   ]
+  ],
+  "self_attn.indexer.wq_b.weight": [
+   [
+    4096,
+    2048
+   ],
+   "float8_e4m3fnuz",
+   [
+    2304,
+    1
+   ]
+  ],
+  "self_attn.indexer.wq_b.weight_scale_inv": [
+   [
+    32,
+    16
+   ],
+   "float32",
+   [
+    16,
+    1
+   ]
+  ],
+  "self_attn.indexer.wk_weights_proj.weight": [
+   [
+    160,
+    6144
+   ],
+   "bfloat16",
+   [
+    6144,
+    1
+   ]
+  ],
+  "self_attn.indexer.k_norm.weight": [
+   [
+    128
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "self_attn.indexer.k_norm.bias": [
+   [
+    128
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "self_attn.fused_qkv_a_proj.weight": [
+   [
+    2624,
+    6144
+   ],
+   "float8_e4m3fnuz",
+   [
+    6400,
+    1
+   ]
+  ],
+  "self_attn.fused_qkv_a_proj.weight_scale_inv": [
+   [
+    21,
+    48
+   ],
+   "float32",
+   [
+    48,
+    1
+   ]
+  ],
+  "self_attn.q_a_layernorm.weight": [
+   [
+    2048
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.q_b_proj.weight": [
+   [
+    8192,
+    2048
+   ],
+   "float8_e4m3fnuz",
+   [
+    2304,
+    1
+   ]
+  ],
+  "self_attn.q_b_proj.weight_scale_inv": [
+   [
+    64,
+    16
+   ],
+   "float32",
+   [
+    16,
+    1
+   ]
+  ],
+  "self_attn.kv_a_layernorm.weight": [
+   [
+    512
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.o_proj.weight": [
+   [
+    6144,
+    8192
+   ],
+   "float8_e4m3fnuz",
+   [
+    8448,
+    1
+   ]
+  ],
+  "self_attn.o_proj.weight_scale_inv": [
+   [
+    48,
+    64
+   ],
+   "float32",
+   [
+    64,
+    1
+   ]
+  ],
+  "mlp.gate_up_proj.weight": [
+   [
+    12288,
+    6144
+   ],
+   "float8_e4m3fnuz",
+   [
+    6400,
+    1
+   ]
+  ],
+  "mlp.gate_up_proj.weight_scale_inv": [
+   [
+    96,
+    48
+   ],
+   "float32",
+   [
+    48,
+    1
+   ]
+  ],
+  "mlp.down_proj.weight": [
+   [
+    6144,
+    6144
+   ],
+   "float8_e4m3fnuz",
+   [
+    6400,
+    1
+   ]
+  ],
+  "mlp.down_proj.weight_scale_inv": [
+   [
+    48,
+    48
+   ],
+   "float32",
+   [
+    48,
+    1
+   ]
+  ],
+  "input_layernorm.weight": [
+   [
+    6144
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "post_attention_layernorm.weight": [
+   [
+    6144
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ]
+ },
+ "buffers": {
+  "self_attn._k_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn._v_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn._q_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn._prob_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.rotary_emb.cos_sin_cache": [
+   [
+    202752,
+    64
+   ],
+   "bfloat16",
+   [
+    64,
+    1
+   ]
+  ]
+ },
+ "attrs": {
+  "self_attn._k_scale_cpu": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn._v_scale_cpu": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.kv_cache": [
+   [
+    0
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.indexer.k_cache.kv_cache": [
+   [
+    0
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ]
+ },
+ "deep": {
+  "self_attn|impl.index_group.physical_topk_indices": [
+   [
+    8193,
+    2048
+   ],
+   "int32",
+   [
+    2048,
+    1
+   ]
+  ],
+  "self_attn|impl.index_group.valid_topk_counts": [
+   [
+    8193
+   ],
+   "int32",
+   [
+    1
+   ]
+  ],
+  "self_attn|impl.q_concat_buffer": [
+   [
+    8192,
+    32,
+    576
+   ],
+   "bfloat16",
+   [
+    18432,
+    576,
+    1
+   ]
+  ]
+ },
+ "layer_class": "vllm.models.deepseek_v32.amd.model:DeepseekV32DecoderLayer",
+ "ctor_skipped": [
+  "attrs:self_attn.topk_indices_buffer"
+ ],
+ "nbytes": 624026332
+}

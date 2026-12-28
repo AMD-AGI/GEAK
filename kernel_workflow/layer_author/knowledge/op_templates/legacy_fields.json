@@ -1,0 +1,68 @@
+{
+ "schema": "mk.legacy_fields/1",
+ "deprecated": "TEMPORARY (MKSLIM3-T1). The field names each op template launcher tried before kv.mk_fields became mandatory (= the FALLBACK_FIELDS of c3832199), per op and role, in preference order. Read only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (a task frozen before its hooks declared mk_fields); prepare_direct copies it into kernel_src/mk_fields.json 'legacy'. Remove this file, the prepare flag and the launchers' legacy branch once no task in use was frozen without mk_fields (layer-direct references/op_templates.md 'Roles').",
+ "retire_when": {"decision": "MKSLIM4-C ($S/design/DECISIONS.md)", "condition": "delete this file, prepare_direct --legacy-fields / MK_LEGACY_FIELDS / layer_author arg legacy_fields and the launchers' legacy branch together, exactly when `python3 -B skills/layer-direct/tools/legacy_fields_report.py` exits 0 over `roots`: (1) no frozen task (meta.json schema mk.layer_task/1, archival copies excluded) has a KV handle class in hooks/ without an mk_fields declaration (class / base / hooks/mk_fields.json classes) and none has an unreadable hooks/; (2) no prepared Direct workspace has prepare.json fields.legacy true. Add every new campaign root to `roots` before deciding.", "roots": ["../runs"]},
+ "ops": {
+  "decode_attention": {
+   "metadata": ["md"],
+   "cache": ["cache"],
+   "block_table": ["block_table", "block_tables", "block_table_tensor"],
+   "seq_lens": ["seq_lens", "seq_lens_tensor", "context_lens"],
+   "slot_mapping": ["slots", "slot_mapping"],
+   "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+   "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+   "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+   "k_cache": ["k_cache", "cache"],
+   "v_cache": ["v_cache"],
+   "token_table": ["req_to_token"],
+   "table_rows": ["req_pool_indices"],
+   "seq_lens_i32": ["seq_lens_i32"],
+   "q_per_req": ["q_per_req"],
+   "verify_seq_lens": ["verify_seq_lens"]
+  },
+  "delta_rule_decode": {
+   "module": ["linear_attn", "self_attn", "attn"],
+   "a_log": ["A_log"],
+   "dt_bias": ["dt_bias"],
+   "norm": ["norm", "o_norm"],
+   "state": ["ssm_state", "recurrent_state", "state"],
+   "metadata": ["md"],
+   "state_indices": ["non_spec_state_indices_tensor", "state_indices", "ssm_state_indices"]
+  },
+  "mla_decode": {
+   "cache": ["cache"],
+   "metadata": ["md"],
+   "block_table": ["block_table", "decode.block_table", "block_tables", "block_table_tensor"],
+   "seq_lens": ["seq_lens", "decode.seq_lens", "seq_lens_tensor", "context_lens"],
+   "slot_mapping": ["slots", "slot_mapping"]
+  },
+  "rope_kv": {
+   "cache": ["cache"],
+   "metadata": ["md"],
+   "slot_mapping": ["slots", "slot_mapping"],
+   "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+   "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+   "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"]
+  },
+  "sparse_indexer": {
+   "cache": ["cache"],
+   "metadata": ["md"],
+   "block_table": ["block_table", "block_tables", "block_table_tensor"],
+   "seq_lens": ["seq_lens", "seq_lens_tensor", "context_lens"],
+   "slot_mapping": ["slots", "slot_mapping"],
+   "cache_bufs": ["bufs"],
+   "cache_tables": ["tables"],
+   "cache_slots": ["slots"],
+   "cache_seq_lens": ["seq_lens"],
+   "q_per_req": ["q_per_req"],
+   "verify_seq_lens": ["verify_seq_lens"]
+  },
+  "sparse_latent_attn": {
+   "cache_tables": ["tables"],
+   "cache_bufs": ["bufs"],
+   "q_per_req": ["q_per_req"],
+   "module_cache": ["kv_cache"],
+   "module_name": ["prefix"]
+  }
+ }
+}

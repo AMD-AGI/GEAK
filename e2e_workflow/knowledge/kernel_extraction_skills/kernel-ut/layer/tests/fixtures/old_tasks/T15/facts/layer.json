@@ -1,0 +1,181 @@
+{
+ "schema": "mk.facts/1",
+ "layer": "sglang.srt.models.qwen3_moe:Qwen3MoeDecoderLayer",
+ "layer_index": 1,
+ "boundaries": [
+  "self_attn",
+  "mlp",
+  "input_layernorm",
+  "post_attention_layernorm"
+ ],
+ "call_names": [
+  "positions",
+  "hidden_states",
+  "residual"
+ ],
+ "top_keys": [
+  "boundaries",
+  "call_names",
+  "framework",
+  "layer",
+  "layer_index",
+  "mk_cases",
+  "mk_sgl_fix",
+  "skipped",
+  "steps"
+ ],
+ "step_keys": [
+  "args",
+  "boundaries",
+  "extra",
+  "kwargs",
+  "out",
+  "stream_in",
+  "stream_out"
+ ],
+ "args": [
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int64"
+  },
+  {
+   "shape": [
+    1,
+    2048
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    2048
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "kwargs": {},
+ "out": [
+  {
+   "shape": [
+    1,
+    2048
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    2048
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "arg_roles": [
+  "positions",
+  "act",
+  "act"
+ ],
+ "boundary_args": {
+  "self_attn": [
+   {
+    "args": [],
+    "kwargs": {
+     "positions": {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     "hidden_states": {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     },
+     "forward_batch": {
+      "_unrecorded": "ForwardBatch"
+     }
+    }
+   }
+  ],
+  "mlp": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "_unrecorded": "ForwardBatch"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "input_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     },
+     null
+    ],
+    "kwargs": {}
+   }
+  ],
+  "post_attention_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ]
+ },
+ "stream_in": {
+  "type": "OwedOutput",
+  "owed": "UnreducedOutput",
+  "update": "PlainAdd",
+  "group": "tp:0",
+  "complete_sum": false,
+  "reduce_to_dp_local": false
+ },
+ "stream_out": {
+  "type": "OwedOutput",
+  "owed": "UnreducedOutput",
+  "update": "PlainAdd",
+  "group": "tp:0",
+  "complete_sum": false,
+  "reduce_to_dp_local": false
+ }
+}

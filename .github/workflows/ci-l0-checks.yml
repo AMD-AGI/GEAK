@@ -44,7 +44,7 @@ jobs:
       # dependency, so the job keeps its no-install-beyond-ruff shape.
       - name: bash syntax check (e2e shell contract)
         run: |
-          find e2e_workflow/scripts kernel_workflow/scripts tools/hip_ep_e2e -name '*.sh' -print0 \
+          find e2e_workflow/scripts kernel_workflow/scripts -name '*.sh' -print0 \
             | xargs -0 -n1 bash -n
 
   pytest:
@@ -62,8 +62,7 @@ jobs:
       # The experience-store tests read/write the on-disk meta.yaml format (that
       # module degrades to JSON without pyyaml, but then the test would be
       # asserting a format the real store never uses).
-      # numpy: tools/hip_ep_e2e/parity.py compares the logits dumps of two hip-ep packages.
-      - run: pip install pytest pytest-cov coverage pyyaml numpy
+      - run: pip install pytest pytest-cov coverage pyyaml
       # Node is required, not incidental: the Eikos decision-registry lint evaluates the workflow
       # schema expressions in a node vm context. Pinned here rather than relying on whatever the
       # runner image happens to ship.
@@ -102,8 +101,6 @@ jobs:
             interface/test_run_e2e_margin.py \
             interface/test_run_e2e_measurement_basis.py \
             interface/test_run_e2e_kb_write_tuned.py \
-            interface/test_run_e2e_multinode.py \
-            e2e_workflow/scripts/tests/test_mn.py \
             e2e_workflow/scripts/tests/test_atom_adapter_lifecycle.py \
             e2e_workflow/scripts/tests/test_atom_server_argv.py \
             interface/test_run_e2e_trace_mirror.py \
@@ -137,9 +134,8 @@ jobs:
             e2e_workflow/scripts/tests/test_seam_trace_compiled.py \
             e2e_workflow/scripts/tests/test_kernel_selection.py \
             e2e_workflow/scripts/tests/test_kernel_extract_targets.py \
-            e2e_workflow/knowledge/kernel_extraction_skills/kernel-profile/tests/test_sampling_pipeline.py \
-            e2e_workflow/knowledge/kernel_extraction_skills/kernel-profile/tests/test_vllm_profile.py \
-            e2e_workflow/knowledge/kernel_extraction_skills/kernel-profile/tests/test_profile_handoff.py \
+            e2e_workflow/knowledge/kernel_extraction_skills/kernel-extract/tests/test_sampling_pipeline.py \
+            e2e_workflow/knowledge/kernel_extraction_skills/kernel-extract/tests/test_vllm_profile.py \
             e2e_workflow/scripts/tests/test_kernel_extract_gpu_isolation.py \
             e2e_workflow/scripts/tests/test_attribute_weights_edges.py \
             e2e_workflow/scripts/tests/test_op_bench.py \
@@ -162,8 +158,6 @@ jobs:
             evo/tests/test_dispatch.py \
             evo/tests/test_workflow.py \
             kernel_workflow/scripts/tests/test_gpu_lease.py \
-            kernel_workflow/scripts/tests/test_stop_lane_work.py \
-            kernel_workflow/scripts/tests/test_read_extraction_baseline.py \
             kernel_workflow/scripts/tests/test_detect_gpu_requirement.py \
             perf_knowledge/expert_skills/_contribute/test_expert_skill_planner_extension.py \
             perf_knowledge/expert_skills/_contribute/test_expert_skill_validation.py \
@@ -182,7 +176,6 @@ jobs:
             e2e_workflow/scripts/tests/test_vllm_adapter_profiler_config.py \
             e2e_workflow/scripts/tests/test_sglang_adapter_profile.py \
             e2e_workflow/scripts/tests/test_profile_env_shim.py \
-            e2e_workflow/scripts/tests/test_native_adapter_launch.py \
             scripts/tests/test_gpu_identity.py \
             e2e_workflow/scripts/tests/test_eikos_registry_lint.py \
             e2e_workflow/scripts/tests/test_eikos_decide.py \
@@ -190,15 +183,6 @@ jobs:
             e2e_workflow/routing/test_route_review.py \
             tools/tests/test_ep_task_runner.py \
             tools/tests/test_gen_ep_task.py \
-            tools/tests/test_ep_abi.py \
-            tools/tests/test_ep_perf_driver.py \
-            tools/hip_ep_e2e/tests/test_hipep_env.py \
-            tools/hip_ep_e2e/tests/test_bench.py \
-            tools/hip_ep_e2e/tests/test_parity.py \
-            tools/hip_ep_e2e/tests/test_kprof.py \
-            tools/hip_ep_e2e/tests/test_build_kernels.py \
-            tools/hip_ep_e2e/tests/test_make_pkg.py \
-            e2e_workflow/scripts/tests/test_adapter_hip_ep.py \
             geak/test_bootstrap.py
 
       - name: expert skill static validation
@@ -229,10 +213,6 @@ jobs:
           bash kernel_workflow/scripts/test_detect_gpu_arch.sh
           bash kernel_workflow/scripts/test_gpu_lock_arch.sh
           python3 e2e_workflow/scripts/tests/test_e2e_lane_defaults.py
-          # A W7900 handoff from run_e2e.py --dry-run through laneArgs() to the lane prompts. It is
-          # here, not in node-regression, because run_e2e.py needs this job's PyYAML.
-          node kernel_workflow/scripts/test_w7900_handoff_contract.js
-          bash kernel_workflow/scripts/test_w7900_vllm_smoke.sh
           # The kernel KB must lint clean and its generated index must match the cards. `lint --cards`
           # now exits non-zero on failure, so this is a gate rather than a printout.
           python3 kernel_workflow/scripts/kb.py --kb-dir kernel_workflow/knowledge/learned lint --cards
@@ -347,8 +327,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2   # the workflow script growth check compares against HEAD^1
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -356,20 +334,9 @@ jobs:
       # Pure node (fs/path only) — no npm install needed.
       - name: expert_skills OFF-identical regression
         run: node e2e_workflow/scripts/test_expert_skills_off_identical.js
-      - name: kernel_lane fast_mode / max_rounds OFF-identical regression
-        run: node kernel_workflow/scripts/test_fast_mode_off_identical.js
       # Claude Code's workflow tool refuses a script over its size limit before any phase runs.
       - name: workflow script size limit
         run: node e2e_workflow/scripts/test_workflow_script_size.js
-      # Advisory, never fails: a PR that grows the workflow scripts by more than 10 KB net gets a
-      # warning annotation and a size table in the job summary. On a pull_request run HEAD is the
-      # merge commit, so HEAD^1 is the base branch it would merge into.
-      - name: workflow script growth check regression
-        run: node e2e_workflow/scripts/test_check_workflow_growth.js
-      - name: workflow script growth (advisory)
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: node e2e_workflow/scripts/check_workflow_growth.js HEAD^1
       - name: Candidate coverage and independent speedup review regression
         run: node --test e2e_workflow/scripts/test_speedup_review.js
       - name: AgentX-only kernel extraction and fixed-load compatibility
@@ -380,13 +347,6 @@ jobs:
           node --test e2e_workflow/scripts/test_kernel_extraction_delivery.mjs
           node --test e2e_workflow/scripts/test_kernel_source_delivery.mjs
           node --test e2e_workflow/scripts/test_agentx_standalone_handoff.mjs
-      # Multi-node serving: the args.multinode mapping and the PD per-engine guards, each
-      # EXTRACTED from the shipped e2e_workflow.js.
-      - name: multinode args and PD guards
-        run: |
-          set -e
-          node e2e_workflow/scripts/test_multinode_args.js
-          node e2e_workflow/scripts/test_pd_guards.js
       - name: candidate floor and invalid measurement recovery
         run: node kernel_workflow/scripts/test_candidate_floor.js
       - name: gfx1151 knowledge doc contract
@@ -399,49 +359,25 @@ jobs:
         run: node e2e_workflow/scripts/test_kernel_canonicalization_parity.js
       - name: head entity_kind adopted from the profiled row
         run: node e2e_workflow/scripts/test_head_entity_kind_adoption.js
-      # A fused non-GEMM head (attention scorer + select) keeps its declared op_kind, so its prepared
-      # UT is not rejected at dispatch as an op_kind mismatch. No GPU, no model.
-      - name: op-identity guard keeps settled op kinds
-        run: node e2e_workflow/scripts/test_op_identity_guard.js
       # Structural guard on the TuningSkillset phase: the accept bars, the overlay
       # carry-forward, and the deploy-bundle handoff to finalize. Node + git only.
       - name: tuning skillset phase regression
         run: node e2e_workflow/scripts/test_tuning_skillset_phase.js
-      # A source-delivered prepared UT gates on its own editable leaves, so the head plan keeps only a
-      # rewrite of them and drops author lanes that cannot pass. No GPU, no model.
-      - name: head author plan under the UT's leaf gates
-        run: node e2e_workflow/scripts/test_head_plan_leaf_gates.js
       # The elapsed clock and the final reserve are the only thing standing between a
       # long run and a hard kill with no report (Hyperloom #1202). Only this job can
       # exercise the JS half, and the clock is pure time arithmetic — no GPU, no model.
       - name: wall-clock budget / final reserve regression
         run: node e2e_workflow/scripts/test_time_budget_reserve.js
-      # On a trace replay the default head track prepares every head at once, one card per job,
-      # then A/Bs serially in head order; fixed ISL/OSL stays serial. No GPU, no model.
-      - name: AgentX parallel head lanes regression
-        run: node e2e_workflow/scripts/test_agentx_parallel_head_lanes.js
-      # The last lane batch of an AgentX search spends the window less its A/Bs instead of handing it
-      # back to Finalize; every other lane keeps the ordinary deadline. No GPU, no model.
-      - name: AgentX window lanes regression
-        run: node e2e_workflow/scripts/test_agentx_window_lanes.js
       # The final phase measures on GPUs the search may still hold: the tuning window and the
       # run_reaper.py fence ahead of Finalize and Validate. No GPU, no model.
       - name: final-phase GPU handover regression
         run: node e2e_workflow/scripts/test_final_phase_gpu_handover.js
-      - name: lane cleanup under a saturated agent queue
-        run: node --test interface/runtime/engine/test_lane_stop.mjs
-      - name: AgentX milestone retries an errored kernel lane once
-        run: node e2e_workflow/scripts/test_milestone_lane_retry.js
       - name: GPU family table (identical in every workflow)
         run: node kernel_workflow/scripts/test_gpu_family_table.js
       - name: gfx1201 fail-closed knowledge regression
         run: node kernel_workflow/scripts/test_rdna4_policy.js
       - name: R9700 E2E identity and knowledge policy
         run: node e2e_workflow/scripts/test_rdna4_e2e_policy.js
-      - name: W7900 / gfx1100 fail-closed lane and bakeoff policy
-        run: node kernel_workflow/scripts/test_rdna3_policy.js
-      - name: W7900 E2E identity and knowledge policy
-        run: node e2e_workflow/scripts/test_rdna3_e2e_policy.js
       - name: caller-pinned eval_dir regression
         run: node e2e_workflow/scripts/test_pinned_eval_dir.js
       # ROUTING-INLINE drift guard (PR #574 review, amd-ethany): the routing model/lane
@@ -463,8 +399,6 @@ jobs:
           node kernel_workflow/scripts/test_eikos_shadow.js
       - name: kernel_workflow mode dispatch / R9700 bakeoff isolation
         run: node kernel_workflow/scripts/test_mode_dispatch.js
-      - name: kernel_workflow config_aware operator family
-        run: node kernel_workflow/scripts/test_config_aware.js
       - name: kernel_workflow multi-GPU job resolution
         run: node kernel_workflow/scripts/test_gpu_request.js
       - name: expert workflow regression tests (perf_knowledge/expert_skills/expert_workflows)

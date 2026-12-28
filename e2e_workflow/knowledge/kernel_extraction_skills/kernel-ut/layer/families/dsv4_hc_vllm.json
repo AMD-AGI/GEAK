@@ -1,0 +1,80 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "dsv4_hc_vllm",
+ "_s1d_note": "S1d draft. Rows: T01 (csa_moe, 5 caches), T02 (csa_hash, 5 caches), T03 (swa_hash, 1 cache), T04 (hca_hash, DeepSeek-V4-Pro, 3 caches). All vLLM DeepseekV4DecoderLayer, OLD harness cases_vllm_mt (multi-cache), compare form carried with outputs x / residual (increment over the fused mHC post-pre base) / post_mix / res_mix. Not validated by any code.",
+ "description": "A DeepSeek-V4 decoder layer on vLLM with hyper-connections (hc = 4 streams) whose mHC post of layer L-1 is fused into layer L's pre: the forward takes (x [T,H], positions, input_ids, post_mix [T,hc,1] fp32, res_mix [T,hc,hc] fp32, residual [T,hc,H]) and returns the same four carried tensors for layer L+1. Attention is SWA (ratio 0), CSA (ratio 4, own indexer) or HCA (ratio 128) over up to five per-layer caches (latent, SWA ring, compressor state, indexer K, indexer compressor state). MoE routed (csa_moe) or hash-routed (*_hash).",
+ "applies_to": {
+  "framework": ["vllm"],
+  "model_type": ["deepseek_v4"],
+  "config_subkeys": ["text_config"],
+  "layer_role": {"name": "dsv4_layer", "when": [{"cfg": "compress_ratios[j]", "in": [0, 4, 128]}]},
+  "layer_index_min": 1,
+  "refuse_when": [
+   {"cfg": "model_type == 'deepseek_v41'", "why": "not modelled (layer-ut.md OLD :437-440)"},
+   {"deploy": "phase target_verify and layer metadata has no query_start_loc + max_query_len", "why": "DeepSeek-V4 SWA-only kinds under vllm_tv (layer-ut.md OLD :358-360)"}
+  ],
+  "_per_layer_list_rule": "compress_ratios may be n + draft-layer count long; only the first n entries are the layers' (layer-ut.md OLD :145-149: DeepSeek-V4-Pro-0813 64 = 61 + 3 DSpark stages)"
+ },
+ "frameworks": {"vllm": {"versions_seen": ["0.32.1rc1.dev602+g5d35", "0.34.1rc1.dev173+g5aea"], "target_classes": ["vllm DeepseekV4DecoderLayer"], "quirks_doc": "references/layer-ut.md §6.1 (multi-cache), §8.1 (vLLM); DS-I1 / DS-I7"}},
+ "phases_supported": ["decode", "target_verify"],
+ "call": {"args": ["x", "positions", "input_ids", "post_mix", "res_mix", "residual"], "order": "from_signature", "kwargs_only": false, "framework_args": {"vllm": []}, "aliases": {}, "returns": "tuple"},
+ "inputs": {
+  "x": {"role": "stream", "shape": ["T", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true},
+  "positions": {"role": "position", "shape": ["T"], "dtype": "int64", "draw": "keep_captured"},
+  "input_ids": {"role": "ids", "shape": ["T"], "dtype": "int32", "draw": "keep_captured", "meaning": "hash routing reads token ids: redrawing them changes the expert set"},
+  "post_mix": {"role": "deferred", "shape": ["T", "hc", 1], "dtype": "fp32", "draw": "mined", "clone_before_call": true},
+  "res_mix": {"role": "deferred", "shape": ["T", "hc", "hc"], "dtype": "fp32", "draw": "mined", "clone_before_call": true},
+  "residual": {"role": "deferred", "shape": ["T", "hc", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true}
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {"name": "latent", "path_hint": "attn", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "ratio_filter": "compress_ratio in [4, 128]", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "swa", "path_hint": "attn.swa_cache_layer", "kind": "ring", "fmt": "from_capture", "window": "from_capture", "ratio_filter": "true", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "compressor_state", "path_hint": "attn.compressor.state_cache", "kind": "recurrent", "fmt": "fp32", "ratio_filter": "compress_ratio in [4, 128]", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_k", "path_hint": "attn.indexer.k_cache", "kind": "paged", "fmt": "from_capture", "ratio_filter": "compress_ratio == 4", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_compressor_state", "path_hint": "attn.indexer.compressor.state_cache", "kind": "recurrent", "fmt": "fp32", "ratio_filter": "compress_ratio == 4", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"}
+  ],
+  "shared_state": [],
+  "deferred_state": {"inputs": {"post_mix": ["T", "hc", 1], "res_mix": ["T", "hc", "hc"], "residual": ["T", "hc", "H"]}, "outputs_pair": {"post_mix": "post_mix", "res_mix": "res_mix", "residual": "residual"}, "producer": "layer L-1", "required_from_layer": 1, "last_layer_behaviour": "materialises"},
+  "in_place": {"may_write": ["x", "residual"], "must_not_write": ["input_ids", "positions"]}
+ },
+ "outputs": [
+  {"name": "x", "shape_like": "x", "pair_arg": "x", "compare": {"rule": "mined"}},
+  {"name": "residual", "shape_like": "residual", "pair_arg": "residual", "compare": {"rule": "mined", "base_hint": "mhc_fused_post_pre call 0 out 0"}},
+  {"name": "post_mix", "shape_like": "post_mix", "pair_arg": "post_mix", "compare": {"rule": "mined"}},
+  {"name": "res_mix", "shape_like": "res_mix", "pair_arg": "res_mix", "compare": {"rule": "mined"}}
+ ],
+ "outputs_derived": [],
+ "compare": {"form": "carried", "router": "auto", "branch": "when csa_moe router present", "index_sets": [{"name": "c4_topk", "canonical": "sorted_rows_negative_last", "tie": "screen", "tie_screen": "redraw_exact", "when": "compress_ratio == 4"}], "topk_out": false, "_src": "freeze_layer.py carried_spec:832 (INC_MAX 0.5:669, RESAMPLE_SIGMA 0.1:671); frozen T01-T04 meta.compare.outputs rules own / increment / own / own"},
+ "informativeness": [
+  {"id": "c4_selecting_step", "require": "if compress_ratio == 4: every ph in task.phases: exists step: phase == ph and max(seq_lens) >= 4 * (index_topk + 1)", "at": ["capture", "verify", "probe"], "record_only": true, "hint": "OLD states this rule for the SGLang DSv4 harness only (layer-ut.md OLD :455-457); on vLLM it is record_only until S2 (signature U-D9)"}
+ ],
+ "negative_controls": {
+  "required_categories": [
+   {"category": "tp_allreduce", "when": "iface.tp > 1", "_src": "plan_controls:1284"},
+   {"category": "norm", "when": "iface.norms >= 1", "_src": "plan_controls:1284 / norm_control_plan:1603 (scale_attn_norm, scale_ffn_norm, negate_attn_q_norm, negate_attn_kv_norm in T01-T04)"},
+   {"category": "router", "when": "iface.router != null or iface.hash_router == true", "_src": "plan_controls:1284 wrong_experts (all four rows)"},
+   {"category": "attn_sink", "when": "iface.attention_sink == true", "_src": "drop_attention_sink (all four rows; corrected control in p3s, USER_DECISIONS)"},
+   {"category": "state:post_mix", "record_only": true, "_src": "J-F5 (S0 proposal, stricter): OLD has no control on the deferred inputs of vLLM DSv4; record_only until shown catchable on an OLD capture (signature S-5 / U-D8)"},
+   {"category": "state:res_mix", "record_only": true, "_src": "as state:post_mix (signature S-5 / U-D8)"},
+   {"category": "state:residual", "record_only": true, "_src": "as state:post_mix (signature S-5 / U-D8)"}
+  ],
+  "controls": []
+ },
+ "param_aliases": {},
+ "vehicle": {"min_layers_after_target": 0},
+ "facts_required": [{"file": "kv.json", "keys": ["caches[0].path", "caches[0].value_format", "caches[0].tokens_per_entry"], "require": "length(facts.kv.caches) == length(iface.pools)", "about": "one entry per bound cache (caches[].path / value_format / tokens_per_entry / window_source); multi_cache is true only when more than one pool is bound (T03 swa_hash binds one)"}],
+ "contract_hints": {"recipes": ["hc_stream_attn", "hc_stream_ffn", "attn_sparse_latent", "moe_routed"]},
+ "probe_hints": [
+  {"name": "mhc_pre", "after": "fused mHC post(L-1)+pre(L): stream -> attention input", "observe": {"fn": "mhc_fused_post_pre", "site_by": "meta.stage_boundaries_captured"}, "carries": ["deferred_state"], "state_write": false, "why": "the deferred tensors enter here; every downstream local reference needs them (J-P3)"},
+  {"name": "attn_out", "after": "attention output", "observe": {"fn": "attn", "site_by": "meta.stage_boundaries_captured"}, "carries": ["deferred_state"], "state_write": false, "why": "observed natively"},
+  {"name": "cache_writes", "after": "every bound cache's write of the current token(s), one port per pool", "observe": {"fn": "kv_entries(env, step)[pool]", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5; OLD multi-cache probe had no per-row kv_ref and skipped compressed caches (stage_probe.py:680-705): the hook-built probe can close that gap"},
+  {"name": "ffn_in", "after": "ffn mHC pre / ffn_norm output", "observe": {"fn": "ffn_norm", "site_by": "meta.stage_boundaries_captured"}, "carries": ["deferred_state"], "state_write": false, "why": "observed natively"}
+ ],
+ "pitfalls": [
+  "DS-I1: an AITER split-K tuned-GEMM row makes the native irreproducible at TP2 (BASELINE_NOISE 0.0168 vs tol 0.02): freeze with the documented deployment env.",
+  "DS-I7: chunked prefill accumulates in run-dependent order; the reference reproduces only in distribution (RMS <= 1.001): accepted with a warning by the reproducibility gate, never by widening it.",
+  "T02 stays a FAIL (USER_DECISIONS 16:4x keep_fail: q8 fp8 midpoint tie, 35/512 selection swaps); a new hook does not change that verdict."
+ ]
+}

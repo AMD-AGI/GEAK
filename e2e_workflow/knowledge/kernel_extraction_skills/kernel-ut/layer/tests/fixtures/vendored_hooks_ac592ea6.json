@@ -1,0 +1,52 @@
+{
+ "base": "ac592ea6",
+ "how": "git show ac592ea6:<path> | sha256sum for every file of layer/examples/<fw>/hooks/ (what `cp -r layer/examples/<fw>/hooks <task>/hooks` produced)",
+ "files": {
+  "sglang": {
+   "__init__.py": "b200bc92556907c2a789c7989b624a7b51fb11508b09bc319b5cd869839c8006",
+   "cases_sglang.py": "043566adf2ed228f5721160f5b263cf036974d2b7f5067423cc1fc1bb318af8c",
+   "cases_sglang_dsv4_mt.py": "c0ec7aa81a43ed79cb4d39ac6bc4af4adf21ae8a8c567067a9a1ec74100f7df2",
+   "cases_sglang_mt.py": "c867b396d75debedd7b65a60db01a8440a9ccb2b1267bb087434eb8045f3f8b1",
+   "cases_sglang_r1.py": "b53d548cbdc92cbeb67080352a0b1789e209a3e5b79100df3053138ef01891de",
+   "cases_sglang_topk.py": "7948b968e5c156c094268fc53a3a8e97ea757108610711b5a5074bd34e178625",
+   "cases_vllm.py": "4054e0d662ba76085e36d524f6be9fa7b4a554a95def5bdebb5c41bba0924526",
+   "facts_writer.py": "0df9b22f5b2e25527396b2835259f89e1dc4596d2747e456e9846ea7d7c672a2",
+   "fw_sglang.py": "4b88fd6ed1fa29a27b82fb138efa36613fc7be62e2f56c6249a1de5c5bd8fb8a",
+   "fw_sglang_r1.py": "616f725cd4f960a8f20c919e259ea295dfc61a711cce68759037a87c54249993",
+   "fw_sglang_verify.py": "6a7df95bd25589aae053673162c5c6e74a76cfb52535b852c3999694301cffdf",
+   "fw_vllm.py": "cfc641cbd0b301afdc00338a5c365160f6820d3962d4f15fa0224e1d9b3f384b",
+   "layer_capture.py": "d6500724d31ed768ada3d1522379bc2792890e4ac3eece998430d18fb4267bc2",
+   "layer_capture_sglang.py": "97f94f093803b19c00f4a3b1e15bf09cc2cb10ee4de6637512d23fd7b9281fde",
+   "layer_capture_sglang_dsv4.py": "6e6ef750ec043ae9a9106121f0b03531e39d36dc6e7ce6c6b5d5825bd8e36b9f",
+   "layer_capture_sglang_mt.py": "c3f457e82ac831ba10a4b1798c771413da05f0009d361c8590783064ad17f0b7",
+   "mt_cases.py": "1dd5f4a961fca0247dfd465bc1e5de7a7a029617fb239e1d9021efdbd69a2bee",
+   "prefix_live.py": "eddea886a384f3d82e9d763662c2306bdb99d376b7b4c98e015f1342e0b4f961",
+   "prefix_live_sglang.py": "d08454fcd6326958815375f43427fd21f319a471d09a036213c95b534f462d9d",
+   "prefix_live_sglang_dsv4.py": "ebaa1f95fcdc33c5ba88b6573d8dfe5b0e838b9259a5562d4c474f22bd491fce",
+   "prefix_live_sglang_mt.py": "8e3559204d8c3053b4447f3a443c8cae22749052ca3b88feb590dc624e1e9f5d",
+   "prefix_live_sglang_r1.py": "00894859b9f24451bce9c25e25b208db3693e4ca60f7de6662ffdeead6b70e52",
+   "probe_seq.py": "f11a253a380eb57c81bc2b036de435365091481cb148d3a094650082a2723194",
+   "sgl_dsv4.py": "ef4fb1b14430195da19d7458e73d99fcf22a81d29c6dc7d722ed2c6f51b7c283",
+   "topk_out.py": "b8f82b73a15016e75bfdd1549cc3435a8e8311be388a33975bc2eef4c0312e68",
+   "ut_contract.py": "18fadd302e2eb14bd62cbcc64ae46340a5a89422654070304cf1530c5dafd6c6"
+  },
+  "vllm": {
+   "__init__.py": "da1959e8fedf0fdb0995ce605fac3684b397f00297c4453c1ffe70da99289298",
+   "cases_vllm.py": "4054e0d662ba76085e36d524f6be9fa7b4a554a95def5bdebb5c41bba0924526",
+   "cases_vllm_mt.py": "d3cf9e2ade6762b3963bf16053d1e54ca6ec7fbcb1112cf48cebe597134ff906",
+   "cases_vllm_tv.py": "641c85b6f6a64da53d63a4cbe3297e8dc772a2c20dfcbf9d29385dfb2864ca4c",
+   "facts_writer.py": "0df9b22f5b2e25527396b2835259f89e1dc4596d2747e456e9846ea7d7c672a2",
+   "fw_vllm.py": "cfc641cbd0b301afdc00338a5c365160f6820d3962d4f15fa0224e1d9b3f384b",
+   "fw_vllm_tv.py": "b6b28ff5d7289a129bba07a8dd9040a0a8e938eabf3ba4c7d8de511e12d8b379",
+   "fw_vllm_verify.py": "a21a7e6bff8b89ed49ba9e74e2b908c52bb780d278d4bd3a4ade2915646fdd03",
+   "layer_capture.py": "d6500724d31ed768ada3d1522379bc2792890e4ac3eece998430d18fb4267bc2",
+   "mt_cases.py": "1dd5f4a961fca0247dfd465bc1e5de7a7a029617fb239e1d9021efdbd69a2bee",
+   "prefix_live.py": "eddea886a384f3d82e9d763662c2306bdb99d376b7b4c98e015f1342e0b4f961",
+   "prefix_live_mt.py": "25eaa63a07072ef05309bbfe28cdac754ed5f2a14e2d3e5a8ef280dd530f917d",
+   "prefix_live_vllm_tv.py": "855969ccbbb9d9d6ae912b250828fe855fa04f4148efa705c4d29c7eae78aa52",
+   "probe_seq.py": "f11a253a380eb57c81bc2b036de435365091481cb148d3a094650082a2723194",
+   "ut_contract.py": "18fadd302e2eb14bd62cbcc64ae46340a5a89422654070304cf1530c5dafd6c6",
+   "vllm_tv_guard.py": "077797bc13adb425440aa42a918ba7c282d46ef59178b6569b30b16b4564a6b6"
+  }
+ }
+}

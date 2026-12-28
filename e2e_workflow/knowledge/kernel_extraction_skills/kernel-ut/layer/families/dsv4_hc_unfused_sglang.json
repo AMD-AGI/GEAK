@@ -1,0 +1,95 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "dsv4_hc_unfused_sglang",
+ "_s1d_note": "S1d draft. Row: T05 la_ds_fl_s5d9_csa_hash (SGLang 5d9c956f8e, DeepseekV4PlatformDecoderLayer, decode + target_verify, five caches). Generalises OLD cases_sglang_dsv4_mt + sgl_dsv4.FILES (layer_capture_sglang_dsv4, prefix_live_sglang_dsv4). The FUSED mHC SGLang path is family dsv4_hc_fused_sglang (no row). Not validated by any code.",
+ "description": "A DeepSeek-V4 decoder layer on SGLang (5d9c956f8e build, W3 image) with the UNFUSED hyper-connection stream: forward(positions, hidden_states [T,hc,H], input_ids, ...) with the mHC pre / post inside the layer, compare form carried on hidden_states (increment over its own input). c4 (CSA, own indexer, five caches) or c128 (HCA, three caches). Decode and DSPARK / EAGLE chain target_verify.",
+ "applies_to": {
+  "framework": ["sglang"],
+  "model_type": ["deepseek_v4"],
+  "config_subkeys": ["text_config"],
+  "layer_role": {"name": "dsv4_unfused_layer", "when": [{"cfg": "compress_ratios[j]", "in": [4, 128]}]},
+  "layer_attr": {"use_fused_mhc_post_pre": false},
+  "layer_index_min": 1,
+  "refuse_when": [
+   {"cfg": "compress_ratios[j] == 0", "why": "SWA-only layers not modelled on SGLang (DS-I10): freeze on vLLM (dsv4_hc_vllm)"},
+   {"cfg": "compress_ratios[j] not in [4, 128]", "why": "layer-ut.md OLD :425"},
+   {"cfg": "index_topk not in [512, 1024]", "why": "layer-ut.md OLD :425-426"},
+   {"deploy": "gfx in gfx95x layouts (fp8 unified KV, request_window, fp4 indexer)", "why": "layer-ut.md OLD :423-424"},
+   {"deploy": "fused mHC (prev_residual given / use_fused_mhc_post_pre)", "why": "DS-I12: family dsv4_hc_fused_sglang"},
+   {"arg": "prev_residual is not null or prev_post is not null or prev_comb is not null", "why": "DS-I12: fused mHC deferred inputs given: family dsv4_hc_fused_sglang (machine-checkable half of the deploy refusal above)"},
+   {"deploy": "attention-DP > 1", "why": "layer-ut.md OLD :424"},
+   {"deploy": "layer returns its own top-k", "why": "layer-ut.md OLD :422"},
+   {"deploy": "image is stock SGLang 20261126 on gfx942", "why": "DS-I11 MXFP4 experts crash; DS-I12 fused mHC enabled on gfx942"},
+   {"cfg": "model_type == 'deepseek_v41'", "why": "not modelled (layer-ut.md OLD :437-440)"},
+   {"deploy": "no MT spec (decode-only without ctx mix and without target_verify)", "why": "SGL_DSV4_NEEDS_MT (layer-ut.md OLD :417-421)"}
+  ]
+ },
+ "frameworks": {"sglang": {"versions_seen": ["0.0.0+g5d9c956f8e (w3-dsv4p)"], "target_classes": ["sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer"], "quirks_doc": "references/layer-ut.md §6.1, §8.2 (env pin, TVM_FFI_DISABLE_TORCH_C_DLPACK, pool_parallel 2, DS-I6)"}},
+ "phases_supported": ["decode", "target_verify"],
+ "call": {"args": ["positions", "hidden_states", "input_ids", "prev_residual?", "prev_post?", "prev_comb?"], "order": "from_signature", "kwargs_only": false, "framework_args": {"sglang": ["forward_batch"]}, "aliases": {}, "returns": "tuple", "_src": "F-O1 resolved from OLD T05 facts/layer.json: call_names [positions, hidden_states, input_ids, prev_residual, prev_post, prev_comb] with the three prev_* None; out = [hidden_states, None, None, None]"},
+ "inputs": {
+  "positions": {"role": "position", "shape": ["T"], "dtype": "int64", "draw": "keep_captured"},
+  "hidden_states": {"role": "stream", "shape": ["T", "hc", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true},
+  "input_ids": {"role": "ids", "shape": ["T"], "dtype": "int64", "draw": "keep_captured", "meaning": "hash routing reads token ids"},
+  "prev_residual": {"role": "deferred", "shape": ["T", "hc", "H"], "dtype": "bf16", "draw": "keep_captured", "optional": true, "null_when": "true", "meaning": "always None on the unfused path; a non-null value is the fused mHC path (refused: dsv4_hc_fused_sglang)"},
+  "prev_post": {"role": "deferred", "shape": ["T", "hc"], "dtype": "fp32", "draw": "keep_captured", "optional": true, "null_when": "true", "meaning": "as prev_residual"},
+  "prev_comb": {"role": "deferred", "shape": ["T", "hc", "hc"], "dtype": "fp32", "draw": "keep_captured", "optional": true, "null_when": "true", "meaning": "as prev_residual"}
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {"name": "swa", "path_hint": "self_attn.attn_mqa.swa_cache", "kind": "ring", "fmt": "bytes", "window": "from_capture", "ratio_filter": "true", "replay": {"rows": "fresh", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "compressed", "path_hint": "self_attn.attn_mqa", "kind": "paged", "fmt": "bytes", "ratio_filter": "compress_ratio in [4, 128]", "replay": {"rows": "fresh", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "compressor_state", "path_hint": "self_attn.compressor.state_cache", "kind": "recurrent", "fmt": "fp32", "ratio_filter": "compress_ratio in [4, 128]", "replay": {"rows": "fresh", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_k", "path_hint": "self_attn.indexer.k_cache", "kind": "paged", "fmt": "bytes", "ratio_filter": "compress_ratio == 4", "replay": {"rows": "fresh", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_compressor_state", "path_hint": "self_attn.indexer.compressor.state_cache", "kind": "recurrent", "fmt": "fp32", "ratio_filter": "compress_ratio == 4", "replay": {"rows": "fresh", "page_order": "captured_relative"}, "compare": "kv_write"}
+  ],
+  "shared_state": [],
+  "deferred_state": null,
+  "in_place": {"may_write": ["hidden_states"], "must_not_write": ["input_ids", "positions"]}
+ },
+ "outputs": [
+  {"name": "hidden_states", "shape_like": "hidden_states", "pair_arg": "hidden_states", "compare": {"rule": "mined"}}
+ ],
+ "outputs_derived": [],
+ "compare": {"form": "carried", "router": "none", "index_sets": [{"name": "c4_topk", "canonical": "ascending_logical_entry_negative_last", "tie": "lower_id", "tie_screen": "redraw_exact_fail_closed", "when": "compress_ratio == 4", "_src": "sgl_dsv4.install_c4_canonical (layer-ut.md OLD :500-505); signature S-3"}], "topk_out": false},
+ "informativeness": [
+  {"id": "c4_selecting_step", "require": "if compress_ratio == 4: every ph in task.phases: exists step: phase == ph and max(seq_lens) >= 4 * (index_topk + 1)", "at": ["init", "capture", "verify", "probe"], "hint": "4100 for k 1024, 2052 for k 512 (layer-ut.md OLD :455-457)"},
+  {"id": "c128_group_end", "require": "if compress_ratio == 128: every ph in task.phases: exists step: phase == ph and case_rank == 0 and seq_step >= 1 and seq_step <= min(5, task.steps - 1) - 2 and (exists p in positions: (p + 1) % 128 == 0)", "_fields": "step-record fields: case_rank = rank of the step's case among the phase's deployed cases (0 = first), seq_step = index of the step within its case's sequence run, positions = the positions the step writes; task.steps = the frozen --steps", "at": ["init", "capture", "verify", "probe"], "hint": "decode: P % 128 in {124, 125, 126} at --steps 8; verify Q 7: P % 128 in 100..120; recommended contexts 1022,8190 / verify 1010,8180 (freeze_layer.sgl_dsv4_c128_refusal, layer-ut.md OLD :458-488)"}
+ ],
+ "negative_controls": {
+  "required_categories": [
+   {"category": "tp_allreduce", "when": "iface.tp > 1", "_src": "plan_controls:1284"},
+   {"category": "norm", "when": "iface.norms >= 1", "_src": "plan_controls:1284 (scale_input_layernorm, scale_post_attention_layernorm in T05)"},
+   {"category": "router", "when": "iface.router != null or iface.hash_router == true", "_src": "wrong_experts (T05)"},
+   {"category": "attn_sink", "when": "iface.attention_sink == true", "_src": "drop_attention_sink (T05)"},
+   {"category": "index_topk", "when": "compress_ratio == 4", "_src": "freeze_layer.dsv4_controls:1382 wrong_index_topk (layer-ut.md OLD :506-508)"},
+   {"category": "tv_block", "when": "'target_verify' in task.phases", "_src": "MKDRAFT3-tv: a control aimed at the SGLang target_verify step itself (R x Q rows a block, causal inside the block); OLD had none for SGLang verify (vLLM: the tv category). Bodies: examples/sglang/control_bodies_sglang.py TV_BLOCK_CONTROL_BODIES; caught only on a target_verify case counts (judge/controls.py PHASE_AIMED). Stricter-only"}
+  ],
+  "controls": [
+   {"id": "tv_block_pos0", "category": "tv_block", "target": "framework:self_attn.positions", "kind": "shift", "params": {"amount": "-(row index j of the row inside its verify block): every row gets its block's first position P_r"}, "checks": ["eager", "sequence"], "required": false, "when": "'target_verify' in task.phases", "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_pos0'] (positions of self_attn rewritten on a target_verify batch); required: false = the requirement is the category (at least one tv_block control caught on a target_verify case)"},
+   {"id": "tv_block_skip_last_slot", "category": "tv_block", "target": "pool:swa", "kind": "skip_write", "params": {"rows": "the last row of each verify block (out_cache_loc[r*Q + Q-1]) of every token-row pool kv_rows names"}, "checks": ["sequence"], "required": false, "when": "'target_verify' in task.phases", "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_skip_last_slot'] (rows restored after the attention; a later accept-all step reads them)"}
+  ],
+  "not_generated_allowed": [{"id": "wrong_v_scale", "requires_evidence": true, "_src": "dsv4_audit_plan:1490 -> meta.controls_not_generated with evidence; verify_freeze S15 requires the evidence (check_task_controls:3607)"}]
+ },
+ "param_aliases": {},
+ "vehicle": {"min_layers_after_target": 1},
+ "facts_required": [
+  {"file": "sgl_dsv4.json", "keys": ["compress_ratio", "decode_deployed", "index_k_preshuffle", "index_k_fp8"], "about": "OLD T05 facts/sgl_dsv4.json: the index-k layout is index_k_preshuffle / index_k_fp8; index_topk is the config's (cfg.index_topk), the caches are facts/kv.json's"},
+  {"file": "sgl_dsv4_env_pin.json", "about": "SGLang's own env resolution, pinned into meta.regime.env (verify fails without it, layer-ut.md OLD :441-443)"},
+  {"file": "verify.json", "when": "'target_verify' in task.phases"}
+ ],
+ "contract_hints": {"recipes": ["hc_unfused_attn_sgl", "hc_unfused_ffn_sgl", "hc_unfused_out_sgl", "attn_sparse_latent_sgl", "moe_routed"]},
+ "probe_hints": [
+  {"name": "attn_in", "after": "attention mHC pre (stream -> attention input)", "observe": {"fn": "input_layernorm", "site_by": "meta.stage_boundaries_captured"}, "carries": [], "state_write": false, "why": "observed natively (T05: self_attn, mlp, input_layernorm, post_attention_layernorm)"},
+  {"name": "index_scores", "after": "c4 indexer scores before top-k", "observe": {"fn": "self_attn.indexer", "site_by": "hook"}, "carries": [], "state_write": false, "why": "cut before the discrete selection; the canonical order is the judge's (S-3)"},
+  {"name": "cache_writes", "after": "each of the five caches' writes, one port per pool", "observe": {"fn": "kv_entries(env, step)[pool]", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5; OLD had NO SGLang DSv4 probe path (_build_multi:1669 needs vLLM LayerEnv): T05 is blocked at Direct until probe_sequences exists (regression_plan.md §4)"},
+  {"name": "attn_out", "after": "attention output", "observe": {"fn": "self_attn", "site_by": "meta.stage_boundaries_captured"}, "carries": [], "state_write": false, "why": "observed natively"}
+ ],
+ "pitfalls": [
+  "DS-I6: every pool holds the whole pruned prefix model per rank; DeepSeek-V4-Pro needs TP >= 4 (validated TP8). Never drop a control to fit.",
+  "Run with TVM_FFI_DISABLE_TORCH_C_DLPACK unset (layer-ut.md OLD :444-445).",
+  "decode_deployed: false in facts under a speculative algorithm is a fact, not a refusal (layer-ut.md OLD :509-511).",
+  "A candidate must emit the canonical c4 selection itself; a native top-k launch fails the direct census (layer-ut.md OLD :500-505)."
+ ]
+}

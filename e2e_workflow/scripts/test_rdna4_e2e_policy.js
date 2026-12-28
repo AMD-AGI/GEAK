@@ -13,8 +13,8 @@
 //      use_expert_skills=false, perf_knowledge_dir='', warm_start=off and the expected identity
 //      forwarded. A CDNA run of the same shape keeps all of it (the negative control — without it
 //      these assertions would also pass on a build that isolates unconditionally).
-//   B) SERVING BACKEND policy. R9700 serves vLLM or SGLang, so an explicit backend=sglang passes,
-//      backend=atom must fail closed and the default must be vllm. An
+//   B) SERVING BACKEND policy. There is no validated R9700 SGLang image, so an explicit
+//      backend=sglang or backend=atom must fail closed and the default must be vllm. An
 //      unvalidated ISA (gfx1200) must be rejected before any backend/knowledge policy is chosen.
 //
 // The single-kernel pass-through is the entry point used for (A): it reaches `laneArgs()` after only
@@ -151,17 +151,8 @@ const R9700 = {
     }, { stopAtFirstPhase: true });
     let msg = '';
     try { await run(); } catch (error) { msg = error.message; }
-    ok(msg === PROBE_STOP, 'R9600D explicit backend=sglang is accepted', msg || 'no throw');
-  }
-  {
-    const { run } = build({
-      model_path: '/models/m', backend: 'atom', expected_gfx: 'gfx1201', expected_target: 'r9600d',
-      expected_device_name: 'AMD Radeon AI PRO R9600D', expected_physical_cu_count: 48,
-    }, { stopAtFirstPhase: true });
-    let msg = '';
-    try { await run(); } catch (error) { msg = error.message; }
-    ok(/R9600D E2E is vLLM or SGLang only \(got backend=atom\)/.test(msg),
-      'R9600D explicit backend=atom fails closed', msg || 'no throw');
+    ok(/R9600D E2E is vLLM-only \(got backend=sglang\)/.test(msg),
+      'R9600D explicit backend=sglang fails closed', msg || 'no throw');
   }
   {
     const { run } = build({ kernel_path: '/tmp/k', expected_gfx: 'gfx950', expected_target: 'r9600d' });
@@ -185,22 +176,21 @@ const R9700 = {
     ok(forwarded.perf_knowledge_dir === '' && forwarded.warm_start === 'off', 'R9600D kernel handoff disables CDNA knowledge and warm start');
   }
 
-  console.log('\n# D. serving backend policy (R9700 serves vLLM or SGLang, nothing else)');
+  console.log('\n# D. serving backend policy (there is no validated R9700 SGLang image)');
   {
-    // SGLang runs on R9700 through Magpie's sglang_gfx12.sh; reaching the probe stop proves the guard let it pass.
     const { run } = build({ model_path: '/models/m', backend: 'sglang', ...R9700 },
       { stopAtFirstPhase: true });
     let msg = '';
     try { await run(); } catch (e) { msg = e.message; }
-    ok(msg === PROBE_STOP, 'explicit backend=sglang is allowed on R9700', msg || 'no throw');
+    ok(/R9700 E2E is vLLM-only/.test(msg), 'explicit backend=sglang fails closed', msg || 'no throw');
   }
   {
-    // ATOM is an Instinct-only backend; the guard must reject every backend but vllm and sglang.
+    // ATOM is an Instinct-only backend; the guard must reject every non-vllm backend, not just sglang.
     const { run } = build({ model_path: '/models/m', backend: 'atom', ...R9700 },
       { stopAtFirstPhase: true });
     let msg = '';
     try { await run(); } catch (e) { msg = e.message; }
-    ok(/R9700 E2E is vLLM or SGLang only \(got backend=atom\)/.test(msg), 'explicit backend=atom fails closed',
+    ok(/R9700 E2E is vLLM-only \(got backend=atom\)/.test(msg), 'explicit backend=atom fails closed',
       msg || 'no throw');
   }
   {
@@ -263,7 +253,7 @@ const R9700 = {
   {
     const meta = BODY.slice(0, BODY.indexOf('};'));
     ok(/Radeon AI PRO R9700/.test(meta), 'meta names the validated product, not bare gfx1201');
-    ok(/vLLM or SGLang only/i.test(meta), 'meta states the R9700 backend constraint');
+    ok(/vLLM only|vllm only|vLLM-only/i.test(meta), 'meta states the vLLM-only constraint');
     const kernelLane = fs.readFileSync(path.join(GEAK_ROOT, 'kernel_workflow/kernel_lane.js'), 'utf8');
     ok(/expected_gfx/.test(kernelLane), 'the lane worker accepts the identity e2e forwards');
   }
@@ -353,24 +343,7 @@ const R9700 = {
     const refused = build({ model_path: '/models/m', backend: 'sglang', ...HALO }, { stopAtFirstPhase: true });
     let refusal = '';
     try { await refused.run(); } catch (e) { refusal = e.message; }
-    ok(/gfx1151 E2E is vllm\/hip_ep-only \(got backend=sglang\)/.test(refusal), 'gfx1151 refuses sglang', refusal || 'no throw');
-    // hip-ep is the second serving backend validated on this family (scripts/adapters/hip_ep.sh):
-    // an ONNX Runtime EP that runs a batch benchmark, so it joins the allowlist and nothing else does.
-    {
-      const { run: runHipEp, trace: t } = build({ model_path: '/models/m', backend: 'hip_ep', ...HALO }, {
-        stopAtPhase: 2, setupIdentity: { gfx: 'gfx1151', target: 'unknown', name: '', cu: 40 },
-      });
-      let m = '';
-      try { await runHipEp(); } catch (e) { m = e.message; }
-      ok(m === PROBE_STOP, 'gfx1151 accepts backend=hip_ep', m || 'no throw');
-      const prompt = (t.agentPrompts.find((q) => q.label === 'director:setup') || {}).prompt || '';
-      ok(/BACKEND=hip_ep/.test(prompt), 'the hip-ep backend reaches the director');
-      ok(/roles\/_fragments\/hip_ep\.md/.test(prompt), 'a hip-ep run points the director at the fragment');
-      const other = build({ model_path: '/models/m', backend: 'atom', ...HALO }, { stopAtFirstPhase: true });
-      let m2 = '';
-      try { await other.run(); } catch (e) { m2 = e.message; }
-      ok(/gfx1151 E2E is vllm\/hip_ep-only \(got backend=atom\)/.test(m2), 'gfx1151 still refuses atom', m2 || 'no throw');
-    }
+    ok(/gfx1151 E2E is vLLM-only \(got backend=sglang\)/.test(refusal), 'gfx1151 refuses sglang', refusal || 'no throw');
     // The fused-fp8 prompts, rendered: gfx115x has no fp8 matrix instruction; every other family
     // keeps its words. fp8 meets the core name only in FP8_MMA, so a new site cannot skip it.
     const probe = BODY.replace(/(\nconst GRAPH_REQ = [\s\S]*?\n\) : '';\n)/, '$1return { GRAPH_REQ, FP8_MMA };\n');
@@ -405,7 +378,7 @@ const R9700 = {
   }
 
   console.log(failures === 0
-    ? '\nPASS: E2E isolates R9700 lanes, leaves CDNA untouched, and fails closed on backends other than vLLM and SGLang.'
+    ? '\nPASS: E2E isolates R9700 lanes, leaves CDNA untouched, and fails closed on non-vLLM backends.'
     : `\nFAILED: ${failures} assertion(s).`);
   process.exit(failures === 0 ? 0 : 1);
 })();

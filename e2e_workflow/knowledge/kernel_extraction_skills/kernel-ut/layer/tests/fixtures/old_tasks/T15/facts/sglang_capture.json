@@ -1,0 +1,57 @@
+{
+ "stream_in": {
+  "type": "OwedOutput",
+  "owed": "UnreducedOutput",
+  "update": "PlainAdd",
+  "group": "tp:0",
+  "complete_sum": false,
+  "reduce_to_dp_local": false
+ },
+ "stream_out": {
+  "type": "OwedOutput",
+  "owed": "UnreducedOutput",
+  "update": "PlainAdd",
+  "group": "tp:0",
+  "complete_sum": false,
+  "reduce_to_dp_local": false
+ },
+ "layer_flags": {
+  "self_attn.attn.k_scale_float": null,
+  "self_attn.attn.v_scale_float": null
+ },
+ "extra": {
+  "framework": "sglang",
+  "layer_id": 1,
+  "attn_module": "self_attn.attn",
+  "is_swa": false,
+  "window": null,
+  "page_size": 1,
+  "block_size": 1,
+  "kv_block_dim": 0,
+  "k_buffer_shape": [
+   234313,
+   2,
+   128
+  ],
+  "v_buffer_shape": [
+   234313,
+   2,
+   128
+  ],
+  "kv_cache_shape": [
+   234313,
+   2,
+   1,
+   512
+  ],
+  "kv_cache_dtype": "torch.bfloat16",
+  "kv_store_dtype": "torch.uint8",
+  "v_aliases_k": false,
+  "head_dim": 128,
+  "v_head_dim": 128,
+  "kv_heads": 2,
+  "req_to_token_stride": 32769,
+  "attn_backend": "TritonAttnBackend",
+  "max_kv_splits": 16
+ }
+}

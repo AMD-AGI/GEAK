@@ -1,0 +1,16 @@
+{
+ "schema": "mk.prefix_checkpoint/1",
+ "source": "/nfs/data/models/Qwen3-30B-A3B-Base",
+ "layer": 1,
+ "keep_layers": 3,
+ "prune_version": 1,
+ "pruned_name": "Qwen3-30B-A3B-Base_L3_505cc6c113f8",
+ "index_sha256": "45fceae9aa8789a062459d511c2b6badf9c4b63c75f8f2e7ceb65d46f5e050e4",
+ "config_sha256": "6504b2106c0bd412caf4ca3ac4023d4903cf9baba239bc64f41ddb6c24e0988e",
+ "shards": {
+  "model-00001-of-00001.safetensors": {
+   "bytes": 4983533296,
+   "sha256": "b307ec80f68281b96a91225b695fb4726c687efc4faaff0967988bd91a2673db"
+  }
+ }
+}

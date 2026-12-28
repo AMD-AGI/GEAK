@@ -1,0 +1,28 @@
+{
+ "schema": "mk.facts/1",
+ "multi_cache": false,
+ "seq_lens_source": null,
+ "caches": [
+  {
+   "key": "model.layers.1.self_attn.attn",
+   "block_size": 16,
+   "page_shape": [
+    2,
+    16,
+    512
+   ],
+   "page_dtype": "bfloat16",
+   "value_format": "bf16",
+   "registered_by_prefix": false,
+   "window": null,
+   "kv_block_dim": 0,
+   "tokens_per_entry": 1,
+   "entries_per_block": 16,
+   "path": "self_attn.attn",
+   "cls": null,
+   "value_profile": {
+    "_reduced": true
+   }
+  }
+ ]
+}

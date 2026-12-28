@@ -1,0 +1,152 @@
+{
+ "schema": "mk.facts/1",
+ "layer": "vllm.model_executor.models.qwen3:Qwen3DecoderLayer",
+ "layer_index": 1,
+ "boundaries": [
+  "self_attn",
+  "mlp",
+  "input_layernorm",
+  "post_attention_layernorm"
+ ],
+ "call_names": null,
+ "top_keys": [
+  "boundaries",
+  "framework",
+  "layer",
+  "layer_index",
+  "mk_cases",
+  "skipped",
+  "steps"
+ ],
+ "step_keys": [
+  "args",
+  "boundaries",
+  "extra",
+  "kwargs",
+  "out"
+ ],
+ "args": [
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int64"
+  },
+  {
+   "shape": [
+    1,
+    5120
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    5120
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "kwargs": {},
+ "out": [
+  {
+   "shape": [
+    1,
+    5120
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    5120
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "arg_roles": [
+  "positions",
+  "act",
+  "act"
+ ],
+ "boundary_args": {
+  "self_attn": [
+   {
+    "args": [],
+    "kwargs": {
+     "positions": {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     "hidden_states": {
+      "shape": [
+       1,
+       5120
+      ],
+      "dtype": "bfloat16"
+     }
+    }
+   }
+  ],
+  "mlp": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       5120
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "input_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       5120
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       5120
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "post_attention_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       5120
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       5120
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ]
+ },
+ "stream_in": null,
+ "stream_out": null
+}

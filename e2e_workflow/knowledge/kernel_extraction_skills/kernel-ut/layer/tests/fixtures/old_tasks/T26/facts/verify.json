@@ -1,0 +1,125 @@
+{
+ "schema": "mk.facts/1",
+ "phase": "target_verify",
+ "framework": "vllm",
+ "attn_backend": [
+  "DeepseekV32IndexerMetadataBuilder",
+  "ROCMAiterMLASparseMetadataBuilder"
+ ],
+ "backend_self_adds_q": false,
+ "gamma": 3,
+ "generation": {
+  "files": {
+   "cases_vllm_tv.py": "263351024a00f42e398731f1c1514e36f6ff64afa14e42eeeaa578d99d5fba92",
+   "fw_vllm_tv.py": "fcc747e7f2c71a5ad3e4e118fdfd324a9c23802de6b5eb676ddb4469d85b42cb",
+   "prefix_live_vllm_tv.py": "373b1ec8036c8406165bee432be9a5a4b4b8d04c9394908d534819453727e8cb",
+   "vllm_tv_guard.py": "78836df086054b544d12daf3442a124e9e3eff3434535465b06ea3f14dba7516"
+  },
+  "generation": "tv1",
+  "version": "1"
+ },
+ "layer_builders": {
+  "self_attn.attn": [
+   {
+    "cls": "ROCMAiterMLASparseMetadataBuilder",
+    "decode_threshold": null,
+    "mtp_decode_qlen": null,
+    "num_speculative_tokens": null,
+    "reorder_batch_threshold": 4,
+    "segm_rows": null,
+    "varlen_decode_qlen": null
+   }
+  ],
+  "self_attn.indexer.k_cache": [
+   {
+    "cls": "DeepseekV32IndexerMetadataBuilder",
+    "decode_threshold": 4,
+    "mtp_decode_qlen": null,
+    "num_speculative_tokens": 3,
+    "reorder_batch_threshold": null,
+    "segm_rows": null,
+    "varlen_decode_qlen": null
+   }
+  ]
+ },
+ "max_decode_query_len": 4,
+ "prefix_builders": {
+  "model.layers.0.self_attn.attn": [
+   {
+    "cls": "ROCMAiterMLASparseMetadataBuilder",
+    "decode_threshold": null,
+    "mtp_decode_qlen": null,
+    "num_speculative_tokens": null,
+    "reorder_batch_threshold": 4,
+    "segm_rows": null,
+    "varlen_decode_qlen": null
+   }
+  ],
+  "model.layers.0.self_attn.indexer.k_cache": [
+   {
+    "cls": "DeepseekV32IndexerMetadataBuilder",
+    "decode_threshold": 4,
+    "mtp_decode_qlen": null,
+    "num_speculative_tokens": 3,
+    "reorder_batch_threshold": null,
+    "segm_rows": null,
+    "varlen_decode_qlen": null
+   }
+  ]
+ },
+ "q_per_req": 4,
+ "ragged_verify_mode": "static",
+ "seq_lens_cpu_includes_q": true,
+ "seq_lens_semantics": "prefix_plus_q",
+ "spec_algorithm": "mtp",
+ "spec_method": "mtp",
+ "spec_steps": 1,
+ "speculative_config_source": "engine_args",
+ "topk": 1,
+ "vllm_version": "0.32.1rc1.dev602+g5d35ce393",
+ "num_reqs": [
+  1,
+  4
+ ],
+ "widths": [
+  4,
+  16
+ ],
+ "source": {
+  "serve_flags": [
+   "--tensor-parallel-size",
+   "2",
+   "--trust-remote-code",
+   "--distributed-executor-backend",
+   "mp",
+   "--gpu-memory-utilization",
+   "0.85",
+   "--max-num-seqs",
+   "64",
+   "--max-num-batched-tokens",
+   "8192",
+   "--compilation-config",
+   "{\"mode\": 3, \"cudagraph_mode\": \"FULL_DECODE_ONLY\"}",
+   "--speculative-config",
+   "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"
+  ],
+  "meta_mt_verify": {
+   "q_per_req": 4,
+   "num_reqs": [
+    1,
+    4
+   ],
+   "ctx_mix": [
+    [
+     1024,
+     2048,
+     4096,
+     8192
+    ]
+   ],
+   "algorithm": "mtp",
+   "topk": 1,
+   "ragged": "static"
+  }
+ }
+}

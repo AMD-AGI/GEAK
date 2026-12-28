@@ -35,9 +35,6 @@
 #                     median.
 # All three emit the same acceptance contract.
 #
-# A backend need not be a server: adapters/hip_ep.sh runs a batch benchmark that loads, measures
-# and exits, so its launch is a placeholder and its health is immediate.
-#
 # The adapter contract (each scripts/adapters/<BACKEND>.sh must define):
 #   adapter_default_port            -> echo a sensible default port for this stack
 #   adapter_launch                  -> launch the server in background; set global SERVER_PID; write $LOG.
@@ -196,11 +193,11 @@ _resolve_samples() {   # _resolve_samples VALIDATION_DEFAULT NOUN MODE -> sets _
 # baseline and rebench are exactly that -- a fresh server and ONE pass.  The client ignores the prompt
 # count, so an outer round in front of it is one more full window (3600s on a parity or validation
 # leg), and on GLM-5.2 it moved the timed pass by only -1.3%..+2.7%.  So a trace replay with a timed
-# round to follow runs none, on every backend: aiperf's own warmup phase runs before its measured
-# window, so ATOM's request-triggered JIT settles there as well.  It is kept where it is the only
-# traffic (REPEATS=0 shape capture) and when GEAK_AGENTX_OUTER_WARMUP=1.
+# round to follow runs none.  It is kept where it is the only traffic (REPEATS=0 shape capture), for
+# ATOM (whose readiness check is defined to run after it), and when GEAK_AGENTX_OUTER_WARMUP=1.
 _agentx_self_warm() {   # _agentx_self_warm TIMED_ROUNDS -> rc 0 when the replay is its own warmup
   [ "${BENCH_CLIENT:-native}" = "agentx" ] || return 1
+  [ "${BACKEND:-sglang}" != "atom" ] || return 1
   [ "${GEAK_AGENTX_OUTER_WARMUP:-0}" != "1" ] || return 1
   case "${1:-}" in ''|*[!0-9]*|0) return 1 ;; esac
 }
@@ -389,33 +386,6 @@ fi
 # back. The authored-kernel OVERLAY (OVERLAY_PYTHONPATH) is applied BY the launcher, since
 # an external harness usually cannot, so overlay and recipe-parity coexist. FRESH launches
 # only (REUSE_SERVER=0); nothing else in the measurement changes.
-# A multinode run (GEAK_MN_STATE, the pin) serves on its pinned nodes, launched from here:
-# this machine serves nothing itself. On a node (GEAK_MN_HOP: `mn.py exec` brought this bench
-# there) only an isolated one-card server (TP=1, one GPU) starts.
-_MN_PIN="${GEAK_MN_STATE:-}"
-if [ -n "$_MN_PIN" ] && [ "${REUSE_SERVER:-0}" != "1" ]; then
-  if [ -n "${GEAK_MN_HOP:-}" ]; then
-    BENCH_LAUNCHER=${BENCH_LAUNCHER:-native}
-    if [ "$BENCH_LAUNCHER" = "multinode" ] || [ "${TP:-1}" != "1" ] || ! [[ "${GPU:-0}" =~ ^[0-9]+$ ]]; then
-      echo "!!! On a pinned node (pin $_MN_PIN) this bench may only start an isolated one-card server" \
-           "(TP=1, one GPU), not BENCH_LAUNCHER=$BENCH_LAUNCHER TP=${TP:-1} GPU=${GPU:-0}. Serving legs run" \
-           "from the driver." >&2
-      exit 3
-    fi
-  else
-    case "${BENCH_LAUNCHER:-auto}" in
-      auto|multinode)
-        BENCH_LAUNCHER=multinode GEAK_MN_STATE="$_MN_PIN"
-        export BENCH_LAUNCHER GEAK_MN_STATE ;;
-      *)
-        echo "!!! A multinode run drives its nodes from this machine (pin $_MN_PIN), which serves nothing" \
-             "itself: BENCH_LAUNCHER=$BENCH_LAUNCHER. Leave BENCH_LAUNCHER unset to serve on the pinned nodes;" \
-             "start an isolated one-card server on a node with" \
-             "\`python3 <mn.py> exec --env --gpu <target>:<id> -- bash $0\` (BENCH_LAUNCHER=native TP=1)." >&2
-        exit 3 ;;
-    esac
-  fi
-fi
 BENCH_LAUNCHER=${BENCH_LAUNCHER:-native}
 if [ "$BENCH_LAUNCHER" != "native" ]; then
   LAUNCHER_ADAPTER="${LAUNCHER_ADAPTER:-$HERE/adapters/launchers/${BENCH_LAUNCHER}.sh}"
@@ -428,33 +398,13 @@ if [ "$BENCH_LAUNCHER" != "native" ]; then
   # them (e.g. fall back when the external recipe/script is unavailable).
   copy_function adapter_launch adapter_launch_native
   copy_function adapter_health adapter_health_native
-  # ...and the profile window, whose request a multi-host launcher delegates to.
-  copy_function adapter_profile_window adapter_profile_window_native
   # shellcheck disable=SC1090
   source "$LAUNCHER_ADAPTER"   # MUST redefine adapter_launch (server lifecycle)
   if ! declare -F adapter_launch >/dev/null; then
     echo "!!! Launcher adapter $LAUNCHER_ADAPTER must define adapter_launch()" >&2; exit 3
   fi
 fi
-# ---- sampling-point probes (PROFILE_PROBE_POINTS) ----
-# Refused before launch: a server started for probes that cannot run is a wasted boot.
-if [ -n "${PROFILE_PROBE_POINTS:-}" ]; then
-  _PROBE="${SKILL_ROOT:-}/scripts/serving_probe.py"
-  # PROFILE_PROBE_WITH_WINDOW=1 (fixed-length pd_disagg): the leg keeps its timed rounds and
-  # its normal window, then probes; otherwise the leg is probes only.
-  if [ "${PROFILE:-0}" != "1" ] || [ -z "${PROFILE_PROBE_IDS:-}" ] \
-     || { [ "${PROFILE_PROBE_WITH_WINDOW:-0}" != "1" ] && [ "${REPEATS:-}" != "0" ]; }; then
-    echo "!!! PROFILE_PROBE_POINTS needs PROFILE=1 PROFILE_PROBE_IDS=<id,...> and REPEATS=0" \
-         "(or PROFILE_PROBE_WITH_WINDOW=1)" >&2; exit 4
-  fi
-  if [ ! -f "$_PROBE" ] || [ ! -f "$PROFILE_PROBE_POINTS" ]; then
-    echo "!!! probe: need SKILL_ROOT (the kernel-profile skill) and the points file;" \
-         "got '$_PROBE', '$PROFILE_PROBE_POINTS'" >&2; exit 3
-  fi
-  if ! declare -F adapter_probe_args >/dev/null; then
-    echo "!!! probe: ${LAUNCHER_ADAPTER:-$ADAPTER} defines no adapter_probe_args" >&2; exit 3
-  fi
-fi
+
 # ---- model / server ----
 # MODEL is REQUIRED. No rig-specific default — a wrong-but-silent default benches the wrong target.
 MODEL=${MODEL:-}
@@ -688,9 +638,8 @@ PROFILE_WINDOW_SEC_MAX=${PROFILE_WINDOW_SEC_MAX:-30}      # cap for the auto-sca
 OUT_DIR=${OUT_DIR:-$(pwd)/e2e_bench_out}
 LOG=${LOG:-$OUT_DIR/server.log}
 
+mkdir -p "$OUT_DIR"
 PROFILE_DIR="$OUT_DIR/profile"
-# Both server paths need it: adapters/vllm.sh writes its result JSON here even at PROFILE=0.
-mkdir -p "$OUT_DIR" "$PROFILE_DIR"
 # On ROCm 10.0 with torch 2.12 and vLLM 0.27 (gfx1201), vLLM's EngineCore inherits
 # ROCPROFILER_REGISTER_LIBRARY from its parent, and its torch profiler then records no GPU events.
 # The adapters/profile_env shim drops it at interpreter start-up. The vllm adapter and the magpie
@@ -783,6 +732,7 @@ fi
 # shows up as SILENCE, while a legitimately slow cold start keeps printing. CEILING is only a backstop
 # against a server that spins printing forever, not a per-purpose budget.
 if [ "$REUSE_SERVER" != "1" ]; then
+  mkdir -p "$PROFILE_DIR"
   STALL_WINDOW_SEC=${STALL_WINDOW_SEC:-600}
   case "${SERVER_STARTUP_TIMEOUT_SEC:-}" in ''|*[!0-9]*) CEILING=7200 ;; *) CEILING="$SERVER_STARTUP_TIMEOUT_SEC" ;; esac
 
@@ -854,8 +804,7 @@ fi
 # free-VRAM floor the baseline leg cleared into MEM_HEADROOM_MIN_MB; a candidate below it fails parity.
 # Fail-OPEN on any parse error (missing rocm-smi / unexpected schema) so non-AMD or partial rigs are
 # unaffected — this only ever rejects when it can POSITIVELY prove the headroom regressed.
-# A multinode leg's cards are on the nodes, not here: rocm-smi on this machine says nothing about them.
-if [ -n "$OVERLAY_PYTHONPATH" ] && [ -n "${MEM_HEADROOM_MIN_MB:-}" ] && [ "$BENCH_LAUNCHER" != "multinode" ]; then
+if [ -n "$OVERLAY_PYTHONPATH" ] && [ -n "${MEM_HEADROOM_MIN_MB:-}" ]; then
   _free_mb=$(rocm-smi --showmeminfo vram --json 2>/dev/null | python3 -c '
 import sys, json
 try:
@@ -961,43 +910,8 @@ fi
 # decoding, interleaved by the scheduler. A cold burst profiled from step 0 captures only the prefill
 # ramp (TTFT) and misses decode entirely (see knowledge/profile_parse.md). So we instead drive a
 # sustained, saturated load and profile a WINDOW once it has reached the mixed steady state.
-# PROFILE_PROBE_POINTS instead hands each planned sampling point to the kernel-profile skill's own
-# serving_probe.py on this server; the launcher/backend only says where (adapter_probe_args).
-run_probes() {
-  for _pid in ${PROFILE_PROBE_IDS//,/ }; do
-    _phase="$(python3 -c 'import json,sys;print(next(p["phase"] for p in json.load(open(sys.argv[1]))["points"] if p["point_id"]==sys.argv[2]))' \
-               "$PROFILE_PROBE_POINTS" "$_pid" 2>/dev/null)" || _phase=""
-    if [ -z "$_phase" ]; then
-      echo "!!! probe: no point $_pid in $PROFILE_PROBE_POINTS" >&2
-      continue
-    fi
-    mkdir -p "$PROFILE_DIR/$_pid"
-    mapfile -t _probe_args < <(adapter_probe_args "$_phase" "$PROFILE_DIR/$_pid")
-    if [ "${#_probe_args[@]}" -eq 0 ]; then
-      echo "!!! probe: adapter_probe_args gave no flags for $_pid; not probed" >&2
-      continue
-    fi
-    echo ">>> probe: $_pid ($_phase) ${_probe_args[*]}"
-    # The skill's rule: keep a failed point's evidence and recapture it once.
-    if ! python3 "$_PROBE" --points "$PROFILE_PROBE_POINTS" --point-id "$_pid" \
-           --out "$PROFILE_DIR/$_pid.journal.json" "${_probe_args[@]}"; then
-      echo "!!! probe: $_pid did not verify; kept as $_pid.try1, recapturing once" >&2
-      mv "$PROFILE_DIR/$_pid.journal.json" "$PROFILE_DIR/$_pid.try1.journal.json" 2>/dev/null
-      mv "$PROFILE_DIR/$_pid" "$PROFILE_DIR/$_pid.try1"
-      mkdir -p "$PROFILE_DIR/$_pid"
-      python3 "$_PROBE" --points "$PROFILE_PROBE_POINTS" --point-id "$_pid" \
-        --out "$PROFILE_DIR/$_pid.journal.json" "${_probe_args[@]}" \
-        || echo "!!! probe: $_pid did not verify twice; its journals are the evidence" >&2
-    fi
-    if declare -F adapter_probe_after >/dev/null; then
-      adapter_probe_after "$_phase" "$PROFILE_DIR/$_pid" || true
-    fi
-  done
-  echo ">>> Probe journals in $PROFILE_DIR/<point>.journal.json"
-}
-if [ "$PROFILE" = "1" ] && [ -n "${PROFILE_PROBE_POINTS:-}" ] && [ "${PROFILE_PROBE_WITH_WINDOW:-0}" != "1" ]; then
-  run_probes
-elif [ "$PROFILE" = "1" ]; then
+if [ "$PROFILE" = "1" ]; then
+  mkdir -p "$PROFILE_DIR"
   # fix #1: if the caller didn't pin TPOT_MS, derive it from the timed bench we JUST ran (RESULT_JSONL
   # holds one result object per repeat, each with median_tpot_ms). This lets the vLLM time-window auto-
   # scale to the REAL per-decode-step time of THIS workload (below) instead of sitting at the flat floor.
@@ -1083,9 +997,6 @@ PY
       adapter_bench "$PROFILE_NUM_PROMPTS" "$CONC" 1 || echo "!!! profile run failed"
   fi
   echo ">>> Trace(s) in $PROFILE_DIR"
-  if [ -n "${PROFILE_PROBE_POINTS:-}" ]; then
-    run_probes
-  fi
 fi
 
 # ---- summarize (median throughput across repeats) — backend-independent ----

@@ -31,7 +31,6 @@ max relative error) instead of shape-only smoke checks. CUDA-event times and per
 lists, so `time_op` returns a median we chose. `time.perf_counter` is replaced on the module, so nothing
 ever sleeps or polls.
 """
-import collections
 import contextlib
 import importlib.util
 import io
@@ -516,10 +515,6 @@ class _Clock:
         self.i += 1
         return now
 
-    def monotonic(self):
-        """Stage diagnostics read this clock, never the scripted perf_counter samples."""
-        return 0.0
-
 
 def _wall_deltas(walls_ms):
     """Deltas that make the k-th timed sample measure walls_ms[k] (each sample reads the clock twice)."""
@@ -989,10 +984,7 @@ class TestTimeOpWall(_HarnessTestCase):
         def boom():
             raise RuntimeError("kernel launch failed")
         self.assertIsNone(hl.time_op(boom, warmup=1, repeats=1))
-        # detail=True keeps the reason, so a leg can say WHY a bucket is untimeable
-        got = hl.time_op(boom, warmup=1, repeats=1, detail=True)
-        self.assertIsNone(got["ms"])
-        self.assertIn("kernel launch failed", got["error"])
+        self.assertIsNone(hl.time_op(boom, warmup=1, repeats=1, detail=True))
 
     def test_an_unqueryable_device_makes_the_op_untimeable(self):
         # SOURCE GAP, pinned as-is: time_op guards its is_available() probe so a broken runtime
@@ -1001,8 +993,7 @@ class TestTimeOpWall(_HarnessTestCase):
         # and the bucket looks untimeable rather than wall-timed.
         self.stack.available_raises = True
         _, call = self._counting_call()
-        self.assertIsNone(hl.time_op(call, warmup=1, repeats=1))
-        self.assertIsNone(hl.time_op(call, warmup=1, repeats=1, detail=True)["ms"])
+        self.assertIsNone(hl.time_op(call, warmup=1, repeats=1, detail=True))
 
 
 class TestTimeOpEvents(_CudaTestCase):
@@ -1038,9 +1029,8 @@ class TestTimeOpEvents(_CudaTestCase):
         # One actual read before each sample's start event; the removed env switch cannot skip it.
         self.assertEqual(reads, [0, 3, 6])
         self.assertEqual(got["cache_condition"]["mode"], "read-evict")
-        # the post-allocation sync, sync() before each sample, the post-warmup sync, and the host
-        # probe's own two
-        self.assertEqual(self.stack.syncs, 7)
+        # sync() before each sample, the post-warmup sync, and the host probe's own two
+        self.assertEqual(self.stack.syncs, 6)
 
     def test_the_receipt_reports_which_cache_condition_produced_the_number(self):
         with _env(HARNESS_CACHE_FLUSH_MB="64"):
@@ -2429,13 +2419,6 @@ class _FakeSubprocess:
         return [c["cmd"][c["cmd"].index("--mode") + 1] for c in self.calls if "--mode" in c["cmd"]]
 
 
-def _timed_sigs(cmd):
-    """The sigs one `--mode time` leg was asked for: --bucket (fresh) or --sigs (batched sweep)."""
-    if "--sigs" in cmd:
-        return json.loads(cmd[cmd.index("--sigs") + 1])
-    return [cmd[cmd.index("--bucket") + 1]]
-
-
 class _LegTestCase(_HarnessTestCase):
     """A real task dir on disk (leg_runner.py / kernel_src) + a scripted subprocess."""
 
@@ -2481,9 +2464,13 @@ class _LegTestCase(_HarnessTestCase):
             if mode == "list":
                 return _Proc(0, json.dumps({"sigs": list(sigs)}))
             if mode == "time":
-                cases = [{"sig": sig, "ms": timings[sig][0 if is_base else 1], "regime": "decode",
-                          "m": 64} for sig in _timed_sigs(cmd) if sig in timings]
-                return _Proc(0, json.dumps({"cases": cases}))
+                sig = cmd[cmd.index("--bucket") + 1]
+                got = timings.get(sig)
+                if got is None:
+                    return _Proc(0, json.dumps({"cases": []}))
+                ms = got[0] if is_base else got[1]
+                return _Proc(0, json.dumps({"cases": [{"sig": sig, "ms": ms, "regime": "decode",
+                                                       "m": 64}]}))
             return _Proc(0, json.dumps({"out": self.flag_out, "n": 1}))
         self.flag_out = ""
         return self._script(handler)
@@ -2774,269 +2761,19 @@ class TestAssertLegsDiffer(_LegTestCase):
                 self.assertIn("ModuleNotFoundError", str(cm.exception))
 
 
-class TestCandidateGates(unittest.TestCase):
-    """Binding and negative controls judged by what a candidate launches, not the extraction's leaves."""
-
-    LEAVES = ("moe_gemm1", "moe_gemm2")
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="harness_gates_")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.ks = os.path.join(self.tmp, "task", "kernel_src")
-        self.pkg = os.path.join(self.tmp, "site-packages", "aiter")
-        for d in (self.ks, self.pkg):
-            os.makedirs(d)
-            for name in ("gemm1.py", "gemm2.py", "sort.py", "chain.py"):
-                with open(os.path.join(d, name), "w") as fh:
-                    fh.write(f"SCALE = 1.0  # {name}\n")
-        self.base = self._census(moe_gemm1_k=self._at(self.pkg, "gemm1.py"), moe_gemm2_k=self._at(self.pkg, "gemm2.py"),
-                                 moe_sort_k=self._at(self.pkg, "sort.py"), fill_k=None)
-        self.meta = {"leaves": [
-            {"module": "aiter.gemm1", "file": "kernel_src/gemm1.py", "kernel_prefix": "moe_gemm1",
-             "mutation": {"find": "SCALE = 1.0", "replace": "SCALE = 2.0", "what": "scale"}},
-            {"module": "aiter.gemm2", "file": "kernel_src/gemm2.py", "kernel_prefix": "moe_gemm2",
-             "mutation": {"find": "SCALE = 1.0", "replace": "SCALE = 2.0", "what": "scale"}}]}
-
-    @staticmethod
-    def _at(root, name):
-        return os.path.join(root, name)
-
-    @staticmethod
-    def _sigs(sigs):
-        return {"sigs": {sig: {k: {"launches": 2, "source_file": f} for k, f in kernels.items()}
-                         for sig, kernels in sigs.items()}}
-
-    @classmethod
-    def _census(cls, **kernels):
-        return cls._sigs({"decode_m8": kernels})
-
-    def _fused(self):
-        return self._census(moe_gemm12_fused_k=self._at(self.ks, "gemm1.py"), moe_sort_k=self._at(self.pkg, "sort.py"),
-                            fill_k=None)
-
-    def _catalog(self, rows):
-        with open(os.path.join(self.ks, hl.CONTROL_CATALOG), "w") as fh:
-            json.dump({"controls": rows}, fh)
-
-    def _run(self, control, census_kernels, mismatches=6, worst=1.0, **extra):
-        root = os.path.join(self.tmp, "mut_" + control["id"].replace(":", "_"), "kernel_src")
-        census = self._census(**{k: (os.path.join(root, f) if f and not os.path.isabs(f) else f)
-                                 for k, f in census_kernels.items()})
-        return dict(control, anchor_found=True, mutated_root=root, census=census,
-                    numerical_mismatches=mismatches, worst_rel_err=worst, **extra)
-
-    def test_a_pristine_candidate_binds_and_is_covered_by_the_extraction_controls(self):
-        cand = self._census(moe_gemm1_k=self._at(self.ks, "gemm1.py"), moe_gemm2_k=self._at(self.ks, "gemm2.py"),
-                            moe_sort_k=self._at(self.pkg, "sort.py"), fill_k=None)
-        b = hl.candidate_binding(self.base, cand, self.ks, self.LEAVES)
-        self.assertTrue(b["ok"], b["why"])
-        self.assertEqual(b["own"], {"moe_gemm1_k": "gemm1.py", "moe_gemm2_k": "gemm2.py"})
-        self.assertEqual(sorted(b["shared_dependency"]), ["fill_k", "moe_sort_k"])
-        self.assertEqual((b["retired_leaves"], b["added"]), ([], []))
-        ext = hl.extraction_controls(self.meta)
-        runs = hl.controls_to_run(b["own"], ext, [])
-        self.assertEqual([c["id"] for c in runs], ["extraction:aiter.gemm1", "extraction:aiter.gemm2"])
-        results = [self._run(runs[0], {"moe_gemm1_k": "gemm1.py", "moe_gemm2_k": "gemm2.py"}),
-                   self._run(runs[1], {"moe_gemm1_k": "gemm1.py", "moe_gemm2_k": "gemm2.py"})]
-        v = hl.negative_control_verdict(b["own"], results, tol=1e-2)
-        self.assertTrue(v["ok"], v["why"])
-        self.assertEqual(v["coverage"], {"moe_gemm1_k": ["extraction:aiter.gemm1"],
-                                         "moe_gemm2_k": ["extraction:aiter.gemm2"]})
-
-    def test_a_fused_candidate_passes_and_reports_the_leaf_it_retired(self):
-        b = hl.candidate_binding(self.base, self._fused(), self.ks, self.LEAVES)
-        self.assertTrue(b["ok"], b["why"])
-        self.assertEqual(b["own"], {"moe_gemm12_fused_k": "gemm1.py"})
-        self.assertEqual((b["retired_leaves"], b["added"]), (["moe_gemm1_k", "moe_gemm2_k"], ["moe_gemm12_fused_k"]))
-        self._catalog([{"id": "fused_acc", "file": "kernel_src/gemm1.py", "find": "SCALE = 1.0",
-                        "replace": "SCALE = 0.5", "kernels": ["moe_gemm12_fused"], "what": "accumulator scale"}])
-        declared, errors = hl.load_declared_controls(self.ks)
-        self.assertEqual(errors, [])
-        runs = hl.controls_to_run(b["own"], hl.extraction_controls(self.meta), declared)
-        self.assertEqual([c["id"] for c in runs], ["extraction:aiter.gemm1", "fused_acc"])
-        stale = dict(self._run(runs[0], {"moe_gemm12_fused_k": "gemm1.py"}), anchor_found=False)
-        v = hl.negative_control_verdict(b["own"], [stale, self._run(runs[1], {"moe_gemm12_fused_k": "gemm1.py"})],
-                                        tol=1e-2)
-        self.assertTrue(v["ok"], v["why"])
-        self.assertEqual(v["coverage"], {"moe_gemm12_fused_k": ["fused_acc"]})
-        self.assertEqual(v["stale_extraction"], ["extraction:aiter.gemm1"])
-
-    def test_a_leaf_from_the_installed_package_fails_binding(self):
-        for name, census in (
-                ("same kernel", self._census(moe_gemm1_k=self._at(self.ks, "gemm1.py"),
-                                             moe_gemm2_k=self._at(self.pkg, "gemm2.py"))),
-                ("renamed kernel", self._census(moe_gemm1_k=self._at(self.ks, "gemm1.py"),
-                                                other_k=self._at(self.pkg, "gemm2.py"))),
-                ("unattributed", self._census(moe_gemm1_k=self._at(self.ks, "gemm1.py"), moe_gemm2_k=None))):
-            with self.subTest(name):
-                b = hl.candidate_binding(self.base, census, self.ks, self.LEAVES)
-                self.assertFalse(b["ok"])
-                self.assertIn("installed copy", b["why"])
-
-    def test_a_kernel_the_baseline_never_launched_from_outside_kernel_src_is_foreign(self):
-        for name, f in (("another library", "/opt/rocm/lib/libhipblaslt.so"), ("new framework kernel", None)):
-            with self.subTest(name):
-                census = self._census(moe_gemm12_fused_k=self._at(self.ks, "gemm1.py"), Cijk_gemm=f)
-                b = hl.candidate_binding(self.base, census, self.ks, self.LEAVES)
-                self.assertFalse(b["ok"])
-                self.assertEqual(b["foreign"], ["Cijk_gemm"])
-
-    def test_a_dependency_moved_to_another_file_is_foreign(self):
-        census = self._census(moe_gemm1_k=self._at(self.ks, "gemm1.py"), moe_sort_k="/opt/elsewhere/sort.py")
-        self.assertEqual(hl.candidate_binding(self.base, census, self.ks, self.LEAVES)["foreign"], ["moe_sort_k"])
-
-    def test_every_signature_runs_a_kernel_of_the_candidates_own(self):
-        base = self._sigs({"m8": {"moe_gemm1_k": self._at(self.pkg, "gemm1.py"), "fill_k": None},
-                           "m96": {"moe_gemm1_k": self._at(self.pkg, "gemm1.py"), "fill_k": None}})
-        for name, sigs in (("only shared kernels", {"m8": {"moe_gemm1_k": self._at(self.ks, "gemm1.py")},
-                                                     "m96": {"fill_k": None}}),
-                           ("signature missing", {"m8": {"moe_gemm1_k": self._at(self.ks, "gemm1.py")}})):
-            with self.subTest(name):
-                b = hl.candidate_binding(base, self._sigs(sigs), self.ks, self.LEAVES)
-                self.assertFalse(b["ok"])
-                self.assertEqual(b["signatures_without_own"], ["m96"])
-                self.assertIn("none of its own kernels: ['m96']", b["why"])
-
-    def test_a_dependency_counts_only_on_a_signature_the_baseline_launched_it_on(self):
-        sort = self._at(self.pkg, "sort.py")
-        base = self._sigs({"m8": {"moe_gemm1_k": self._at(self.pkg, "gemm1.py")},
-                           "m96": {"moe_gemm1_k": self._at(self.pkg, "gemm1.py"), "moe_sort_k": sort}})
-        own = self._at(self.ks, "gemm1.py")
-        b = hl.candidate_binding(base, self._sigs({"m8": {"moe_gemm1_k": own},
-                                                   "m96": {"moe_gemm1_k": own, "moe_sort_k": sort}}),
-                                 self.ks, self.LEAVES)
-        self.assertTrue(b["ok"], b["why"])
-        self.assertEqual(b["shared_dependency"], ["moe_sort_k"])
-        b = hl.candidate_binding(base, self._sigs({"m8": {"moe_gemm1_k": own, "moe_sort_k": sort},
-                                                   "m96": {"moe_gemm1_k": own, "moe_sort_k": sort}}),
-                                 self.ks, self.LEAVES)
-        self.assertFalse(b["ok"])
-        self.assertEqual(b["foreign"], ["moe_sort_k"])
-
-    def test_a_candidate_that_launches_none_of_its_own_kernels_fails(self):
-        census = self._census(moe_sort_k=self._at(self.pkg, "sort.py"), fill_k=None)
-        b = hl.candidate_binding(self.base, census, self.ks, self.LEAVES)
-        self.assertFalse(b["ok"])
-        self.assertIn("no kernel of its own", b["why"])
-
-    def test_without_leaf_prefixes_binding_fails_closed(self):
-        b = hl.candidate_binding(self.base, self._fused(), self.ks, [])
-        self.assertFalse(b["ok"])
-        self.assertIn("no extracted leaf kernel prefixes", b["why"])
-
-    def test_the_overlay_copy_of_the_bound_module_counts_as_kernel_src(self):
-        copy = os.path.join(self.tmp, "task", "_cand_overlay", "_patched", "aiter.chain.py")
-        census = self._census(moe_chain_k=copy, moe_gemm1_k=self._at(self.ks, "gemm1.py"))
-        b = hl.candidate_binding(self.base, census, self.ks, self.LEAVES, aliases={copy: "chain.py"})
-        self.assertTrue(b["ok"], b["why"])
-        self.assertEqual(b["own"]["moe_chain_k"], "chain.py")
-        self.assertFalse(hl.candidate_binding(self.base, census, self.ks, self.LEAVES)["ok"])
-
-    def test_a_declared_control_that_does_not_break_the_outputs_fails(self):
-        own = {"moe_gemm12_fused_k": "gemm1.py"}
-        ctl = {"id": "fused_acc", "origin": "declared", "file": "gemm1.py", "prefixes": ["moe_gemm12_fused"]}
-        for name, result in (
-                ("no mismatch", self._run(ctl, {"moe_gemm12_fused_k": "gemm1.py"}, mismatches=0, worst=0.0)),
-                ("inside the margin", self._run(ctl, {"moe_gemm12_fused_k": "gemm1.py"}, worst=0.05)),
-                ("anchor missing", dict(self._run(ctl, {"moe_gemm12_fused_k": "gemm1.py"}), anchor_found=False)),
-                ("ran the unmutated file", self._run(ctl, {"moe_gemm12_fused_k": self._at(self.ks, "gemm1.py")})),
-                ("named kernel never launched", self._run(ctl, {"moe_sort_k": self._at(self.pkg, "sort.py")})),
-                ("same compile identity", self._run(ctl, {"moe_gemm12_fused_k": "gemm1.py"}, identity_changed=False))):
-            with self.subTest(name):
-                v = hl.negative_control_verdict(own, [result], tol=1e-2)
-                self.assertFalse(v["ok"])
-                self.assertEqual(v["declared_failed"], ["fused_acc"])
-
-    def test_an_undeclared_new_kernel_is_uncovered(self):
-        own = {"moe_gemm12_fused_k": "gemm1.py"}
-        stale = dict(self._run(hl.extraction_controls(self.meta)[0], {"moe_gemm12_fused_k": "gemm1.py"}),
-                     anchor_found=False)
-        v = hl.negative_control_verdict(own, [stale], tol=1e-2)
-        self.assertFalse(v["ok"])
-        self.assertEqual(v["uncovered"], ["moe_gemm12_fused_k"])
-        self.assertIn("no passing control", v["why"])
-
-    def test_a_control_covers_a_kernel_only_by_mutating_that_kernels_own_file(self):
-        own = {"moe_gemm12_fused_k": "gemm1.py"}
-        glue = {"id": "chain_glue", "origin": "declared", "file": "chain.py", "prefixes": ["moe_gemm12_fused"]}
-        v = hl.negative_control_verdict(own, [self._run(glue, {"moe_gemm12_fused_k": "gemm1.py"})], tol=1e-2)
-        self.assertFalse(v["ok"])
-        self.assertEqual((v["declared_failed"], v["uncovered"]), ([], ["moe_gemm12_fused_k"]))
-
-    def test_catalog_errors_fail_the_verdict(self):
-        v = hl.negative_control_verdict({}, [], tol=1e-2, errors=["c: duplicate id"])
-        self.assertFalse(v["ok"])
-        self.assertEqual(v["why"], "c: duplicate id")
-
-    def test_the_catalog_is_optional_and_validated(self):
-        self.assertEqual(hl.load_declared_controls(self.ks), ([], []))
-        good = {"id": "ok", "file": "gemm1.py", "find": "SCALE = 1.0", "replace": "SCALE = 3.0", "kernels": ["moe_g"]}
-        bad = {"dup": dict(good), "outside": dict(good, id="outside", file="../../site-packages/aiter/gemm1.py"),
-               "catalog": dict(good, id="catalog", file=hl.CONTROL_CATALOG),
-               "missing": dict(good, id="missing", file="gone.py"), "no_find": dict(good, id="no_find", find=""),
-               "no_op": dict(good, id="no_op", replace="SCALE = 1.0"), "no_kernels": dict(good, id="no_kernels", kernels=[])}
-        bad["dup"]["id"] = "ok"
-        self._catalog([good] + list(bad.values()))
-        controls, errors = hl.load_declared_controls(self.ks)
-        self.assertEqual([c["id"] for c in controls], ["ok"])
-        self.assertEqual(controls[0]["prefixes"], ["moe_g"])
-        self.assertEqual([e.split(":")[0] for e in errors],
-                         ["ok", "outside", "catalog", "missing", "no_find", "no_op", "no_kernels"])
-        for doc in ("not json", '["controls"]'):
-            with open(os.path.join(self.ks, hl.CONTROL_CATALOG), "w") as fh:
-                fh.write(doc)
-            self.assertEqual(len(hl.load_declared_controls(self.ks)[1]), 1)
-
-    def test_apply_control_mutates_a_copy_and_never_the_task(self):
-        ctl = hl.extraction_controls(self.meta)[0]
-        ks, path, found = hl.apply_control(self.ks, ctl, os.path.join(self.tmp, "mut"))
-        self.assertTrue(found)
-        with open(path) as fh:
-            self.assertIn("SCALE = 2.0", fh.read())
-        with open(os.path.join(self.ks, "gemm1.py")) as fh:
-            self.assertIn("SCALE = 1.0", fh.read())
-        self.assertEqual(os.path.dirname(path), ks)
-        _, _, found = hl.apply_control(self.ks, dict(ctl, find="absent"), os.path.join(self.tmp, "mut2"))
-        self.assertFalse(found)
-
-
 class TestMeasureLegs(_LegTestCase):
-    def test_fresh_mode_times_every_bucket_in_a_fresh_subprocess_per_leg(self):
-        """The reference mode: a cold interpreter per (bucket, leg)."""
+    def test_every_bucket_is_timed_in_a_fresh_subprocess_per_leg(self):
+        """A warm interpreter shares JIT/autotune state between legs and reports a fake 1.0x."""
         self._legs()
-        per = hl.measure_legs(self.task, self.meta, process_mode="fresh")
+        per = hl.measure_legs(self.task, self.meta)
         self.assertEqual([c["sig"] for c in per], ["decode", "prefill"])
         self.assertEqual([c["speedup"] for c in per], [2.0, 2.0])
         self.assertEqual(per[0]["baseline_ms"], 2.0)
         self.assertEqual(per[0]["optimized_ms"], 1.0)
         self.assertEqual((per[0]["regime"], per[0]["m"]), ("decode", 64))
-        self.assertEqual({c["process_mode"] for c in per}, {"fresh"})
         # overlay build, 2x resolve, list, then one time-leg per (bucket, leg)
         self.assertEqual(self.sub.modes(), ["resolve", "resolve", "list",
                                             "time", "time", "time", "time"])
-        self.assertEqual([_timed_sigs(c["cmd"]) for c in self.sub.calls
-                          if "--mode" in c["cmd"] and "time" in c["cmd"]],
-                         [["decode"]] * 2 + [["prefill"]] * 2)
-
-    def test_batched_mode_streams_every_bucket_through_one_process_per_leg(self):
-        """The default. The two legs still never share an interpreter -- a warm interpreter shared
-        by baseline and candidate shares JIT/autotune state and reports a fake 1.0x."""
-        self._legs()
-        per = hl.measure_legs(self.task, self.meta)
-        self.assertEqual([c["sig"] for c in per], ["decode", "prefill"])
-        self.assertEqual([c["speedup"] for c in per], [2.0, 2.0])
-        self.assertEqual({c["process_mode"] for c in per}, {"batched"})
-        self.assertEqual(self.sub.modes(), ["resolve", "resolve", "list", "time", "time"])
-        legs = [c for c in self.sub.calls if "--mode" in c["cmd"] and "time" in c["cmd"]]
-        self.assertEqual([c["env"]["PYTHONPATH"].split(os.pathsep)[0] for c in legs],
-                         [self.base, self.cand])
-        self.assertEqual([_timed_sigs(c["cmd"]) for c in legs], [["decode", "prefill"]] * 2)
-        self.assertEqual(len(per[0]["diagnostics"]["baseline"]), 1)
-
-    def test_an_unknown_process_mode_is_refused(self):
-        self._legs()
-        with self.assertRaises(ValueError):
-            hl.measure_legs(self.task, self.meta, process_mode="warm")
 
     def test_measurement_is_refused_before_the_legs_are_proven_different(self):
         """assert_legs_differ runs BEFORE any timing."""
@@ -3071,9 +2808,8 @@ class TestMeasureLegsResolution(_LegTestCase):
     inside that noise, and 1.05x is precisely the size of win the direction fix exists to recover."""
 
     def _sequenced(self, seq, sigs=("decode",)):
-        """A leg server whose `time` answers come from a per-sig LIST, one entry consumed per pair
-        (each leg consumes its own side of the n-th pair, whichever side runs first)."""
-        state = collections.Counter()
+        """A leg server whose `time` answers come from a per-sig LIST, one entry consumed per pair."""
+        state = {s: 0 for s in sigs}
         order = []
 
         def handler(cmd, env):
@@ -3085,14 +2821,14 @@ class TestMeasureLegsResolution(_LegTestCase):
                 return _Proc(0, json.dumps(self.BASE_IDENT if is_base else self.CAND_IDENT))
             if mode == "list":
                 return _Proc(0, json.dumps({"sigs": list(sigs)}))
-            cases = []
-            for sig in _timed_sigs(cmd):
-                order.append(("B" if is_base else "C", sig))
-                pair = seq[sig][min(state[sig, is_base], len(seq[sig]) - 1)]
-                state[sig, is_base] += 1
-                cases.append({"sig": sig, "ms": pair[0] if is_base else pair[1], "regime": "decode",
-                              "m": 64})
-            return _Proc(0, json.dumps({"cases": cases}))
+            sig = cmd[cmd.index("--bucket") + 1]
+            order.append(("B" if is_base else "C", sig))
+            pair = seq[sig][min(state[sig], len(seq[sig]) - 1)]
+            if not is_base:
+                state[sig] += 1                      # a pair completes on the candidate leg
+            ms = pair[0] if is_base else pair[1]
+            return _Proc(0, json.dumps({"cases": [{"sig": sig, "ms": ms, "regime": "decode",
+                                                   "m": 64}]}))
         self._script(handler)
         return order
 
@@ -3121,21 +2857,8 @@ class TestMeasureLegsResolution(_LegTestCase):
     def test_the_legs_are_interleaved_rather_than_run_all_baseline_then_all_candidate(self):
         """B,B,B,C,C,C lets drift over the sweep accrue to the candidate; B,C,B,C makes it common-mode."""
         order = self._sequenced({"decode": [(1.02, 1.0)] * 3})
-        hl.measure_legs(self.task, self.meta, process_mode="fresh")
+        hl.measure_legs(self.task, self.meta)
         self.assertEqual([leg for leg, _ in order], ["B", "C", "B", "C", "B", "C"])
-
-    def test_a_batched_round_reverses_side_and_shape_order_and_drops_decided_buckets(self):
-        """One process per side per round; round 2 runs C before B and the shapes back to front, so
-        drift over a long sweep is not always charged to the same side or the same shapes."""
-        order = self._sequenced({"a": [(2.0, 1.0)], "b": [(1.02, 1.0)] * 3, "c": [(1.03, 1.0)] * 3},
-                                sigs=("a", "b", "c"))
-        per = hl.measure_legs(self.task, self.meta)
-        self.assertEqual(self.sub.modes().count("time"), 6)
-        self.assertEqual(order, [("B", "a"), ("B", "b"), ("B", "c"), ("C", "a"), ("C", "b"), ("C", "c"),
-                                 ("C", "c"), ("C", "b"), ("B", "c"), ("B", "b"),
-                                 ("B", "b"), ("B", "c"), ("C", "b"), ("C", "c")])
-        self.assertEqual([c["reps"] for c in per], [1, 3, 3])
-        self.assertEqual(per[1]["pair_order"], ["BC", "CB", "BC"])
 
     def test_the_reported_time_is_the_median_pair_not_the_first(self):
         """One unlucky cold process must not carry the bucket."""
@@ -3170,49 +2893,11 @@ class TestMeasureLegsResolution(_LegTestCase):
 
     def test_the_budget_is_per_bucket_not_shared(self):
         """A noisy decode bucket must not consume the reps a second bucket would have used."""
-        for mode, processes in (("fresh", 12), ("batched", 6)):
-            with self.subTest(mode=mode):
-                self._sequenced({"decode": [(1.02, 1.0)] * 3, "prefill": [(1.03, 1.0)] * 3},
-                                sigs=("decode", "prefill"))
-                per = hl.measure_legs(self.task, self.meta, process_mode=mode)
-                self.assertEqual([c["reps"] for c in per], [3, 3])
-                self.assertEqual(self.sub.modes().count("time"), processes)
-
-
-class TestMeasureLegsBatched(unittest.TestCase):
-    """The batched sweep's bookkeeping: what a sweep may answer."""
-
-    def _measure(self, leg, **kwargs):
-        with patch.object(hl, "build_candidate_overlay", return_value=("base", "cand")), \
-             patch.object(hl, "assert_legs_differ"), patch.object(hl, "_run_leg", side_effect=leg):
-            return hl.measure_legs("/fixture", {}, **kwargs)
-
-    def test_a_sweep_that_duplicates_or_adds_a_case_is_refused(self):
-        for cases in ([{"sig": "a", "ms": 1.0}] * 2, [{"sig": "a", "ms": 1.0}, {"sig": "z", "ms": 1.0}]):
-            with self.subTest(cases=cases):
-                def leg(task, overlay, mode, **kw):
-                    return {"sigs": ["a"]} if mode == "list" else {"cases": cases}
-                with self.assertRaisesRegex(RuntimeError, "duplicated or added"):
-                    self._measure(leg)
-
-    def test_duplicate_listed_sigs_are_refused(self):
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            self._measure(lambda task, overlay, mode, **kw: {"sigs": ["a", "a"]})
-
-    def test_a_case_missing_on_one_leg_is_skipped_and_an_untimed_one_reads_null(self):
-        def leg(task, overlay, mode, **kw):
-            if mode == "list":
-                return {"sigs": ["gone", "untimed", "ok"]}
-            rows = [{"sig": "untimed", "ms": None, "error": "RuntimeError: boom"},
-                    {"sig": "ok", "ms": 2.0 if overlay == "base" else 1.0}]
-            if overlay == "base":
-                rows.append({"sig": "gone", "ms": 1.0})
-            return {"cases": rows}
-        per = self._measure(leg)
-        self.assertEqual([r["sig"] for r in per], ["untimed", "ok"])
-        self.assertIsNone(per[0]["speedup"])
-        self.assertEqual(per[0]["reps"], 1)                    # an untimeable bucket buys no more pairs
-        self.assertEqual(per[1]["speedup"], 2.0)
+        self._sequenced({"decode": [(1.02, 1.0)] * 3, "prefill": [(1.03, 1.0)] * 3},
+                        sigs=("decode", "prefill"))
+        per = hl.measure_legs(self.task, self.meta)
+        self.assertEqual([c["reps"] for c in per], [3, 3])
+        self.assertEqual(self.sub.modes().count("time"), 12)
 
 
 class TestBaselineRandomOutputs(_LegTestCase):
@@ -3232,19 +2917,6 @@ class TestBaselineRandomOutputs(_LegTestCase):
         self.assertEqual(self.sub.flag("--draws"), "2")
         self.assertEqual(loaded, [(dest, "cpu")])          # CPU-side, so either leg can compare it
         self.assertEqual(list(got), ["decode|0"])
-
-    def test_the_baseline_outputs_do_not_outlive_the_call(self):
-        """No golden file persists in the task: the .pt only crosses the process boundary."""
-        self.torch.load = lambda path, map_location=None: {"decode|0": _T((1,), [1.0])}
-
-        def handler(cmd, env):
-            out = cmd[cmd.index("--out") + 1]
-            with open(out, "w") as fh:
-                fh.write("blob")
-            return _Proc(0, '{"out": "x", "n": 1}')
-        self._script(handler)
-        hl.baseline_random_outputs(self.task, self.meta)
-        self.assertFalse(os.path.exists(os.path.join(self.task, "_baseline_random.pt")))
 
 
 # --------------------------------------------------------------------------- #
@@ -3473,7 +3145,7 @@ class TestOracleSharedAndLazy(_HarnessTestCase):
             }],
         }
         self.torch.load = lambda *a, **k: blob
-        cases = list(hl.iter_eager_cases_from_oracle("ref.pt", device="cpu"))
+        cases = hl.eager_cases_from_oracle("ref.pt", device="cpu")
         self.assertEqual(len(cases), 1)
         self.assertEqual(cases[0]["sig"], "s0")
         self.assertEqual(cases[0]["regime"], "decode")

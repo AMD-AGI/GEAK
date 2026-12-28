@@ -1,0 +1,102 @@
+{
+ "vllm/cases_vllm.py": [
+  [
+   "replace",
+   "        return _fw().decode_group_metadata(self.caches, kv, self.device, graph=graph)\n",
+   "        md = _fw().decode_group_metadata(self.caches, kv, self.device, graph=graph)\n        if getattr(kv, \"ctx_md\", None) is None:     # PORT (MKFIX7): once per kv (outside any capture)\n            kv.ctx_md = self.context_entries(md, [int(x) for x in kv.seq_lens.detach().cpu().tolist()],\n                                             check_own=not graph)\n        return {**md, **kv.ctx_md}       # PORT (MKFIX7): + the deployment's context entries (none when md has its own)\n\n    def context_entries(self, own_md, seq_lens, q=1, check_own=True):\n        \"\"\"PORT (MKFIX7): {name: metadata} the DEPLOYMENT publishes next to this layer's own entries and that carry the\n        step's context (``prefix_live.context_groups``: the deployed model's attention groups whose metadata copies\n        the step's ``max_seq_len``; built once per leg on the meta device, no weight), for a step with post-step\n        ``seq_lens`` (python ints) and ``q`` tokens per request; ``{}`` when ``own_md`` already carries an int\n        ``max_seq_len`` (the reader reads it) or the deployed model has no such group (the claims then refuse: fail\n        closed). Built outside any graph capture (kv construction / ``build_metadata``).\"\"\"\n        fw = _fw()\n        if own_md is None:\n            return {}\n        own = fw.first_context(own_md)\n        if own is not None:\n            # review m8: the layer's own entry is what the reader reads first; trusted only when it IS the context\n            # (``check_own``: an eager build; a capture build carries the worker's capture value, max_model_len)\n            if check_own and own != max(int(x) for x in seq_lens):\n                raise RuntimeError(f\"the layer's own attention metadata carries max_seq_len {own} != the step's \"\n                                   f\"context {max(int(x) for x in seq_lens)}: the reader would read a wrong context \"\n                                   \"(not published)\")\n            return {}\n        if self._ctx_groups is None:\n            pl = _load(self.task, \"prefix_live\")\n            self._ctx_groups, self._ctx_seen, self._ctx_keep = pl.context_groups(self._ctx_meta, self.device,\n                                                                                  task=self.task)\n            print(\"[mk_harness] \" + json.dumps({\"context_entries\": [g.name for g in self._ctx_groups],\n                                                \"candidates\": self._ctx_seen}), file=sys.stderr, flush=True)\n        if not self._ctx_groups:\n            return {}\n        return fw.context_metadata(self._ctx_groups, seq_lens, q, self.device)\n"
+  ],
+  [
+   "replace",
+   "        return fw.forward_context({self.layer_name: kv.md}, self.vllm_config, num_tokens=num_tokens or n,\n",
+   "        return fw.forward_context({self.layer_name: kv.md, **(getattr(kv, \"ctx_md\", None) or {})},  # PORT (MKFIX7) ctx entries\n                                  self.vllm_config, num_tokens=num_tokens or n,\n"
+  ],
+  [
+   "replace",
+   "        return DecodeKV(cache, self.metadata(seq_lens, bt, slots), slots, seq_lens)\n",
+   "        kv = DecodeKV(cache, self.metadata(seq_lens, bt, slots), slots, seq_lens)\n        kv.ctx_md = self.context_entries(kv.md, [int(kw[\"seq_len\"]) for kw in kv_windows])     # PORT (MKFIX7)\n        return kv\n"
+  ],
+  [
+   "replace",
+   "        return DecodeKV(cache, self.metadata(sl, bt, slots), slots, sl)\n",
+   "        kv = DecodeKV(cache, self.metadata(sl, bt, slots), slots, sl)\n        kv.ctx_md = self.context_entries(kv.md, [int(s) for s in seq_lens])     # PORT (MKFIX7)\n        return kv\n"
+  ],
+  [
+   "replace",
+   "            md, slot = {self.layer_name: kv.md}, {self.layer_name: kv.slots}\n",
+   "            md, slot = {self.layer_name: kv.md, **(getattr(kv, \"ctx_md\", None) or {})}, {self.layer_name: kv.slots}  # PORT (MKFIX7)\n"
+  ]
+ ],
+ "vllm/prefix_live.py": [
+  [
+   "replace",
+   "def build_vehicle(meta, *, mode, device, model_dir=None, k=None):\n",
+   "def build_vehicle(meta, *, mode, device, model_dir=None, k=None, weights=True):    # PORT (MKFIX7): weights\n"
+  ],
+  [
+   "replace",
+   "    The caller has initialised the distributed runtime (``LayerEnv.build`` / ``runtime_init``).\"\"\"\n",
+   "    The caller has initialised the distributed runtime (``LayerEnv.build`` / ``runtime_init``). ``weights=False``\n    (PORT (MKFIX7) ``context_groups``: the structure only, e.g. on the ``meta`` device): no checkpoint read, no\n    ``process_weights_after_loading``.\"\"\"\n"
+  ],
+  [
+   "replace",
+   "            model.load_weights(checkpoint_weights(model_dir, keep))\n",
+   "            if weights:     # PORT (MKFIX7) (context_groups: structure only)\n                model.load_weights(checkpoint_weights(model_dir, keep))\n"
+  ],
+  [
+   "replace",
+   "            process_weights_after_loading(model, mc, dev)\n",
+   "            if weights:     # PORT (MKFIX7)\n                process_weights_after_loading(model, mc, dev)\n"
+  ]
+ ],
+ "vllm/fw_vllm.py": [],
+ "sglang/cases_vllm.py": [
+  [
+   "replace",
+   "        return _fw().decode_group_metadata(self.caches, kv, self.device, graph=graph)\n",
+   "        md = _fw().decode_group_metadata(self.caches, kv, self.device, graph=graph)\n        if getattr(kv, \"ctx_md\", None) is None:     # PORT (MKFIX7): once per kv (outside any capture)\n            kv.ctx_md = self.context_entries(md, [int(x) for x in kv.seq_lens.detach().cpu().tolist()],\n                                             check_own=not graph)\n        return {**md, **kv.ctx_md}       # PORT (MKFIX7): + the deployment's context entries (none when md has its own)\n\n    def context_entries(self, own_md, seq_lens, q=1, check_own=True):\n        \"\"\"PORT (MKFIX7): {name: metadata} the DEPLOYMENT publishes next to this layer's own entries and that carry the\n        step's context (``prefix_live.context_groups``: the deployed model's attention groups whose metadata copies\n        the step's ``max_seq_len``; built once per leg on the meta device, no weight), for a step with post-step\n        ``seq_lens`` (python ints) and ``q`` tokens per request; ``{}`` when ``own_md`` already carries an int\n        ``max_seq_len`` (the reader reads it) or the deployed model has no such group (the claims then refuse: fail\n        closed). Built outside any graph capture (kv construction / ``build_metadata``).\"\"\"\n        fw = _fw()\n        if own_md is None:\n            return {}\n        own = fw.first_context(own_md)\n        if own is not None:\n            # review m8: the layer's own entry is what the reader reads first; trusted only when it IS the context\n            # (``check_own``: an eager build; a capture build carries the worker's capture value, max_model_len)\n            if check_own and own != max(int(x) for x in seq_lens):\n                raise RuntimeError(f\"the layer's own attention metadata carries max_seq_len {own} != the step's \"\n                                   f\"context {max(int(x) for x in seq_lens)}: the reader would read a wrong context \"\n                                   \"(not published)\")\n            return {}\n        if self._ctx_groups is None:\n            pl = _load(self.task, \"prefix_live\")\n            self._ctx_groups, self._ctx_seen, self._ctx_keep = pl.context_groups(self._ctx_meta, self.device,\n                                                                                  task=self.task)\n            print(\"[mk_harness] \" + json.dumps({\"context_entries\": [g.name for g in self._ctx_groups],\n                                                \"candidates\": self._ctx_seen}), file=sys.stderr, flush=True)\n        if not self._ctx_groups:\n            return {}\n        return fw.context_metadata(self._ctx_groups, seq_lens, q, self.device)\n"
+  ],
+  [
+   "replace",
+   "        return fw.forward_context({self.layer_name: kv.md}, self.vllm_config, num_tokens=num_tokens or n,\n",
+   "        return fw.forward_context({self.layer_name: kv.md, **(getattr(kv, \"ctx_md\", None) or {})},  # PORT (MKFIX7) ctx entries\n                                  self.vllm_config, num_tokens=num_tokens or n,\n"
+  ],
+  [
+   "replace",
+   "        return DecodeKV(cache, self.metadata(seq_lens, bt, slots), slots, seq_lens)\n",
+   "        kv = DecodeKV(cache, self.metadata(seq_lens, bt, slots), slots, seq_lens)\n        kv.ctx_md = self.context_entries(kv.md, [int(kw[\"seq_len\"]) for kw in kv_windows])     # PORT (MKFIX7)\n        return kv\n"
+  ],
+  [
+   "replace",
+   "        return DecodeKV(cache, self.metadata(sl, bt, slots), slots, sl)\n",
+   "        kv = DecodeKV(cache, self.metadata(sl, bt, slots), slots, sl)\n        kv.ctx_md = self.context_entries(kv.md, [int(s) for s in seq_lens])     # PORT (MKFIX7)\n        return kv\n"
+  ],
+  [
+   "replace",
+   "            md, slot = {self.layer_name: kv.md}, {self.layer_name: kv.slots}\n",
+   "            md, slot = {self.layer_name: kv.md, **(getattr(kv, \"ctx_md\", None) or {})}, {self.layer_name: kv.slots}  # PORT (MKFIX7)\n"
+  ]
+ ],
+ "sglang/prefix_live.py": [
+  [
+   "replace",
+   "def build_vehicle(meta, *, mode, device, model_dir=None, k=None):\n",
+   "def build_vehicle(meta, *, mode, device, model_dir=None, k=None, weights=True):    # PORT (MKFIX7): weights\n"
+  ],
+  [
+   "replace",
+   "    The caller has initialised the distributed runtime (``LayerEnv.build`` / ``runtime_init``).\"\"\"\n",
+   "    The caller has initialised the distributed runtime (``LayerEnv.build`` / ``runtime_init``). ``weights=False``\n    (PORT (MKFIX7) ``context_groups``: the structure only, e.g. on the ``meta`` device): no checkpoint read, no\n    ``process_weights_after_loading``.\"\"\"\n"
+  ],
+  [
+   "replace",
+   "            model.load_weights(checkpoint_weights(model_dir, keep))\n",
+   "            if weights:     # PORT (MKFIX7) (context_groups: structure only)\n                model.load_weights(checkpoint_weights(model_dir, keep))\n"
+  ],
+  [
+   "replace",
+   "            process_weights_after_loading(model, mc, dev)\n",
+   "            if weights:     # PORT (MKFIX7)\n                process_weights_after_loading(model, mc, dev)\n"
+  ]
+ ],
+ "sglang/fw_vllm.py": []
+}

@@ -1,0 +1,8 @@
+{
+ "schema": "mk.facts/1",
+ "name": "sglang",
+ "layer_flags": {
+  "self_attn.attn.k_scale_float": null,
+  "self_attn.attn.v_scale_float": null
+ }
+}

@@ -1,0 +1,63 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.capture_summary",
+ "title": "facts/capture_summary.json",
+ "description": "Capture summary + preflight record. Readers: ut_gates.facts_check (presence), check_preflight_record (preflight).",
+ "type": "object",
+ "required": [
+  "preflight"
+ ],
+ "properties": {
+  "preflight": {
+   "type": "object",
+   "description": "{ok, rows?, tol?} | {deferred|skipped: reason}",
+   "properties": {
+    "ok": {
+     "type": "boolean"
+    },
+    "rows": {
+     "type": "array"
+    },
+    "tol": {
+     "type": "number"
+    },
+    "skipped": {
+     "type": "string"
+    },
+    "deferred": {
+     "type": "string"
+    }
+   }
+  },
+  "kv_caches": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "path"
+    ],
+    "properties": {
+     "key": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "path": {
+      "type": "string"
+     },
+     "block_size": {
+      "type": "integer"
+     },
+     "page_shape": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

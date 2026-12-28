@@ -1,0 +1,187 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.kv",
+ "title": "facts/kv.json",
+ "description": "KV / state caches bound by the layer (mk.facts/1). Readers: ut_gates.facts_check / _need_kv / kv_format_problems / check_state_guard, controls.live_caches, family J-F10, handback_check._kv_caches, prepare_direct.guard_doc (fallback).",
+ "type": "object",
+ "required": [
+  "caches"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "multi_cache": {
+   "type": "boolean",
+   "description": "the capture record uses extra.kv_caches[] (one entry per cache) instead of one flat cache record; not a cache count (no fixed-code reader)"
+  },
+  "caches": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "description": "one KV / state cache the layer reads or writes",
+    "required": [
+     "key"
+    ],
+    "additionalProperties": true,
+    "properties": {
+     "key": {
+      "type": "string",
+      "description": "unique cache id; the id the record's extra.kv_caches[].key (or flat extra.layer_name / attn_module) and controls skip_kv_write@<key> use"
+     },
+     "path": {
+      "type": "string",
+      "description": "module path of the cache inside the layer (layer_iface.pools[].path; prepare_direct mk_guard tensor key)"
+     },
+     "status": {
+      "type": "string",
+      "description": "'no_cache' = the layer binds no live cache (skipped by every reader)"
+     },
+     "block_size": {
+      "type": "integer",
+      "description": "tokens per block of the block table (slot // entries_per_block = block)",
+      "minimum": 1
+     },
+     "entries_per_block": {
+      "type": "integer",
+      "description": "cache entries (rows) per block",
+      "minimum": 1
+     },
+     "tokens_per_entry": {
+      "type": "integer",
+      "description": "tokens folded into one entry (compressed caches > 1)",
+      "minimum": 1
+     },
+     "page_shape": {
+      "type": "array",
+      "description": "shape of one block (page) of the backing tensor, without the block dim",
+      "items": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "minItems": 1
+     },
+     "page_dtype": {
+      "type": "string",
+      "description": "torch dtype name of the backing tensor (no 'torch.')"
+     },
+     "kv_cache_dtype": {
+      "type": "string",
+      "description": "storage view dtype as the framework names it"
+     },
+     "value_format": {
+      "type": "string",
+      "description": "plain element format (bf16|fp16|fp32|fp8_e4m3fnuz|fp8_e4m3fn) or 'bytes:<layout>' (packed, compared as bytes)",
+      "pattern": "^(bf16|fp16|fp32|fp8_e4m3fnuz|fp8_e4m3fn|bytes(:.+)?)$"
+     },
+     "value_profile": {
+      "type": "object",
+      "description": "per-column rms of captured pages (seeded-page draw); required unless value_format is bytes:*"
+     },
+     "window": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "sliding window / ring length in tokens; null = full history"
+     },
+     "seq_lens_source": {
+      "type": "string",
+      "description": "where the step's seq_lens come from: 'own' (the cache's own metadata), 'step' (the step-level extra.seq_lens), 'forward_batch'"
+     },
+     "kv_block_dim": {
+      "type": "integer",
+      "description": "dim of the backing tensor that indexes blocks"
+     },
+     "state_layout": {
+      "type": "array",
+      "description": "in-page layout of a recurrent state page [{dtype, shape, offset, bytes}] (prepare_direct.state_span)",
+      "items": {
+       "type": "object",
+       "required": [
+        "dtype",
+        "shape",
+        "offset"
+       ]
+      }
+     },
+     "kv_layout": {
+      "type": "string",
+      "description": "backend KV layout name (handback_check LHBNC fallback)"
+     },
+     "legacy": {
+      "type": "boolean",
+      "description": "single-cache flat record (prepare_direct: tokens_per_entry = block_size for a [1,..,1,C] page)"
+     },
+     "pages_phase": {
+      "type": "string",
+      "description": "'pre_write' = recorded pages are the state before the step's write (state caches)"
+     },
+     "state_cache": {
+      "type": "boolean",
+      "description": "the cache is a recurrent state cache"
+     },
+     "spec": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "framework cache spec as captured (informational)"
+     },
+     "framework": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "framework that built the cache (informational)"
+     }
+    },
+    "if": {
+     "not": {
+      "properties": {
+       "status": {
+        "const": "no_cache"
+       }
+      },
+      "required": [
+       "status"
+      ]
+     }
+    },
+    "then": {
+     "required": [
+      "key",
+      "block_size",
+      "page_shape",
+      "page_dtype",
+      "value_format"
+     ],
+     "if": {
+      "properties": {
+       "value_format": {
+        "pattern": "^bytes"
+       }
+      }
+     },
+     "else": {
+      "required": [
+       "value_profile"
+      ]
+     }
+    }
+   },
+   "minItems": 1
+  },
+  "seq_lens_source": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "key of the cache whose metadata gives the step seq_lens (multi-cache)"
+  }
+ },
+ "additionalProperties": true,
+ "$defs": {}
+}

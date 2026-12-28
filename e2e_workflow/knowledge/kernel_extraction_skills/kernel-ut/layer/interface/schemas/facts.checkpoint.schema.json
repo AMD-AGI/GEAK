@@ -1,0 +1,48 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.checkpoint",
+ "title": "facts/checkpoint.json",
+ "description": "Pin of the pruned checkpoint (mk.prefix_checkpoint/1). Readers: ut_gates.check_checkpoint, family J-F9, cold_verify (sha), synth_ref.cache_key.",
+ "type": "object",
+ "required": [
+  "layer",
+  "keep_layers",
+  "pruned_name",
+  "index_sha256",
+  "config_sha256",
+  "shards"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "const": "mk.prefix_checkpoint/1"
+  },
+  "source": {
+   "type": "string"
+  },
+  "layer": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "keep_layers": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "prune_version": {
+   "type": "integer"
+  },
+  "pruned_name": {
+   "type": "string"
+  },
+  "index_sha256": {
+   "type": "string"
+  },
+  "config_sha256": {
+   "type": "string"
+  },
+  "shards": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

@@ -1,0 +1,11 @@
+{
+ "task": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3s/mk/la_ds_fl_s5d9_csa_hash/eval/layers/la_ds_fl_s5d9_csa_hash_csa_hash_tp2_task",
+ "ut_manifest.json": "copied as cases.json (D-4)",
+ "reduced": {
+  "meta.json": "numerics and integrity dropped (results / OLD pins, not generation inputs)",
+  "facts/": "only the files the generation tools read (framework, layer, sgl_dsv4_env_pin, sgl_dsv4, verify)",
+  "layer_weights_rank0.json": "<task>/layer_weights/rank0.json",
+  "controls/<name>.mk_adapter.py.txt": "<task>/controls/<name>/mk_adapter.py",
+  "config.json": "meta.model_path/config.json (DeepSeek-V4-Flash; compress_ratios, model_type)"
+ }
+}

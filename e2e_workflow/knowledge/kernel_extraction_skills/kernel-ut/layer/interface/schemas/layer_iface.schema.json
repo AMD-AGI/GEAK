@@ -1,0 +1,251 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/layer_iface",
+ "title": "run/layer_iface.json",
+ "description": "Resolved family instance mk.layer_iface/1. Readers: family.resolve_instance / static_family_problems (J-F0..J-F10) via ut_gates.check_static.",
+ "type": "object",
+ "required": [
+  "schema",
+  "family",
+  "framework",
+  "call",
+  "inputs",
+  "pools",
+  "state",
+  "outputs",
+  "compare",
+  "iface"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "const": "mk.layer_iface/1"
+  },
+  "family": {
+   "type": "string",
+   "description": "== meta.family.id"
+  },
+  "family_sha": {
+   "type": "string"
+  },
+  "framework": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "selects family call.framework_args[<name>] (framework-keyed)"
+    },
+    "gfx": {
+     "type": "string"
+    }
+   }
+  },
+  "layer": {
+   "type": "object",
+   "properties": {
+    "class": {
+     "type": "string"
+    },
+    "index": {
+     "type": "integer"
+    },
+    "prefix": {
+     "type": "string"
+    },
+    "attrs": {
+     "type": "object"
+    }
+   }
+  },
+  "call": {
+   "type": "object",
+   "required": [
+    "positional"
+   ],
+   "properties": {
+    "positional": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "kwargs": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "framework_args": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "returns": {
+     "type": "string"
+    },
+    "returns_len": {
+     "type": "integer"
+    }
+   }
+  },
+  "inputs": {
+   "type": "object",
+   "description": "call arg name -> {shape, dtype} | null",
+   "additionalProperties": {
+    "type": [
+     "object",
+     "null"
+    ]
+   }
+  },
+  "pools": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "name",
+     "path",
+     "kind"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "family pool name (attn, index_k, swa, ...)"
+     },
+     "path": {
+      "type": "string",
+      "description": "== facts/kv.json caches[].path"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "paged",
+       "ring",
+       "recurrent"
+      ]
+     },
+     "fmt": {
+      "type": "string",
+      "description": "== facts/kv.json value_format"
+     },
+     "page_size": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "== facts/kv.json block_size"
+     },
+     "entries_per_block": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "window": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    }
+   }
+  },
+  "state": {
+   "type": "object",
+   "properties": {
+    "shared": {
+     "type": "array"
+    },
+    "deferred": {
+     "type": [
+      "object",
+      "null"
+     ]
+    }
+   }
+  },
+  "outputs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "shape": {
+      "type": "array"
+     },
+     "dtype": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "compare": {
+   "type": "object",
+   "required": [
+    "form"
+   ],
+   "properties": {
+    "form": {
+     "type": "string"
+    },
+    "router": {
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "index_sets": {
+     "type": "array"
+    },
+    "topk_out": {
+     "type": [
+      "boolean",
+      "object",
+      "null"
+     ]
+    }
+   }
+  },
+  "iface": {
+   "type": "object",
+   "required": [
+    "tp",
+    "norms",
+    "router",
+    "kv_fp8",
+    "attention_sink",
+    "attn_output_gate",
+    "own_indexer",
+    "hash_router"
+   ]
+  },
+  "refusals_checked": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "why",
+     "holds"
+    ],
+    "properties": {
+     "why": {
+      "type": "string"
+     },
+     "holds": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

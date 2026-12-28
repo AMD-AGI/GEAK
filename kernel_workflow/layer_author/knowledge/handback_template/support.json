@@ -1,0 +1,11 @@
+{
+ "phases": ["decode"],
+ "widths": [1, 2, 4, 8],
+ "max_context": 0,
+ "tp": [1],
+ "ep": [1],
+ "required_gpu_count": 1,
+ "dtypes": {"activations": "<dtype>", "weights": "<format, block / group>", "kv_cache": "<format, page size>"},
+ "layers": "<the decoder layers the kernel covers (every meta.layer_variants entry)>",
+ "refusals": ["<every case outside the support and why (phase, width, tp, context, draft layers)>"]
+}

@@ -1,0 +1,878 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "urn:mk:layer_family:2",
+ "_note": "Closed schema of a layer family (families.md \u00a71). Keys starting with '_' are comments, allowed at any level and ignored by the loader; the manifest sha is over the file bytes, comments included. judge/family.py lint F-L1..F-L9 adds the rules JSON Schema cannot express.",
+ "type": "object",
+ "patternProperties": {
+  "^_": {}
+ },
+ "additionalProperties": false,
+ "required": [
+  "schema",
+  "family",
+  "description",
+  "applies_to",
+  "phases_supported",
+  "call",
+  "inputs",
+  "state",
+  "outputs",
+  "compare",
+  "negative_controls"
+ ],
+ "properties": {
+  "schema": {
+   "const": "mk.layer_family/2"
+  },
+  "family": {
+   "type": "string",
+   "pattern": "^[a-z0-9_]+$"
+  },
+  "description": {
+   "type": "string",
+   "minLength": 40
+  },
+  "applies_to": {
+   "type": "object",
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "required": [
+    "framework",
+    "layer_role"
+   ],
+   "properties": {
+    "framework": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "vllm",
+       "sglang"
+      ]
+     },
+     "minItems": 1
+    },
+    "model_type": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "config_subkeys": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "layer_role": {
+     "type": "object",
+     "required": [
+      "name",
+      "when"
+     ],
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "when": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/cond"
+       }
+      }
+     },
+     "additionalProperties": false
+    },
+    "layer_attr": {
+     "type": "object"
+    },
+    "layer_index_min": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "refuse_when": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "why"
+      ],
+      "properties": {
+       "cfg": {
+        "type": "string"
+       },
+       "facts": {
+        "type": "string"
+       },
+       "arg": {
+        "type": "string"
+       },
+       "gfx": {
+        "type": "string"
+       },
+       "deploy": {
+        "type": "string"
+       },
+       "why": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false
+     }
+    }
+   }
+  },
+  "frameworks": {
+   "type": "object"
+  },
+  "phases_supported": {
+   "type": "array",
+   "items": {
+    "enum": [
+     "decode",
+     "target_verify",
+     "draft_extend",
+     "draft_decode"
+    ]
+   },
+   "minItems": 1,
+   "uniqueItems": true
+  },
+  "call": {
+   "type": "object",
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "required": [
+    "args",
+    "returns"
+   ],
+   "properties": {
+    "args": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^[a-z_][a-z0-9_]*\\??$"
+     }
+    },
+    "order": {
+     "enum": [
+      "declared",
+      "from_signature"
+     ]
+    },
+    "kwargs_only": {
+     "type": "boolean"
+    },
+    "framework_args": {
+     "type": [
+      "object",
+      "array"
+     ]
+    },
+    "aliases": {
+     "type": "object"
+    },
+    "returns": {
+     "enum": [
+      "tuple",
+      "tensor"
+     ]
+    }
+   }
+  },
+  "inputs": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/input"
+   }
+  },
+  "inputs_derived": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/derived"
+   }
+  },
+  "state": {
+   "type": "object",
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "required": [
+    "kv_pools"
+   ],
+   "properties": {
+    "kv_pools": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/pool"
+     }
+    },
+    "shared_state": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "deferred_state": {
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "in_place": {
+     "type": "object",
+     "properties": {
+      "may_write": {
+       "type": "array"
+      },
+      "must_not_write": {
+       "type": "array"
+      }
+     },
+     "additionalProperties": false
+    }
+   }
+  },
+  "outputs": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "name",
+     "compare"
+    ],
+    "patternProperties": {
+     "^_": {}
+    },
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "shape_like": {
+      "type": "string"
+     },
+     "shape": {
+      "type": "array"
+     },
+     "dtype": {
+      "type": "string"
+     },
+     "pair_arg": {
+      "type": "string"
+     },
+     "optional": {
+      "type": "boolean"
+     },
+     "compare": {
+      "type": "object",
+      "properties": {
+       "rule": {
+        "enum": [
+         "decoder_branch",
+         "decoder_residual",
+         "mined",
+         "increment",
+         "index_set"
+        ]
+       },
+       "via": {
+        "type": "string"
+       },
+       "base": {
+        "type": "string"
+       },
+       "base_hint": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "rule"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  "outputs_derived": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/derived"
+   }
+  },
+  "compare": {
+   "type": "object",
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "required": [
+    "form"
+   ],
+   "properties": {
+    "form": {
+     "enum": [
+      "decoder_residual",
+      "carried",
+      "default"
+     ]
+    },
+    "router": {
+     "enum": [
+      "auto",
+      "none"
+     ]
+    },
+    "router_state_guard": {
+     "enum": [
+      "required_when_router"
+     ]
+    },
+    "branch": {
+     "type": "string"
+    },
+    "index_sets": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "canonical",
+       "tie"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "canonical": {
+        "enum": [
+         "sorted_rows_negative_last",
+         "ascending_logical_entry_negative_last"
+        ]
+       },
+       "tie": {
+        "enum": [
+         "lower_id",
+         "screen"
+        ]
+       },
+       "tie_screen": {
+        "enum": [
+         "redraw_exact",
+         "redraw_exact_fail_closed"
+        ]
+       },
+       "when": {
+        "type": "string"
+       }
+      },
+      "patternProperties": {
+       "^_": {}
+      },
+      "additionalProperties": false
+     }
+    },
+    "topk_out": {
+     "enum": [
+      false,
+      true,
+      "when_output_present"
+     ]
+    }
+   }
+  },
+  "informativeness": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "require",
+     "at"
+    ],
+    "patternProperties": {
+     "^_": {}
+    },
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "require": {
+      "type": "string"
+     },
+     "at": {
+      "type": "array",
+      "items": {
+       "enum": [
+        "init",
+        "capture",
+        "verify",
+        "probe"
+       ]
+      }
+     },
+     "hint": {
+      "type": "string"
+     },
+     "record_only": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  "negative_controls": {
+   "type": "object",
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "required": [
+    "required_categories",
+    "controls"
+   ],
+   "properties": {
+    "required_categories": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "object",
+        "required": [
+         "category"
+        ],
+        "patternProperties": {
+         "^_": {}
+        },
+        "properties": {
+         "category": {
+          "type": "string"
+         },
+         "when": {
+          "type": "string"
+         },
+         "record_only": {
+          "type": "boolean"
+         }
+        },
+        "additionalProperties": false
+       }
+      ]
+     }
+    },
+    "controls": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "id",
+       "category",
+       "target",
+       "kind",
+       "checks",
+       "required"
+      ],
+      "patternProperties": {
+       "^_": {}
+      },
+      "additionalProperties": false,
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "category": {
+        "type": "string"
+       },
+       "target": {
+        "type": "string"
+       },
+       "kind": {
+        "enum": [
+         "zero",
+         "shift",
+         "roll",
+         "scale",
+         "negate",
+         "stale_prev_call",
+         "stale_prev_step",
+         "drop_last",
+         "skip_write",
+         "custom"
+        ]
+       },
+       "params": {
+        "type": "object"
+       },
+       "checks": {
+        "type": "array",
+        "items": {
+         "enum": [
+          "eager",
+          "random",
+          "sequence",
+          "graph_replay",
+          "graph_replay?"
+         ]
+        },
+        "minItems": 1
+       },
+       "required": {
+        "type": "boolean"
+       },
+       "when": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "not_generated_allowed": {
+     "type": "array"
+    }
+   }
+  },
+  "param_aliases": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "vehicle": {
+   "type": "object",
+   "properties": {
+    "min_layers_after_target": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "by_framework": {
+     "type": "object"
+    },
+    "keep_layers": {
+     "type": "string"
+    }
+   },
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false
+  },
+  "facts_required": {
+   "type": "array",
+   "items": {
+    "oneOf": [
+     {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.{}-]+\\.json\\b"
+     },
+     {
+      "type": "object",
+      "required": [
+       "file"
+      ],
+      "patternProperties": {
+       "^_": {}
+      },
+      "additionalProperties": false,
+      "properties": {
+       "file": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.{}-]+\\.json$"
+       },
+       "when": {
+        "type": "string"
+       },
+       "keys": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "require": {
+        "type": "string"
+       },
+       "about": {
+        "type": "string"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "contract_hints": {
+   "type": "object",
+   "properties": {
+    "recipes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false
+  },
+  "probe_hints": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "name",
+     "after",
+     "carries",
+     "state_write"
+    ],
+    "patternProperties": {
+     "^_": {}
+    },
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "after": {
+      "type": "string"
+     },
+     "observe": {
+      "type": "object"
+     },
+     "carries": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "state_write": {
+      "type": "boolean"
+     },
+     "why": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "pitfalls": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "$defs": {
+  "cond": {
+   "type": "object",
+   "patternProperties": {
+    "^_": {}
+   },
+   "properties": {
+    "cfg": {
+     "type": "string"
+    },
+    "facts": {
+     "type": "string"
+    },
+    "eq": {},
+    "ne": {},
+    "in": {
+     "type": "array"
+    },
+    "guard": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "input": {
+   "type": "object",
+   "required": [
+    "role",
+    "shape",
+    "dtype",
+    "draw"
+   ],
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "properties": {
+    "role": {
+     "enum": [
+      "position",
+      "stream",
+      "residual",
+      "ids",
+      "deferred",
+      "framework"
+     ]
+    },
+    "shape": {
+     "type": "array"
+    },
+    "dtype": {
+     "type": "string"
+    },
+    "draw": {
+     "oneOf": [
+      {
+       "enum": [
+        "keep_captured",
+        "mined"
+       ]
+      },
+      {
+       "type": "object",
+       "required": [
+        "kind"
+       ],
+       "properties": {
+        "kind": {
+         "enum": [
+          "gauss",
+          "resample"
+         ]
+        },
+        "sigma": {
+         "type": "number"
+        },
+        "sum_dim": {
+         "type": "integer"
+        }
+       },
+       "additionalProperties": false
+      }
+     ]
+    },
+    "clone_before_call": {
+     "type": "boolean"
+    },
+    "may_be_written": {
+     "type": "boolean"
+    },
+    "meaning": {
+     "type": "string"
+    },
+    "null_when": {
+     "type": "string"
+    },
+    "optional": {
+     "type": "boolean"
+    }
+   }
+  },
+  "derived": {
+   "type": "object",
+   "required": [
+    "name",
+    "fn",
+    "of"
+   ],
+   "patternProperties": {
+    "^_": {}
+   },
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "fn": {
+     "type": "string",
+     "pattern": "^native:"
+    },
+    "of": {
+     "type": "array"
+    },
+    "shape": {
+     "type": "array"
+    },
+    "dtype": {
+     "type": "string"
+    },
+    "fn_binding": {
+     "const": "native_class"
+    },
+    "compare": {
+     "type": "object"
+    }
+   },
+   "additionalProperties": false
+  },
+  "pool": {
+   "type": "object",
+   "required": [
+    "name",
+    "kind",
+    "compare"
+   ],
+   "patternProperties": {
+    "^_": {}
+   },
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "path_hint": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "paged",
+      "ring",
+      "recurrent"
+     ]
+    },
+    "fmt": {
+     "type": "string"
+    },
+    "page_size": {},
+    "row_bytes": {},
+    "entries_per_block": {},
+    "layout": {},
+    "window": {},
+    "state_layout": {
+     "type": "string"
+    },
+    "ratio_filter": {
+     "type": "string"
+    },
+    "replay": {
+     "type": "object",
+     "properties": {
+      "rows": {
+       "enum": [
+        "fresh",
+        "captured"
+       ]
+      },
+      "page_order": {
+       "const": "captured_relative"
+      },
+      "restore_before_each_call": {
+       "type": "boolean"
+      }
+     },
+     "additionalProperties": false
+    },
+    "compare": {
+     "enum": [
+      "kv_write",
+      "bytes"
+     ]
+    },
+    "single_cache": {
+     "type": "boolean"
+    }
+   }
+  }
+ }
+}

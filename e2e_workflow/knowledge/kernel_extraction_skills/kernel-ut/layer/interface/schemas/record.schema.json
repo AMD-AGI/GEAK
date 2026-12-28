@@ -1,0 +1,567 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/record",
+ "title": "cache/ref.rank<r>.<key20>.pt (projection)",
+ "description": "One rank's captured reference (torch.save dict). Validated on a JSON projection: every tensor becomes {tensor: shape, dtype}. Readers: ut_gates.check_reference_io (R4), mt_cases.ref_index_problems, ref_lib.Session, probe._extra / _window_extra.",
+ "type": "object",
+ "required": [
+  "steps"
+ ],
+ "properties": {
+  "layer": {
+   "type": "string"
+  },
+  "layer_index": {
+   "type": "integer"
+  },
+  "boundaries": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "skipped": {
+   "type": [
+    "object",
+    "integer"
+   ]
+  },
+  "framework": {
+   "type": "object"
+  },
+  "mk_cases": {
+   "type": "array",
+   "description": "MT index: one entry per (case, seed), contiguous",
+   "items": {
+    "type": "object",
+    "required": [
+     "sig",
+     "first_step",
+     "steps"
+    ],
+    "properties": {
+     "sig": {
+      "type": "string"
+     },
+     "seed": {
+      "type": "integer"
+     },
+     "phase": {
+      "type": "string"
+     },
+     "R": {
+      "type": "integer"
+     },
+     "Q": {
+      "type": "integer"
+     },
+     "T": {
+      "type": "integer"
+     },
+     "ctx_list": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "first_step": {
+      "type": "integer"
+     },
+     "steps": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  "steps": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "out"
+    ],
+    "properties": {
+     "args": {
+      "type": "array",
+      "description": "positional call args"
+     },
+     "kwargs": {
+      "type": "object"
+     },
+     "out": {
+      "type": [
+       "array",
+       "object"
+      ]
+     },
+     "boundaries": {
+      "type": "object",
+      "description": "boundary -> [{args, kwargs, out}] per call"
+     },
+     "stream_in": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "stream_out": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "extra": {
+      "type": "object",
+      "description": "framework metadata needed to replay + KV windows (ut_gates.kv_entries: kv_caches[] or one flat cache record)",
+      "properties": {
+       "kv_caches": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "description": "per-cache step record",
+         "required": [
+          "key"
+         ],
+         "properties": {
+          "key": {
+           "type": "string",
+           "description": "== facts/kv.json caches[].key"
+          },
+          "path": {
+           "type": "string"
+          },
+          "block_size": {
+           "type": "integer"
+          },
+          "entries_per_block": {
+           "type": "integer"
+          },
+          "tokens_per_entry": {
+           "type": "integer"
+          },
+          "slot_unit": {
+           "type": "string"
+          },
+          "seq_lens_source": {
+           "type": "string"
+          },
+          "slot_mapping": {
+           "type": "object",
+           "description": "a tensor (projection: shape + dtype)",
+           "required": [
+            "tensor",
+            "dtype"
+           ],
+           "properties": {
+            "tensor": {
+             "type": "array",
+             "description": "tensor shape",
+             "items": {
+              "type": "integer",
+              "minimum": 0
+             }
+            },
+            "dtype": {
+             "type": "string"
+            }
+           }
+          },
+          "block_table": {
+           "type": "object",
+           "description": "a tensor (projection: shape + dtype)",
+           "required": [
+            "tensor",
+            "dtype"
+           ],
+           "properties": {
+            "tensor": {
+             "type": "array",
+             "description": "tensor shape",
+             "items": {
+              "type": "integer",
+              "minimum": 0
+             }
+            },
+            "dtype": {
+             "type": "string"
+            }
+           }
+          },
+          "seq_lens": {
+           "type": "object",
+           "description": "a tensor (projection: shape + dtype)",
+           "required": [
+            "tensor",
+            "dtype"
+           ],
+           "properties": {
+            "tensor": {
+             "type": "array",
+             "description": "tensor shape",
+             "items": {
+              "type": "integer",
+              "minimum": 0
+             }
+            },
+            "dtype": {
+             "type": "string"
+            }
+           }
+          },
+          "kv_window": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "description": "one request's recorded KV window",
+            "required": [
+             "seq_len",
+             "first_block"
+            ],
+            "properties": {
+             "seq_len": {
+              "type": "integer",
+              "description": "post-write sequence length of the request"
+             },
+             "first_block": {
+              "type": "integer",
+              "description": "logical block of the first recorded page"
+             },
+             "block_ids": {
+              "type": "object",
+              "description": "a tensor (projection: shape + dtype)",
+              "required": [
+               "tensor",
+               "dtype"
+              ],
+              "properties": {
+               "tensor": {
+                "type": "array",
+                "description": "tensor shape",
+                "items": {
+                 "type": "integer",
+                 "minimum": 0
+                }
+               },
+               "dtype": {
+                "type": "string"
+               }
+              }
+             },
+             "pages": {
+              "type": "object",
+              "description": "a tensor (projection: shape + dtype)",
+              "required": [
+               "tensor",
+               "dtype"
+              ],
+              "properties": {
+               "tensor": {
+                "type": "array",
+                "description": "tensor shape",
+                "items": {
+                 "type": "integer",
+                 "minimum": 0
+                }
+               },
+               "dtype": {
+                "type": "string"
+               }
+              }
+             },
+             "rows": {
+              "type": "object",
+              "description": "a tensor (projection: shape + dtype)",
+              "required": [
+               "tensor",
+               "dtype"
+              ],
+              "properties": {
+               "tensor": {
+                "type": "array",
+                "description": "tensor shape",
+                "items": {
+                 "type": "integer",
+                 "minimum": 0
+                }
+               },
+               "dtype": {
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          },
+          "status": {
+           "type": "string"
+          },
+          "window": {
+           "type": [
+            "integer",
+            "null"
+           ]
+          }
+         }
+        }
+       },
+       "seq_lens": {
+        "type": [
+         "object",
+         "array"
+        ]
+       },
+       "positions": {
+        "type": [
+         "object",
+         "array"
+        ]
+       },
+       "query_start_loc": {
+        "type": "object",
+        "description": "a tensor (projection: shape + dtype)",
+        "required": [
+         "tensor",
+         "dtype"
+        ],
+        "properties": {
+         "tensor": {
+          "type": "array",
+          "description": "tensor shape",
+          "items": {
+           "type": "integer",
+           "minimum": 0
+          }
+         },
+         "dtype": {
+          "type": "string"
+         }
+        }
+       },
+       "slot_mapping": {
+        "type": "object",
+        "description": "a tensor (projection: shape + dtype)",
+        "required": [
+         "tensor",
+         "dtype"
+        ],
+        "properties": {
+         "tensor": {
+          "type": "array",
+          "description": "tensor shape",
+          "items": {
+           "type": "integer",
+           "minimum": 0
+          }
+         },
+         "dtype": {
+          "type": "string"
+         }
+        }
+       },
+       "block_table": {
+        "type": "object",
+        "description": "a tensor (projection: shape + dtype)",
+        "required": [
+         "tensor",
+         "dtype"
+        ],
+        "properties": {
+         "tensor": {
+          "type": "array",
+          "description": "tensor shape",
+          "items": {
+           "type": "integer",
+           "minimum": 0
+          }
+         },
+         "dtype": {
+          "type": "string"
+         }
+        }
+       },
+       "block_size": {
+        "type": "integer"
+       },
+       "layer_name": {
+        "type": "string",
+        "description": "flat record cache id (vLLM naming)"
+       },
+       "attn_module": {
+        "type": "string",
+        "description": "flat record cache path (SGLang flat record id)"
+       },
+       "kv_window": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "description": "one request's recorded KV window",
+         "required": [
+          "seq_len",
+          "first_block"
+         ],
+         "properties": {
+          "seq_len": {
+           "type": "integer",
+           "description": "post-write sequence length of the request"
+          },
+          "first_block": {
+           "type": "integer",
+           "description": "logical block of the first recorded page"
+          },
+          "block_ids": {
+           "type": "object",
+           "description": "a tensor (projection: shape + dtype)",
+           "required": [
+            "tensor",
+            "dtype"
+           ],
+           "properties": {
+            "tensor": {
+             "type": "array",
+             "description": "tensor shape",
+             "items": {
+              "type": "integer",
+              "minimum": 0
+             }
+            },
+            "dtype": {
+             "type": "string"
+            }
+           }
+          },
+          "pages": {
+           "type": "object",
+           "description": "a tensor (projection: shape + dtype)",
+           "required": [
+            "tensor",
+            "dtype"
+           ],
+           "properties": {
+            "tensor": {
+             "type": "array",
+             "description": "tensor shape",
+             "items": {
+              "type": "integer",
+              "minimum": 0
+             }
+            },
+            "dtype": {
+             "type": "string"
+            }
+           }
+          },
+          "rows": {
+           "type": "object",
+           "description": "a tensor (projection: shape + dtype)",
+           "required": [
+            "tensor",
+            "dtype"
+           ],
+           "properties": {
+            "tensor": {
+             "type": "array",
+             "description": "tensor shape",
+             "items": {
+              "type": "integer",
+              "minimum": 0
+             }
+            },
+            "dtype": {
+             "type": "string"
+            }
+           }
+          }
+         }
+        }
+       },
+       "verify": {
+        "type": "object",
+        "description": "target_verify step record (ut_gates._verify_step_problems, probe._verify_extra)",
+        "required": [
+         "q_per_req"
+        ],
+        "properties": {
+         "q_per_req": {
+          "type": "integer"
+         },
+         "draft_token_num": {
+          "type": "integer"
+         },
+         "topk": {
+          "type": "integer"
+         },
+         "prefix_lens": {
+          "type": [
+           "array",
+           "object"
+          ]
+         },
+         "positions": {
+          "type": [
+           "array",
+           "object"
+          ]
+         },
+         "out_cache_loc_rows": {
+          "type": "integer"
+         },
+         "seq_lens_semantics": {
+          "type": "string",
+          "enum": [
+           "prefix_plus_q",
+           "prefix_excl_q"
+          ]
+         },
+         "seq_lens_cpu": {
+          "type": [
+           "array",
+           "object"
+          ]
+         }
+        }
+       },
+       "index_sets": {
+        "type": "object"
+       },
+       "topk_out": {
+        "type": "object",
+        "properties": {
+         "positions": {
+          "type": "object",
+          "description": "a tensor (projection: shape + dtype)",
+          "required": [
+           "tensor",
+           "dtype"
+          ],
+          "properties": {
+           "tensor": {
+            "type": "array",
+            "description": "tensor shape",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           },
+           "dtype": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       },
+       "_error": {
+        "type": "string"
+       },
+       "probe": {
+        "type": "object",
+        "description": "native values at family probe_hints[].observe"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

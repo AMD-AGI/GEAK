@@ -1,0 +1,563 @@
+{
+ "input_norm": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/layernorm.py",
+   "symbol": "RMSNorm.forward_native / GemmaRMSNorm.forward_native",
+   "what": "which IR op, which weight tensor (Gemma passes w.float() + 1)",
+   "cited": "vllm/model_executor/layers/layernorm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/ir/op.py",
+   "symbol": "IrOp.dispatch",
+   "what": "provider selection",
+   "cited": "vllm/ir/op.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/platforms/rocm.py",
+   "symbol": "RocmPlatform.get_default_ir_op_priority",
+   "what": "the default priority on ROCm",
+   "cited": "vllm/platforms/rocm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/ir/ops/layernorm.py",
+   "symbol": "rms_norm, fused_add_rms_norm",
+   "what": "the native provider's numerics",
+   "cited": "vllm/ir/ops/layernorm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/kernels/vllm_c.py",
+   "symbol": "rms_norm, fused_add_rms_norm",
+   "what": "the vllm_c provider's guards and ROCm fallbacks",
+   "cited": "vllm/kernels/vllm_c.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/kernels/aiter_ops.py",
+   "symbol": "rms_norm, fused_add_rms_norm",
+   "what": "the aiter provider's guards (its kernel ships as a compiled module)",
+   "cited": "vllm/kernels/aiter_ops.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "qkv_a": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/__init__.py",
+   "symbol": "_POSSIBLE_FP8_BLOCK_KERNELS, choose_scaled_mm_linear_kernel",
+   "what": "kernel selection",
+   "cited": "vllm/model_executor/kernels/linear/__init__.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "symbol": "Fp8BlockScaledMMLinearKernel.apply_weights",
+   "what": "activation quant, GEMM, bias, output cast",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "symbol": "AiterFp8BlockScaledMMKernel",
+   "what": "CK vs aiter-Triton GEMM",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "symbol": "QuantFP8.forward_hip",
+   "what": "which activation quant kernel",
+   "cited": "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "symbol": "per_token_group_quant_fp8, _w8a8_triton_block_scaled_mm, process_fp8_weight_block_strategy",
+   "what": "non-aiter quant and GEMM numerics, FNUZ weight conversion",
+   "cited": "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "index_kw": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/utils.py",
+   "symbol": "rocm_unquantized_gemm_impl, use_aiter_triton_gemm",
+   "what": "per-call kernel choice",
+   "cited": "vllm/model_executor/layers/utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "q_b": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/__init__.py",
+   "symbol": "_POSSIBLE_FP8_BLOCK_KERNELS, choose_scaled_mm_linear_kernel",
+   "what": "kernel selection",
+   "cited": "vllm/model_executor/kernels/linear/__init__.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "symbol": "Fp8BlockScaledMMLinearKernel.apply_weights",
+   "what": "activation quant, GEMM, bias, output cast",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "symbol": "AiterFp8BlockScaledMMKernel",
+   "what": "CK vs aiter-Triton GEMM",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "symbol": "QuantFP8.forward_hip",
+   "what": "which activation quant kernel",
+   "cited": "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "symbol": "per_token_group_quant_fp8, _w8a8_triton_block_scaled_mm, process_fp8_weight_block_strategy",
+   "what": "non-aiter quant and GEMM numerics, FNUZ weight conversion",
+   "cited": "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "index_q": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/__init__.py",
+   "symbol": "_POSSIBLE_FP8_BLOCK_KERNELS, choose_scaled_mm_linear_kernel",
+   "what": "kernel selection",
+   "cited": "vllm/model_executor/kernels/linear/__init__.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "symbol": "Fp8BlockScaledMMLinearKernel.apply_weights",
+   "what": "activation quant, GEMM, bias, output cast",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "symbol": "AiterFp8BlockScaledMMKernel",
+   "what": "CK vs aiter-Triton GEMM",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "symbol": "QuantFP8.forward_hip",
+   "what": "which activation quant kernel",
+   "cited": "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "symbol": "per_token_group_quant_fp8, _w8a8_triton_block_scaled_mm, process_fp8_weight_block_strategy",
+   "what": "non-aiter quant and GEMM numerics, FNUZ weight conversion",
+   "cited": "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "attn": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py",
+   "symbol": "ROCMAiterMLASparseImpl.forward_mqa, _forward_mla, triton_convert_req_index_to_global_index, generate_sparse_seqlen_kernel, _sparse_decode_max_split",
+   "what": "which positions a decode token attends (the indexer's top-k logical positions -> block table -> page-size-1 rows, the first min(seq_len, topk) entries), the split cap and the aiter mla_decode_fwd call",
+   "cited": "vllm/v1/attention/backends/mla/rocm_aiter_mla_sparse.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/amd/rocm.py",
+   "symbol": "DeepseekV32MLAAttention._compute_ql_nope, _compute_uv_out, forward",
+   "what": "the W_UK_T absorb bmm before and the W_UV bmm after the decode",
+   "cited": "vllm/models/deepseek_v32/amd/rocm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/common/kernels.py",
+   "symbol": "_fused_norm_rope_kernel (pid 1)",
+   "what": "the current token's latent row (kv_a RMSNorm | interleaved RoPE k_pe) written into the MLA cache before the attention",
+   "cited": "vllm/models/deepseek_v32/common/kernels.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/_aiter_ops.py",
+   "symbol": "_rocm_aiter_mla_decode_fwd_impl",
+   "what": "the cache viewed as page size 1 for aiter.mla.mla_decode_fwd",
+   "cited": "vllm/_aiter_ops.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/aiter/mla.py",
+   "symbol": "aiter.mla.mla_decode_fwd, mla_decode_stage1_asm_fwd, mla_reduce_v1",
+   "what": "the persistent asm stage-1 kernel (binary: tile, numerator rounding and split boundaries are not readable) and the fp32 partial + LSE reduce (lines 956-1300)",
+   "cited": "aiter 0.1.26:mla.py:956-1300",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "o_proj_ar": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/__init__.py",
+   "symbol": "_POSSIBLE_FP8_BLOCK_KERNELS, choose_scaled_mm_linear_kernel",
+   "what": "kernel selection",
+   "cited": "vllm/model_executor/kernels/linear/__init__.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "symbol": "Fp8BlockScaledMMLinearKernel.apply_weights",
+   "what": "activation quant, GEMM, bias, output cast",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "symbol": "AiterFp8BlockScaledMMKernel",
+   "what": "CK vs aiter-Triton GEMM",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "symbol": "QuantFP8.forward_hip",
+   "what": "which activation quant kernel",
+   "cited": "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "symbol": "per_token_group_quant_fp8, _w8a8_triton_block_scaled_mm, process_fp8_weight_block_strategy",
+   "what": "non-aiter quant and GEMM numerics, FNUZ weight conversion",
+   "cited": "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/cuda_communicator.py",
+   "symbol": "CudaCommunicator.__init__, all_reduce",
+   "what": "which backends exist and their dispatch order",
+   "cited": "vllm/distributed/device_communicators/cuda_communicator.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/quick_all_reduce.py",
+   "symbol": "QuickAllReduce.init_quick_all_reduce, should_quick_allreduce",
+   "what": "QuickReduce gate",
+   "cited": "vllm/distributed/device_communicators/quick_all_reduce.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/aiter_custom_all_reduce.py",
+   "symbol": "AiterCustomAllreduce",
+   "what": "aiter custom all-reduce wrapper",
+   "cited": "vllm/distributed/device_communicators/aiter_custom_all_reduce.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/custom_all_reduce.py",
+   "symbol": "CustomAllreduce.should_custom_ar",
+   "what": "vLLM custom all-reduce gate",
+   "cited": "vllm/distributed/device_communicators/custom_all_reduce.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/aiter_meta/csrc/include/custom_all_reduce.cuh",
+   "symbol": "CustomAllreduce::allreduce, ar_ll_gfx9, ar_ll128_unroll2, cross_device_reduce_1stage / _2stage",
+   "what": "aiter kernel choice and numerics",
+   "cited": "aiter 0.1.26:csrc/include/custom_all_reduce.cuh",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "post_norm": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/layernorm.py",
+   "symbol": "RMSNorm.forward_native / GemmaRMSNorm.forward_native",
+   "what": "which IR op, which weight tensor (Gemma passes w.float() + 1)",
+   "cited": "vllm/model_executor/layers/layernorm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/ir/op.py",
+   "symbol": "IrOp.dispatch",
+   "what": "provider selection",
+   "cited": "vllm/ir/op.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/platforms/rocm.py",
+   "symbol": "RocmPlatform.get_default_ir_op_priority",
+   "what": "the default priority on ROCm",
+   "cited": "vllm/platforms/rocm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/ir/ops/layernorm.py",
+   "symbol": "rms_norm, fused_add_rms_norm",
+   "what": "the native provider's numerics",
+   "cited": "vllm/ir/ops/layernorm.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/kernels/vllm_c.py",
+   "symbol": "rms_norm, fused_add_rms_norm",
+   "what": "the vllm_c provider's guards and ROCm fallbacks",
+   "cited": "vllm/kernels/vllm_c.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/kernels/aiter_ops.py",
+   "symbol": "rms_norm, fused_add_rms_norm",
+   "what": "the aiter provider's guards (its kernel ships as a compiled module)",
+   "cited": "vllm/kernels/aiter_ops.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "shared_gate_up": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/__init__.py",
+   "symbol": "_POSSIBLE_FP8_BLOCK_KERNELS, choose_scaled_mm_linear_kernel",
+   "what": "kernel selection",
+   "cited": "vllm/model_executor/kernels/linear/__init__.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "symbol": "Fp8BlockScaledMMLinearKernel.apply_weights",
+   "what": "activation quant, GEMM, bias, output cast",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "symbol": "AiterFp8BlockScaledMMKernel",
+   "what": "CK vs aiter-Triton GEMM",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "symbol": "QuantFP8.forward_hip",
+   "what": "which activation quant kernel",
+   "cited": "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "symbol": "per_token_group_quant_fp8, _w8a8_triton_block_scaled_mm, process_fp8_weight_block_strategy",
+   "what": "non-aiter quant and GEMM numerics, FNUZ weight conversion",
+   "cited": "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "shared_down": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/__init__.py",
+   "symbol": "_POSSIBLE_FP8_BLOCK_KERNELS, choose_scaled_mm_linear_kernel",
+   "what": "kernel selection",
+   "cited": "vllm/model_executor/kernels/linear/__init__.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "symbol": "Fp8BlockScaledMMLinearKernel.apply_weights",
+   "what": "activation quant, GEMM, bias, output cast",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/BlockScaledMMLinearKernel.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "symbol": "AiterFp8BlockScaledMMKernel",
+   "what": "CK vs aiter-Triton GEMM",
+   "cited": "vllm/model_executor/kernels/linear/scaled_mm/aiter.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "symbol": "QuantFP8.forward_hip",
+   "what": "which activation quant kernel",
+   "cited": "vllm/model_executor/layers/quantization/input_quant_fp8.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "symbol": "per_token_group_quant_fp8, _w8a8_triton_block_scaled_mm, process_fp8_weight_block_strategy",
+   "what": "non-aiter quant and GEMM numerics, FNUZ weight conversion",
+   "cited": "vllm/model_executor/layers/quantization/utils/fp8_utils.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "experts_ar": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
+   "symbol": "fused_experts_impl, invoke_fused_moe_kernel, fused_moe_kernel",
+   "what": "Triton fp8 w8a8 block [128,128] MoE: per_token_group_quant_fp8 of the input, w13 GEMM per (token, expert) block, silu_and_mul, fp8 quant, w2 GEMM with the routing weight multiplied in, moe_sum over top-k"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fused_moe/runner/moe_runner.py",
+   "symbol": "MoERunner forward (shared_output + fused_output)",
+   "what": "the shared expert's partial added to the routed sum; no final all-reduce (skip_final_all_reduce)"
+  }
+ ],
+ "input_ar": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/common/ops/fused_allreduce_rms_norm.py",
+   "symbol": "fused_allreduce_rms_norm",
+   "what": "the layer's input all-reduce: aiter custom AR off (VLLM_ROCM_USE_AITER_CUSTOM_AR=0), so the fallback tensor_model_parallel_all_reduce(hidden_states) then input_layernorm(reduced, residual)"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/amd/model.py",
+   "symbol": "DeepseekV32DecoderLayer.forward",
+   "what": "hidden_states arrives as the previous layer's per-rank MoE partial (moe skip_final_all_reduce); the first op of the layer reduces it"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/cuda_communicator.py",
+   "symbol": "CudaCommunicator.__init__, all_reduce",
+   "what": "which backends exist and their dispatch order",
+   "cited": "vllm/distributed/device_communicators/cuda_communicator.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/quick_all_reduce.py",
+   "symbol": "QuickAllReduce.init_quick_all_reduce, should_quick_allreduce",
+   "what": "QuickReduce gate",
+   "cited": "vllm/distributed/device_communicators/quick_all_reduce.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/aiter_custom_all_reduce.py",
+   "symbol": "AiterCustomAllreduce",
+   "what": "aiter custom all-reduce wrapper",
+   "cited": "vllm/distributed/device_communicators/aiter_custom_all_reduce.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/distributed/device_communicators/custom_all_reduce.py",
+   "symbol": "CustomAllreduce.should_custom_ar",
+   "what": "vLLM custom all-reduce gate",
+   "cited": "vllm/distributed/device_communicators/custom_all_reduce.py",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/aiter_meta/csrc/include/custom_all_reduce.cuh",
+   "symbol": "CustomAllreduce::allreduce, ar_ll_gfx9, ar_ll128_unroll2, cross_device_reduce_1stage / _2stage",
+   "what": "aiter kernel choice and numerics",
+   "cited": "aiter 0.1.26:csrc/include/custom_all_reduce.cuh",
+   "framework": "vllm",
+   "commit": "f09d5e30c"
+  }
+ ],
+ "norm_rope": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/common/kernels.py",
+   "symbol": "_fused_norm_rope_kernel, fused_norm_rope",
+   "what": "one Triton program per (token, part): pid 2 q_a RMSNorm, pid 1 kv_a RMSNorm + interleaved k_pe RoPE + MLA cache write, pid 0 index-key LayerNorm + interleaved RoPE + ue8m0 fp8 quant + shuffled indexer cache write, pid 3 fills the top-k buffer with -1"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/amd/rocm.py",
+   "symbol": "DeepseekV32MLAAttention._fused_attention",
+   "what": "the call site and its arguments"
+  }
+ ],
+ "q_rope_quant": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/common/kernels.py",
+   "symbol": "_fused_q_kernel, fused_q",
+   "what": "grid (tokens, 3, heads): pid 0 q_pe interleaved RoPE (2 heads per program, bf16 out when quantize_mqa is False), pid 1 index q RoPE + per-head ue8m0 fp8 quant + head weights x q scale x 128^-0.5 x 32^-0.5"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/amd/rocm.py",
+   "symbol": "DeepseekV32MLAAttention._compute_ql_nope",
+   "what": "q_b_proj + the q_nope split (torch.bmm absorption of W_UK_T is done in attn)"
+  }
+ ],
+ "indexer": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/sparse_attn_indexer.py",
+   "symbol": "SparseAttnIndexer.forward_hip",
+   "what": "routes to torch.ops.vllm.rocm_aiter_sparse_attn_indexer"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/v1/attention/ops/rocm_aiter_mla_sparse.py",
+   "symbol": "rocm_aiter_sparse_attn_indexer",
+   "what": "decode: fp8 paged MQA logits over the shuffled ue8m0 fp8 index-key cache (rocm_fp8_paged_mqa_logits), then the top-2048 per row into topk_indices_buffer"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/models/deepseek_v32/common/kernels.py",
+   "symbol": "_fp8_quant_and_cache_write",
+   "what": "the index-key write this stage folds in: ue8m0 scale, [blk/16, head_dim/16, 16, 16] shuffled bytes, one fp32 scale per token after the block's values"
+  }
+ ],
+ "router": [
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fused_moe/router/grouped_topk_router.py",
+   "symbol": "grouped_topk",
+   "what": "torch path on ROCm: sigmoid of the fp32 logits, + e_score_correction_bias for the pick (n_group 1), unbiased weights renormalised x 2.5"
+  },
+  {
+   "file": "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/deepseek_v2.py",
+   "symbol": "DeepseekV2MoE, _get_moe_router_dtype",
+   "what": "GateLinear with out_dtype fp32 (glm_moe_dsa)"
+  }
+ ]
+}

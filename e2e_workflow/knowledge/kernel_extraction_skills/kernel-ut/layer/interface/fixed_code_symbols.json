@@ -1,0 +1,2640 @@
+{
+ "schema": "mk.fixed_code_symbols/1",
+ "classes": {
+  "text": "a problem / hint / log string or a numerics-case description naming a framework: text only, no behaviour depends on the framework's code",
+  "harness_label": "the label of a task-owned harness (meta.layer_harness, hook file names) recorded in frozen tasks: a label of method code, not a framework internal; version-independent",
+  "framework_name": "a framework NAME (vllm / sglang) keying a neutral rule (meta.framework.name, regime framework); version-independent; an unknown name takes the stated fallback",
+  "env_name": "a deployment env / flag name recorded in the frozen task (meta.regime.env, serve flags): the judge compares recorded values; an unknown / absent name has no effect beyond the recorded value",
+  "numerics_label": "the name of a numeric order / layout / case the device code implements itself (named after where it was observed); no framework code is imported or called",
+  "version_internal": "a framework internal (module path, attribute, message text of a framework error) with a neutral fallback when absent; the reason says which and the test that shows it",
+  "data_default": "the DEFAULT value of a task-data field (mk_guard.json / meta.framework, MKSLIM4-B): fixed code reads the name from the task's data and uses this literal only when the data has none (tasks frozen before the field); a framework version with other names is handled by recording the field, never by editing the code; an absent / renamed name reads as missing (fail closed); the reason names the field and the test"
+ },
+ "files": {
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/judge/controls_rt.py": [
+   {
+    "kind": "str",
+    "value": "\"\"\"mk_ut negative control {name!r} around {orig} (controls_rt template).\"\"\"\nimport importlib.util as",
+    "count": 1,
+    "class": "text",
+    "reason": "control template source text (its body names no framework)"
+   }
+  ],
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/judge/mt_cases.py": [
+   {
+    "kind": "name",
+    "value": "HARNESS_SGLANG",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "name",
+    "value": "HARNESS_VLLM",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "< 2: a target_verify step checks Q >= 2 tokens per request (Q 1 is a decode step; SGLang DSpark need",
+    "count": 1,
+    "class": "text",
+    "reason": "note text of speculative_of / a CaseError; the rule it explains has a neutral fallback: an unknown algorithm takes only an explicit --speculative-num-draft-tokens, else Q is None and the freeze needs --q-per-req; disagreeing flags raise (tests: test_ut_gates / mt cases)"
+   },
+   {
+    "kind": "str",
+    "value": "SGLANG_RAGGED_VERIFY_MODE",
+    "count": 1,
+    "class": "env_name",
+    "reason": "the deployment env recorded in meta.regime.env; anything but static is refused (fail closed); a version without the variable leaves the default static, which is what it runs"
+   },
+   {
+    "kind": "str",
+    "value": "cases_sglang_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "cases_sglang_mt.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "cases_vllm_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "cases_vllm_mt.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "fw_sglang_verify.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "fw_vllm_verify.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "is overridden (SGLang _handle_eagle_family sets num_draft_tokens = num_steps + 1 at topk 1)",
+    "count": 1,
+    "class": "text",
+    "reason": "note text of speculative_of / a CaseError; the rule it explains has a neutral fallback: an unknown algorithm takes only an explicit --speculative-num-draft-tokens, else Q is None and the freeze needs --q-per-req; disagreeing flags raise (tests: test_ut_gates / mt cases)"
+   },
+   {
+    "kind": "str",
+    "value": "layer_capture_sglang_mt.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   },
+   {
+    "kind": "str",
+    "value": "prefix_live_sglang_mt.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels and the MT harness file names a frozen task vendors (FILES: identity of hooks/); renaming them would orphan frozen tasks; no framework code is read"
+   }
+  ],
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/judge/overlay_setup.py": [
+   {
+    "kind": "str",
+    "value": "# Auto-generated reversible overlay (e2e_workflow). Drop this dir from PYTHONPATH to revert.\nimport ",
+    "count": 1,
+    "class": "text",
+    "reason": "generated-file header / --help example text (overlay tool of v4.3.0 kernel-extract, unchanged)"
+   },
+   {
+    "kind": "str",
+    "value": "dotted module name to replace, e.g. sglang.srt.layers.activation",
+    "count": 1,
+    "class": "text",
+    "reason": "generated-file header / --help example text (overlay tool of v4.3.0 kernel-extract, unchanged)"
+   }
+  ],
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/judge/rank_exec.py": [
+   {
+    "kind": "str",
+    "value": "AITER_CUSTOM_AR_RAW_INPUT_POOL",
+    "count": 1,
+    "class": "env_name",
+    "reason": "setdefault of an env read by aiter's custom all-reduce for co-resident pools; ignored by a build that does not read it (no behaviour of the judge depends on it)"
+   }
+  ],
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/judge/synth_ref.py": [
+   {
+    "kind": "name",
+    "value": "VLLM_READS",
+    "count": 1,
+    "class": "text",
+    "reason": "an empty framework_reads list (format marker for tests/test_vllm_reads.py); the generator's reads live in the task's hooks"
+   }
+  ],
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/judge/ut_gates.py": [
+   {
+    "kind": "name",
+    "value": "sglang",
+    "count": 10,
+    "class": "framework_name",
+    "reason": "meta.framework.name keying neutral rules (SEQ_LENS_SEMANTICS prefix_excl_q / prefix_plus_q, the SGLang capture record, the SGLang pool-OOM retry class); an unknown name: no cross-check of the recorded verify seq_lens semantics, no SGLang-only rule. Gap: the semantics table assumes each framework keeps its seq_lens convention across versions; a version that changes it is refused (fail closed) until the table is extended (judge change)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm",
+    "count": 2,
+    "class": "framework_name",
+    "reason": "meta.framework.name keying neutral rules (SEQ_LENS_SEMANTICS prefix_excl_q / prefix_plus_q, the SGLang capture record, the SGLang pool-OOM retry class); an unknown name: no cross-check of the recorded verify seq_lens semantics, no SGLang-only rule. Gap: the semantics table assumes each framework keeps its seq_lens convention across versions; a version that changes it is refused (fail closed) until the table is extended (judge change)"
+   },
+   {
+    "kind": "str",
+    "value": "(SGLang verify: seq_lens exclude the step's Q tokens)",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / hint text"
+   },
+   {
+    "kind": "str",
+    "value": ": a layer forward raised inside a harness check on its re-run alone too (GLM-I13 forward_exc:",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / hint text citing an incident id"
+   },
+   {
+    "kind": "str",
+    "value": "[GLM-I13: control pool",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / hint text citing an incident id"
+   },
+   {
+    "kind": "str",
+    "value": "]: a deterministic override cannot be checked against aiter_env.REPRO_COMBOS (the table is not in th",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text (the aiter_env table is method, not judge)"
+   },
+   {
+    "kind": "str",
+    "value": "facts/sglang_capture.json missing (SGLang task)",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "the SGLang capture record required for an SGLang task (method writes it via hooks/facts_writer); version-independent file name"
+   },
+   {
+    "kind": "str",
+    "value": "ran short of SGLang KV pool tokens (GPU memory taken by the other pools); retried one at a time",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / hint text"
+   },
+   {
+    "kind": "str",
+    "value": "sglang",
+    "count": 4,
+    "class": "framework_name",
+    "reason": "meta.framework.name keying neutral rules (SEQ_LENS_SEMANTICS prefix_excl_q / prefix_plus_q, the SGLang capture record, the SGLang pool-OOM retry class); an unknown name: no cross-check of the recorded verify seq_lens semantics, no SGLang-only rule. Gap: the semantics table assumes each framework keeps its seq_lens convention across versions; a version that changes it is refused (fail closed) until the table is extended (judge change)"
+   },
+   {
+    "kind": "str",
+    "value": "sglang_capture.json",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "the SGLang capture record required for an SGLang task (method writes it via hooks/facts_writer); version-independent file name"
+   },
+   {
+    "kind": "str",
+    "value": "vLLM SharedExperts slot assert ('assert self._output[idx] is None'); first exception:",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "classification text of a known framework assert seen in a control pool's failure (forward-exception retry hint); a version with another text is classified by the generic forward-exception scan (_fx_scan) or not retried: the control is judged as it ran (never passes a wrong candidate)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 2,
+    "class": "framework_name",
+    "reason": "meta.framework.name keying neutral rules (SEQ_LENS_SEMANTICS prefix_excl_q / prefix_plus_q, the SGLang capture record, the SGLang pool-OOM retry class); an unknown name: no cross-check of the recorded verify seq_lens semantics, no SGLang-only rule. Gap: the semantics table assumes each framework keeps its seq_lens convention across versions; a version that changes it is refused (fail closed) until the table is extended (judge change)"
+   },
+   {
+    "kind": "str",
+    "value": "were disturbed by a layer forward exception (GLM-I13 forward_exc:",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / hint text citing an incident id"
+   }
+  ],
+  "e2e_workflow/knowledge/kernel_extraction_skills/kernel-ut/layer/tools/plan_controls.py": [
+   {
+    "kind": "attr",
+    "value": "sglang_prev_topk_plan",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "attr",
+    "value": "vllm_plan",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "def",
+    "value": "_vllm_tv_registry",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "def",
+    "value": "sglang_controls",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "def",
+    "value": "sglang_prev_topk_plan",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_control_plan",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_latent_alias",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_plan",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_tv_control_plan",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV2_CONTROLS",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_CONTROLS",
+    "count": 4,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_META_KEY",
+    "count": 3,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_REGISTRY",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_STATE_CONTROLS",
+    "count": 4,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "_vllm_tv_registry",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "name",
+    "value": "sglang_controls",
+    "count": 2,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_control_plan",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_latent_alias",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_tv_control_plan",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "str",
+    "value": "(QW-I14): the norm's effective gain x FACTOR\n    m = _get(layer, PATH) if PATH else layer\n    off = ",
+    "count": 1,
+    "class": "text",
+    "reason": "NEGATE_NORM body: its only framework mention is a comment ('SGLang GemmaRMSNorm'); the body reads the norm's own weight and an optional precomputed gemma_weight of the same shape (getattr default None: absent -> only the weight is negated); no framework module is imported"
+   },
+   {
+    "kind": "str",
+    "value": "SGLang DSv4 controls not generated (SGL_DSV4_CONTROL_HOLLOW, meta.controls_not_generated):",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text naming a framework: text only, no behaviour depends on the framework's code"
+   },
+   {
+    "kind": "str",
+    "value": "_mk_tool_vllm_tv",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "str",
+    "value": "cases_sglang_dsv4_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "SGLang DSv4 harness label (meta.layer_harness) that opts a task into the DSv4 control audit; recorded in frozen tasks"
+   },
+   {
+    "kind": "str",
+    "value": "cases_vllm_tv.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "str",
+    "value": "is missing (run python3 -B layer/tools/vendor_hooks.py --fw vllm --task <task> --proven: tv1 is not ",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text naming a framework: text only, no behaviour depends on the framework's code"
+   },
+   {
+    "kind": "str",
+    "value": "per-boundary norm / output-gate controls (QW-I14 norm_control_plan) not planned: OLD skips them for ",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text naming a framework: text only, no behaviour depends on the framework's code"
+   },
+   {
+    "kind": "str",
+    "value": "plan_controls: DSv4 SGLang layer whose forward returns its own top-k (topk_out): no DSv4 top-k harne",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text naming a framework: text only, no behaviour depends on the framework's code"
+   },
+   {
+    "kind": "str",
+    "value": "sglang",
+    "count": 5,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "str",
+    "value": "vLLM fp8-latent wrong_v_scale",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text naming a framework: text only, no behaviour depends on the framework's code"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 7,
+    "class": "framework_name",
+    "reason": "framework NAME keying a plan step of plan_controls.generate (vllm / sglang branch); the framework bodies those steps merge are the version-labelled examples layer/examples/<fw>/control_bodies_<fw>.py (framework_controls); a name without an example is refused (test_plan_controls_fw_examples)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_tv",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "tv1 harness label: meta.vllm_tv / hooks/cases_vllm_tv.py (the task-owned registry, vendored with --proven); its control names / bodies / plan come from that registry, the tool only routes to it (test_tools_vllm_tv)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_tv controls",
+    "count": 1,
+    "class": "text",
+    "reason": "note text naming the tv1 harness (meta.vllm_tv): text only"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_tv controls not applicable (meta.vllm_tv.controls_not_applicable):",
+    "count": 1,
+    "class": "text",
+    "reason": "note text naming the tv1 harness (meta.vllm_tv): text only"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/contract_finish.py": [
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 2,
+    "class": "framework_name",
+    "reason": "framework prefix of a Contract backend request 'vllm/<backend>' (default vllm); selects the backend table, which is a regenerable knowledge cache, not fixed code"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/deployed_census.py": [
+   {
+    "kind": "attr",
+    "value": "set_forward_context",
+    "count": 2,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "def",
+    "value": "_patch_vllm",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "def",
+    "value": "set_forward_context",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_kind",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "def",
+    "value": "wrap_set_forward_context",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "name",
+    "value": "_patch_vllm",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "name",
+    "value": "attn_metadata",
+    "count": 5,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "name",
+    "value": "set_forward_context",
+    "count": 3,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_config",
+    "count": 5,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_kind",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "name",
+    "value": "wrap_set_forward_context",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   },
+   {
+    "kind": "str",
+    "value": "vllm.forward_context",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "MKFIX7 deployed-mode leg census (vLLM only), installed in the SERVED process by the leg's overlay: wraps vllm.forward_context.set_forward_context to record each python-run forward's step kind / width and the kernel launches inside it; when the module / function is absent or renamed the census records nothing and the leg FAILS (fail closed: no forward, no evidence); kernel_workflow/layer_author/tests/test_deployed_leg.py"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/deployed_leg.py": [
+   {
+    "kind": "str",
+    "value": "AITER_",
+    "count": 1,
+    "class": "env_name",
+    "reason": "MKFIX7 review M6: framework / GPU-runtime env PREFIXES the deployed-mode leg refuses in the served env unless meta.regime.env (or the leg's documented setup keys) sets them: a name filter on recorded data, no framework code"
+   },
+   {
+    "kind": "str",
+    "value": "AITER_JIT_DIR",
+    "count": 1,
+    "class": "env_name",
+    "reason": "MKFIX7 deployed-mode leg setup key: a private, empty compile / JIT cache directory for the served process (mkserve1 fix 5: a shared cache replays another leg's graph); an unknown name only leaves a default cache in use, recorded in leg_start.json"
+   },
+   {
+    "kind": "str",
+    "value": "SGLANG_",
+    "count": 1,
+    "class": "env_name",
+    "reason": "MKFIX7 review M6: framework / GPU-runtime env PREFIXES the deployed-mode leg refuses in the served env unless meta.regime.env (or the leg's documented setup keys) sets them: a name filter on recorded data, no framework code"
+   },
+   {
+    "kind": "str",
+    "value": "VLLM_",
+    "count": 1,
+    "class": "env_name",
+    "reason": "MKFIX7 review M6: framework / GPU-runtime env PREFIXES the deployed-mode leg refuses in the served env unless meta.regime.env (or the leg's documented setup keys) sets them: a name filter on recorded data, no framework code"
+   },
+   {
+    "kind": "str",
+    "value": "VLLM_CACHE_ROOT",
+    "count": 2,
+    "class": "env_name",
+    "reason": "MKFIX7 deployed-mode leg setup key: a private, empty compile / JIT cache directory for the served process (mkserve1 fix 5: a shared cache replays another leg's graph); an unknown name only leaves a default cache in use, recorded in leg_start.json"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "MKFIX7 deployed-mode leg: the served command `vllm serve` (the deployment's own CLI, with the frozen serve flags); the leg serves vLLM tasks only, any other framework fails closed (no census, no evidence)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_cache",
+    "count": 3,
+    "class": "env_name",
+    "reason": "MKFIX7 deployed-mode leg setup key: a private, empty compile / JIT cache directory for the served process (mkserve1 fix 5: a shared cache replays another leg's graph); an unknown name only leaves a default cache in use, recorded in leg_start.json"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/direct_gate.py": [
+   {
+    "kind": "str",
+    "value": "aiter",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "FRAMEWORK_IMPORTS / FORBIDDEN_IMPORTS: the kernel and its probe must not import a framework (a policy on the candidate, keyed by package name); version-independent"
+   },
+   {
+    "kind": "str",
+    "value": "cases_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "harness module labels of the task's hooks (surface check / forbidden imports in kernel code); labels of method code"
+   },
+   {
+    "kind": "str",
+    "value": "cases_sglang_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "harness module labels of the task's hooks (surface check / forbidden imports in kernel code); labels of method code"
+   },
+   {
+    "kind": "str",
+    "value": "cases_vllm",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "harness module labels of the task's hooks (surface check / forbidden imports in kernel code); labels of method code"
+   },
+   {
+    "kind": "str",
+    "value": "cases_vllm_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "harness module labels of the task's hooks (surface check / forbidden imports in kernel code); labels of method code"
+   },
+   {
+    "kind": "str",
+    "value": "layer_capture_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "harness module labels of the task's hooks (surface check / forbidden imports in kernel code); labels of method code"
+   },
+   {
+    "kind": "str",
+    "value": "sglang",
+    "count": 2,
+    "class": "framework_name",
+    "reason": "FRAMEWORK_IMPORTS / FORBIDDEN_IMPORTS: the kernel and its probe must not import a framework (a policy on the candidate, keyed by package name); version-independent"
+   },
+   {
+    "kind": "str",
+    "value": "vLLM could not inspect the model class (ModelConfig):",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "text of the 'incomplete' record when the framework could not inspect the model class in a leg; the leg's own error line is quoted; any other failure text still fails the leg (no pass on an unknown message)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 2,
+    "class": "framework_name",
+    "reason": "FRAMEWORK_IMPORTS / FORBIDDEN_IMPORTS: the kernel and its probe must not import a framework (a policy on the candidate, keyed by package name); version-independent"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/handback_check.py": [
+   {
+    "kind": "attr",
+    "value": "VLLM_TV_GENERATION",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "attr",
+    "value": "VLLM_TV_META_KEY",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "attr",
+    "value": "vllm_tv_declared",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "attr",
+    "value": "vllm_tv_problems",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "def",
+    "value": "_vllm_tv_declared",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "def",
+    "value": "_vllm_tv_variant_worker",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_tv_variant",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_BUILDER_Q_KEYS",
+    "count": 2,
+    "class": "version_internal",
+    "reason": "vLLM attention-builder attribute names (decode_threshold / mtp_decode_qlen / num_speculative_tokens / reorder_batch_threshold) and their Q relations, as RECORDED by the tv1 capture in facts/verify.json layer_builders / prefix_builders (OLD handback.py 2.12): only a value equal to the frozen-Q one is rewritten for a verify variant's Q; an unknown / renamed key is left at the captured value and the admission (vllm_tv_problems) then judges the capture as recorded; test tests/test_handback_verify.py::test_tv1_other_q_variant_marker_and_facts_rewrite"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_GENERATION",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_META_KEY",
+    "count": 4,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_VARIANT",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "_vllm_tv_declared",
+    "count": 3,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "_vllm_tv_variant_worker",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_tv_variant",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "str",
+    "value": "VLLM_ATTENTION_BACKEND",
+    "count": 1,
+    "class": "env_name",
+    "reason": "the attention-backend env recorded in meta.regime.env (one of the sources of the LHBNC check); absent: the backend is taken from the other recorded sources, else the check warns 'could not decide'"
+   },
+   {
+    "kind": "str",
+    "value": "a vLLM tv2 task's target_verify variant (graph refresh record) is not carried in this judge revision",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": "aiter",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework names: LHBNC_BACKENDS {'vllm': {ROCM_ATTN}} knowledge row (a recorded layout wins over it), the default framework of a meta without one, FLAT_STUB_ROOTS (packages a handback stub may not import); version-independent"
+   },
+   {
+    "kind": "str",
+    "value": "meta.regime.env VLLM_ATTENTION_BACKEND",
+    "count": 1,
+    "class": "env_name",
+    "reason": "the attention-backend env recorded in meta.regime.env (one of the sources of the LHBNC check); absent: the backend is taken from the other recorded sources, else the check warns 'could not decide'"
+   },
+   {
+    "kind": "str",
+    "value": "ragged verify (per-request Q, SGLANG_RAGGED_VERIFY_MODE other than static)",
+    "count": 1,
+    "class": "text",
+    "reason": "refusal text of the support record"
+   },
+   {
+    "kind": "str",
+    "value": "sglang",
+    "count": 4,
+    "class": "framework_name",
+    "reason": "framework names: LHBNC_BACKENDS {'vllm': {ROCM_ATTN}} knowledge row (a recorded layout wins over it), the default framework of a meta without one, FLAT_STUB_ROOTS (packages a handback stub may not import); version-independent; MKCTX1-3 context_max_problems / the GPU context leg: the framework name picks the recorded flag key (max_model_len / context_length) and the SGLang speculative equality rule"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 7,
+    "class": "framework_name",
+    "reason": "framework names: LHBNC_BACKENDS {'vllm': {ROCM_ATTN}} knowledge row (a recorded layout wins over it), the default framework of a meta without one, FLAT_STUB_ROOTS (packages a handback stub may not import); version-independent; MKCTX1-3 context_max_problems / the GPU context leg: the framework name picks the recorded flag key (max_model_len / context_length) and the SGLang speculative equality rule"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_tv2",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests); vllm_tv2: a tv2 task's verify variant is refused (stricter than OLD's graph-refresh recompute)"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/handback_lib.py": [
+   {
+    "kind": "def",
+    "value": "vllm_fold",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "vLLM SpeculativeConfig method folding (nextn / frozen_kv_mtp / eagle3 / *_mtp -> mtp), OLD facts.vllm_fold: used only to compare the capture's recorded spec_method with meta.mt.verify.algorithm; an unknown alias passes through unchanged, so a mismatch refuses (never a silent pass); test tests/test_handback_verify.py::test_ported_tv_rules_equal_the_task_hooks_copy (== the task hooks' table)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_source_problems",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_tv_declared",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_tv_decode_variant",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "def",
+    "value": "vllm_tv_problems",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "HARNESS_SGLANG",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels (MT harnesses), as KUT judge/mt_cases"
+   },
+   {
+    "kind": "name",
+    "value": "HARNESS_VLLM",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels (MT harnesses), as KUT judge/mt_cases"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_MTP_METHODS",
+    "count": 2,
+    "class": "version_internal",
+    "reason": "vLLM SpeculativeConfig method folding (nextn / frozen_kv_mtp / eagle3 / *_mtp -> mtp), OLD facts.vllm_fold: used only to compare the capture's recorded spec_method with meta.mt.verify.algorithm; an unknown alias passes through unchanged, so a mismatch refuses (never a silent pass); test tests/test_handback_verify.py::test_ported_tv_rules_equal_the_task_hooks_copy (== the task hooks' table)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_MTP_SUFFIX",
+    "count": 2,
+    "class": "version_internal",
+    "reason": "vLLM SpeculativeConfig method folding (nextn / frozen_kv_mtp / eagle3 / *_mtp -> mtp), OLD facts.vllm_fold: used only to compare the capture's recorded spec_method with meta.mt.verify.algorithm; an unknown alias passes through unchanged, so a mismatch refuses (never a silent pass); test tests/test_handback_verify.py::test_ported_tv_rules_equal_the_task_hooks_copy (== the task hooks' table)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_SPEC_SOURCE_ENGINE",
+    "count": 5,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_SPEC_SOURCE_VEHICLE",
+    "count": 3,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_GENERATION",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "VLLM_TV_META_KEY",
+    "count": 4,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_fold",
+    "count": 2,
+    "class": "version_internal",
+    "reason": "vLLM SpeculativeConfig method folding (nextn / frozen_kv_mtp / eagle3 / *_mtp -> mtp), OLD facts.vllm_fold: used only to compare the capture's recorded spec_method with meta.mt.verify.algorithm; an unknown alias passes through unchanged, so a mismatch refuses (never a silent pass); test tests/test_handback_verify.py::test_ported_tv_rules_equal_the_task_hooks_copy (== the task hooks' table)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_source_problems",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_tv_declared",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "name",
+    "value": "vllm_tv_decode_variant",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   },
+   {
+    "kind": "str",
+    "value": "(a vLLM tv capture reuses the deployed --speculative-config; 'vehicle' only on a handback variant at",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": "(vLLM",
+    "count": 2,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": "(vLLM's spec-as-decode bound must take the Q-token verify rows as decodes)",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": ": meta.regime.engine has no speculative_config (the deployed --speculative-config a vLLM tv capture ",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": ": no spec_method (the live vLLM speculative method of the capture)",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": "cases_sglang_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels (MT harnesses), as KUT judge/mt_cases"
+   },
+   {
+    "kind": "str",
+    "value": "cases_vllm_mt",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "meta.layer_harness labels (MT harnesses), as KUT judge/mt_cases"
+   },
+   {
+    "kind": "str",
+    "value": "declares no backends: an AITER (VLLM_ROCM_USE_AITER_MOE=1) or other MoE / linear backend with the sa",
+    "count": 1,
+    "class": "text",
+    "reason": "warning text of the guard backends record"
+   },
+   {
+    "kind": "str",
+    "value": "hold only the quant method class: no probe names the backend on this framework build, so AITER and T",
+    "count": 1,
+    "class": "text",
+    "reason": "warning text of the guard backends record"
+   },
+   {
+    "kind": "str",
+    "value": "is not a non-empty {cache key: [builder entry]} (the layer's metadata builders, recorded by the vllm",
+    "count": 1,
+    "class": "text",
+    "reason": "problem / refusal text of the hand-back verify variants (MKMTP M2-H3)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "framework name keying the tv1 rules (meta.framework.name == 'vllm' and meta.vllm_tv declared) and the default of fw_name for a meta without one (OLD facts._fw_name); version-independent"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_tv",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "the vLLM target_verify generation tv1 (meta.vllm_tv.generation 'tv1', hooks/cases_vllm_tv.py; MKMTP M2-H3): a task-owned harness generation recorded in the frozen task; the hand-back applies OLD's 2.12 verify-variant rules (handback.py / facts.py @044c6464) only to a task declaring it, on values its capture recorded in facts/verify.json; no vLLM code is imported (tests/test_handback_verify.py tv1 tests)"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/probe.py": [
+   {
+    "kind": "def",
+    "value": "_lcs_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "name",
+    "value": "_lcs_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "str",
+    "value": ") does not describe this layer's SGLang pool (K",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text"
+   },
+   {
+    "kind": "str",
+    "value": ") is not recorded (layer_capture_sglang refuses it too)",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "str",
+    "value": "_csg_layer_capture_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "str",
+    "value": "_sp_layer_capture_sglang",
+    "count": 2,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "str",
+    "value": "layer_capture_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "str",
+    "value": "layer_capture_sglang.py",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/layer_capture_sglang.py (method code the task vendored) to read the SGLang page layout it recorded; a task without it is refused for SGLang probe batches (fail closed); a label, not a framework internal"
+   },
+   {
+    "kind": "str",
+    "value": "sglang",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "marks a probe record built from an SGLang token-row pool (key of the judge's own record)"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/ref_lib.py": [
+   {
+    "kind": "str",
+    "value": "prefix_live_sglang",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/prefix_live*.py fetch_weights for checkpoint-sourced weights (method code the task vendored); missing -> RuntimeError (fail closed)"
+   },
+   {
+    "kind": "str",
+    "value": "prefix_live_sglang_r1",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "loads the task's own hooks/prefix_live*.py fetch_weights for checkpoint-sourced weights (method code the task vendored); missing -> RuntimeError (fail closed)"
+   },
+   {
+    "kind": "str",
+    "value": "sglang",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "meta.framework.name choosing which task hook file to try first (default vllm)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 1,
+    "class": "framework_name",
+    "reason": "meta.framework.name choosing which task hook file to try first (default vllm)"
+   }
+  ],
+  "kernel_workflow/layer_author/judge/tol_rule.py": [
+   {
+    "kind": "str",
+    "value": ": vLLM tv control -- verify_freeze judges it by the plan's checks",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text of the tv control rule (the rule itself reads controls.json / meta.numerics)"
+   },
+   {
+    "kind": "str",
+    "value": ": vLLM tv control not listed in controls/controls.json [",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text of the tv control rule (the rule itself reads controls.json / meta.numerics)"
+   },
+   {
+    "kind": "str",
+    "value": ": vLLM tv control not recorded in meta.numerics.negative_controls [",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text of the tv control rule (the rule itself reads controls.json / meta.numerics)"
+   },
+   {
+    "kind": "str",
+    "value": "are not the vLLM tv plan's",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text of the tv control rule (the rule itself reads controls.json / meta.numerics)"
+   },
+   {
+    "kind": "str",
+    "value": "vLLM tv plan cannot be computed:",
+    "count": 1,
+    "class": "text",
+    "reason": "problem text of the tv control rule (the rule itself reads controls.json / meta.numerics)"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/decode_attention/op_model.py": [
+   {
+    "kind": "str",
+    "value": "SGLang triton decode at the development model's full-attention cut (TP4 rank: 16 query heads on one ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "SGLang's token-addressed KV on another configuration: 2 kv heads x 4 query heads (head strides insid",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "kv_select block_list at a MiniMax-M3 sparse layer's attention cut at TP4 as vLLM's Path A runs it (m",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "minimax_m3_sparse_fold_bf16_long",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/decode_attention/params.py": [
+   {
+    "kind": "str",
+    "value": ": req_to_token holds one cache row per token (SGLang page_size 1); a paged req_to_token is not read ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": ": the bf16 partials are modelled (and verified) with kv_select 'block_list' only (vLLM's block-spars",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/delta_rule_decode/op_model.py": [
+   {
+    "kind": "str",
+    "value": "GatedDeltaNet at TP 8 (2 k heads -> 4 v heads), fp32 state (a config's mamba_ssm_dtype float32), wid",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "KDA: decay per k channel with the lower-bounded sigmoid gate, 8 heads (q / k / v heads equal), fp32 ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/hc_stream/op_model.py": [
+   {
+    "kind": "str",
+    "value": "DeepSeek-V4-Flash's hc_ffn on gfx942 (config hc_mult 4, hidden 4096, hc_sinkhorn_iters 20, hc_eps / ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "aiter's fused post + pre without a folded norm (mhc_fused_post_pre called with norm_weight=None, whi",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "aiter_nonorm_hc4_h7168_w3",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "vLLM's unfused fallback (forward_native: mhc_post_torch + mhc_pre_torch, then the separate IR rms_no",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/hc_stream/params.py": [
+   {
+    "kind": "str",
+    "value": "aiter_dpp4",
+    "count": 2,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "collapse fp32 order: \"aiter_dpp4\" = fma(s0,pre0,rnd(s1 pre1)) + fma(s2,pre2,rnd(s3 pre3)) (when on)",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "collapse_order 'aiter_dpp4' is aiter's 4-lane DPP collapse (hc_mult 4); n =",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/hc_stream/stage_hc_stream.py": [
+   {
+    "kind": "str",
+    "value": "aiter_dpp4",
+    "count": 3,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/legacy_fields.json": [
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention block_table: block_table",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention block_table: block_table_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention block_table: block_tables",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention cache: cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache (the paged KV cache tensor): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_cache: cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role k_cache (the K token-row buffer): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_cache: k_cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role k_cache (the K token-row buffer): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_scale: attn._k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_scale: attn.k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_scale: self_attn._k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_scale: self_attn.attn._k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_scale: self_attn.attn.k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention k_scale: self_attn.k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention metadata: md",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role metadata (the handle's attention-metadata object): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention q_per_req: q_per_req",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role q_per_req (query tokens per request of a verify step (absent / 1 = decode)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention seq_lens: context_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention seq_lens: seq_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention seq_lens: seq_lens_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention seq_lens_i32: seq_lens_i32",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role seq_lens_i32 (the int32 per-request lengths): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention sinks: attn_sinks",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role sinks (the per-head sink logits on the layer (when op_spec lists no sink weight, SINK_PATH)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention sinks: self_attn.attn_sinks",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role sinks (the per-head sink logits on the layer (when op_spec lists no sink weight, SINK_PATH)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention sinks: self_attn.sinks",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role sinks (the per-head sink logits on the layer (when op_spec lists no sink weight, SINK_PATH)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention sinks: sinks",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role sinks (the per-head sink logits on the layer (when op_spec lists no sink weight, SINK_PATH)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention slot_mapping: slot_mapping",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention slot_mapping: slots",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention table_rows: req_pool_indices",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role table_rows (each request's row of the token table (int64)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention token_table: req_to_token",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role token_table (the request x position -> token row table (int32)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_cache: v_cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role v_cache (the V token-row buffer): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_scale: attn._v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_scale: attn.v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_scale: self_attn._v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_scale: self_attn.attn._v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_scale: self_attn.attn.v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention v_scale: self_attn.v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "decode_attention verify_seq_lens: verify_seq_lens",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role verify_seq_lens (present when the handle's lengths are the prefix P (facts/verify.json seq_lens_semantics prefix_excl_q)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode a_log: A_log",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role a_log (the delta-rule A_log parameter): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode dt_bias: dt_bias",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role dt_bias (the delta-rule dt bias): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode metadata: md",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role metadata (the handle's attention-metadata object): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode module: attn",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role module (the delta-rule module on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode module: linear_attn",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role module (the delta-rule module on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode module: self_attn",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role module (the delta-rule module on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode norm: norm",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role norm (the gated RMSNorm module): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode norm: o_norm",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role norm (the gated RMSNorm module): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode state: recurrent_state",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role state (the recurrent state pool): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode state: ssm_state",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role state (the recurrent state pool): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode state: state",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role state (the recurrent state pool): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode state_indices: non_spec_state_indices_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role state_indices (each row's state slot (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode state_indices: ssm_state_indices",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role state_indices (each row's state slot (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "delta_rule_decode state_indices: state_indices",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role state_indices (each row's state slot (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode block_table: block_table",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode block_table: block_table_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode block_table: block_tables",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode block_table: decode.block_table",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode cache: cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache (the paged KV cache tensor): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode metadata: md",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role metadata (the handle's attention-metadata object): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode seq_lens: context_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode seq_lens: decode.seq_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode seq_lens: seq_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode seq_lens: seq_lens_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode slot_mapping: slot_mapping",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "mla_decode slot_mapping: slots",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv cache: cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache (the paged KV cache tensor): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv cos_sin_cache: attn.rotary_emb.cos_sin_cache",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role cos_sin_cache (the rotary cos|sin table on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv cos_sin_cache: rotary_emb.cos_sin_cache",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role cos_sin_cache (the rotary cos|sin table on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv cos_sin_cache: self_attn.rotary_emb.cos_sin_cache",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role cos_sin_cache (the rotary cos|sin table on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv k_scale: attn._k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv k_scale: attn.k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv k_scale: self_attn._k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv k_scale: self_attn.attn._k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv k_scale: self_attn.attn.k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv k_scale: self_attn.k_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role k_scale (the fp32 K cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv metadata: md",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role metadata (the handle's attention-metadata object): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv slot_mapping: slot_mapping",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv slot_mapping: slots",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv v_scale: attn._v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv v_scale: attn.v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv v_scale: self_attn._v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv v_scale: self_attn.attn._v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv v_scale: self_attn.attn.v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "rope_kv v_scale: self_attn.v_scale",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role v_scale (the fp32 V cache scale on the layer): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer block_table: block_table",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer block_table: block_table_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer block_table: block_tables",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role block_table (the per-request block table (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer cache: cache",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache (the paged KV cache tensor): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer cache_bufs: bufs",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache_bufs (a multi-cache handle's {cache name: (view, tensor)}): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer cache_seq_lens: seq_lens",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache_seq_lens (a multi-cache handle's lengths): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer cache_slots: slots",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache_slots (a multi-cache handle's {cache name: slot mapping}): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer cache_tables: tables",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache_tables (a multi-cache handle's {cache name: block table}): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer metadata: md",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role metadata (the handle's attention-metadata object): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer q_per_req: q_per_req",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role q_per_req (query tokens per request of a verify step (absent / 1 = decode)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer seq_lens: context_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer seq_lens: seq_lens",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer seq_lens: seq_lens_tensor",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role seq_lens (the per-request context lengths (int32)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer slot_mapping: slot_mapping",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer slot_mapping: slots",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role slot_mapping (the current token's cache slot per row (int64, -1 = padding)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_indexer verify_seq_lens: verify_seq_lens",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role verify_seq_lens (present when the handle's lengths are the prefix P (facts/verify.json seq_lens_semantics prefix_excl_q)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_latent_attn cache_bufs: bufs",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache_bufs (a multi-cache handle's {cache name: (view, tensor)}): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_latent_attn cache_tables: tables",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role cache_tables (a multi-cache handle's {cache name: block table}): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_latent_attn module_cache: kv_cache",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role module_cache (the tensor a cache module is bound to): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_latent_attn module_name: prefix",
+    "count": 1,
+    "class": "version_internal",
+    "reason": "role module_name (a cache module's registry name (the key of the handle's tables / bufs)): a framework attribute / metadata field name (vLLM / SGLang as of the versions the template was verified on, provenance.json); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   },
+   {
+    "kind": "fallback_field",
+    "value": "sparse_latent_attn q_per_req: q_per_req",
+    "count": 1,
+    "class": "harness_label",
+    "reason": "role q_per_req (query tokens per request of a verify step (absent / 1 = decode)): the field name of the kernel-ut example hooks' KV handle (cases_vllm / cases_sglang DecodeKV, VerifyKV, MultiKV; method code); DEPRECATED (MKSLIM3-T1): tried by the op template launcher only in a direct workspace prepared with --legacy-fields / MK_LEGACY_FIELDS=1 (kernel_src/mk_fields.json 'legacy': a task frozen before its hooks declared kv.mk_fields, interface README \u00a76); otherwise an undeclared role is refused (layer_author tests/test_op_templates_launchers.py: opt-in gives the c3832199 arguments, no opt-in refuses); removed with the shim"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/linear/op_model.py": [
+   {
+    "kind": "str",
+    "value": "A1: a plain (no epilogue) fp8 block-scaled GEMV over a B-preshuffled (16, 16) weight that keeps the ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "A1: a shared expert's merged gate | up as a B-preshuffled fp8 block weight (shuffle_weight layout (1",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "B2: a per-head [q_h | gate_h] packed projection (Qwen3-Next-like attn_output_gate: the q block holds",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "P2 perf: vec 16 (16 K elements per lane per step, two 8-byte fp8 loads, half the K steps) on fp8 blo",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "U1: a row-parallel bf16 GEMV whose bf16 partials are summed over a TP group of 2 by the stage (fp32 ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "U1: a row-parallel fp8 block-scaled GEMV with dynamic per-128 activation quant (aiter's HIP quant: m",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "V14: fp8 block-scaled GEMV as vLLM runs it without aiter linear (TritonFp8BlockScaledMMKernel with t",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "V4: bf16 gate | up with interleaved rows (g0, u0, g1, ...) followed by vLLM's C++ gelu_tanh_and_mul ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "fp8 block-scaled weight with dynamic per-128 fp8 activation quant (fp32 scale, max 240, both steps d",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "fp8 block-scaled with activation quant (the C quant's op order: divided scale, reciprocal quotient; ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/linear/params.py": [
+   {
+    "kind": "str",
+    "value": "'s finite max): the value a group's amax maps to (vLLM's C / Triton group quant: 224 on FNUZ; aiter'",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "is not a positive number (vLLM's SwigluOAIAndMul always clamps; its alpha scales the sigmoid)",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "with a bias: vLLM adds a row-parallel bias on rank 0 only, which the standalone all-reduce launcher ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/mla_decode/op_model.py": [
+   {
+    "kind": "str",
+    "value": "DeepSeek-V3-style MLA at TP8 (128/8 = 16 heads, kv_lora 512, rope 64, nope 128, v 128, yarn-scaled s",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "DeepSeek-V3-style dims (32 heads = two head groups, nope 128, rope 64, kv_lora 512) on a synthetic s",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "DeepSeek-V3-style dims at TP4 (32 heads); a synthetic fp8-numerator backend model (no surveyed MLA b",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "DeepSeek-V3-style dims at TP8 (16 heads); a synthetic backend model with a fixed count of 256 splits",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "GLM-5.1 (GlmMoeDsaForCausalLM) sparse MLA at TP4 on vLLM ROCm (ROCM_AITER_MLA_SPARSE -> aiter mla_de",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "glm51_tp4_sparse_bf16",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/moe_experts/op_model.py": [
+   {
+    "kind": "str",
+    "value": "DeepSeek-V3 style fp8 block experts (config: hidden 7168, moe_intermediate_size 2048 -> 256 per rank",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "DeepSeek-V4-Flash-like routed experts as vLLM's TRITON_UNFUSED MXFP4 backend runs them on gfx942 (Un",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "MiMo-V2.6-Flash full_moe routed experts as SGLang runs them at TP 4 on gfx942 (knowledge/backends/sg",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "MuseSpark-style W4A4 routed experts as vLLM's MuseSparkQuarkOCPMXFusedMoE runs them on the AITER_MXF",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "MuseSpark-style routed experts on the BF16 Triton path (vllm/models/muse_spark/amd: MuseSparkUnquant",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "Qwen3-MoE style unquantised experts (config: hidden 2048, moe_intermediate_size 768, 128 experts, to",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "V9 fused form: routed mxfp4 experts (padded rows / scale columns) whose bf16 output gets the shared ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "W4A4 with the OCP floor scale rule (2^floor(log2(amax / 4)), values over 6 x scale saturate) on padd",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "aiter w4a16 MoE as vLLM lays it out (transposed StridedLayout views, unswizzled scales), interleaved",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "an unfused Triton-style mxfp4 MoE (first GEMM's output stored bf16, silu(g) rounded to bf16 before t",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "fp8blk_tiled_actq_e256_k8_h4096_i512_sglang",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "latent-MoE routed experts with hidden_act situ (activation_situ_beta 4, activation_situ_linear_beta ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "unquantised routed experts on vLLM's AITER backend (AiterUnquantizedExperts -> aiter CK 2-stage: bf1",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "vllm",
+    "count": 3,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/rmsnorm/op_model.py": [
+   {
+    "kind": "str",
+    "value": "Gemma-style (1 + w) with a bf16-stored weight (vLLM's GemmaRMSNorm: weight.float() + 1, the native p",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "RMSNorm + fp8 group-64 quant with vLLM's C rms_norm_per_block_quant numerics (h * inv and y rounded ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "add_h7168_fp8g128_aiter",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "fused residual add + RMSNorm + dynamic fp8 group-128 quant of the normed value (aiter's Triton fused",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "per-head q norm: RMSNorm(head_dim) on the [rows, 32, 128] view of a query projection (Qwen3-8B-style",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/rope_kv/op_model.py": [
+   {
+    "kind": "str",
+    "value": "the development model's full-attention rope stage as SGLang runs it on one TP4 rank: packed q|k|v ro",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/router_topk/op_model.py": [
+   {
+    "kind": "str",
+    "value": "DeepSeek-V3 style noaux_tc routing (config: hidden 7168, n_routed_experts 256, num_experts_per_tok 8",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "MiMo-V2.6-Flash router as SGLang runs it on gfx942: MoEGate bf16 x bf16 -> fp32 logits, then aiter b",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "Qwen3-MoE style routing (config: hidden 4096, num_experts 128, num_experts_per_tok 8, norm_topk_prob",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "aiter_lane_rank",
+    "count": 3,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "sig_bias_e256_k8_lanerank_sglang",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "sigmoid scores with an fp32 score-correction bias picking the experts, one group, renormalised with ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "softmax over bf16 logits (a plain bf16 gate GEMM feeding aiter's flat top-k), no bias, renormalised,",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/router_topk/params.py": [
+   {
+    "kind": "str",
+    "value": "(else another aiter kernel, not read)",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "aiter_lane_rank",
+    "count": 2,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "equal scores: \"\" = TIE_BREAK; \"aiter_lane_rank\" = aiter topk_reg_kernel rank",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "experts: aiter's register top-k needs a multiple of",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "tie_order 'aiter_lane_rank' with",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "tie_order 'aiter_lane_rank' with grouped top-k: aiter's register top-k is the ungrouped kernel; a gr",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "tie_order 'aiter_lane_rank' with selection 'table': the table picks the experts, there is no top-k w",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/router_topk/stage_router_topk.py": [
+   {
+    "kind": "str",
+    "value": "aiter_lane_rank",
+    "count": 2,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/sparse_indexer/op_model.py": [
+   {
+    "kind": "str",
+    "value": "GLM-5.1-FP8 DSA indexer on vLLM ROCm (rocm_aiter_sparse_attn_indexer, MI300X gfx942): 32 index heads",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "MiniMax-M3 lightning indexer on vLLM AMD Path A (Triton minimax_m3_index_decode, MI300X): one index ",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "a DeepSeek-V4-like token indexer (64 index heads x 128, top-512 of the relu-weighted sum) on a block",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "glm_tp4_fp8_shuffle16",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "minimax_tp4_blockmax_bf16",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/sparse_latent_attn/op_model.py": [
+   {
+    "kind": "str",
+    "value": "DeepSeek-V4-Flash csa_moe layer on vLLM ROCm (MI300X gfx942), one TP4 rank: 16 heads x 512 latent (r",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/sparse_latent_attn/params.py": [
+   {
+    "kind": "def",
+    "value": "_is_sglang_layout",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "def",
+    "value": "_sglang_reasons",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "name",
+    "value": "SGLANG_LAYOUTS",
+    "count": 2,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "name",
+    "value": "SGLANG_REASONS",
+    "count": 2,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "name",
+    "value": "_is_sglang_layout",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "name",
+    "value": "_sglang_reasons",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "(3) the compressor state rings hold the RAW projection rows; the ape is added when pooling (C4K:173-",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "(not a refusal on its own: the split rule / BLOCK_K 16 of the SGLang paged decode is a numerics choi",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": ": the SGLang gfx942 layout is not this template's (kernel changes needed):",
+    "count": 1,
+    "class": "text",
+    "reason": "op_model case description / params refusal text"
+   },
+   {
+    "kind": "str",
+    "value": "sglang_",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   },
+   {
+    "kind": "str",
+    "value": "sglang_unified_bf16",
+    "count": 1,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/knowledge/op_templates/sparse_latent_attn/stage_sparse_latent_attn.py": [
+   {
+    "kind": "name",
+    "value": "waiters",
+    "count": 2,
+    "class": "numerics_label",
+    "reason": "name of a numeric order / layout / case the op template implements itself (e.g. aiter_dpp4 collapse order, aiter_lane_rank tie order, the SGLang unified latent layout); the device code reads it from params and never imports or calls the framework"
+   }
+  ],
+  "kernel_workflow/layer_author/runtime/mk_runtime/claims.py": [
+   {
+    "kind": "str",
+    "value": "(vLLM --max-model-len, SGLang --context-length without speculative decoding) to run the kernel in gr",
+    "count": 1,
+    "class": "text",
+    "reason": "MKCTX1-1: the loud [mk_claims] capture-refusal hint naming the server flag to set (vLLM --max-model-len / SGLang --context-length); text only, the refusal itself depends on ctx_bound from the reader, not on this string"
+   }
+  ],
+  "kernel_workflow/layer_author/runtime/mk_runtime/guard.py": [
+   {
+    "kind": "str",
+    "value": ".__version__",
+    "count": 1,
+    "class": "text",
+    "reason": "the 'how' label installed_framework records for the default version read (f'{name}.__version__', kept byte-identical in the engagement line); text only"
+   },
+   {
+    "kind": "str",
+    "value": "__version__",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json framework.version_attrs (from meta.framework.version_attrs via prepare_direct): VERSION_ATTRS = the attribute chains installed_framework reads off an imported framework module when its dist has no metadata; a version string is compared for equality with the Freeze stamp, never ordered; a chain that is absent / raises reads as unknown (test_guard_data_names::test_version_attrs_named_by_data, ::test_version_defaults_as_before)"
+   },
+   {
+    "kind": "str",
+    "value": "aiter_bpreshuffled",
+    "count": 2,
+    "class": "data_default",
+    "reason": "default of mk_guard.json backends_probes (the probe set recorded with the facts; backend_record(layer, probes) records with another set): BACKEND_PROBES (recording default) / BACKEND_PROBES_V1 (a record without backends_probes); the check probes the live module with the RECORDED set, an absent attribute reads as missing on both sides (test_fixed_code_neutral::test_drift_backend_probes_are_data_not_code, test_guard_data_names::test_backend_record_with_a_recorded_probe_set)"
+   },
+   {
+    "kind": "str",
+    "value": "envs.VLLM_BATCH_INVARIANT",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json moe_topk_order.router_modules / sorted_flags (from meta.framework.moe_topk_order via prepare_direct): MOE_TOPK_ROUTER / MOE_TOPK_SORTED_FLAGS, where the live native router is and which flag means it sorts; a module / flag absent in the live build reads as not sorted -> refused unless the adapter declares MK_TOPK_ORDER_INDEPENDENT (fail closed; test_guard_data_names::test_router_moved_named_by_data_is_sorted, test_fixed_code_neutral::test_drift_router_moved_fails_closed_unless_declared)"
+   },
+   {
+    "kind": "str",
+    "value": "rocm_aiter_fmoe_enabled",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json backends_probes (the probe set recorded with the facts; backend_record(layer, probes) records with another set): BACKEND_PROBES (recording default) / BACKEND_PROBES_V1 (a record without backends_probes); the check probes the live module with the RECORDED set, an absent attribute reads as missing on both sides (test_fixed_code_neutral::test_drift_backend_probes_are_data_not_code, test_guard_data_names::test_backend_record_with_a_recorded_probe_set)"
+   },
+   {
+    "kind": "str",
+    "value": "rocm_aiter_moe_enabled",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json backends_probes (the probe set recorded with the facts; backend_record(layer, probes) records with another set): BACKEND_PROBES (recording default) / BACKEND_PROBES_V1 (a record without backends_probes); the check probes the live module with the RECORDED set, an absent attribute reads as missing on both sides (test_fixed_code_neutral::test_drift_backend_probes_are_data_not_code, test_guard_data_names::test_backend_record_with_a_recorded_probe_set)"
+   },
+   {
+    "kind": "str",
+    "value": "use_rocm_aiter_moe",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json backends_probes (the probe set recorded with the facts; backend_record(layer, probes) records with another set): BACKEND_PROBES (recording default) / BACKEND_PROBES_V1 (a record without backends_probes); the check probes the live module with the RECORDED set, an absent attribute reads as missing on both sides (test_fixed_code_neutral::test_drift_backend_probes_are_data_not_code, test_guard_data_names::test_backend_record_with_a_recorded_probe_set)"
+   },
+   {
+    "kind": "str",
+    "value": "version.__version__",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json framework.version_attrs (from meta.framework.version_attrs via prepare_direct): VERSION_ATTRS = the attribute chains installed_framework reads off an imported framework module when its dist has no metadata; a version string is compared for equality with the Freeze stamp, never ordered; a chain that is absent / raises reads as unknown (test_guard_data_names::test_version_attrs_named_by_data, ::test_version_defaults_as_before)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm.model_executor.layers.fused_moe.router.grouped_topk_router",
+    "count": 1,
+    "class": "data_default",
+    "reason": "default of mk_guard.json moe_topk_order.router_modules / sorted_flags (from meta.framework.moe_topk_order via prepare_direct): MOE_TOPK_ROUTER / MOE_TOPK_SORTED_FLAGS, where the live native router is and which flag means it sorts; a module / flag absent in the live build reads as not sorted -> refused unless the adapter declares MK_TOPK_ORDER_INDEPENDENT (fail closed; test_guard_data_names::test_router_moved_named_by_data_is_sorted, test_fixed_code_neutral::test_drift_router_moved_fails_closed_unless_declared)"
+   }
+  ],
+  "kernel_workflow/layer_author/skills/layer-direct/tools/prepare_direct.py": [
+   {
+    "kind": "str",
+    "value": "V lives in its own buffer (SGLang's token pool, v_strides): the K / V pools of both legs already hav",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text (vllm_tv is the meta key name of a task form recorded by the freeze)"
+   },
+   {
+    "kind": "str",
+    "value": "guard: {task} meta.json records both meta.verify.k (the lm --spec-k verify form) and meta.{key} (an ",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text (vllm_tv is the meta key name of a task form recorded by the freeze)"
+   },
+   {
+    "kind": "str",
+    "value": "validated only with the native MoE top-k sorted by expert (the harness's cases_vllm.sorted_moe_topk)",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text (vllm_tv is the meta key name of a task form recorded by the freeze)"
+   },
+   {
+    "kind": "str",
+    "value": "vllm_tv",
+    "count": 1,
+    "class": "text",
+    "reason": "note / refusal text (vllm_tv is the meta key name of a task form recorded by the freeze)"
+   }
+  ]
+ }
+}

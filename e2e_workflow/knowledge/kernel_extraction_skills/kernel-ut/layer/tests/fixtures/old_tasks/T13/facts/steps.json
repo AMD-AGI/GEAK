@@ -1,0 +1,735 @@
+{
+ "schema": "mk.facts/1",
+ "n_steps": 35,
+ "steps": [
+  {
+   "index": 0,
+   "seq_lens": [
+    1025
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 1,
+   "seq_lens": [
+    1026
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 2,
+   "seq_lens": [
+    1027
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 3,
+   "seq_lens": [
+    1028
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 4,
+   "seq_lens": [
+    1029
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 5,
+   "seq_lens": [
+    1030
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 6,
+   "seq_lens": [
+    1031
+   ],
+   "width": 1,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx1024",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 7,
+   "seq_lens": [
+    8193
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 8,
+   "seq_lens": [
+    8194
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 9,
+   "seq_lens": [
+    8195
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 10,
+   "seq_lens": [
+    8196
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 11,
+   "seq_lens": [
+    8197
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 12,
+   "seq_lens": [
+    8198
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 13,
+   "seq_lens": [
+    8199
+   ],
+   "width": 1,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w1_ctx8192",
+   "phase": "decode",
+   "num_reqs": 1,
+   "q_per_req": 1,
+   "tokens": 1
+  },
+  {
+   "index": 14,
+   "seq_lens": [
+    1025,
+    1025,
+    1025,
+    1025
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 15,
+   "seq_lens": [
+    1026,
+    1026,
+    1026,
+    1026
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 16,
+   "seq_lens": [
+    1027,
+    1027,
+    1027,
+    1027
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 17,
+   "seq_lens": [
+    1028,
+    1028,
+    1028,
+    1028
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 18,
+   "seq_lens": [
+    1029,
+    1029,
+    1029,
+    1029
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 19,
+   "seq_lens": [
+    1030,
+    1030,
+    1030,
+    1030
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 20,
+   "seq_lens": [
+    1031,
+    1031,
+    1031,
+    1031
+   ],
+   "width": 4,
+   "bucket": 1024,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx1024",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 21,
+   "seq_lens": [
+    8193,
+    8193,
+    8193,
+    8193
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 22,
+   "seq_lens": [
+    8194,
+    8194,
+    8194,
+    8194
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 23,
+   "seq_lens": [
+    8195,
+    8195,
+    8195,
+    8195
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 24,
+   "seq_lens": [
+    8196,
+    8196,
+    8196,
+    8196
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 25,
+   "seq_lens": [
+    8197,
+    8197,
+    8197,
+    8197
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 26,
+   "seq_lens": [
+    8198,
+    8198,
+    8198,
+    8198
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 27,
+   "seq_lens": [
+    8199,
+    8199,
+    8199,
+    8199
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 28,
+   "seq_lens": [
+    1025,
+    2049,
+    4097,
+    8193
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 29,
+   "seq_lens": [
+    1026,
+    2050,
+    4098,
+    8194
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 30,
+   "seq_lens": [
+    1027,
+    2051,
+    4099,
+    8195
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 31,
+   "seq_lens": [
+    1028,
+    2052,
+    4100,
+    8196
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 32,
+   "seq_lens": [
+    1029,
+    2053,
+    4101,
+    8197
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 33,
+   "seq_lens": [
+    1030,
+    2054,
+    4102,
+    8198
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  },
+  {
+   "index": 34,
+   "seq_lens": [
+    1031,
+    2055,
+    4103,
+    8199
+   ],
+   "width": 4,
+   "bucket": 8192,
+   "boundary_calls": {
+    "self_attn": 1,
+    "mlp": 1,
+    "input_layernorm": 1,
+    "post_attention_layernorm": 1
+   },
+   "case": "w4_ctx8192_mix",
+   "phase": "decode",
+   "num_reqs": 4,
+   "q_per_req": 1,
+   "tokens": 4
+  }
+ ],
+ "bucket_rule": "MT task (meta.mt): a step's bucket is nearest_bucket(max(seq_lens)) -- the longest request, the case's bucket label C = max(ctx_list) of its sig; width = len(seq_lens) (requests R); tokens = R x q_per_req (T rows); case / phase / num_reqs / q_per_req from the reference's mk_cases index. Every other task: nearest_bucket(seq_lens[0]), no such keys"
+}

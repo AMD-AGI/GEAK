@@ -1,0 +1,59 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.act_stats",
+ "title": "facts/act_stats.json",
+ "description": "Activation statistics of the layer args (mk.facts/1). Readers: ut_gates.facts_check (args[].profile for role act; pools for carried resample args), synth_ref (live/deploy RMS).",
+ "type": "object",
+ "required": [
+  "args"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "args": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "index"
+    ],
+    "properties": {
+     "index": {
+      "type": "integer"
+     },
+     "role": {
+      "type": "string"
+     },
+     "shape": {
+      "type": "array",
+      "description": "tensor shape",
+      "items": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     "dtype": {
+      "type": "string"
+     },
+     "profile": {
+      "type": "object"
+     },
+     "replicated": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  "pools": {
+   "type": "object",
+   "description": "arg index -> {rows, row_shape} for carried args drawn by resample"
+  },
+  "buckets": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

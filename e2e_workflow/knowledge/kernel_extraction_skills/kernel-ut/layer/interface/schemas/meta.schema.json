@@ -1,0 +1,338 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/meta",
+ "title": "meta.json (read subset)",
+ "description": "mk.layer_task/1: the keys fixed code reads. Required = ut_gates.check_meta REQUIRED_META + LITE_META + tol / random_draws / integrity / numerics.baseline_noise (also read unconditionally by the LA judge). Written by mkut.py run / tools/deploy_meta + generate_meta, not by the hook; listed because the hook's facts are checked against it.",
+ "type": "object",
+ "required": [
+  "schema",
+  "tp",
+  "tp_groups",
+  "widths",
+  "context_buckets",
+  "phases",
+  "candidate_bind",
+  "target_callable",
+  "regime",
+  "framework",
+  "family",
+  "hooks",
+  "judge",
+  "ut_mode",
+  "input_source",
+  "tol",
+  "random_draws",
+  "integrity",
+  "numerics"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "const": "mk.layer_task/1"
+  },
+  "tp": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "tp_groups": {
+   "type": [
+    "string",
+    "array"
+   ],
+   "description": "GPU groups of the TP ranks (e.g. '0+1'); presence only"
+  },
+  "widths": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   },
+   "minItems": 1
+  },
+  "context_buckets": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   },
+   "minItems": 1
+  },
+  "phases": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "enum": [
+     "decode",
+     "target_verify"
+    ]
+   },
+   "minItems": 1
+  },
+  "candidate_bind": {
+   "type": "object",
+   "required": [
+    "file",
+    "impl_attr",
+    "target"
+   ],
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "impl_attr": {
+     "type": "string"
+    },
+    "target": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    }
+   }
+  },
+  "target_callable": {
+   "type": "string"
+  },
+  "layer_kind": {
+   "type": "string"
+  },
+  "representative_index": {
+   "type": "integer"
+  },
+  "layer_indices": {
+   "type": "array"
+  },
+  "regime": {
+   "type": "object",
+   "description": "deployed regime (framework, cuda_graph, enforce_eager, kv_cache_dtype, env, serve_flags, engine, attention_backend ...)"
+  },
+  "framework": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "framework identity; several readers branch on it (framework-keyed)"
+    },
+    "version": {
+     "type": "string"
+    },
+    "commit": {
+     "type": "string"
+    },
+    "image_digest": {
+     "type": "string"
+    },
+    "packages": {
+     "type": "object"
+    },
+    "version_attrs": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "MKSLIM4-B: attribute chains on the imported framework module that hold its version when the dist has no metadata (mk_guard.json framework.version_attrs; absent: __version__, version.__version__)"
+    },
+    "moe_topk_order": {
+     "type": "object",
+     "description": "MKSLIM4-B: where the live native MoE router is and which of its flags mean 'sorts its top-k' (mk_guard.json moe_topk_order.router_modules / sorted_flags; absent: the vLLM 0.32 / 0.34 defaults of mk_runtime.guard)",
+     "properties": {
+      "router_modules": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "type": "string",
+        "minLength": 1
+       }
+      },
+      "sorted_flags": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "type": "string",
+        "minLength": 1
+       }
+      }
+     },
+     "additionalProperties": false
+    }
+   }
+  },
+  "family": {
+   "type": "object",
+   "required": [
+    "id"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "sha256": {
+     "type": "string"
+    }
+   }
+  },
+  "hooks": {
+   "type": "object",
+   "required": [
+    "module",
+    "entries"
+   ],
+   "properties": {
+    "module": {
+     "type": "string"
+    },
+    "entries": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "sha256": {
+     "type": "string"
+    }
+   }
+  },
+  "judge": {
+   "type": "object"
+  },
+  "ut_mode": {
+   "type": "string",
+   "const": "lite"
+  },
+  "input_source": {
+   "type": "string",
+   "const": "prefix"
+  },
+  "tol": {
+   "type": "number",
+   "exclusiveMinimum": 0
+  },
+  "random_draws": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "integrity": {
+   "type": "object"
+  },
+  "numerics": {
+   "type": "object",
+   "required": [
+    "baseline_noise"
+   ],
+   "properties": {
+    "baseline_noise": {
+     "type": "object"
+    },
+    "negative_controls": {
+     "type": "object"
+    }
+   }
+  },
+  "compare": {
+   "type": "object",
+   "description": "compare form of the layer output (compare.py, ref_lib, tol_rule)",
+   "properties": {
+    "form": {
+     "type": "string"
+    },
+    "hidden_arg": {
+     "type": "integer"
+    },
+    "residual_arg": {
+     "type": "integer"
+    },
+    "router": {
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "outputs": {
+     "type": "array"
+    },
+    "topk_out": {
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "unit": {
+     "type": "number"
+    }
+   }
+  },
+  "mt": {
+   "type": "object",
+   "description": "MT case model (mt_cases.mt_of)",
+   "properties": {
+    "phases": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "ctx_mix": {
+     "type": "array"
+    },
+    "verify": {
+     "type": "object",
+     "properties": {
+      "q_per_req": {
+       "type": "integer"
+      },
+      "topk": {
+       "type": "integer"
+      },
+      "algorithm": {
+       "type": "string"
+      },
+      "num_reqs": {
+       "type": "array"
+      }
+     }
+    }
+   }
+  },
+  "index_sets": {
+   "type": "object"
+  },
+  "io": {
+   "type": "object"
+  },
+  "judge_options": {
+   "type": "object"
+  },
+  "loaded_formats": {
+   "type": "object"
+  },
+  "layer_harness": {
+   "type": "string",
+   "description": "FRAMEWORK-KEYED name of the OLD harness (cases_vllm_mt | cases_sglang_mt | cases_sglang_dsv4_mt); mt_cases.is_mt / handback_lib.is_mt treat it as 'has the MT case model'"
+  },
+  "sgl_fix": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "description": "FRAMEWORK-KEYED SGLang r1 repair record"
+  },
+  "sgl_dsv4": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "description": "FRAMEWORK-KEYED DeepSeek-V4 SGLang record (env_pin read by handback_check)"
+  },
+  "vllm_tv": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "description": "FRAMEWORK-KEYED vLLM target_verify generation record (prepare_direct refuses a verify spec next to it)"
+  }
+ },
+ "additionalProperties": true
+}

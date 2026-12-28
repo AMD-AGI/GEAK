@@ -1,0 +1,73 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.workload",
+ "title": "facts/workload.json",
+ "description": "Deployment runs the capture covered (mk.facts/1). Readers: ut_gates.facts_check (runs[].ctx covers meta.context_buckets; runs[].sig covers the MT deploy grid).",
+ "type": "object",
+ "required": [
+  "runs"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "contexts": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   }
+  },
+  "widths": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   }
+  },
+  "phases": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "weighting": {
+   "type": "string"
+  },
+  "runs": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "ctx",
+     "sig"
+    ],
+    "properties": {
+     "ctx": {
+      "type": "integer"
+     },
+     "sig": {
+      "type": "string"
+     },
+     "width": {
+      "type": "integer"
+     },
+     "steps": {
+      "type": "integer"
+     },
+     "phase": {
+      "type": "string"
+     },
+     "num_reqs": {
+      "type": "integer"
+     },
+     "q_per_req": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

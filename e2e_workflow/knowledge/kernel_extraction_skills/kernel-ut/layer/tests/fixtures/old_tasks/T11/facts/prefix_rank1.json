@@ -1,0 +1,70 @@
+{
+ "rank": 1,
+ "vehicle": {
+  "init": 2.04,
+  "load": 7.56,
+  "postprocess": 0.27
+ },
+ "vehicle_s": 9.87,
+ "generate_s": 8.81,
+ "cases": [
+  {
+   "sig": "w1_ctx1024",
+   "seed": 0,
+   "prefill_s": 2.77,
+   "decode_s": 1.6,
+   "tokens": 1024
+  },
+  {
+   "sig": "w1_ctx8192",
+   "seed": 1,
+   "prefill_s": 1.36,
+   "decode_s": 0.2,
+   "tokens": 8192
+  },
+  {
+   "sig": "w4_ctx1024",
+   "seed": 2,
+   "prefill_s": 0.04,
+   "decode_s": 0.28,
+   "tokens": 4096
+  },
+  {
+   "sig": "w4_ctx8192",
+   "seed": 3,
+   "prefill_s": 0.91,
+   "decode_s": 0.33,
+   "tokens": 32768
+  },
+  {
+   "sig": "w4_ctx8192_mix",
+   "seed": 4,
+   "prefill_s": 0.25,
+   "decode_s": 0.29,
+   "tokens": 15360,
+   "phase": "decode",
+   "R": 4,
+   "Q": 1,
+   "ctx_list": [
+    1024,
+    2048,
+    4096,
+    8192
+   ]
+  }
+ ],
+ "model_dir": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3j/prune_cache/GLM-5.1-FP8_L5_cc054256eeb8",
+ "keep_layers": 5,
+ "prefill_chunk": 8192,
+ "canonicalised_layers": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "path": "model.layers.3",
+ "prefix": "model.layers.3",
+ "index": 3,
+ "n_steps": 35,
+ "max_mem_gib": 16.89
+}

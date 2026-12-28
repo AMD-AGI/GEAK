@@ -1,0 +1,30 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.topk_out",
+ "title": "facts/topk_out.json",
+ "description": "Returned top-k of a layer that returns its own top-k. Reader: ut_gates.topk_facts_problems.",
+ "type": "object",
+ "required": [
+  "declaration"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string"
+  },
+  "declaration": {
+   "type": "object",
+   "description": "== meta.compare.topk_out"
+  },
+  "problems": {
+   "type": "object",
+   "description": "rank -> [problem]"
+  },
+  "cross_rank_equal": {
+   "type": "boolean"
+  },
+  "steps": {
+   "type": "array"
+  }
+ },
+ "additionalProperties": true
+}

@@ -1,0 +1,31 @@
+{
+  "schema": "mk.facts/1",
+  "multi_cache": true,
+  "caches": [
+    {
+      "key": "model.layers.2.self_attn.attn_mqa.swa_cache",
+      "path": "self_attn.attn_mqa.swa_cache",
+      "status": null
+    },
+    {
+      "key": "model.layers.2.self_attn.attn_mqa",
+      "path": "self_attn.attn_mqa",
+      "status": null
+    },
+    {
+      "key": "model.layers.2.self_attn.compressor.state_cache",
+      "path": "self_attn.compressor.state_cache",
+      "status": null
+    },
+    {
+      "key": "model.layers.2.self_attn.indexer.k_cache",
+      "path": "self_attn.indexer.k_cache",
+      "status": null
+    },
+    {
+      "key": "model.layers.2.self_attn.indexer.compressor.state_cache",
+      "path": "self_attn.indexer.compressor.state_cache",
+      "status": null
+    }
+  ]
+}

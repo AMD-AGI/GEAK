@@ -1,0 +1,218 @@
+{
+ "ir_op_priority": null,
+ "kv_caches": [
+  {
+   "key": null,
+   "path": "self_attn.attn",
+   "block_size": 1,
+   "tokens_per_entry": 1,
+   "window": null,
+   "dtype": "bfloat16",
+   "record_fmt": null,
+   "page_shape": [
+    2,
+    1,
+    512
+   ]
+  }
+ ],
+ "kv_geometry": [
+  {
+   "key": null,
+   "path": "self_attn.attn",
+   "kv_cache_shape": [
+    234313,
+    2,
+    1,
+    512
+   ],
+   "kv_block_dim": 0,
+   "block_size": 1,
+   "block_table_stride": null,
+   "dtype": "bfloat16"
+  }
+ ],
+ "boundary_args": {
+  "layer": {
+   "args": [
+    {
+     "shape": [
+      1
+     ],
+     "dtype": "int64"
+    },
+    {
+     "shape": [
+      1,
+      2048
+     ],
+     "dtype": "bfloat16"
+    },
+    {
+     "shape": [
+      1,
+      2048
+     ],
+     "dtype": "bfloat16"
+    }
+   ],
+   "kwargs": {},
+   "out": [
+    {
+     "shape": [
+      1,
+      2048
+     ],
+     "dtype": "bfloat16"
+    },
+    {
+     "shape": [
+      1,
+      2048
+     ],
+     "dtype": "bfloat16"
+    }
+   ]
+  },
+  "boundaries": {
+   "self_attn": [
+    {
+     "args": [],
+     "kwargs": {
+      "positions": {
+       "shape": [
+        1
+       ],
+       "dtype": "int64"
+      },
+      "hidden_states": {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      "forward_batch": {
+       "_unrecorded": "ForwardBatch"
+      }
+     },
+     "out": {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     }
+    }
+   ],
+   "mlp": [
+    {
+     "args": [
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "_unrecorded": "ForwardBatch"
+      }
+     ],
+     "kwargs": {},
+     "out": {
+      "shape": [
+       1,
+       2048
+      ],
+      "dtype": "bfloat16"
+     }
+    }
+   ],
+   "input_layernorm": [
+    {
+     "args": [
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      null
+     ],
+     "kwargs": {},
+     "out": [
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      }
+     ]
+    }
+   ],
+   "post_attention_layernorm": [
+    {
+     "args": [
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      }
+     ],
+     "kwargs": {},
+     "out": [
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "shape": [
+        1,
+        2048
+       ],
+       "dtype": "bfloat16"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "kv_cache_shape": [
+  234313,
+  2,
+  1,
+  512
+ ],
+ "kv_block_dim": 0,
+ "block_size": 1,
+ "block_table_stride": null
+}

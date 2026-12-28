@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.index_sets",
+ "title": "facts/index_sets.json",
+ "description": "Index-set (top-k buffer) declaration (mk.facts/1). Reader: ut_gates.facts_check (declaration == meta.index_sets), synth_ref.index_sets.",
+ "type": "object",
+ "required": [
+  "declaration"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "declaration": {
+   "type": "object",
+   "description": "name -> {rule, width, writers}"
+  }
+ },
+ "additionalProperties": true
+}

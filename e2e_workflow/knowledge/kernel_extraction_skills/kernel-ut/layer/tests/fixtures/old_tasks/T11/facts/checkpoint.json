@@ -1,0 +1,36 @@
+{
+ "schema": "mk.prefix_checkpoint/1",
+ "source": "/nfs/data/GLM-5.1-FP8",
+ "layer": 3,
+ "keep_layers": 5,
+ "prune_version": 1,
+ "pruned_name": "GLM-5.1-FP8_L5_cc054256eeb8",
+ "index_sha256": "30de2127dec1336d8f793a3083252eef357e11160064aed955d60d265cf80010",
+ "config_sha256": "814bc2406aed6fcd84e509448082c7eef142c94ea5a21529281251a971a00deb",
+ "shards": {
+  "model-00001-of-00006.safetensors": {
+   "bytes": 6193084496,
+   "sha256": "60d05cad5c43e8fbbf9a2b2293730a7d7b6f18e6421250097fb37b28c3807897"
+  },
+  "model-00002-of-00006.safetensors": {
+   "bytes": 4291905776,
+   "sha256": "589c7eb5bfa7d5138d01a3845a2c451a18a3260847ee9f5af163bb1d95a9bcea"
+  },
+  "model-00003-of-00006.safetensors": {
+   "bytes": 4259930536,
+   "sha256": "4e5b9f2908111d80667bfa6273714a705b38da912e078ecd4d0026ef4b17d1ca"
+  },
+  "model-00004-of-00006.safetensors": {
+   "bytes": 4287724800,
+   "sha256": "6ce9806c78faf6b0e0a27e93bd386bfffaa8a83ae8697aa8869de6487daa53e2"
+  },
+  "model-00005-of-00006.safetensors": {
+   "bytes": 4291905480,
+   "sha256": "1fca9117f4e4d16e4720d9ca5212a62d240147b1e10e09ec55c00cae8bcb493d"
+  },
+  "model-00006-of-00006.safetensors": {
+   "bytes": 1449019464,
+   "sha256": "b221dc7d1d072e5a4c97e9ed59122f2d86b134c392ad86b655eb61f80804afb0"
+  }
+ }
+}

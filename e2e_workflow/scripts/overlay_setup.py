@@ -31,6 +31,7 @@ Commands:
   add-marker    install a marker-only hook on one candidate seam (uses seam_trace.py)
                 --overlay O --target sglang...:fn [--marker-file seam_trace.py]
   add-installer register a package's deferred import hooks (package files must already be in O)
+  add-declared-bind  a hand-back's kernel_src/mk_bind.json as a REQUIRED installer (MKHAND1; fail closed, exit 70)
                 --overlay O --id NAME --module PACKAGE [--callable install]
                 [--target MODULE:ATTR ...] [--kernel NAME ...]
   merge         compose complete overlays into a fresh directory, rejecting conflicting hooks/files
@@ -220,6 +221,24 @@ def installer_module_manifest(overlay, manifest):
     return result
 
 
+def cmd_add_declared_bind(a):
+    """MKHAND1: a hand-back's declared bind (``<ks>/mk_bind.json``, mk.bind/1: module attribute + default arguments +
+    class attributes) as a REQUIRED installer -- the hand-back's own ``mk_runtime.bind`` (its installer text) runs at
+    interpreter start and a refused bind exits the process (70), never the non-fatal ``rebinds`` list."""
+    import importlib.util as _ilu
+    ks = os.path.abspath(a.ks)
+    bp = os.path.join(ks, "mk_runtime", "bind.py")
+    if not os.path.isfile(os.path.join(ks, "mk_bind.json")) or not os.path.isfile(bp):
+        raise SystemExit(f"{ks}: no mk_bind.json / mk_runtime/bind.py (not a declared-bind hand-back)")
+    spec = _ilu.spec_from_file_location("_mk_hb_bind", bp)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _ensure_overlay(a.overlay, getattr(a, "base", ""))
+    mod.write_installer(a.overlay, ks)
+    a.id, a.module, a.callable, a.target, a.kernel = "mk_bind", mod.INSTALLER_MODULE, "install", [], []
+    cmd_add_installer(a)
+
+
 def cmd_add_installer(a):
     """Register a source package's deferred installer; its files already live in the overlay."""
     man = _ensure_overlay(a.overlay, getattr(a, "base", ""))
@@ -336,6 +355,17 @@ def cmd_merge(a):
         print("OVERLAY_DIR=" + merge_overlays(a.overlay, [a.base, a.incoming]))
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(str(error))
+
+
+def pkg_root(package):
+    mod = importlib.import_module(package)
+    f = getattr(mod, "__file__", None)
+    if f:
+        return os.path.dirname(f)
+    p = list(getattr(mod, "__path__", []))
+    if not p:
+        raise SystemExit(f"cannot locate package root for {package}")
+    return p[0]
 
 
 def module_file(dotted):
@@ -571,6 +601,12 @@ def main():
     p.add_argument("--kernel", action="append", default=[])
     p.add_argument("--from", dest="base", default="")
     p.set_defaults(func=cmd_add_installer)
+
+    p = sub.add_parser("add-declared-bind")
+    p.add_argument("--overlay", required=True)
+    p.add_argument("--ks", required=True, help="the hand-back's kernel_src (mk_bind.json + mk_runtime/bind.py)")
+    p.add_argument("--from", dest="base", default="")
+    p.set_defaults(func=cmd_add_declared_bind)
 
     p = sub.add_parser("merge")
     p.add_argument("--overlay", required=True)

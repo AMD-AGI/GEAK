@@ -1,0 +1,81 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "decoder_attn_indexer_2pool",
+ "_s1d_note": "S1d draft. Rows: T09 T10 T11 T25 (vLLM GLM-5.x DSA, DeepseekV32DecoderLayer), T19 (vLLM MiniMax-M3 sparse_moe_mt, attention + indexer index_cache), T26 (vLLM GLM-5.1 dense with target_verify, OLD vllm_tv tv1). Generalises OLD cases_vllm_mt multi-cache path (control_set 2) + cases_vllm_tv. Not validated by any code.",
+ "description": "A vLLM decoder layer that runs sparse attention with its OWN indexer: two caches bound to the layer, the attention cache (MLA latent bf16 / fp8, or a GQA cache) and the indexer key cache (bytes / bf16). Interface (positions, hidden_states, residual) -> (hidden_states, residual), compare form decoder_residual, router near-tie rule on MoE layers. Decode, and vLLM chain target_verify through a tv hook (spec config mtp / eagle / eagle3, static Q).",
+ "applies_to": {
+  "framework": ["vllm"],
+  "model_type": ["glm_moe_dsa", "deepseek_v32", "minimax_m3", "minimax_m3_vl"],
+  "config_subkeys": ["text_config"],
+  "layer_role": {"name": "own_indexer_layer", "when": [{"facts": "kv.caches.length", "eq": 2}, {"facts": "kv.caches[0].path matches 'indexer' or kv.caches[1].path matches 'indexer'", "eq": true}]},
+  "layer_index_min": 0,
+  "refuse_when": [
+   {"cfg": "indexer_types[j] == 'shared' or index_topk_pattern[j] == 'S'", "why": "top-k consumer: family dsa_topk_consumer_vllm (GLM-I15)"},
+   {"deploy": "phase target_verify and model is hybrid (Mamba / GDN / KDA)", "why": "vllm_tv refusal order item 1 (layer-ut.md OLD :350-352)"},
+   {"deploy": "phase target_verify and speculative config is dynamic / adaptive / parallel_drafting / method not in {mtp, eagle, eagle3} / decode_context_parallel_size > 1", "why": "vllm_tv refusals (layer-ut.md OLD :352-357)"},
+   {"deploy": "phase target_verify and verify request count > --max-num-seqs", "why": "layer-ut.md OLD :357"}
+  ]
+ },
+ "frameworks": {
+  "vllm": {"versions_seen": ["0.32.1rc1.dev602+g5d35", "0.34.1rc1.dev173+g5aea"], "target_classes": ["vllm DeepseekV32DecoderLayer", "MiniMaxM3DecoderLayer"], "quirks_doc": "references/layer-ut.md §8.1 (vLLM 0.32 sparse-MLA builder shared buffers; remapped_buf / remapped_epoch memo; VTV-I4 pool_parallel 1; GLM-I11 prefill top-k ties)"}
+ },
+ "phases_supported": ["decode", "target_verify"],
+ "call": {"args": ["positions", "hidden_states", "residual"], "order": "from_signature", "kwargs_only": false, "framework_args": {"vllm": []}, "aliases": {}, "returns": "tuple"},
+ "inputs": {
+  "positions": {"role": "position", "shape": ["T"], "dtype": "int64", "draw": "keep_captured"},
+  "hidden_states": {"role": "stream", "shape": ["T", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true},
+  "residual": {"role": "residual", "shape": ["T", "H"], "dtype": "like:hidden_states", "draw": "mined", "clone_before_call": true, "null_when": "layer_index == 0"}
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {"name": "attn", "path_hint": "self_attn (MLA latent) | self_attn.attn", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_k", "path_hint": "self_attn.indexer.k_cache | self_attn.indexer.impl.index_cache", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"}
+  ],
+  "shared_state": [],
+  "deferred_state": null,
+  "in_place": {"may_write": ["hidden_states", "residual"], "must_not_write": []}
+ },
+ "outputs": [
+  {"name": "hidden_states", "shape_like": "hidden_states", "compare": {"rule": "decoder_branch"}},
+  {"name": "residual", "shape_like": "hidden_states", "compare": {"rule": "decoder_residual"}}
+ ],
+ "outputs_derived": [],
+ "compare": {"form": "decoder_residual", "router": "auto", "index_sets": [{"name": "indexer_topk", "canonical": "sorted_rows_negative_last", "tie": "screen", "tie_screen": "redraw_exact", "_src": "cases_vllm.TopkTieWatch; mp_harness._draw_picker:1776 (indexer_topk_tie, REDRAWS 64, stride 1000)"}], "topk_out": false},
+ "informativeness": [
+  {"id": "indexer_selecting_step", "require": "exists step: max(seq_lens) > index_topk", "at": ["capture", "verify", "probe"], "hint": "below index_topk the indexer keeps every row: a kernel that skips the indexer passes"}
+ ],
+ "negative_controls": {
+  "required_categories": [
+   {"category": "tp_allreduce", "when": "iface.tp > 1", "_src": "plan_controls:1284"},
+   {"category": "norm", "when": "iface.norms >= 1", "_src": "plan_controls:1284, norm_control_plan:1603"},
+   {"category": "router", "when": "iface.router != null", "_src": "plan_controls:1284 wrong_experts (T09 T10 T11 T19)"},
+   {"category": "kv_scale", "when": "iface.kv_fp8 == true", "_src": "control_set 2 wrong_kv_dequant_scale (GLM-I12)"},
+   {"category": "tv", "when": "'target_verify' in task.phases", "_src": "vllm_tv pinned controls tv_skip_last_kv_slot, tv_decode_metadata (verify_freeze _vllm_tv_control_pin:1240, judged with any_check=False); T26"}
+  ],
+  "controls": [
+   {"id": "tv_skip_last_kv_slot", "category": "tv", "target": "pool:attn", "kind": "custom", "params": {}, "checks": ["sequence"], "required": true, "when": "'target_verify' in task.phases", "_src": "cases_vllm_tv control; body is the hook's control_body('tv_skip_last_kv_slot')"},
+   {"id": "tv_decode_metadata", "category": "tv", "target": "framework:attn_metadata", "kind": "custom", "params": {}, "checks": ["random", "sequence"], "required": true, "when": "'target_verify' in task.phases", "_src": "cases_vllm_tv control; OLD checks list = plan (verify_freeze:1240)"}
+  ]
+ },
+ "param_aliases": {},
+ "vehicle": {"min_layers_after_target": 0},
+ "facts_required": [
+  {"file": "verify.json", "when": "'target_verify' in task.phases", "keys": ["q_per_req", "layer_builders"], "require": "facts.verify.speculative_config_source == 'engine_args' and facts.verify.topk == 1", "about": "vllm_tv chain verify facts (T26 facts/verify.json)"},
+  {"file": "prefix_topk.json", "when": "task.prefix_topk is not null", "about": "the GLM-I11 prefix top-k stamp (meta.prefix_topk) for captures at contexts where prefill top-k ties occur"}
+ ],
+ "contract_hints": {"recipes": ["attn_mla_indexed", "attn_sparse_latent", "dense_mlp", "moe_routed"]},
+ "probe_hints": [
+  {"name": "index_scores", "after": "indexer scores before top-k", "observe": {"fn": "self_attn.indexer (scores)", "site_by": "hook"}, "carries": [], "state_write": false, "why": "cut before the discrete selection"},
+  {"name": "index_k_write", "after": "indexer key write of the current token(s)", "observe": {"fn": "kv_entries(env, step)['index_k']", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5; multi-cache probe must compare BOTH pools (OLD stage_probe.py:680-705 checked only some: partial coverage, regression_plan.md §4)"},
+  {"name": "attn_out", "after": "sparse attention output", "observe": {"fn": "self_attn", "site_by": "meta.stage_boundaries_captured"}, "carries": [], "state_write": false, "why": "observed natively"},
+  {"name": "kv_write", "after": "attention latent write of the current token(s)", "observe": {"fn": "kv_entries(env, step)['attn']", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5"},
+  {"name": "router_logits", "after": "router gate (MoE kinds)", "observe": {"fn": "mlp.gate | block_sparse_moe.gate", "site_by": "meta.compare.router.module"}, "carries": [], "state_write": false, "why": "discrete decision"}
+ ],
+ "pitfalls": [
+  "VTV-I4: aiter's persistent sparse-MLA decode is not bitwise reproducible next to other pools: run with meta.pool_parallel 1 (execution knob, not a verdict).",
+  "GLM-I11: gfx942 prefill top-k picks among tied k-th scores run-dependently at long contexts: capture with the prefix top-k rule (meta.prefix_topk), else the reference does not reproduce (not freezable at those contexts; never shrink contexts to pass).",
+  "vLLM 0.32 ROCm sparse MLA: remapped_buf / remapped_epoch are forward-time memo fields no builder fills; replay and probe_sequences must reset them before every call on captured metadata (A31; tv2 FORWARD_MEMO_FIELDS).",
+  "T26 (target_verify) is blocked at Direct until probe_sequences builds tv_single / tv_cached / tv_fresh (regression_plan.md §4)."
+ ]
+}

@@ -1,0 +1,68 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.router_tie",
+ "title": "facts/router_tie.json",
+ "description": "Router near-tie samples (mk.router_tie/1). Reader: ut_gates.tie_rel_problems.",
+ "type": "object",
+ "required": [
+  "schema",
+  "router",
+  "dtype",
+  "unit",
+  "draws",
+  "quantile",
+  "steps",
+  "tie_rel"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "const": "mk.router_tie/1"
+  },
+  "router": {
+   "type": "object",
+   "required": [
+    "module",
+    "input_boundary",
+    "topk",
+    "scoring"
+   ]
+  },
+  "dtype": {
+   "type": "string"
+  },
+  "unit": {
+   "type": "number"
+  },
+  "draws": {
+   "type": "integer"
+  },
+  "quantile": {
+   "type": "number"
+  },
+  "steps": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "required": [
+     "p999"
+    ],
+    "properties": {
+     "step": {
+      "type": "integer"
+     },
+     "p999": {
+      "type": "number",
+      "minimum": 0
+     }
+    }
+   }
+  },
+  "tie_rel": {
+   "type": "number",
+   "minimum": 0
+  }
+ },
+ "additionalProperties": true
+}

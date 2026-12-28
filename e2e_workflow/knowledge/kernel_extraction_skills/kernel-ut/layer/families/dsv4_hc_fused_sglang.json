@@ -1,0 +1,563 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "dsv4_hc_fused_sglang",
+ "_s1d_note": "S1d: copied from mks0b/families/mhc.json; file renamed to the family id (loader rule F-L2: file name == family id). No row of the 26-row campaign uses this family; it is validated only by a re-freeze (S2 optional) or S4. mks0b note kept below.",
+ "_mks0b_note": "S0b revision of mks0/families/mhc.json (route=direct only): stage_boundaries dropped (OLD refusal stage_scaffold.py:sgl_mhc_stage_refusal:719-727 has nothing left to refuse); boundaries.observe -> probe_hints; recipes -> contract_hints. Facts B1-B52 in mks0/_notes/family_facts.md. Written flat. Not validated by any code.",
+ "description": "A DeepSeek-V4 decoder layer on the cross-layer fused mHC path: layer L receives layer L-1's RAW MoE output plus L-1's deferred hyper-connection state (prev_residual [T,hc,H], prev_post [T,hc], prev_comb [T,hc,hc]), applies L-1's FFN mHC post fused with its own attention mHC pre, and returns WITHOUT applying its own FFN post: a deferred 4-tuple (moe_out, residual, post, comb) that layer L+1 consumes. The served stream between layers is never materialised; the judge materialises it with the native class hc_post on both sides.",
+ "applies_to": {
+  "framework": [
+   "sglang"
+  ],
+  "model_type": [
+   "deepseek_v4"
+  ],
+  "config_subkeys": [
+   "text_config",
+   "language_config",
+   "llm_config"
+  ],
+  "layer_role": {
+   "name": "fused_mhc_layer",
+   "when": [
+    {
+     "cfg": "hc_pre_from_prev_sublayer",
+     "eq": null
+    }
+   ]
+  },
+  "layer_attr": {
+   "use_fused_mhc_post_pre": true
+  },
+  "layer_index_min": 1,
+  "refuse_when": [
+   {
+    "cfg": "model_type == 'deepseek_v41'",
+    "why": "V4.1 paths out of scope (sgl_dsv4.py MODEL_TYPES)"
+   },
+   {
+    "cfg": "hc_pre_from_prev_sublayer is not null",
+    "why": "CSM:init_problems:244-265"
+   },
+   {
+    "gfx": "gfx95*",
+    "why": "OLD scope: gfx942 only (CSM:init_problems)"
+   },
+   {
+    "arg": "prev_topk_indices is not null",
+    "why": "FSM:_pre:243-244"
+   },
+   {
+    "deploy": "attn_dp > 1",
+    "why": "input_ids_global != input_ids (FSM:_pre:257-266)"
+   },
+   {
+    "deploy": "layer index == last layer of the vehicle",
+    "why": "a last mHC layer materialises instead of deferring (prune_checkpoint.py:112-117)"
+   }
+  ]
+ },
+ "frameworks": {
+  "sglang": {
+   "versions_seen": [
+    ">= 20261126 (src 385262cabb), SGLANG_DSV4_FP4_DEQUANT=1, SGLANG_USE_AITER on gfx942"
+   ],
+   "target_classes": [
+    "sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer"
+   ],
+   "quirks_doc": "skills/layer-ut/quirks/sglang-dsv4.md (DSV4Metadata ownership/deep copy + _aiter_sparse_masked_indices reset; refresh_mhc_norm_weight_cache() after weight restore; aiter private fusion symbols; TVM_FFI_DISABLE_TORCH_C_DLPACK; r1 bundle: vehicle config, KV pool sizing, layer-only pools)"
+  }
+ },
+ "phases_supported": [
+  "decode",
+  "target_verify"
+ ],
+ "call": {
+  "args": [
+   "positions",
+   "hidden_states",
+   "input_ids",
+   "prev_residual",
+   "prev_post",
+   "prev_comb"
+  ],
+  "kwargs_only": true,
+  "framework_args": [
+   "forward_batch"
+  ],
+  "aliases": {
+   "input_ids_global": "input_ids"
+  },
+  "returns": "tuple"
+ },
+ "inputs": {
+  "positions": {
+   "role": "position",
+   "shape": [
+    "T"
+   ],
+   "dtype": "int64",
+   "draw": "keep_captured",
+   "clone_before_call": true
+  },
+  "hidden_states": {
+   "role": "stream",
+   "shape": [
+    "T",
+    "H"
+   ],
+   "dtype": "bf16",
+   "draw": "mined",
+   "clone_before_call": true,
+   "meaning": "layer L-1's raw MoE output (not a materialised stream)"
+  },
+  "input_ids": {
+   "role": "ids",
+   "shape": [
+    "T"
+   ],
+   "dtype": "int64",
+   "draw": "keep_captured",
+   "clone_before_call": true
+  },
+  "prev_residual": {
+   "role": "deferred",
+   "shape": [
+    "T",
+    "hc",
+    "H"
+   ],
+   "dtype": "like:residual_dtype",
+   "draw": "mined",
+   "clone_before_call": true,
+   "may_be_written": true
+  },
+  "prev_post": {
+   "role": "deferred",
+   "shape": [
+    "T",
+    "hc"
+   ],
+   "dtype": "fp32",
+   "draw": "mined",
+   "clone_before_call": true,
+   "may_be_written": true
+  },
+  "prev_comb": {
+   "role": "deferred",
+   "shape": [
+    "T",
+    "hc",
+    "hc"
+   ],
+   "dtype": "fp32",
+   "draw": "mined",
+   "clone_before_call": true,
+   "may_be_written": true
+  }
+ },
+ "inputs_derived": [
+  {
+   "name": "stream_in",
+   "fn": "native:sglang.srt.models.deepseek_v4:DeepseekV4DecoderLayerBase.hc_post",
+   "of": [
+    "hidden_states",
+    "prev_residual",
+    "prev_post",
+    "prev_comb"
+   ],
+   "shape": [
+    "T",
+    "hc",
+    "H"
+   ],
+   "fn_binding": "native_class"
+  }
+ ],
+ "state": {
+  "kv_pools": [
+   {
+    "name": "swa",
+    "path_hint": "self_attn.attn_mqa.swa_cache",
+    "kind": "ring",
+    "fmt": "bf16",
+    "row_bytes": 1024,
+    "window": 128,
+    "ratio_filter": "true",
+    "replay": {
+     "rows": "fresh",
+     "page_order": "captured_relative"
+    },
+    "compare": "kv_write"
+   },
+   {
+    "name": "compressed",
+    "path_hint": "self_attn.attn_mqa (unified compressed region)",
+    "kind": "paged",
+    "fmt": "bf16",
+    "page_size": 256,
+    "row_bytes": 1024,
+    "ratio_filter": "compress_ratio in [4, 128]",
+    "replay": {
+     "rows": "fresh",
+     "page_order": "captured_relative"
+    },
+    "compare": "kv_write"
+   },
+   {
+    "name": "compressor_state",
+    "path_hint": "self_attn.compressor.state_cache",
+    "kind": "ring",
+    "fmt": "fp32",
+    "ratio_filter": "compress_ratio in [4, 128]",
+    "replay": {
+     "rows": "fresh",
+     "page_order": "captured_relative"
+    },
+    "compare": "kv_write"
+   },
+   {
+    "name": "index_k",
+    "path_hint": "self_attn.indexer.k_cache",
+    "kind": "paged",
+    "fmt": "bytes",
+    "_fmt_detail": "128 fp8 + one fp32 scale per entry (INDEX_ROW_BYTES 132)",
+    "entries_per_block": 64,
+    "layout": "preshuffle16x16|linear",
+    "ratio_filter": "compress_ratio == 4",
+    "replay": {
+     "rows": "fresh",
+     "page_order": "captured_relative"
+    },
+    "compare": "bytes"
+   },
+   {
+    "name": "index_compressor_state",
+    "path_hint": "self_attn.indexer.compressor.state_cache",
+    "kind": "ring",
+    "fmt": "fp32",
+    "ratio_filter": "compress_ratio == 4",
+    "replay": {
+     "rows": "fresh",
+     "page_order": "captured_relative"
+    },
+    "compare": "kv_write"
+   }
+  ],
+  "shared_state": [],
+  "deferred_state": {
+   "inputs": {
+    "prev_residual": [
+     "T",
+     "hc",
+     "H"
+    ],
+    "prev_post": [
+     "T",
+     "hc"
+    ],
+    "prev_comb": [
+     "T",
+     "hc",
+     "hc"
+    ]
+   },
+   "outputs_pair": {
+    "moe_out": "hidden_states",
+    "residual": "prev_residual",
+    "post": "prev_post",
+    "comb": "prev_comb"
+   },
+   "producer": "layer L-1",
+   "required_from_layer": 1,
+   "last_layer_behaviour": "materialises"
+  },
+  "in_place": {
+   "may_write": [
+    "prev_residual",
+    "prev_post",
+    "prev_comb"
+   ],
+   "must_not_write": []
+  }
+ },
+ "outputs": [
+  {
+   "name": "moe_out",
+   "shape_like": "hidden_states",
+   "pair_arg": "hidden_states",
+   "compare": {
+    "rule": "mined"
+   }
+  },
+  {
+   "name": "residual",
+   "shape_like": "prev_residual",
+   "pair_arg": "prev_residual",
+   "compare": {
+    "rule": "mined"
+   }
+  },
+  {
+   "name": "post",
+   "shape_like": "prev_post",
+   "pair_arg": "prev_post",
+   "compare": {
+    "rule": "mined"
+   }
+  },
+  {
+   "name": "comb",
+   "shape_like": "prev_comb",
+   "pair_arg": "prev_comb",
+   "compare": {
+    "rule": "mined"
+   }
+  }
+ ],
+ "outputs_derived": [
+  {
+   "name": "materialised",
+   "fn": "native:sglang.srt.models.deepseek_v4:DeepseekV4DecoderLayerBase.hc_post",
+   "of": [
+    "moe_out",
+    "residual",
+    "post",
+    "comb"
+   ],
+   "shape": [
+    "T",
+    "hc",
+    "H"
+   ],
+   "dtype": "like:residual",
+   "fn_binding": "native_class",
+   "compare": {
+    "rule": "mined",
+    "base": "inputs_derived.stream_in"
+   }
+  }
+ ],
+ "compare": {
+  "form": "carried",
+  "router": "auto",
+  "index_sets": [
+   {
+    "name": "c4_topk",
+    "canonical": "ascending_logical_entry_negative_last",
+    "tie": "lower_id",
+    "tie_screen": "redraw_exact_fail_closed",
+    "_src": "DMT docstring 26-37, Dsv4TopkTieWatch:1612-1643; moves from the DSv4 harness into the judge (signature item)"
+   }
+  ],
+  "topk_out": false
+ },
+ "informativeness": [
+  {
+   "id": "prev_state_nontrivial",
+   "require": "every step: state_in.prev_post.absmax > 0 and state_in.prev_comb.offdiag_absmax > 0",
+   "_fields": "step-record summary fields the capture records: state_in.<name>.absmax, state_in.prev_comb.offdiag_absmax (max |off-diagonal|; 0 = identity / diagonal-like)",
+   "at": [
+    "capture"
+   ],
+   "hint": "S0 proposal, not in OLD: a deferred state that is trivially identity would let a candidate ignoring it pass; confirm on an OLD mhc capture in S2 before adopting."
+  }
+ ],
+ "negative_controls": {
+  "required_categories": [
+   "state:prev_comb",
+   "state:prev_residual",
+   {
+    "category": "state:prev_post",
+    "record_only": true,
+    "_src": "F-L4 / J-F5: prev_post has no control in OLD (CONTROL_NAMES = zero_prev_comb, stale_prev_residual); record_only until shown catchable on an OLD mhc capture (signature S-5)"
+   },
+   "param:norm_weight",
+   {
+    "category": "tv_block",
+    "when": "'target_verify' in task.phases",
+    "_src": "MKDRAFT3-tv: a control aimed at the SGLang target_verify step itself (R x Q rows a block, causal inside the block); OLD had none for SGLang verify (vLLM: the tv category). Bodies: examples/sglang/control_bodies_sglang.py TV_BLOCK_CONTROL_BODIES; caught only on a target_verify case counts (judge/controls.py PHASE_AIMED). Stricter-only"
+   }
+  ],
+  "controls": [
+   {
+    "id": "mhc_zero_prev_comb",
+    "category": "state:prev_comb",
+    "target": "deferred_state.prev_comb",
+    "kind": "zero",
+    "params": {},
+    "checks": [
+     "eager",
+     "random",
+     "sequence",
+     "graph_replay?"
+    ],
+    "required": true
+   },
+   {
+    "id": "mhc_stale_prev_residual",
+    "category": "state:prev_residual",
+    "target": "deferred_state.prev_residual",
+    "kind": "stale_prev_call",
+    "params": {
+     "first_call": "roll(dim=1, shift=1) else zeros"
+    },
+    "checks": [
+     "random"
+    ],
+    "required": true
+   },
+   {
+    "id": "scale_mhc_norm",
+    "category": "param:norm_weight",
+    "target": "param:input_layernorm.weight|post_attention_layernorm.weight",
+    "kind": "scale",
+    "params": {
+     "factor": "plan default (1.5, freeze_layer.plan_controls)",
+     "aliases": "param_aliases"
+    },
+    "checks": [
+     "eager",
+     "random",
+     "sequence"
+    ],
+    "required": true
+   },
+   {
+    "id": "tv_block_pos0",
+    "category": "tv_block",
+    "target": "framework:self_attn.positions",
+    "kind": "shift",
+    "params": {
+     "amount": "-(row index j of the row inside its verify block): every row gets its block's first position P_r"
+    },
+    "checks": [
+     "eager",
+     "sequence"
+    ],
+    "required": false,
+    "when": "'target_verify' in task.phases",
+    "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_pos0'] (positions of self_attn rewritten on a target_verify batch); required: false = the requirement is the category (at least one tv_block control caught on a target_verify case)"
+   },
+   {
+    "id": "tv_block_skip_last_slot",
+    "category": "tv_block",
+    "target": "pool:swa",
+    "kind": "skip_write",
+    "params": {
+     "rows": "the last row of each verify block (out_cache_loc[r*Q + Q-1]) of every token-row pool kv_rows names"
+    },
+    "checks": [
+     "sequence"
+    ],
+    "required": false,
+    "when": "'target_verify' in task.phases",
+    "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_skip_last_slot'] (rows restored after the attention; a later accept-all step reads them)"
+   }
+  ],
+  "_open": "prev_post has no control in OLD (CONTROL_NAMES = zero_prev_comb, stale_prev_residual). J-F5 (every declared deferred input gets a caught control) would ADD one for prev_post: a stricter-only change that must be shown to be catchable on an OLD mhc capture before it is required."
+ },
+ "param_aliases": {
+  "input_layernorm.weight": [
+   "_input_layernorm_weight_bf16"
+  ],
+  "post_attention_layernorm.weight": [
+   "_post_attention_layernorm_weight_bf16"
+  ]
+ },
+ "vehicle": {
+  "min_layers_after_target": 1
+ },
+ "facts_required": [
+  {
+   "file": "sgl_mhc.json",
+   "keys": [
+    "layer_id",
+    "hc_cfg",
+    "steps",
+    "deferred_recorded",
+    "materialised_compared"
+   ],
+   "require": "facts.sgl_mhc.hc_fused == true and facts.sgl_mhc.mhc_fusion in ['aiter_post_pre', 'other_post_pre', 'unfused_fallback']",
+   "about": "branch counts per site == steps (checked by the OLD fused_facts_problems body)"
+  },
+  {
+   "file": "sgl_dsv4.json",
+   "keys": [
+    "compress_ratio",
+    "index_k_preshuffle"
+   ],
+   "require": "index_topk in [512, 1024]",
+   "about": "OLD facts/sgl_dsv4.json format (T05): index-k layout = index_k_preshuffle; caches are facts/kv.json's"
+  }
+ ],
+ "contract_hints": {
+  "recipes": [
+   "hc_stream_attn",
+   "hc_stream_ffn",
+   "hc_unfused_attn_sgl",
+   "hc_unfused_ffn_sgl",
+   "hc_unfused_out_sgl",
+   "attn_sparse_latent_sgl",
+   "moe_routed"
+  ],
+  "_note": "informative (was stage_boundaries.recipes in S0)"
+ },
+ "probe_hints": [
+  {
+   "name": "attn_in",
+   "after": "fused boundary at the attention site: L-1's FFN mHC post fused with L's attention mHC pre",
+   "observe": {
+    "fn": "apply_mhc_post_pre_boundary",
+    "site_by": "hc_fn is layer.hc_attn_fn -> attn",
+    "record_steps": 2
+   },
+   "carries": [
+    "deferred_state"
+   ],
+   "state_write": false,
+   "why": "the deferred (moe_out, residual, post, comb) of L-1 is consumed here; the local reference of every later point needs it among its inputs (J-P3)"
+  },
+  {
+   "name": "ffn_in",
+   "after": "attention-to-FFN mHC boundary inside layer L",
+   "observe": {
+    "fn": "apply_mhc_post_pre_boundary",
+    "site_by": "hc_fn is layer.hc_ffn_fn -> ffn",
+    "record_steps": 2
+   },
+   "carries": [],
+   "state_write": false,
+   "why": "splits attention from MoE errors"
+  },
+  {
+   "name": "deferred_out",
+   "after": "the returned deferred 4-tuple (moe_out, residual, post, comb), not materialised",
+   "observe": {
+    "fn": "layer forward return",
+    "site_by": "outputs"
+   },
+   "carries": [],
+   "state_write": true,
+   "why": "the deferred state is the layer's state write toward L+1 (J-P5); compared before materialisation, then the judge materialises with the native class hc_post (J-F7)"
+  },
+  {
+   "name": "kv_writes",
+   "after": "the five DSv4 caches (swa, compressed, compressor_state, index_k, index_compressor_state)",
+   "observe": {
+    "fn": "pool bytes at the current slots after the native call",
+    "site_by": "state.kv_pools"
+   },
+   "carries": [],
+   "state_write": true,
+   "why": "multi-cache: OLD judges only 'nothing outside the current block changed' + 'fresh one-entry-per-token caches wrote their slot' (stage_probe.py:judge_kv:674); per-row kv_ref is not available for compressed caches (docs/direct_layer.md:224-226)"
+  }
+ ],
+ "pitfalls": [
+  "Layer 0 has no previous state: a fused-mHC task needs layer index >= 1, and the vehicle must keep a layer after the target (an mHC last layer materialises and returns (x, None, None, None)).",
+  "The rebuilt layer never ran post_load_weights: call refresh_mhc_norm_weight_cache() after restoring weights or the fused boundary reads missing/stale bf16 norm copies.",
+  "Norm-scale controls must also scale the bf16 copies the fused boundary reads, only when the copy has its own storage (else the factor is applied twice).",
+  "Clone the prev_* tensors before every call outside graph capture: a kernel that writes them in place corrupts the recorded inputs reused by the next leg.",
+  "Materialise with the native class hc_post, never the instance's: a candidate overriding hc_post must not redefine the next layer's input.",
+  "Direct probe (S0b): OLD has no SGLang DSv4 probe path in either phase (stage_probe.py:verify_probe_supported:1339; _build_multi:1669 needs vLLM LayerEnv methods) and refused mhc1 (generation_stage_refusal). The hook's probe_sequences must build the five-cache fresh sequence and thread the deferred 4-tuple from step to step (the layer's own deferred output of step s is NOT the next step's input: the next step's input is L-1's output, which the hook replays from capture or draws by the mined policy)."
+ ]
+}

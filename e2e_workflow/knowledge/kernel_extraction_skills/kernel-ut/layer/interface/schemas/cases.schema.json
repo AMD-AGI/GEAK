@@ -1,0 +1,195 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/cases",
+ "title": "cases.json",
+ "description": "Case manifest mk.ut_manifest/1 (the S1d design name mk.layer_cases/1 was not adopted). Readers: ut_gates.ut_manifest_problems / facts_check, synth_ref.manifest / cache_key, mt_cases.ref_index_problems, ref_lib.Session (weights_source), handback_check._phases / variant_manifest, prepare_direct.guard_doc (layer_cases[].regime).",
+ "type": "object",
+ "required": [
+  "schema",
+  "layer_cases",
+  "input_source",
+  "weights_source",
+  "inputs"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "const": "mk.ut_manifest/1"
+  },
+  "layer_cases": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "description": "one deployment case (a sig) the reference generator runs",
+    "required": [
+     "sig",
+     "regime",
+     "width",
+     "steps",
+     "seeds",
+     "roles"
+    ],
+    "properties": {
+     "sig": {
+      "type": "string",
+      "description": "unique case id"
+     },
+     "regime": {
+      "type": "string",
+      "description": "phase: decode | target_verify (MT verify regimes)"
+     },
+     "width": {
+      "type": "integer",
+      "description": "tokens per step (decode: requests)",
+      "minimum": 1
+     },
+     "ctx": {
+      "type": "integer",
+      "description": "context length of every request (uniform decode case)"
+     },
+     "num_reqs": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "q_per_req": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "ctx_list": {
+      "type": "array",
+      "description": "per-request contexts (MT case)",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "steps": {
+      "type": "integer",
+      "description": "consecutive steps generated",
+      "minimum": 1
+     },
+     "seeds": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "minItems": 1
+     },
+     "roles": {
+      "type": "array",
+      "description": "timing | correctness | ...",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1
+     }
+    },
+    "if": {
+     "not": {
+      "anyOf": [
+       {
+        "required": [
+         "ctx_list"
+        ]
+       },
+       {
+        "required": [
+         "num_reqs"
+        ]
+       },
+       {
+        "required": [
+         "q_per_req"
+        ]
+       }
+      ]
+     }
+    },
+    "then": {
+     "required": [
+      "ctx"
+     ]
+    },
+    "else": {
+     "required": [
+      "ctx_list",
+      "num_reqs",
+      "q_per_req"
+     ]
+    }
+   }
+  },
+  "input_source": {
+   "type": "string",
+   "const": "prefix"
+  },
+  "weights_source": {
+   "type": "string",
+   "enum": [
+    "checkpoint",
+    "seeded"
+   ]
+  },
+  "seed": {
+   "type": "integer"
+  },
+  "inputs": {
+   "type": "object",
+   "required": [
+    "tokens"
+   ],
+   "properties": {
+    "tokens": {
+     "type": "object",
+     "required": [
+      "kind"
+     ],
+     "properties": {
+      "kind": {
+       "type": "string",
+       "enum": [
+        "random_ids",
+        "text"
+       ]
+      },
+      "order": {
+       "type": "string",
+       "enum": [
+        "cycle",
+        "cycle_shuffle"
+       ]
+      }
+     }
+    }
+   }
+  },
+  "multi_rank": {
+   "type": "object",
+   "properties": {
+    "tp": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "required_gpu_count": {
+     "type": "integer"
+    }
+   }
+  },
+  "sequence": {
+   "type": "object"
+  },
+  "eager_per_sig": {
+   "type": "integer"
+  },
+  "workload": {
+   "type": "object"
+  },
+  "kv": {
+   "type": "object"
+  },
+  "generator": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

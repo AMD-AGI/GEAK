@@ -1,0 +1,565 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.draft",
+ "title": "facts/draft.json",
+ "description": "The draft (MTP / NextN) step(s) of a drafter task the capture recorded (mk.facts/1), read from the live framework objects, never assumed; its observed block says on how many captured steps each observation was checked. Required iff meta.mt.schema is mk.mt/2. Readers: ut_gates.draft_fact_problems (meta.mt.draft vs facts), family facts_required / when / informativeness (facts.draft.*), direct_gate.phase_supported (presence). DRAFTER_DESIGN 2.2 as corrected by section 11 (source facts).",
+ "type": "object",
+ "required": [
+  "schema",
+  "phase",
+  "framework",
+  "spec_algorithm",
+  "draft_class",
+  "draft_layer_ids",
+  "q_per_req",
+  "chain",
+  "topk",
+  "ragged",
+  "seq_lens_semantics",
+  "extend_rows_rule",
+  "entry",
+  "hidden",
+  "seed",
+  "logits_rows",
+  "layer",
+  "kv",
+  "sampling",
+  "num_reqs",
+  "widths",
+  "source",
+  "observed"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "const": "mk.facts/1"
+  },
+  "phase": {
+   "type": "string",
+   "const": "draft"
+  },
+  "framework": {
+   "type": "string",
+   "description": "== meta.framework.name (framework-keyed)"
+  },
+  "spec_algorithm": {
+   "type": "string"
+  },
+  "draft_class": {
+   "type": "string",
+   "pattern": "^[A-Za-z_][\\w.]*:[A-Za-z_]\\w*$",
+   "description": "'<module>:<class>' of the entry owner (the class the drafter adapter rebinds)"
+  },
+  "draft_layer_ids": {
+   "type": "array",
+   "items": {
+    "type": "integer",
+    "minimum": 0
+   },
+   "minItems": 1,
+   "maxItems": 1,
+   "description": "checkpoint layer id(s) of the draft layer; more than one MTP layer is refused"
+  },
+  "target_num_hidden_layers": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "q_per_req": {
+   "type": "integer",
+   "minimum": 2,
+   "description": "rows a request in draft_extend (the framework's num_draft_tokens) == meta.mt.draft.q_per_req"
+  },
+  "chain": {
+   "type": "integer",
+   "minimum": 1,
+   "description": "draft_decode steps a cycle (num_steps - 1) == meta.mt.draft.chain"
+  },
+  "num_steps": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "topk": {
+   "type": "integer",
+   "const": 1
+  },
+  "ragged": {
+   "type": "string",
+   "const": "static"
+  },
+  "seq_lens_semantics": {
+   "description": "MKDRAFT5-1 (MKDRAFT4-4): the seq_lens rule of each draft phase (mt_cases.DRAFT_SEQ_LENS_RULES / draft_seq_lens): prefix_plus_q = the last position of the request's rows + 1, prefix_excl_q = its first position, chain_base (draft_decode only) = position - chain_step + 1 (the cycle's P + a, constant along the chain). The legacy single value (prefix_plus_q / prefix_excl_q) is that rule on both phases. Every recorded step's seq_lens is checked against its positions (ut_gates.draft_steps_problems).",
+   "oneOf": [
+    {
+     "type": "string",
+     "enum": [
+      "prefix_plus_q",
+      "prefix_excl_q"
+     ]
+    },
+    {
+     "type": "object",
+     "required": [
+      "draft_extend",
+      "draft_decode"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "draft_extend": {
+       "type": "string",
+       "enum": [
+        "prefix_plus_q",
+        "prefix_excl_q"
+       ]
+      },
+      "draft_decode": {
+       "type": "string",
+       "enum": [
+        "prefix_plus_q",
+        "prefix_excl_q",
+        "chain_base"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "extend_rows_rule": {
+   "type": "string",
+   "description": "which rows / positions a draft extend's Q rows of a request hold (mt_cases.EXTEND_ROWS_RULES), checked against the captured positions"
+  },
+  "entry": {
+   "type": "object",
+   "required": [
+    "form",
+    "concat_order",
+    "eps",
+    "eps_shared",
+    "pos0_mask",
+    "eh_proj",
+    "embed_source",
+    "norm_weights_rel"
+   ],
+   "properties": {
+    "form": {
+     "type": "string",
+     "const": "eh_proj(cat(enorm(e), hnorm(h)))"
+    },
+    "concat_order": {
+     "type": "array",
+     "const": [
+      "e",
+      "h"
+     ]
+    },
+    "eps": {
+     "type": "object",
+     "required": [
+      "enorm",
+      "hnorm"
+     ],
+     "properties": {
+      "enorm": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "hnorm": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      }
+     }
+    },
+    "eps_shared": {
+     "type": "boolean",
+     "description": "true: ONE eps (the enorm one) is applied to both norms by the path the framework runs"
+    },
+    "pos0_mask": {
+     "type": "boolean",
+     "description": "the embedding of position 0 is zeroed before enorm"
+    },
+    "eh_proj": {
+     "type": "object",
+     "required": [
+      "dtype",
+      "shape",
+      "tp"
+     ],
+     "properties": {
+      "dtype": {
+       "type": "string"
+      },
+      "shape": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      },
+      "tp": {
+       "type": "string",
+       "enum": [
+        "replicated",
+        "column_split",
+        "row_split"
+       ],
+       "description": "replicated: a full copy on every TP rank, no reduction after eh_proj"
+      },
+      "quantized": {
+       "type": "boolean"
+      }
+     }
+    },
+    "embed_source": {
+     "type": "string",
+     "enum": [
+      "target_shared",
+      "own"
+     ]
+    },
+    "norm_weights_rel": {
+     "type": "number",
+     "minimum": 0,
+     "description": "||enorm.weight - hnorm.weight|| / max(||enorm.weight||, ||hnorm.weight||) measured on the live weights (informativeness entry_norms_differ)"
+    }
+   }
+  },
+  "hidden": {
+   "type": "object",
+   "required": [
+    "extend_source",
+    "recycle"
+   ],
+   "properties": {
+    "extend_source": {
+     "type": "string"
+    },
+    "recycle": {
+     "type": "string",
+     "enum": [
+      "pre_final_norm",
+      "post_final_norm"
+     ]
+    },
+    "vehicle_layers": {
+     "type": [
+      "array",
+      "null"
+     ]
+    }
+   }
+  },
+  "seed": {
+   "type": "object",
+   "required": [
+    "reuse"
+   ],
+   "properties": {
+    "reuse": {
+     "type": "boolean"
+    },
+    "mechanism": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "width": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 1
+    },
+    "width_rule": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "the framework's width rule, e.g. index_topk + index_kpool - 1; width is computed by it, never copied from index_topk"
+    },
+    "index_kpool": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 1
+    },
+    "dtype": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "pad": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "row_map": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "which draft-extend row seeds request r: last_accepted_row = r * Q + a_r - 1 (bonus included)"
+    },
+    "select": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "the framework name of the row selection the seed is gathered with"
+    },
+    "count_rule": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "attends_own_row": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "chain_reuse": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "every_decode_step: every draft decode step of the chain (step 0 included) reuses the extend seed"
+    }
+   },
+   "if": {
+    "properties": {
+     "reuse": {
+      "const": true
+     }
+    }
+   },
+   "then": {
+    "required": [
+     "mechanism",
+     "width",
+     "width_rule",
+     "index_kpool",
+     "dtype",
+     "pad",
+     "row_map",
+     "select",
+     "count_rule",
+     "chain_reuse"
+    ]
+   }
+  },
+  "logits_rows": {
+   "type": "object",
+   "required": [
+    "draft_extend",
+    "draft_decode"
+   ],
+   "properties": {
+    "draft_extend": {
+     "type": "string",
+     "enum": [
+      "selected_per_request",
+      "all"
+     ]
+    },
+    "draft_decode": {
+     "type": "string",
+     "enum": [
+      "selected_per_request",
+      "all"
+     ]
+    }
+   }
+  },
+  "layer": {
+   "type": "object",
+   "required": [
+    "class",
+    "n_routed_experts",
+    "experts_per_tok",
+    "n_shared",
+    "scoring",
+    "routed_scaling",
+    "swa_width",
+    "index_topk",
+    "own_indexer",
+    "residual_in"
+   ],
+   "properties": {
+    "class": {
+     "type": "string"
+    },
+    "n_routed_experts": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "experts_per_tok": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "n_shared": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "scoring": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "routed_scaling": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "swa_width": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "index_topk": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "own_indexer": {
+     "type": "boolean"
+    },
+    "residual_in": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   }
+  },
+  "kv": {
+   "type": "object",
+   "required": [
+    "pool",
+    "separate_from_target",
+    "caches"
+   ],
+   "properties": {
+    "pool": {
+     "type": "string"
+    },
+    "separate_from_target": {
+     "type": "boolean"
+    },
+    "caches": {
+     "type": "array"
+    }
+   }
+  },
+  "sampling": {
+   "type": "object",
+   "required": [
+    "greedy_only",
+    "rejection_sampling"
+   ],
+   "properties": {
+    "greedy_only": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "rejection_sampling": {
+     "type": [
+      "boolean",
+      "null"
+     ]
+    }
+   }
+  },
+  "tail": {
+   "type": "object",
+   "description": "the native tail after the layer (final norm / LM head), where it runs; never part of the kernel"
+  },
+  "num_reqs": {
+   "type": "array",
+   "items": {
+    "type": "integer"
+   }
+  },
+  "widths": {
+   "type": "object",
+   "description": "{phase: [T, ...]} of the draft grid",
+   "additionalProperties": {
+    "type": "array",
+    "items": {
+     "type": "integer"
+    }
+   }
+  },
+  "source": {
+   "type": "object",
+   "required": [
+    "meta_mt_draft"
+   ],
+   "properties": {
+    "meta_mt_draft": {
+     "type": "object"
+    }
+   }
+  },
+  "observed": {
+   "type": "object",
+   "required": [
+    "draft_calls",
+    "extend_steps",
+    "decode_steps",
+    "checked"
+   ],
+   "description": "What the capture harness OBSERVED (MKDRAFT3 G3): draft calls seen, recorded (reference) extend / decode steps (== facts/steps.json), and per observation the number of captured steps it was checked on (seq_lens_semantics every draft call, extend_rows_rule every extend, recycle every decode; with seed reuse row_map / seed / count_rule on decode steps). Readers: ut_gates.draft_fact_problems (_draft_observed_problems), draft_steps_problems (counts == steps.json).",
+   "properties": {
+    "draft_calls": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "extend_steps": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "decode_steps": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "checked": {
+     "type": "object",
+     "required": [
+      "seq_lens_semantics",
+      "extend_rows_rule",
+      "recycle",
+      "row_map",
+      "seed",
+      "count_rule"
+     ],
+     "additionalProperties": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   }
+  }
+ },
+ "additionalProperties": true
+}

@@ -1,0 +1,109 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "sglang_dsa_draft",
+ "_src": "DRAFTER_DESIGN 3.2 / 6 as corrected by section 11 (SGLang ca4bedfffa source, draft_src/Q1Q3.md); MKDRAFT-3. No frozen drafter row yet: the judge rules are this data plus ut_gates.draft_fact_problems / draft_informativeness_problems (mk.mt/2 tasks only).",
+ "description": "The NextN / MTP draft of a glm_moe_dsa / deepseek_v32 model on SGLang: the entry eh_proj(cat(enorm(e), hnorm(h))) plus one DeepseekV2DecoderLayer(is_nextn) with its own draft KV pools (MLA latent + index_k). Phases draft_extend (R x Q rows; the layer's indexer runs and its top-k of the last accepted row seeds the chain) and draft_decode (R x 1 rows; the seed top-k is reused when facts.draft.seed.reuse). The rebound class is the entry owner; embedding, shared_head.norm, LM head and sampling stay native.",
+ "applies_to": {
+  "framework": ["sglang"],
+  "model_type": ["glm_moe_dsa", "deepseek_v32"],
+  "config_subkeys": ["text_config"],
+  "layer_role": {"name": "draft_entry_layer", "when": [{"facts": "draft.draft_layer_ids", "ne": null}]},
+  "refuse_when": [
+   {"facts": "draft.topk != 1", "why": "tree drafts (topk > 1) stay native: only chain drafts are frozen"},
+   {"facts": "length(draft.draft_layer_ids) != 1", "why": "more than one MTP layer (spec_step_idx cycling) is another shape"},
+   {"facts": "draft.sampling.rejection_sampling == true and draft.sampling.greedy_only == false", "why": "sampled draft decode proposals stay native (DRAFTER_DESIGN 7)"},
+   {"facts": "draft.seed.reuse == true and draft.seed.chain_reuse != 'every_decode_step'", "why": "share on but no extend seed width: step 0 runs the indexer and later steps reuse it (DRAFTER_DESIGN 11.6): another shape, refused in v1"},
+   {"deploy": "image == 'v0.5.23-rocm720-mi30x-20261126' and gfx == 'gfx942'", "why": "GLM-I9 (same as sglang_dsa_decoder): stock SGLang 1126 DSA indexer crashes on gfx942; use ca4bedfffa"}
+  ]
+ },
+ "frameworks": {
+  "sglang": {"versions_seen": ["ca4bedfffa"], "target_classes": ["sglang.srt.models.deepseek_nextn:DeepseekModelNextN"], "inner_class": "sglang.srt.models.deepseek_v2:DeepseekV2DecoderLayer", "capture_hook": "examples/sglang/hooks/fw_sglang_draft.py (readers) + examples/sglang/hooks/draft_capture_sglang.py (the capture harness: facts/draft.json + the steps evidence), shim examples/sglang_dsa_draft/sglang_draft (WRITTEN FOR SGLang ca4bedfffa)", "control_bodies": "examples/sglang/control_bodies_sglang.py DRAFT_CONTROL_BODIES"}
+ },
+ "phases_supported": ["draft_extend", "draft_decode"],
+ "call": {
+  "args": ["input_embeds", "hidden_prev", "positions", "seed_topk?"],
+  "_args_note": "the composed callable (entry + layer, DRAFTER_DESIGN 4): e = the native embedding of the step's tokens, h = spec_info.hidden_states; forward_batch is a framework argument. seed_topk only in draft_decode with seed reuse",
+  "order": "declared",
+  "kwargs_only": false,
+  "framework_args": {"sglang": ["forward_batch"]},
+  "aliases": {},
+  "returns": "tuple"
+ },
+ "inputs": {
+  "input_embeds": {"role": "stream", "shape": ["T", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true, "meaning": "e: the native embedding of the step's tokens (embed_source target_shared)"},
+  "hidden_prev": {"role": "stream", "shape": ["T", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true, "meaning": "h: draft_extend the target's hidden states of the verify rows; draft_decode the previous draft step's output (facts.draft.hidden.recycle)"},
+  "positions": {"role": "position", "shape": ["T"], "dtype": "int64", "draw": "keep_captured"},
+  "seed_topk": {"role": "deferred", "shape": ["T", "seed_width"], "dtype": "int32", "draw": "keep_captured", "optional": true, "meaning": "draft_decode only: the draft extend's top-k of each request's last accepted row, reused by every chain step (facts.draft.seed); kept captured on random draws: a redrawn index set is a selection no extend made"}
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {"name": "attn_mqa", "path_hint": "decoder.self_attn.attn_mqa (the DRAFT pool, separate from the target's)", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_k", "path_hint": "decoder.self_attn.attn_mqa.index_k (the DRAFT pool; written by draft_extend only when the seed is reused)", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"}
+  ],
+  "shared_state": [],
+  "deferred_state": {"inputs": {"seed_topk": ["T", "seed_width"]}, "outputs_pair": {}, "producer": "the draft_extend of the same cycle (its seed_out, gathered at the last accepted row of each request)", "optional": true},
+  "in_place": {"may_write": ["hidden_prev"], "must_not_write": ["seed_topk"]}
+ },
+ "outputs": [
+  {"name": "hidden_states", "shape_like": "hidden_prev", "compare": {"rule": "decoder_branch"}},
+  {"name": "residual", "shape_like": "hidden_prev", "compare": {"rule": "decoder_residual"}},
+  {"name": "seed_out", "optional": true, "shape": ["T", "seed_width"], "dtype": "int32", "compare": {"rule": "index_set", "via": "compare.topk_out"}, "_note": "draft_extend only: the layer's top-k the extend hands over as the seed (exact index set)"}
+ ],
+ "outputs_derived": [],
+ "compare": {"form": "decoder_residual", "router": "auto", "index_sets": [], "topk_out": "when_output_present", "_note": "every row is compared, whichever rows the framework returns logits for (DRAFTER_DESIGN 1.3: rejected rows' KV is read later)"},
+ "informativeness": [
+  {"id": "seed_rows_differ", "require": "if 'draft_decode' in task.phases and facts.draft.seed.reuse == true: exists step: phase == 'draft_decode' and num_reqs >= 2 and seed_distinct_rows >= 2", "at": ["capture", "verify"], "hint": "seed_row0 (every request reads row 0) passes when all seed rows are equal: freeze a draft_decode case with R >= 2 and distinct requests"},
+  {"id": "seed_has_pad", "require": "if 'draft_decode' in task.phases and facts.draft.seed.reuse == true: exists step: phase == 'draft_decode' and seed_rows_with_pad >= 1", "at": ["capture"], "hint": "seed_count_by_position is invisible on a full seed: freeze a context below the seed width (e.g. 1024 < 2048)"},
+  {"id": "topk_selecting_step", "require": "exists step: max(seq_lens) > facts.draft.layer.index_topk", "at": ["capture", "verify", "probe"], "hint": "below index_topk every row selects everything: freeze a context above it (e.g. 8192)"},
+  {"id": "entry_norms_differ", "require": "facts.draft.entry.norm_weights_rel > 0.001", "at": ["capture"], "hint": "swap_entry_norms changes nothing when enorm.weight == hnorm.weight"},
+  {"id": "hidden_rows_differ", "require": "exists step: tokens >= 2 and hidden_distinct_rows >= 2", "at": ["capture"], "hint": "hidden_off_by_one (roll h by one row) is invisible when every row of h is the same"}
+ ],
+ "negative_controls": {
+  "required_categories": [
+   {"category": "tp_allreduce", "when": "iface.tp > 1", "_src": "as sglang_dsa_decoder (o_proj / MoE all-reduce of the draft layer)"},
+   {"category": "norm", "when": "iface.norms >= 1", "_src": "as sglang_dsa_decoder"},
+   {"category": "router", "when": "iface.router != null", "_src": "as sglang_dsa_decoder (the draft layer's own MoE router)"},
+   {"category": "kv_scale", "when": "iface.kv_fp8 == true", "_src": "as sglang_dsa_decoder (fp8 MLA latent of the draft pool)"},
+   {"category": "entry_norm", "when": "true", "_src": "DRAFTER_DESIGN 6 swap_entry_norms"},
+   {"category": "rope", "when": "true", "_src": "DRAFTER_DESIGN 6 rope_shift_4096 / rope_shift_1"},
+   {"category": "hidden_align", "when": "true", "_src": "DRAFTER_DESIGN 6 hidden_off_by_one"},
+   {"category": "seed_row", "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true", "_src": "DRAFTER_DESIGN 6 seed_row0"},
+   {"category": "seed_count", "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true", "_src": "DRAFTER_DESIGN 6 seed_count_by_position"},
+   {"category": "seed_fresh", "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true", "_src": "DRAFTER_DESIGN 6 stale_seed"},
+   {"category": "seed_out", "when": "'draft_extend' in task.phases", "_src": "DRAFTER_DESIGN 6 corrupt_seed_out"},
+   {"category": "draft_kv_write", "when": "true", "_src": "DRAFTER_DESIGN 6 skip_draft_kv_write"},
+   {"category": "state:seed_topk", "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true", "record_only": true, "_src": "F-L4 / J-F5 for the declared deferred input (signature S-5). The criteria on it are the categories seed_row / seed_count / seed_fresh above (their controls target deferred_state.seed_topk); record_only so the state:<name> form adds nothing beyond them"}
+  ],
+  "controls": [
+   {"id": "swap_entry_norms", "category": "entry_norm", "target": "param:enorm.weight", "kind": "custom", "params": {"with": "hnorm.weight"}, "checks": ["eager", "random", "sequence"], "required": true, "_src": "body: examples/sglang/control_bodies_sglang.py DRAFT_CONTROL_BODIES['swap_entry_norms'] (the hook's control_body)"},
+   {"id": "seed_row0", "category": "seed_row", "target": "deferred_state.seed_topk", "kind": "custom", "params": {}, "checks": ["eager", "random", "sequence"], "required": true, "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true", "_src": "body: DRAFT_CONTROL_BODIES['seed_row0'] (every seed row replaced by row 0)"},
+   {"id": "seed_count_by_position", "category": "seed_count", "target": "deferred_state.seed_topk", "kind": "custom", "params": {}, "checks": ["sequence", "eager"], "required": true, "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true", "_src": "body: DRAFT_CONTROL_BODIES['seed_count_by_position'] (valid entries min(pos + 1, width) instead of the seed's)"},
+   {"id": "rope_shift_4096", "category": "rope", "target": "input:positions", "kind": "shift", "params": {"amount": 4096}, "checks": ["eager", "random", "sequence"], "required": true},
+   {"id": "rope_shift_1", "category": "rope", "target": "input:positions", "kind": "shift", "params": {"amount": 1}, "checks": ["sequence"], "required": true, "_src": "the realistic draft position bug (P + a - 1 + j off by one); 4096 cannot show it"},
+   {"id": "hidden_off_by_one", "category": "hidden_align", "target": "input:hidden_prev", "kind": "roll", "params": {"dim": 0, "shift": 1}, "checks": ["eager", "sequence"], "required": true},
+   {"id": "stale_seed", "category": "seed_fresh", "target": "deferred_state.seed_topk", "kind": "stale_prev_step", "params": {}, "checks": ["sequence", "graph_replay?"], "required": true, "when": "'draft_decode' in task.phases and facts.draft.seed.reuse == true"},
+   {"id": "corrupt_seed_out", "category": "seed_out", "target": "output:seed_out", "kind": "shift", "params": {"amount": 1}, "checks": ["eager", "random", "sequence"], "required": true, "when": "'draft_extend' in task.phases"},
+   {"id": "skip_draft_kv_write", "category": "draft_kv_write", "target": "pool:attn_mqa", "kind": "skip_write", "params": {"pools": ["attn_mqa", "index_k"]}, "checks": ["sequence"], "required": true, "_src": "the draft pool, every row (rejected rows included); index_k on draft_extend"}
+  ]
+ },
+ "param_aliases": {},
+ "vehicle": {"min_layers_after_target": 0, "_note": "the draft has no layer after it; the vehicle is a pruned target prefix (h) + the draft layer (hidden.vehicle_layers)"},
+ "facts_required": [
+  {"file": "draft.json", "when": "true", "keys": ["entry.form", "entry.pos0_mask", "entry.eps_shared", "entry.eh_proj.tp", "seed.reuse", "logits_rows", "layer.n_routed_experts", "layer.experts_per_tok", "layer.index_topk", "hidden.recycle"], "require": "facts.draft.topk == 1 and facts.draft.ragged == 'static'", "about": "facts/draft.json (interface/schemas/facts.draft.schema.json), read from the live framework by the capture hook"}
+ ],
+ "contract_hints": {"recipes": ["draft_entry_eh", "attn_sparse_latent_sgl", "moe_routed"]},
+ "probe_hints": [
+  {"name": "x_entry", "after": "eh_proj output (the entry), anchored to the captured native eh_proj output", "observe": {"fn": "eh_proj", "site_by": "hook"}, "carries": [], "state_write": false, "why": "J-P2: the entry is its own stage"},
+  {"name": "index_scores", "after": "indexer scores before the top-k (draft_extend)", "observe": {"fn": "decoder.self_attn indexer (score output)", "site_by": "hook"}, "carries": [], "state_write": false, "why": "cut before the discrete top-k"},
+  {"name": "seed", "after": "the seed index set: produced (draft_extend) or consumed (draft_decode)", "observe": {"fn": "seed_out / seed_topk", "site_by": "hook"}, "carries": ["deferred_state.seed_topk"], "state_write": false, "why": "J-P3: the consumer's attention reference needs the consumed rows"},
+  {"name": "kv_write", "after": "draft pool writes (attn_mqa; index_k on draft_extend)", "observe": {"fn": "kv_entries(env, step)", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5"}
+ ],
+ "pitfalls": [
+  "The entry owner's forward runs residual complete_output + shared_head.norm itself (ca4): the adapter runs them natively after the kernel; census never counts them.",
+  "ROCm: _is_cuda is False, so the cat path with TWO RMSNorms (each its own eps) runs, not fused_eh_norm (entry.eps_shared false).",
+  "The seed row of request r is r * Q + a_r - 1 (the last ACCEPTED row), not row 0 and not the last row.",
+  "Every chain step (step 0 too) reuses the extend seed; the seed width is index_topk + index_kpool - 1, never copied from index_topk.",
+  "rot_weight (NPU only) not None: refused by the capture hook."
+ ]
+}

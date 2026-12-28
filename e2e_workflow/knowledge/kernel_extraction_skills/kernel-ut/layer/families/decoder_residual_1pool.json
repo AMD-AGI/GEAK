@@ -1,0 +1,333 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "decoder_residual_1pool",
+ "_s1d_note": "S1d draft. Rows: T13 T14 T15 T18 T20 T21 T22 T23 T24 (families.md \u00a73). Generalises the OLD base harnesses cases_vllm / cases_vllm_mt / cases_sglang / cases_sglang_mt for a layer with ONE KV cache and the classic (positions, hidden_states, residual) -> (hidden_states, residual) interface. Not validated by any code.",
+ "description": "A pre-norm decoder layer of a vLLM or SGLang model whose forward takes (positions, hidden_states, residual) in the framework's own order, returns (hidden_states, residual) (the branch output and the updated residual, OLD compare form decoder_residual, layer_compare.decoder_err:149), and binds exactly ONE KV-like cache: a paged attention cache (MHA / GQA / MQA / MLA latent, bf16 or fp8). Dense MLP or routed MoE (router compared with the near-tie rule). Layer 0 (residual None) is the same family with residual null at layer_index 0.",
+ "applies_to": {
+  "framework": [
+   "vllm",
+   "sglang"
+  ],
+  "model_type": [
+   "*"
+  ],
+  "config_subkeys": [
+   "text_config",
+   "language_config",
+   "llm_config"
+  ],
+  "layer_role": {
+   "name": "decoder_layer_single_cache",
+   "when": [
+    {
+     "facts": "kv.multi_cache",
+     "eq": false
+    }
+   ]
+  },
+  "layer_index_min": 0,
+  "refuse_when": [
+   {
+    "facts": "kv.multi_cache == true",
+    "why": "more than one cache bound to the layer: use decoder_attn_indexer_2pool / dsv4_hc_* or a new family (OLD SGLang MULTI_KV refusal, layer-ut.md OLD :87-90)"
+   },
+   {
+    "facts": "kv.caches[0].kind == 'recurrent'",
+    "why": "a Mamba / GDN state cache: use linear_state_decoder"
+   },
+   {
+    "cfg": "layer_types[j] == 'linear_attention'",
+    "why": "a linear-attention (GDN / Mamba-style) layer: use linear_state_decoder (OLD facts/kv.json carries no cache kind, so the facts refusal above cannot see T16 / T17)"
+   },
+   {
+    "deploy": "framework == 'sglang' and layer uses RadixLinearAttention",
+    "why": "SGLang linear-attention / state-cache layer is refused (QW-I8, layer-ut.md OLD :84-86)"
+   },
+   {
+    "cfg": "indexer_types[j] == 'shared' or index_topk_pattern[j] == 'S'",
+    "why": "a top-k consumer layer reads a model-wide buffer: use dsa_topk_consumer_vllm (GLM-I15, freeze_layer generate refusal, layer-ut.md OLD :783-785)"
+   }
+  ]
+ },
+ "frameworks": {
+  "vllm": {
+   "versions_seen": [
+    "0.32.1rc1.dev602+g5d35",
+    "0.34.1rc1.dev173+g5aea"
+   ],
+   "target_classes": [
+    "Qwen3DecoderLayer",
+    "Qwen3_5DecoderLayer (full-attention kinds)",
+    "MiniMaxM3DecoderLayer",
+    "MiMoV2FlashDecoderLayer"
+   ],
+   "quirks_doc": "references/layer-ut.md \u00a78.1 (vLLM)"
+  },
+  "sglang": {
+   "versions_seen": [
+    "0.5.23.dev20261126+g512127045d",
+    "ca4bedfffa"
+   ],
+   "target_classes": [
+    "Qwen3DecoderLayer",
+    "Qwen3MoeDecoderLayer",
+    "MiniMaxM3DecoderLayer",
+    "Qwen3_5AttentionDecoderLayer"
+   ],
+   "quirks_doc": "references/layer-ut.md \u00a78.2 (SGLang)"
+  }
+ },
+ "phases_supported": [
+  "decode",
+  "target_verify"
+ ],
+ "_phases_note": "target_verify: SGLang only through an MT hook (OLD cases_sglang_mt chain verify, topk 1, static Q, layer-ut.md OLD :272-327); vLLM target_verify through a tv hook (OLD vllm_tv tv1, refused for hybrid models, OLD :335-359). J-P6 (Module B) requires probe_sequences for every frozen phase.",
+ "call": {
+  "args": [
+   "positions",
+   "hidden_states",
+   "residual"
+  ],
+  "order": "from_signature",
+  "kwargs_only": false,
+  "framework_args": {
+   "sglang": [
+    "forward_batch"
+   ],
+   "vllm": []
+  },
+  "aliases": {},
+  "returns": "tuple"
+ },
+ "inputs": {
+  "positions": {
+   "role": "position",
+   "shape": [
+    "T"
+   ],
+   "dtype": "int64",
+   "draw": "keep_captured"
+  },
+  "hidden_states": {
+   "role": "stream",
+   "shape": [
+    "T",
+    "H"
+   ],
+   "dtype": "bf16",
+   "draw": "mined",
+   "clone_before_call": true
+  },
+  "residual": {
+   "role": "residual",
+   "shape": [
+    "T",
+    "H"
+   ],
+   "dtype": "like:hidden_states",
+   "draw": "mined",
+   "clone_before_call": true,
+   "null_when": "layer_index == 0"
+  }
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {
+    "name": "attn",
+    "path_hint": "self_attn.attn | self_attn | attn (the layer's attention cache, facts/kv.json caches[0].path)",
+    "kind": "paged",
+    "fmt": "from_capture",
+    "page_size": "from_capture",
+    "entries_per_block": "from_capture",
+    "layout": "from_capture",
+    "replay": {
+     "rows": "captured",
+     "page_order": "captured_relative"
+    },
+    "compare": "kv_write",
+    "single_cache": true
+   }
+  ],
+  "shared_state": [],
+  "deferred_state": null,
+  "in_place": {
+   "may_write": [
+    "hidden_states",
+    "residual"
+   ],
+   "must_not_write": []
+  }
+ },
+ "outputs": [
+  {
+   "name": "hidden_states",
+   "shape_like": "hidden_states",
+   "compare": {
+    "rule": "decoder_branch"
+   }
+  },
+  {
+   "name": "residual",
+   "shape_like": "hidden_states",
+   "compare": {
+    "rule": "decoder_residual"
+   }
+  }
+ ],
+ "outputs_derived": [],
+ "compare": {
+  "form": "decoder_residual",
+  "router": "auto",
+  "index_sets": [],
+  "topk_out": false
+ },
+ "informativeness": [],
+ "negative_controls": {
+  "required_categories": [
+   {
+    "category": "tp_allreduce",
+    "when": "iface.tp > 1",
+    "_src": "freeze_layer.py:plan_controls:1284 skip_all_reduce when tp > 1"
+   },
+   {
+    "category": "norm",
+    "when": "iface.norms >= 1",
+    "_src": "plan_controls:1284 scale_<norm> x1.5 (max_norms=2); norm_control_plan:1603 negate q/k norm"
+   },
+   {
+    "category": "router",
+    "when": "iface.router != null",
+    "_src": "plan_controls:1284 wrong_experts (roll_rows)"
+   },
+   {
+    "category": "attn_sink",
+    "when": "iface.attention_sink == true",
+    "_src": "plan_controls:1284 drop_attention_sink, SINK_DROP_LOGIT:1162"
+   },
+   {
+    "category": "kv_scale",
+    "when": "iface.kv_fp8 == true",
+    "_src": "plan_controls:1284 wrong_v_scale / wrong_kv_dequant_scale (GLM-I12, control_set 2)"
+   },
+   {
+    "category": "output_gate",
+    "when": "iface.attn_output_gate == true",
+    "_src": "T18 / T24 frozen controls skip_attn_output_gate (hand-written in OLD; family makes it required: stricter, signature U-D5)"
+   },
+   {
+    "category": "tv",
+    "when": "'target_verify' in task.phases and task.vllm_tv is not null",
+    "_src": "vllm_tv pinned controls (verify_freeze _vllm_tv_control_pin: every tv1 task, e.g. a full-attention layer of a hybrid model on the hybrid verify generation, OLD efb9aa57; tv_state not applicable: no state cache on the target layer). MKSYNC"
+   },
+   {
+    "category": "tv_block",
+    "when": "'target_verify' in task.phases and task.framework.name != 'vllm'",
+    "_src": "MKDRAFT3-tv: a control aimed at the SGLang target_verify step itself (R x Q rows a block, causal inside the block); OLD had none for SGLang verify (vLLM: the tv category). Bodies: examples/sglang/control_bodies_sglang.py TV_BLOCK_CONTROL_BODIES; caught only on a target_verify case counts (judge/controls.py PHASE_AIMED). Stricter-only"
+   }
+  ],
+  "controls": [
+   {
+    "id": "tv_block_pos0",
+    "category": "tv_block",
+    "target": "framework:self_attn.positions",
+    "kind": "shift",
+    "params": {
+     "amount": "-(row index j of the row inside its verify block): every row gets its block's first position P_r"
+    },
+    "checks": [
+     "eager",
+     "sequence"
+    ],
+    "required": false,
+    "when": "'target_verify' in task.phases and task.framework.name != 'vllm'",
+    "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_pos0'] (positions of self_attn rewritten on a target_verify batch); required: false = the requirement is the category (at least one tv_block control caught on a target_verify case)"
+   },
+   {
+    "id": "tv_block_skip_last_slot",
+    "category": "tv_block",
+    "target": "pool:attn",
+    "kind": "skip_write",
+    "params": {
+     "rows": "the last row of each verify block (out_cache_loc[r*Q + Q-1]) of every token-row pool kv_rows names"
+    },
+    "checks": [
+     "sequence"
+    ],
+    "required": false,
+    "when": "'target_verify' in task.phases and task.framework.name != 'vllm'",
+    "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_skip_last_slot'] (rows restored after the attention; a later accept-all step reads them)"
+   }
+  ]
+ },
+ "param_aliases": {},
+ "vehicle": {
+  "min_layers_after_target": 0,
+  "by_framework": {
+   "sglang": 1
+  },
+  "_src": "layer-ut.md OLD :697-699 (SGLang cut keeps layer L+1)"
+ },
+ "facts_required": [],
+ "contract_hints": {
+  "recipes": [
+   "attn_qkv_paged",
+   "attn_mla",
+   "dense_mlp",
+   "dense_mlp_split",
+   "moe_routed"
+  ]
+ },
+ "probe_hints": [
+  {
+   "name": "attn_out",
+   "after": "self-attention output before the residual add (pre o_proj all-reduce or post, agent's cut)",
+   "observe": {
+    "fn": "self_attn (module output)",
+    "site_by": "meta.stage_boundaries_captured contains self_attn | attn"
+   },
+   "carries": [],
+   "state_write": false,
+   "why": "first observed boundary; anchors J-P2 for every attention stage"
+  },
+  {
+   "name": "kv_write",
+   "after": "current token's KV row write",
+   "observe": {
+    "fn": "kv_entries(env, step)['attn']",
+    "site_by": "hook kv_entries"
+   },
+   "carries": [],
+   "state_write": true,
+   "why": "J-P5: state writes are ports; the multi-step probe compares them (docs/direct_layer.md:86-90, task C)"
+  },
+  {
+   "name": "mlp_in",
+   "after": "post_attention_layernorm output",
+   "observe": {
+    "fn": "post_attention_layernorm",
+    "site_by": "meta.stage_boundaries_captured"
+   },
+   "carries": [],
+   "state_write": false,
+   "why": "observed natively in every OLD row of this family"
+  },
+  {
+   "name": "router_logits",
+   "after": "router gate GEMM (MoE layers)",
+   "observe": {
+    "fn": "mlp.gate | block_sparse_moe.gate",
+    "site_by": "meta.compare.router.module"
+   },
+   "carries": [],
+   "state_write": false,
+   "why": "cut around every discrete decision (docs/direct_layer.md:271-277): the local reference recomputes the selection from the kernel's own logits"
+  }
+ ],
+ "pitfalls": [
+  "AITER kernels with atomic accumulation make the native irreproducible (DS-I1, GLM-I10, QW-I9, MM-I3): freeze a NEW task with the AITER-off env recorded in meta.regime.env (USER_DECISIONS F7); never widen a noise ratio.",
+  "vLLM multimodal wrappers serve text layers as language_model.model.layers.<i>: locate() must use the served prefix, else quantized modules are built unquantized (QW-I1 / MM-I9).",
+  "Qwen3.5 full-attention kinds need ~45 GB refs books per rank (QW-I3): set MK_RANK_MAX_FILE_MB from the run log.",
+  "Layer 0 runs residual=None: the representative of a multi-layer kind is never layer 0 (layer-ut.md OLD :73-77)."
+ ]
+}

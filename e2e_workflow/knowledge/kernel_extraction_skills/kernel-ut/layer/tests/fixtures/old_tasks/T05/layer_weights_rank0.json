@@ -1,0 +1,473 @@
+{
+ "params": {
+  "hc_attn_fn": [
+   [
+    24,
+    16384
+   ],
+   "float32",
+   [
+    16384,
+    1
+   ]
+  ],
+  "hc_ffn_fn": [
+   [
+    24,
+    16384
+   ],
+   "float32",
+   [
+    16384,
+    1
+   ]
+  ],
+  "hc_attn_base": [
+   [
+    24
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "hc_ffn_base": [
+   [
+    24
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "hc_attn_scale": [
+   [
+    3
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "hc_ffn_scale": [
+   [
+    3
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "self_attn.attn_sink": [
+   [
+    64
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "self_attn.wqkv_a.weight": [
+   [
+    1536,
+    4096
+   ],
+   "float8_e4m3fnuz",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.wqkv_a.weight_scale_inv": [
+   [
+    12,
+    32
+   ],
+   "float32",
+   [
+    32,
+    1
+   ]
+  ],
+  "self_attn.q_norm.weight": [
+   [
+    1024
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.wq_b.weight": [
+   [
+    16384,
+    1024
+   ],
+   "float8_e4m3fnuz",
+   [
+    1024,
+    1
+   ]
+  ],
+  "self_attn.wq_b.weight_scale_inv": [
+   [
+    128,
+    8
+   ],
+   "float32",
+   [
+    8,
+    1
+   ]
+  ],
+  "self_attn.kv_norm.weight": [
+   [
+    512
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.wo_a.weight": [
+   [
+    4096,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.wo_b.weight": [
+   [
+    4096,
+    4096
+   ],
+   "float8_e4m3fnuz",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.wo_b.weight_scale_inv": [
+   [
+    32,
+    32
+   ],
+   "float32",
+   [
+    32,
+    1
+   ]
+  ],
+  "self_attn.compressor.ape": [
+   [
+    4,
+    1024
+   ],
+   "float32",
+   [
+    1024,
+    1
+   ]
+  ],
+  "self_attn.compressor.wkv_gate.weight": [
+   [
+    2048,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.compressor.norm.weight": [
+   [
+    512
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "self_attn.indexer.wq_b.weight": [
+   [
+    8192,
+    1024
+   ],
+   "float8_e4m3fnuz",
+   [
+    1024,
+    1
+   ]
+  ],
+  "self_attn.indexer.wq_b.weight_scale_inv": [
+   [
+    64,
+    8
+   ],
+   "float32",
+   [
+    8,
+    1
+   ]
+  ],
+  "self_attn.indexer.weights_proj.weight": [
+   [
+    64,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.indexer.compressor.ape": [
+   [
+    4,
+    256
+   ],
+   "float32",
+   [
+    256,
+    1
+   ]
+  ],
+  "self_attn.indexer.compressor.wkv_gate.weight": [
+   [
+    512,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "self_attn.indexer.compressor.norm.weight": [
+   [
+    128
+   ],
+   "float32",
+   [
+    1
+   ]
+  ],
+  "self_attn.attn_mqa.k_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "self_attn.attn_mqa.v_scale": [
+   [],
+   "float32",
+   []
+  ],
+  "mlp.gate.weight": [
+   [
+    256,
+    4096
+   ],
+   "bfloat16",
+   [
+    4096,
+    1
+   ]
+  ],
+  "mlp.experts.w13_weight": [
+   [
+    257,
+    2048,
+    2048
+   ],
+   "uint8",
+   [
+    4194304,
+    1,
+    2048
+   ]
+  ],
+  "mlp.experts.w2_weight": [
+   [
+    257,
+    512,
+    4096
+   ],
+   "uint8",
+   [
+    2097152,
+    1,
+    512
+   ]
+  ],
+  "mlp.experts.w13_weight_scale_inv": [
+   [
+    257,
+    128,
+    2048
+   ],
+   "uint8",
+   [
+    262144,
+    1,
+    128
+   ]
+  ],
+  "mlp.experts.w2_weight_scale_inv": [
+   [
+    257,
+    32,
+    4096
+   ],
+   "uint8",
+   [
+    131072,
+    1,
+    32
+   ]
+  ],
+  "mlp.topk.tid2eid": [
+   [
+    129280,
+    6
+   ],
+   "int32",
+   [
+    6,
+    1
+   ]
+  ],
+  "input_layernorm.weight": [
+   [
+    4096
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "post_attention_layernorm.weight": [
+   [
+    4096
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ]
+ },
+ "buffers": {
+  "self_attn.freqs_cis": [
+   [
+    1048576,
+    32
+   ],
+   "complex64",
+   [
+    32,
+    1
+   ]
+  ],
+  "self_attn.cos_cache": [
+   [
+    1048576,
+    1,
+    1,
+    32
+   ],
+   "bfloat16",
+   [
+    32,
+    32,
+    32,
+    1
+   ]
+  ],
+  "self_attn.sin_cache": [
+   [
+    1048576,
+    1,
+    1,
+    32
+   ],
+   "bfloat16",
+   [
+    32,
+    32,
+    32,
+    1
+   ]
+  ],
+  "self_attn.rotary_emb.cos_cache": [
+   [
+    1048576,
+    1,
+    1,
+    32
+   ],
+   "bfloat16",
+   [
+    32,
+    32,
+    32,
+    1
+   ]
+  ],
+  "self_attn.rotary_emb.sin_cache": [
+   [
+    1048576,
+    1,
+    1,
+    32
+   ],
+   "bfloat16",
+   [
+    32,
+    32,
+    32,
+    1
+   ]
+  ]
+ },
+ "attrs": {
+  "_input_layernorm_weight_bf16": [
+   [
+    4096
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "_post_attention_layernorm_weight_bf16": [
+   [
+    4096
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn._attn_sink_local": [
+   [
+    64
+   ],
+   "float32",
+   [
+    1
+   ]
+  ]
+ },
+ "deep": {},
+ "layer_class": "sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer",
+ "aliases": {
+  "self_attn.compressor.freqs_cis": "self_attn.freqs_cis",
+  "self_attn.indexer.freqs_cis": "self_attn.freqs_cis",
+  "self_attn.indexer.compressor.freqs_cis": "self_attn.freqs_cis"
+ },
+ "nbytes": 2366533344
+}

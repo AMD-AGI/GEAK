@@ -1,0 +1,99 @@
+{
+  "ok": true,
+  "layer_tol": 0.3947073794072011,
+  "margin_tol": 1.1841221382216032,
+  "problems": [],
+  "margin_proven": false,
+  "derivation": {
+    "derived": 0.4142971303030819,
+    "measured": 0.09867684485180027,
+    "noise": 0.0,
+    "rule": "min(derived, max(4*measured, 4*noise)); every control still fails at least one check at 3*layer_tol",
+    "noise_from": "meta.numerics.baseline_noise"
+  },
+  "measured_worst": {
+    "step": 34,
+    "rank": 0,
+    "output": "layer (decoder_residual)"
+  },
+  "cases": 35,
+  "recorded_at_tol": 0.394707,
+  "written": true,
+  "weak_controls": {},
+  "recovered_interrupted_calibrate": false,
+  "all_steps": true,
+  "refs_sha": {
+    "stages.json": "f3a6adb690566aeeee72c1ad857b740e867bfe1d2befcdfc1604d5ebf82a227f",
+    "ref_stages.py": "7a135f72650b433a3b1befbfe3f0981557b78bbc06abbee7dfcb8deead64369a"
+  },
+  "margin": "offline: the per-case errors Freeze recorded (decoder_residual: independent of the tol)",
+  "caught_at_margin": {
+    "negate_self_attn_kv_a_layernorm": [
+      "eager",
+      "sequence"
+    ],
+    "negate_self_attn_q_a_layernorm": [
+      "eager",
+      "graph_replay",
+      "random",
+      "sequence"
+    ],
+    "scale_input_layernorm": [
+      "eager",
+      "sequence"
+    ],
+    "scale_post_attention_layernorm": [
+      "eager",
+      "graph_replay",
+      "random",
+      "sequence"
+    ],
+    "skip_all_reduce": [
+      "eager",
+      "graph_replay",
+      "random",
+      "sequence"
+    ],
+    "wrong_experts": [
+      "eager",
+      "graph_replay",
+      "random",
+      "sequence"
+    ]
+  },
+  "rerecord": "offline",
+  "controls_before": {
+    "negate_self_attn_kv_a_layernorm": 0.43281,
+    "negate_self_attn_q_a_layernorm": 0.8747,
+    "scale_input_layernorm": 0.46095,
+    "scale_post_attention_layernorm": 1.03269,
+    "skip_all_reduce": 1.01947,
+    "wrong_experts": 0.43302
+  },
+  "controls_after": {
+    "negate_self_attn_kv_a_layernorm": 0.43281,
+    "negate_self_attn_q_a_layernorm": 0.8747,
+    "scale_input_layernorm": 0.46095,
+    "scale_post_attention_layernorm": 1.03269,
+    "skip_all_reduce": 1.01947,
+    "wrong_experts": 0.43302
+  },
+  "checks_changed": {},
+  "opt_in": {
+    "env": {
+      "MK_SMOKE_REF_HOLDER": "1"
+    },
+    "source": {
+      "MK_SMOKE_REF_HOLDER": "profile"
+    }
+  },
+  "t0fix_profile": {
+    "profile": "option1",
+    "implied": [
+      "MK_CONTRACT_T0FIX",
+      "MK_SMOKE_CMD_TIMING",
+      "MK_SMOKE_REF_HOLDER",
+      "MK_STAGE_T0FIX"
+    ]
+  }
+}

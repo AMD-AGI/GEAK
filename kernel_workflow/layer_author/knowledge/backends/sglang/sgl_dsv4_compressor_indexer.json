@@ -1,0 +1,804 @@
+{
+ "schema": 1,
+ "framework": "sglang",
+ "backend": "sgl_dsv4_compressor_indexer",
+ "identify": {
+  "method": "sglang.srt.layers.attention.dsv4.compressor.Compressor (self_attn.compressor, head_dim 512; self_attn.indexer.compressor, head_dim 128) -> compressor_v2.forward_unified; sglang.srt.layers.attention.dsv4.indexer.C4Indexer -> forward_c4_indexer",
+  "note": "knowledge table without a template (D2): the KV compressor (op compress) and the C4 lightning indexer top-k (op index_topk) of SGLang 5d9c DeepSeek-V4 on gfx942; recipes cite it by this literal id."
+ },
+ "source": {
+  "repo": "sglang",
+  "commit": "5d9c956f8e",
+  "read_on": "2026-12-04",
+  "external": "aiter 2bb549102 (source copy $R/src/aiter_2bb549102; installed in w3-dsv4p as amd-aiter 0.1.26.dev0+g2bb549102)",
+  "installed": "w3-dsv4p: sglang 0.0.0+g5d9c956f8e (editable checkout of 5d9c956f8e), amd-aiter 0.1.26.dev0+g2bb549102"
+ },
+ "ops": {
+  "compress": {
+   "template": null,
+   "native_sources": [
+    {
+     "file": "sglang/srt/layers/attention/dsv4/compressor.py",
+     "symbol": "Compressor",
+     "role": "wkv_gate (bf16, aiter tgemm), ape (hotfix layout), fp32 norm"
+    },
+    {
+     "file": "sglang/srt/layers/attention/dsv4/compressor_v2.py",
+     "symbol": "forward_unified",
+     "role": "decode / verify compress plans and the unified store"
+    },
+    {
+     "file": "sglang/kernels/ops/attention/dsv4/compress.py",
+     "symbol": "compress_forward, compress_norm_rope_store",
+     "role": "pooling kernels (c4_v2 / c128_v2) and the norm + rope + store kernel (fused_norm_rope_v2)"
+    },
+    {
+     "file": "sglang/kernels/ops/attention/dsv4/metadata_kernel.py",
+     "symbol": "c4_out_loc / c128_out_loc",
+     "role": "write locations (junk row when no group closes)"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    },
+    "compress_ratio": {
+     "how": "config compress_ratios[layer] (4 / 128; 0 = no compressor)",
+     "default": "0"
+    },
+    "state_dtype": {
+     "how": "env SGLANG_DSV4_COMPRESS_STATE_DTYPE (default float32)",
+     "default": "'float32'"
+    },
+    "online_c128": {
+     "how": "the online c128 state pool (forced off on HIP)",
+     "default": "False"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'"
+   },
+   "op_params": {},
+   "out_of_scope": [
+    {
+     "when": "gfx95",
+     "why": "gfx95x: the fp8 two-pool unified KV, the fused fp8 verify store, the FlyDSL / asm decode, the mxfp8 wo_a, the fp4 indexer and the fused cross-layer mHC are the gfx95 paths (fact gfx95_paths); this table states gfx942 values only (every arch-dependent ref value lists gfx942 alone)"
+    },
+    {
+     "when": "gfx != 'gfx942' and not gfx95",
+     "why": "read for gfx942 (MI300X, the deployed W3 serve) only; another arch is not described (an unrecorded arch, gfx '', counts as another arch: fail closed)"
+    },
+    {
+     "when": "compress_ratio not in [4, 128]",
+     "why": "no compressor (ratio 0, draft / NextN layers) or a V4.1 low ratio: not this op"
+    },
+    {
+     "when": "state_dtype != 'float32'",
+     "why": "a non-fp32 compress state (SGLANG_DSV4_COMPRESS_STATE_DTYPE) is not read"
+    },
+    {
+     "when": "online_c128",
+     "why": "the online c128 state pool is off on HIP (fact online_c128_hip_off); not modelled"
+    }
+   ],
+   "facts": [
+    {
+     "id": "proj",
+     "claim": "kv_score = wkv_gate(x): with SGLANG_USE_AITER and a bf16 weight aiter tgemm.mm(x, w, otype=bf16).float() (bf16-rounded, then fp32); otherwise linear_bf16_fp32. wkv_gate is hidden -> 2 * coff * head_dim, bf16",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/compressor.py:63-75",
+      "sglang/srt/layers/attention/dsv4/compressor.py:159-166"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; compressor.py:60-170 re-read"
+    },
+    {
+     "id": "ape",
+     "claim": "ape is an fp32 parameter [ratio, coff * head_dim]; for ratio 4 (overlap) the load-time hotfix re-lays it as cat(chunk(ape, 2, -1), dim 0).view(ratio, -1) ('halves_hotfix'); ratio 128 keeps it plain. The ape is added to the score in fp32 at pool time",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/compressor.py:63-66",
+      "sglang/srt/layers/attention/dsv4/compressor.py:115-127",
+      "sglang/kernels/jit/csrc/deepseek_v4/c4_v2.cuh:173-178",
+      "sglang/kernels/jit/csrc/deepseek_v4/c128_v2.cuh:171-176",
+      "sglang/kernels/ops/attention/dsv4/compress.py:437-440"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; compressor.py:115-127 and c128_v2.cuh:160-178 re-read"
+    },
+    {
+     "id": "state",
+     "claim": "State ring rows hold the RAW kv_score row (no ape) as fp32: [kv_ovl | kv_cur | sc_ovl | sc_cur] for ratio 4 (coff 2), [kv | sc] for ratio 128; SGLANG_DSV4_COMPRESS_STATE_DTYPE defaults to float32",
+     "source": [
+      "sglang/kernels/jit/csrc/deepseek_v4/c4_v2.cuh:66-75",
+      "sglang/kernels/jit/csrc/deepseek_v4/c4_v2.cuh:222-240",
+      "sglang/srt/environ.py:1709",
+      "sglang/srt/mem_cache/kv_cache_configurator.py:146-155"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "state_ring",
+     "claim": "The state ring has 16 (ratio 4) / 256 (ratio 128) rows per request under speculation, 8 / 128 otherwise; the online c128 state is off on HIP",
+     "source": [
+      "sglang/srt/mem_cache/deepseek_v4_memory_pool.py:51",
+      "sglang/srt/mem_cache/deepseek_v4_memory_pool.py:61-82"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "pool_c4",
+     "claim": "Ratio 4: per element a softmax over 8 rows (the previous group's overlap half and the current group), score + ape in fp32, __expf, sum(kv * e) / sum(e) in fp32; the first group's overlap half is kv 0, score -FLT_MAX",
+     "source": [
+      "sglang/kernels/jit/csrc/deepseek_v4/c4_v2.cuh:79-220"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "pool_c128",
+     "claim": "Ratio 128: the same per-element softmax over 128 rows, reduced in two levels: per warp max / sum of exp / sum of kv * exp over its rows, then the warps' partials combined with exp(local max - global max) rescaling; fp32 out",
+     "source": [
+      "sglang/kernels/jit/csrc/deepseek_v4/c128_v2.cuh:160-245"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; c128_v2.cuh:160-245 re-read"
+    },
+    {
+     "id": "norm_rope_store",
+     "claim": "The pooled fp32 kv is RMSNorm'd (eps rms_norm_eps; the norm weight, fp32, cast to the pooled kv dtype = fp32), roped (GPT-J, last 64 dims) at position seq_len - ratio (group start) with the fp32 freqs_cis, and on gfx942 stored as a bf16 row of 512 into unified row swa_pages + c{r}_out_loc",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/compressor_v2.py:35-48",
+      "sglang/srt/layers/attention/dsv4/compressor_v2.py:200-225",
+      "sglang/kernels/ops/attention/dsv4/compress.py:490-546",
+      "sglang/srt/layers/attention/dsv4/compressor.py:76-78",
+      "sglang/kernels/jit/csrc/deepseek_v4/fused_norm_rope_v2.cuh:450-533"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; compressor_v2.py:30-48, 200-225 and compress.py:490-546 re-read"
+    },
+    {
+     "id": "write_loc",
+     "claim": "c{r}_out_loc = raw_out_loc // r when seq_len % r == 0, else 0: a decode step that closes no group writes a junk row to swa_pages + 0 (ignored by the capture)",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/metadata_kernel.py:93-118",
+      "sglang/srt/layers/attention/dsv4/compressor_v2.py:331-341"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "verify_plan",
+     "claim": "Verify runs the compressor with a CompressorPrefillPlan over the Q rows (every in-block group end is written); decode with a CompressorDecodePlan",
+     "source": [
+      "sglang/srt/layers/attention/deepseek_v4_backend_hip_radix.py:1251-1281",
+      "sglang/srt/layers/attention/dsv4/compressor_v2.py:441-451"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "order",
+     "claim": "Within one attention call: the indexer (with its own compressor), then the core compressor, then the attention (verify: the SWA store of all Q rows first)",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/indexer.py:589-597",
+      "sglang/srt/models/deepseek_v4.py:2368-2391"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "index_key",
+     "claim": "Indexer compressor (head_dim 128): after norm + rope a 128-point Sylvester Hadamard times rsqrt(128); scale = max(1e-4, amax) / kFP8E4M3Max (224 on fnuz builds) as fp32, not a power of two; fnuz bytes in a 16x16 preshuffled page of 64 entries, the fp32 scales after the data (128 * 64 + t * 4). The capture records the page de-shuffled (logical rows of 128 fp8 bytes + 4 scale bytes)",
+     "source": [
+      "sglang/kernels/jit/csrc/deepseek_v4/fused_norm_rope_v2.cuh:68",
+      "sglang/kernels/jit/csrc/deepseek_v4/fused_norm_rope_v2.cuh:136-233",
+      "sglang/kernels/jit/include/sgl_kernel/type.cuh:343-356",
+      "sglang/srt/layers/attention/dsa/utils.py:34-68",
+      "sglang/srt/layers/attention/dsa/utils.py:150"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "online_c128_hip_off",
+     "claim": "The online c128 compress state is forced off on HIP",
+     "source": [
+      "sglang/srt/mem_cache/deepseek_v4_memory_pool.py:51"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "gfx95_paths",
+     "claim": "On gfx95x the DSv4 HIP path differs from gfx942: SGLANG_DSV4_UNIFIED_KV_FP8 selects an fp8 two-pool unified KV (e4m3 + E8M0 tile scales; gfx942 falls back to the bf16 pool), the verify step stores fp8 in the fused kernel, the decode may take FlyDSL / asm kernels, wo_a may run as an mxfp8 GEMM, and the fp4 indexer exists; none is modelled",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/env_gate.py:18-35",
+      "sglang/srt/models/deepseek_v4.py:2053-2061",
+      "sglang/srt/models/deepseek_v4.py:2215-2216",
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/runtime.py:571-748",
+      "sglang/srt/models/deepseek_v4.py:2701-2734",
+      "sglang/srt/arg_groups/serving_hook.py:443-449"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; env_gate.py:18-35 re-read"
+    }
+   ],
+   "ref": {
+    "note": "D2/D3 interface: the compressor's reference parameters (keys = union of PLAN_D2 2.2 and PLAN_D3 3, RECONCILE_D R2). Tensor names are relative to the compressor module.",
+    "tensors": {
+     "value": {
+      "proj": "wkv_gate.weight",
+      "ape": "ape",
+      "norm": "norm.weight",
+      "state": "state_cache"
+     },
+     "facts": [
+      "proj",
+      "ape",
+      "state"
+     ]
+    },
+    "ratios": {
+     "value": {
+      "4": {
+       "coff": 2,
+       "overlap": true,
+       "state_ring_spec": 16
+      },
+      "128": {
+       "coff": 1,
+       "overlap": false,
+       "state_ring_spec": 256
+      }
+     },
+     "facts": [
+      "ape",
+      "state_ring"
+     ]
+    },
+    "overlap_ratios": {
+     "value": [
+      4
+     ],
+     "facts": [
+      "ape",
+      "pool_c4"
+     ]
+    },
+    "proj_fmt": {
+     "value": "bf16",
+     "facts": [
+      "proj"
+     ],
+     "note": "bf16-rounded GEMM output, then fp32 (PLAN_D2's 'bf16_then_fp32')"
+    },
+    "state_format": {
+     "value": "sglang_dsv4_state_fp32",
+     "facts": [
+      "state"
+     ],
+     "note": "the capture's spec.cache_dtype_str of the state rings (RECONCILE_D R1)"
+    },
+    "state_fmt": {
+     "value": "fp32",
+     "facts": [
+      "state"
+     ]
+    },
+    "state_holds": {
+     "value": "raw",
+     "facts": [
+      "state"
+     ]
+    },
+    "ape_layout": {
+     "value": {
+      "4": "halves_hotfix",
+      "128": "plain"
+     },
+     "facts": [
+      "ape"
+     ]
+    },
+    "softmax": {
+     "value": "per_element_fp32_expf",
+     "facts": [
+      "pool_c4",
+      "pool_c128"
+     ]
+    },
+    "first_group": {
+     "value": {
+      "kv": 0.0,
+      "score": "-FLT_MAX"
+     },
+     "facts": [
+      "pool_c4"
+     ]
+    },
+    "c128_order": {
+     "value": "two_level_warp_partials",
+     "facts": [
+      "pool_c128"
+     ]
+    },
+    "norm_weight_fmt": {
+     "value": "fp32",
+     "facts": [
+      "norm_rope_store"
+     ]
+    },
+    "rope_at": {
+     "value": "group_start",
+     "facts": [
+      "norm_rope_store"
+     ]
+    },
+    "rope_pos": {
+     "value": "group_start",
+     "facts": [
+      "norm_rope_store"
+     ]
+    },
+    "rope_table": {
+     "value": "fp32_freqs",
+     "facts": [
+      "norm_rope_store"
+     ]
+    },
+    "rope_table_fmt": {
+     "value": "fp32",
+     "facts": [
+      "norm_rope_store"
+     ]
+    },
+    "record_fmt": {
+     "value": {
+      "gfx942": "bf16"
+     },
+     "facts": [
+      "norm_rope_store"
+     ]
+    },
+    "junk_row": {
+     "value": "swa_pages+0",
+     "facts": [
+      "write_loc"
+     ]
+    },
+    "index_key": {
+     "value": {
+      "hadamard": true,
+      "fmt": "fp8_e4m3fnuz",
+      "fp8_max": 224.0,
+      "scale": "fp32",
+      "amax_floor": 0.0001,
+      "scale_rule": "amax_over_max"
+     },
+     "facts": [
+      "index_key"
+     ]
+    }
+   }
+  },
+  "index_topk": {
+   "template": null,
+   "native_sources": [
+    {
+     "file": "sglang/srt/layers/attention/dsv4/indexer.py",
+     "symbol": "C4Indexer, forward_c4_indexer, _aiter_fp8_paged_mqa_logits",
+     "role": "index q (wq_b + rope + Hadamard + fp8), head weights, logits and top-k"
+    },
+    {
+     "file": "sglang/kernels/ops/attention/dsv4/elementwise.py",
+     "symbol": "fused_q_indexer_rope_hadamard_quant",
+     "role": "the index query quant"
+    },
+    {
+     "file": "sglang/kernels/ops/attention/dsv4/topk.py",
+     "symbol": "topk_transform_paged_v2",
+     "role": "top-k selection over the compressed entries"
+    },
+    {
+     "external": "aiter 2bb549102:aiter/ops/triton/attention/pa_mqa_logits.py:470-660",
+     "symbol": "deepgemm_fp8_paged_mqa_logits",
+     "role": "the fp8 paged MQA logits"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    },
+    "fp4_indexer": {
+     "how": "server arg enable_deepseek_v4_fp4_indexer",
+     "default": "False"
+    },
+    "use_aiter": {
+     "how": "SGLANG_USE_AITER of the deployment (facts sglang_use_aiter)",
+     "default": "False"
+    },
+    "preshuffle_disabled": {
+     "how": "env SGLANG_DSA_HIP_DISABLE_PRESHUFFLE",
+     "default": "False"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'"
+   },
+   "op_params": {},
+   "out_of_scope": [
+    {
+     "when": "gfx95",
+     "why": "gfx95x: the fp8 two-pool unified KV, the fused fp8 verify store, the FlyDSL / asm decode, the mxfp8 wo_a, the fp4 indexer and the fused cross-layer mHC are the gfx95 paths (fact gfx95_paths); this table states gfx942 values only (every arch-dependent ref value lists gfx942 alone)"
+    },
+    {
+     "when": "gfx != 'gfx942' and not gfx95",
+     "why": "read for gfx942 (MI300X, the deployed W3 serve) only; another arch is not described (an unrecorded arch, gfx '', counts as another arch: fail closed)"
+    },
+    {
+     "when": "fp4_indexer",
+     "why": "the fp4 indexer (gfx95 only; raises on gfx942, fact fp4_gfx95) is not modelled"
+    },
+    {
+     "when": "not use_aiter",
+     "why": "without SGLANG_USE_AITER the index keys are not preshuffled and the logits / top-k path differs (fact dispatch): not read"
+    },
+    {
+     "when": "preshuffle_disabled",
+     "why": "row-major index keys (SGLANG_DSA_HIP_DISABLE_PRESHUFFLE) are not modelled"
+    }
+   ],
+   "facts": [
+    {
+     "id": "dispatch",
+     "claim": "The DSv4 HIP model hook sets SGLANG_OPT_USE_AITER_INDEXER, SGLANG_FP8_PAGED_MQA_LOGITS_TORCH and SGLANG_OPT_USE_TOPK_V2: the C4 indexer scores with aiter deepgemm_fp8_paged_mqa_logits and selects with topk_transform_paged_v2",
+     "source": [
+      "sglang/srt/arg_groups/model_hook.py:495-507",
+      "sglang/srt/layers/attention/dsv4/indexer.py:866-869",
+      "sglang/srt/layers/attention/dsv4/indexer.py:901-905",
+      "sglang/srt/layers/attention/dsv4/indexer.py:148-185"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; model_hook.py:495-507 re-read"
+    },
+    {
+     "id": "q_quant",
+     "claim": "Index query: q = indexer.wq_b(q_lora bf16) [T, 64, 128] (fp8 block linear, bf16 out); then per token and head rope (fp32 freqs_cis) on the last 64 dims, the 128-point Hadamard, scale = max(1e-4, amax) / 448, q8 = e4m3fn(clamp(x * (1 / scale), +-448)) (OCP e4m3fn on every arch, RNE software convert)",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/indexer.py:1229-1241",
+      "sglang/kernels/aot/csrc/elementwise/dsv4_norm_rope.cu:94-152",
+      "sglang/kernels/aot/csrc/elementwise/dsv4_norm_rope.cu:185-262",
+      "sglang/kernels/ops/attention/dsv4/elementwise.py:238-259"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "weights",
+     "claim": "Head weights = weights_proj(x) in bf16 (unscaled, ReplicatedLinear 7168 -> 64); the q-quant kernel folds weight_scale = softmax_scale * n_heads ** -0.5 = 128 ** -0.5 * 64 ** -0.5 and the q scale into fp32 weights: fp32(fp32(w * weight_scale) * q_scale)",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/indexer.py:1175-1196",
+      "sglang/srt/layers/attention/dsv4/indexer.py:1216",
+      "sglang/srt/layers/attention/dsv4/indexer.py:1242-1244",
+      "sglang/kernels/aot/csrc/elementwise/dsv4_norm_rope.cu:216-262"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; indexer.py:1154-1250 (weight_scale) re-read"
+    },
+    {
+     "id": "k_record",
+     "claim": "Index key record: 128 fp8 (e4m3fnuz on gfx942) bytes + an fp32 scale (= max(1e-4, amax) / 224) after the Hadamard; 64 entries per page (page_size 256 / ratio 4), 16x16 preshuffled when aiter_can_use_preshuffle_paged_mqa() (SGLANG_USE_AITER and Triton >= 3.5); the capture records the page de-shuffled (logical [64, 132] rows)",
+     "source": [
+      "sglang/kernels/jit/csrc/deepseek_v4/fused_norm_rope_v2.cuh:68",
+      "sglang/kernels/jit/csrc/deepseek_v4/fused_norm_rope_v2.cuh:156-233",
+      "sglang/kernels/jit/include/sgl_kernel/type.cuh:343-356",
+      "sglang/srt/layers/attention/dsa/utils.py:34-68",
+      "sglang/srt/layers/attention/dsa/utils.py:150"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "k_read",
+     "claim": "aiter views the key bytes as dtypes.fp8 (e4m3fnuz on gfx942) and the scale bytes as fp32",
+     "external": [
+      "aiter 2bb549102:aiter/ops/triton/attention/pa_mqa_logits.py:470-560"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; pa_mqa_logits.py:520-560 re-read"
+    },
+    {
+     "id": "logits_formula",
+     "claim": "logit[n] = sum over heads of w_h * maximum(q8_h . k8_n * kscale_n, 0) (dot, then the key scale, then the relu, then the head weight; the -inf mask past the context); next_n 1: every verify row is its own batch row with context (p + 1) // 4",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/indexer.py:148-185"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/ops/triton/_triton_kernels/attention/pa_mqa_logits.py:419-520",
+      "aiter 2bb549102:aiter/ops/triton/gluon/pa_mqa_logits.py:700-730"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; _triton_kernels pa_mqa_logits.py:490-520 re-read (tl.dot, * k_scale, tl.maximum(o, 0), * weight, reduce over heads)"
+    },
+    {
+     "id": "fn_x_fnuz",
+     "claim": "UNKNOWN: how the MFMA of the logits kernel combines an e4m3fn query with e4m3fnuz keys (and so the logits' exact values / tie band) is not settled on CPU (GPU item G5)",
+     "source": [
+      "sglang/srt/layers/attention/dsv4/indexer.py:148-185"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/ops/triton/attention/pa_mqa_logits.py:470-560"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked"
+    },
+    {
+     "id": "topk",
+     "claim": "topk_transform_paged_v2 over columns [0, (p + 1) // 4): k = index_topk 1024; when the context has <= 1024 entries every entry 0 .. n - 1 in ascending order; outputs page-translated slots, -1 padded",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/topk.py:233-292",
+      "sglang/srt/layers/attention/dsv4/indexer.py:948-1003",
+      "sglang/kernels/jit/csrc/deepseek_v4/topk_v2.cuh:207-222",
+      "sglang/kernels/jit/csrc/deepseek_v4/topk_v2.cuh:375-378",
+      "sglang/kernels/jit/csrc/deepseek_v4/topk_v2.cuh:512-514"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "topk_order",
+     "claim": "UNKNOWN: above 1024 entries the radix select's tie and output order (atomic staging) is not settled; the selection is compared as a set and walked in ascending order by the reference (GPU item G5)",
+     "source": [
+      "sglang/kernels/jit/csrc/deepseek_v4/topk_v2.cuh:840-900"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "fp4_gfx95",
+     "claim": "The fp4 indexer is gfx95 / SM100 only: --enable-deepseek-v4-fp4-indexer raises on gfx942",
+     "source": [
+      "sglang/srt/arg_groups/serving_hook.py:443-449"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "preshuffle_env",
+     "claim": "SGLANG_DSA_HIP_DISABLE_PRESHUFFLE (default False) keeps the index keys row-major",
+     "source": [
+      "sglang/srt/environ.py:1837",
+      "sglang/srt/layers/attention/dsa/utils.py:34-68"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "gfx95_paths",
+     "claim": "On gfx95x the DSv4 HIP path differs from gfx942: SGLANG_DSV4_UNIFIED_KV_FP8 selects an fp8 two-pool unified KV (e4m3 + E8M0 tile scales; gfx942 falls back to the bf16 pool), the verify step stores fp8 in the fused kernel, the decode may take FlyDSL / asm kernels, wo_a may run as an mxfp8 GEMM, and the fp4 indexer exists; none is modelled",
+     "source": [
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/env_gate.py:18-35",
+      "sglang/srt/models/deepseek_v4.py:2053-2061",
+      "sglang/srt/models/deepseek_v4.py:2215-2216",
+      "sglang/kernels/ops/attention/dsv4/unified_kv_kernels/runtime.py:571-748",
+      "sglang/srt/models/deepseek_v4.py:2701-2734",
+      "sglang/srt/arg_groups/serving_hook.py:443-449"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; env_gate.py:18-35 re-read"
+    }
+   ],
+   "ref": {
+    "note": "D2/D3 interface: the indexer selection's reference parameters (keys = union of PLAN_D2 2.2 and PLAN_D3 3). Tensor names are relative to the indexer module. Index keys are recorded de-shuffled (logical rows, RECONCILE_D R1).",
+    "tensors": {
+     "value": {
+      "q_b": "wq_b.weight",
+      "q_b_scale": "wq_b.weight_scale_inv",
+      "weights": "weights_proj.weight",
+      "compressor": "compressor",
+      "key_cache": "k_cache"
+     },
+     "facts": [
+      "q_quant",
+      "weights",
+      "k_record"
+     ]
+    },
+    "key_format": {
+     "value": "sglang_dsv4_index_k_fp8_fp32scale",
+     "facts": [
+      "k_record"
+     ],
+     "note": "the capture's spec.cache_dtype_str of the index-K cache (RECONCILE_D R1)"
+    },
+    "key_page": {
+     "value": {
+      "entries": 64,
+      "preshuffle_tile": 16,
+      "recorded": "logical"
+     },
+     "facts": [
+      "k_record"
+     ]
+    },
+    "key_read_fmt": {
+     "value": {
+      "gfx942": "fp8_e4m3fnuz"
+     },
+     "facts": [
+      "k_read"
+     ]
+    },
+    "key_scale": {
+     "value": "fp32",
+     "facts": [
+      "k_record",
+      "k_read"
+     ]
+    },
+    "k_fmt": {
+     "value": {
+      "gfx942": "fp8_e4m3fnuz"
+     },
+     "facts": [
+      "k_record"
+     ]
+    },
+    "k_fp8_max": {
+     "value": {
+      "gfx942": 224.0
+     },
+     "facts": [
+      "k_record"
+     ]
+    },
+    "k_scale": {
+     "value": {
+      "fmt": "fp32",
+      "floor": 0.0001
+     },
+     "facts": [
+      "k_record"
+     ]
+    },
+    "k_layout": {
+     "value": {
+      "gfx942": "preshuffle_16x16"
+     },
+     "facts": [
+      "k_record"
+     ]
+    },
+    "hadamard": {
+     "value": true,
+     "facts": [
+      "q_quant",
+      "k_record"
+     ]
+    },
+    "q_hadamard": {
+     "value": true,
+     "facts": [
+      "q_quant"
+     ]
+    },
+    "weights_fmt": {
+     "value": "bf16",
+     "facts": [
+      "weights"
+     ]
+    },
+    "q_fmt": {
+     "value": "fp8_e4m3",
+     "facts": [
+      "q_quant"
+     ],
+     "note": "OCP e4m3fn on every arch"
+    },
+    "q_fp8_max": {
+     "value": 448.0,
+     "facts": [
+      "q_quant"
+     ]
+    },
+    "q_amax_floor": {
+     "value": 0.0001,
+     "facts": [
+      "q_quant"
+     ]
+    },
+    "q_scale": {
+     "value": {
+      "floor": 0.0001,
+      "fp8_max": 448.0,
+      "rule": "amax_over_max",
+      "q_op": "mul_recip"
+     },
+     "facts": [
+      "q_quant"
+     ]
+    },
+    "weight_fold": {
+     "value": "w_ws_qscale_fp32",
+     "facts": [
+      "weights"
+     ]
+    },
+    "weights_fold": {
+     "value": "softmax_scale*n_heads**-0.5 fp32",
+     "facts": [
+      "weights"
+     ]
+    },
+    "logits": {
+     "value": {
+      "form": "sum_h w_h * maxnum(q8_h . k8_n * kscale_n, 0)",
+      "next_n": 1
+     },
+     "facts": [
+      "logits_formula"
+     ]
+    },
+    "relu_nan": {
+     "value": "maxnum",
+     "facts": [
+      "logits_formula"
+     ]
+    },
+    "tie_rel": {
+     "value": 0.0,
+     "facts": [
+      "topk",
+      "topk_order"
+     ],
+     "note": "exact ties only (as vllm/dsv4_compressor_indexer): only exactly-equal reference scores adopt the native row; the fn x fnuz logits numerics (UNKNOWN, GPU item G5) affect score values, not this rule, and surface as gate mismatches"
+    },
+    "topk": {
+     "value": {
+      "k_fact": "index_topk",
+      "short_context": "every_entry",
+      "set_compare": true
+     },
+     "facts": [
+      "topk",
+      "topk_order"
+     ]
+    },
+    "short_context": {
+     "value": "every_entry",
+     "facts": [
+      "topk"
+     ]
+    },
+    "walk_order": {
+     "value": "ascending",
+     "facts": [
+      "topk",
+      "topk_order"
+     ]
+    },
+    "entries_per_page": {
+     "value": "page_size // 4",
+     "facts": [
+      "k_record"
+     ]
+    },
+    "native_rows": {
+     "value": [
+      "dsv4",
+      "c4_topk",
+      "entries"
+     ],
+     "facts": [
+      "topk"
+     ],
+     "note": "step-record path of the captured top-k (per-request compressed entry ids, -1 padded; canonical order: ascending logical entry id, -1 last, the harness canonicaliser sgl_dsv4.install_c4_canonical around the native top-k; set semantics: the native set, the order is the harness's; layer_capture_sglang_dsv4 c4_topk_record)"
+    }
+   }
+  }
+ }
+}

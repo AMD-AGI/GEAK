@@ -1,0 +1,17 @@
+{
+ "phases": ["draft_extend", "draft_decode"],
+ "widths": [1, 4, 6, 24],
+ "max_context": 8192,
+ "tp": [2],
+ "ep": [1],
+ "required_gpu_count": 2,
+ "dtypes": {"activations": "bf16", "entry": "eh_proj bf16 (ReplicatedLinear, every rank)", "kv_cache": "the draft model's own pool (draft runner)"},
+ "layers": "the NextN draft model entry + its decoder layer (DeepseekModelNextN)",
+ "cases": [{"phase": "draft_extend", "width": 6, "q_per_req": 6}, {"phase": "draft_extend", "width": 24, "q_per_req": 6},
+           {"phase": "draft_decode", "width": 1, "q_per_req": 1}, {"phase": "draft_decode", "width": 4, "q_per_req": 1}],
+ "refusals": ["decode / target_verify steps (the target model's layers)", "LM head, shared_head.norm (the final norm), logits processor",
+              "sampling / rejection sampling; a draft_decode of a rejection-sampled batch that is not all greedy", "embedding lookup",
+              "tree drafts (speculative topk > 1)", "draft_extend q_per_req not in [6]", "seed width != 2048",
+              "draft_decode without seed reuse (index share off)", "rot_weight (NPU rotation)", "multiple MTP layers",
+              "first draft call under graph capture", "tp != 2"]
+}

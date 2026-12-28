@@ -1,0 +1,824 @@
+{
+ "schema": 1,
+ "framework": "sglang",
+ "backend": "sgl_dsv4_mxfp4_moe",
+ "identify": {
+  "method": "sglang.srt.models.deepseek_v2.DeepseekV2MoE(is_deepseek_v4=True) -> TopK / HashTopK -> FusedMoE + Fp8MoEMethod (fp4 experts) -> W3 w3_a16w4_forward (gfx942, SGLANG_W3_GFX942_A16W4_MOE=1)",
+  "note": "template rule table (D4): router_topk and moe_experts of an SGLang 5d9c DeepSeek-V4 MoE with MXFP4 experts and the fused shared expert on gfx942 (the W3 eval patch path). contract_draft selects it as the MoE table of an SGLang DSv4 task with fp4 experts (contract_sgl_dsv4.moe_table)."
+ },
+ "source": {
+  "repo": "sglang",
+  "commit": "5d9c956f8e",
+  "read_on": "2026-12-04",
+  "external": "aiter 2bb549102 (source copy $R/src/aiter_2bb549102; installed in w3-dsv4p as amd-aiter 0.1.26.dev0+g2bb549102)",
+  "installed": "w3-dsv4p: sglang 0.0.0+g5d9c956f8e (editable checkout of 5d9c956f8e), amd-aiter 0.1.26.dev0+g2bb549102",
+  "patched": "W3 eval patch (sglang/srt/layers/moe/fused_moe_triton/w3_aiter_a16w4_moe.py, sglang/srt/layers/quantization/fp8.py:1801-1813, 2998-3011): in the 5d9c checkout, not upstream"
+ },
+ "ops": {
+  "router_topk": {
+   "template": "router_topk",
+   "native_sources": [
+    {
+     "file": "sglang/srt/models/deepseek_v2.py",
+     "symbol": "MoEGate.forward, DeepseekV2MoE.__init__",
+     "role": "bf16 gate GEMM (aiter tgemm), TopK / HashTopK choice"
+    },
+    {
+     "file": "sglang/srt/layers/moe/topk.py",
+     "symbol": "biased_topk_jit_kernel_impl, fused_append_shared_experts",
+     "role": "aiter topk_gating (sqrtsoftplus) and the appended shared expert"
+    },
+    {
+     "file": "sglang/kernels/ops/moe/triton_hash_topk.py",
+     "symbol": "hash_topk_triton kernel",
+     "role": "hash layers' table selection"
+    },
+    {
+     "external": "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:1-1625",
+     "symbol": "topk_gating",
+     "role": "score layers' selection"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    },
+    "use_aiter": {
+     "how": "SGLANG_USE_AITER of the deployment (facts sglang_use_aiter)",
+     "default": "False"
+    },
+    "scoring_func": {
+     "how": "config scoring_func (sqrtsoftplus)"
+    },
+    "renormalize": {
+     "how": "config norm_topk_prob"
+    },
+    "topk": {
+     "how": "config num_experts_per_tok (routed picks, 6)"
+    },
+    "n_experts": {
+     "how": "config n_routed_experts (384)"
+    },
+    "logits_dtype": {
+     "how": "the gate GEMM's output dtype (facts router_logits_dtype: bf16 on HIP + aiter)"
+    },
+    "gate_weight_dtype": {
+     "how": "mlp.gate.weight dtype"
+    },
+    "correction_bias": {
+     "how": "the layer holds mlp.gate.e_score_correction_bias",
+     "default": "False"
+    },
+    "bias_dtype": {
+     "how": "the correction bias dtype (bf16 under aiter + fp8)",
+     "default": "None"
+    },
+    "hash_routing": {
+     "how": "the layer holds the hash table (mlp.topk.tid2eid)",
+     "default": "False"
+    },
+    "hash_table_dtype": {
+     "how": "the hash table's dtype (int32)",
+     "default": "None"
+    },
+    "routed_scaling_factor": {
+     "how": "config routed_scaling_factor (2.5)"
+    },
+    "n_fused_shared": {
+     "how": "shared experts fused into mlp.experts (facts sgl_dsv4_fused_shared)",
+     "default": "0"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'",
+    "rsf": "float(routed_scaling_factor)",
+    "score_bias": "bool(correction_bias) and not hash_routing"
+   },
+   "op_params": {
+    "n_experts": {
+     "expr": "n_experts",
+     "facts": []
+    },
+    "scoring": {
+     "expr": "'sqrtsoftplus'",
+     "facts": [
+      "score_router",
+      "hash_router"
+     ]
+    },
+    "logits_fmt": {
+     "expr": "'bf16' if logits_dtype == 'bf16' else ''",
+     "facts": [
+      "gate_gemm"
+     ]
+    },
+    "weight_fmt": {
+     "expr": "gate_weight_dtype",
+     "facts": [
+      "gate_gemm"
+     ]
+    },
+    "bias_fmt": {
+     "expr": "('bf16' if bias_dtype == 'bf16' else 'fp32') if score_bias else ''",
+     "facts": [
+      "bias_bf16"
+     ]
+    },
+    "n_group": {
+     "expr": "1",
+     "facts": [
+      "score_router"
+     ]
+    },
+    "topk_group": {
+     "expr": "1",
+     "facts": [
+      "score_router"
+     ]
+    },
+    "group_score": {
+     "expr": "''",
+     "facts": [
+      "score_router"
+     ]
+    },
+    "renormalize": {
+     "expr": "bool(renormalize)",
+     "facts": [
+      "score_router",
+      "hash_router"
+     ]
+    },
+    "routed_scale": {
+     "expr": "1.0 if hash_routing else rsf",
+     "facts": [
+      "score_router",
+      "hash_router"
+     ]
+    },
+    "tie_break": {
+     "expr": "'lower_id'",
+     "facts": [
+      "score_ties"
+     ]
+    },
+    "id_order": {
+     "expr": "'table' if hash_routing else 'score_desc'",
+     "facts": [
+      "score_router",
+      "hash_router"
+     ]
+    },
+    "unbias": {
+     "expr": "''",
+     "facts": [
+      "score_router"
+     ]
+    },
+    "renorm_eps": {
+     "expr": "0.0 if hash_routing else 1e-20",
+     "facts": [
+      "score_router",
+      "hash_router"
+     ]
+    },
+    "weight_out_fmt": {
+     "expr": "'fp32'",
+     "facts": [
+      "score_router",
+      "hash_router"
+     ]
+    },
+    "selection": {
+     "expr": "'table' if hash_routing else 'topk'",
+     "facts": [
+      "hash_router"
+     ]
+    },
+    "table_fmt": {
+     "expr": "(hash_table_dtype or '') if hash_routing else ''",
+     "facts": [
+      "hash_router"
+     ]
+    },
+    "renorm_guard": {
+     "expr": "''",
+     "facts": [
+      "hash_router",
+      "score_router"
+     ]
+    }
+   },
+   "out_of_scope": [
+    {
+     "when": "not use_aiter",
+     "why": "without SGLANG_USE_AITER the score router is not aiter topk_gating and the shared column is not appended by fused_append_shared_experts (fact use_aiter_router)"
+    },
+    {
+     "when": "scoring_func != 'sqrtsoftplus'",
+     "why": "DeepSeek-V4's sqrtsoftplus router only"
+    },
+    {
+     "when": "gfx != 'gfx942'",
+     "why": "read for gfx942 only (gfx950 runs the same Python path; its gate GEMM tier and topk_gating kernel variant were not read)"
+    },
+    {
+     "when": "not hash_routing",
+     "why": "score layers: aiter topk_gating breaks exact ties of the biased score by the lowest lane (expert & 63) after a per-lane sort (fact score_ties); router_topk has no such tie order (TIE_ORDERS '' / 'aiter_lane_rank' = topk_reg_kernel's rank) and bf16 logits make exact ties likely; its sqrt(softplus) also uses the hardware log2 / exp2 (fact score_formula). Needs a router_topk template extension (REPORT)"
+    },
+    {
+     "when": "logits_dtype not in ['bf16', 'fp32']",
+     "why": "router logits are bf16 (aiter) or fp32 (deterministic)"
+    },
+    {
+     "when": "gate_weight_dtype != 'bf16'",
+     "why": "the DSv4 gate weight is bf16"
+    },
+    {
+     "when": "hash_routing and hash_table_dtype not in ['int32', 'int64']",
+     "why": "the hash table is an integer [vocab, k] tensor"
+    },
+    {
+     "when": "n_fused_shared != 1",
+     "why": "the experts op appends exactly one fused shared expert (enforce-shared-experts-fusion, EP1); without the fusion the shared expert is a separate module, not this path"
+    }
+   ],
+   "facts": [
+    {
+     "id": "gate_gemm",
+     "claim": "Router logits: MoEGate's bf16 weight; with SGLANG_USE_AITER aiter_dsv3_router_gemm = tgemm.mm(..., otype=hidden dtype) gives bf16 logits (F.linear bf16 without aiter on HIP; the tiny fp32 router GEMM is CUDA-only, tiny_router_gemm_max_tokens -1 on HIP); deterministic inference gives fp32 logits",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:499-511",
+      "sglang/srt/models/deepseek_v2.py:566-586",
+      "sglang/srt/layers/rocm_linear_utils.py:30-35",
+      "sglang/srt/models/deepseek_common/utils.py:185-199"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; deepseek_v2.py:560-590 re-read"
+    },
+    {
+     "id": "bias_bf16",
+     "claim": "The noaux_tc correction bias is bf16 under SGLANG_USE_AITER with an fp8 quant config (fp32 otherwise); hash layers have none",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:512-528"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; deepseek_v2.py:505-530 re-read"
+    },
+    {
+     "id": "score_router",
+     "claim": "Score layers (layer >= num_hash_layers): ungrouped sqrtsoftplus TopK; with SGLANG_USE_AITER biased_topk_jit_kernel_impl -> aiter topk_gating(..., score_func='sqrtsoftplus') picks k = 6 routed experts by the biased score, weight = the unbiased score renormalised as rsf / max(sum, 1e-20) (rsf 2.5 applied in the gate); fused_append_shared_experts appends id 384 with weight 1.0; the post-MoE x rsf is skipped under aiter",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:752-794",
+      "sglang/srt/layers/moe/topk.py:1471-1528",
+      "sglang/srt/layers/moe/topk.py:2320-2342",
+      "sglang/srt/layers/moe/topk.py:2486-2512",
+      "sglang/srt/layers/moe/topk.py:2639-2643",
+      "sglang/srt/models/deepseek_v2.py:1383-1390"
+     ],
+     "external": [
+      "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:122",
+      "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:301-366",
+      "aiter 2bb549102:aiter/ops/topk.py:45-99"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; topk.py:1471-1528 (score_func 'sqrtsoftplus') re-read"
+    },
+    {
+     "id": "score_formula",
+     "claim": "aiter's sqrt(softplus(x)) is x > 20 ? x : log2f(1 + exp2f(x * log2e)) * ln2 with the hardware exp2 / log2, then sqrt",
+     "external": [
+      "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:154-171"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "score_ties",
+     "claim": "Equal biased scores: the lowest LANE wins (ctz of the ballot; lane = expert & 63, experts strided over the 64 lanes, a per-lane sort first): not an expert-id order, and not router_topk's tie_order 'aiter_lane_rank' (topk_reg_kernel's rank); bf16 logits make exact ties likely",
+     "external": [
+      "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:124-141",
+      "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:300-349"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "kernel_choice",
+     "claim": "E = 384 on gfx942 (wave64): topk_gating dispatches the register-only opt kernel (TOKENS_PER_WARP 1, 6 experts per lane) for decode / verify token counts (the prefill_n path starts at T >= 1025); the logits / bias dtype pair (bf16, bf16) is an instantiated slice",
+     "external": [
+      "aiter 2bb549102:csrc/include/topk_gating_kernels.cuh:1436-1475",
+      "aiter 2bb549102:csrc/kernels/topk_gating_kernels.cu:108-147"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; topk_gating_kernels.cuh:1395-1475 and topk_gating_kernels.cu:100-147 re-read"
+    },
+    {
+     "id": "hash_router",
+     "claim": "Hash layers (layer < num_hash_layers = 3): HashTopK -> hash_topk_triton (SGLANG_OPT_USE_FUSED_HASH_TOPK, default True): ids = tid2eid[input_ids] (int32 [vocab, 6], held as mlp.topk.tid2eid), weight = sqrt(max(l, 0) + log(1 + exp(-|l|))) / sum (no epsilon), the shared id 384 with weight 1 / rsf; no x rsf",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:686-687",
+      "sglang/srt/models/deepseek_v2.py:740-751",
+      "sglang/kernels/ops/moe/dsv4.py:114-133",
+      "sglang/kernels/ops/moe/triton_hash_topk.py:40-58",
+      "sglang/srt/layers/moe/hash_topk.py:66-67",
+      "sglang/srt/environ.py:1376",
+      "sglang/srt/models/deepseek_v4.py:4880-4895"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; triton_hash_topk.py:40-58 re-read"
+    },
+    {
+     "id": "softplus_form",
+     "claim": "The hash kernel's softplus is max(l, 0) + log(1 + exp(-|l|)) in Triton fp32 (vs the template's log(1 + exp(l)) above-20 threshold form): ulp-level weight differences, no selection impact (ids come from the table); GPU item G7 checks it under the stage tol",
+     "source": [
+      "sglang/kernels/ops/moe/triton_hash_topk.py:46-53"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked"
+    },
+    {
+     "id": "hash_scale_quirk",
+     "claim": "PLAUSIBLE: on the HIP + aiter path the hash layers' MoE output is routed + 0.4 * shared (1 / 2.5 of the score-layer convention); no other place applying the 2.5 was found (GPU item G8)",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:1383-1390",
+      "sglang/kernels/ops/moe/triton_hash_topk.py:52-53"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "use_aiter_router",
+     "claim": "Without SGLANG_USE_AITER the score router is not aiter topk_gating and the shared column is not appended by fused_append_shared_experts",
+     "source": [
+      "sglang/srt/layers/moe/topk.py:1493-1528",
+      "sglang/srt/layers/moe/topk.py:2486-2512"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    }
+   ]
+  },
+  "moe_experts": {
+   "template": "moe_experts",
+   "native_sources": [
+    {
+     "file": "sglang/srt/layers/moe/fused_moe_triton/w3_aiter_a16w4_moe.py",
+     "symbol": "w3_a16w4_prepare_layer, _routing_from_topk, w3_a16w4_forward",
+     "role": "the W3 eval patch's relayout, routing rebuild and two moe_gemm_a16w4 calls"
+    },
+    {
+     "file": "sglang/srt/layers/quantization/fp8.py",
+     "symbol": "Fp8MoEMethod.process_weights_after_loading_block_quant, Fp8MoEMethod.apply",
+     "role": "the W3 hooks"
+    },
+    {
+     "external": "aiter 2bb549102:aiter/ops/triton/moe/moe_op_gemm_a16w4.py:336-785",
+     "symbol": "moe_gemm_a16w4",
+     "role": "bf16 x mxfp4 expert GEMMs with fused SwiGLU and gammas"
+    }
+   ],
+   "inputs": {
+    "gfx": {
+     "how": "the device arch (meta.gfx)",
+     "default": "''"
+    },
+    "tp": {
+     "how": "tensor-parallel size"
+    },
+    "use_aiter": {
+     "how": "SGLANG_USE_AITER of the deployment (facts sglang_use_aiter)",
+     "default": "False"
+    },
+    "w3_a16w4": {
+     "how": "env SGLANG_W3_GFX942_A16W4_MOE == '1' (the W3 eval patch)",
+     "default": "False"
+    },
+    "fp4_experts": {
+     "how": "the routed experts are MXFP4 (facts sgl_dsv4_fp4_experts)",
+     "default": "False"
+    },
+    "fp4_dequant": {
+     "how": "env SGLANG_DSV4_FP4_DEQUANT",
+     "default": "False"
+    },
+    "activation": {
+     "how": "config hidden_act (FusedMoE activation)",
+     "default": "'silu'"
+    },
+    "swiglu_limit": {
+     "how": "config swiglu_limit (None / <= 0 = no clamp)",
+     "default": "None"
+    },
+    "has_bias": {
+     "how": "the experts hold w13 / w2 biases",
+     "default": "False"
+    },
+    "expert_parallel": {
+     "how": "--enable-expert-parallel / ep_size > 1",
+     "default": "False"
+    },
+    "moe_a2a_backend": {
+     "how": "server arg moe_a2a_backend as resolved (--moe-a2a-backend; enable_waterfill forces 'deepep', sglang 5d9c arg_groups/overrides.py:1596-1607): contract_sgl_dsv4.moe_a2a_backend",
+     "default": "'none'"
+    },
+    "hidden_dtype": {
+     "how": "the activation dtype",
+     "default": "'bf16'"
+    },
+    "w13_stride": {
+     "how": "mlp.experts.w13_weight stride as [e, k, n] (the W3 transposed view)"
+    },
+    "w13_scale_stride": {
+     "how": "mlp.experts.w13_weight_scale_inv stride as [e, k, n]"
+    },
+    "w2_stride": {
+     "how": "mlp.experts.w2_weight stride as [e, k, n]"
+    },
+    "w2_scale_stride": {
+     "how": "mlp.experts.w2_weight_scale_inv stride as [e, k, n]"
+    },
+    "local_experts": {
+     "how": "mlp.experts.w13_weight.shape[0] (routed + fused shared)"
+    },
+    "inter_per_rank": {
+     "how": "w2 view [E, I/2, H]: shape[1] * 2"
+    },
+    "n_routed": {
+     "how": "config n_routed_experts"
+    },
+    "shared_score": {
+     "how": "the appended shared expert's routing weight (facts sgl_dsv4_shared_score: 1.0 score layers, 1 / rsf hash layers)",
+     "default": "1.0"
+    },
+    "a8w4_bound": {
+     "how": "env AITER_BF16_FP8_MOE_BOUND (gfx950 documentation)",
+     "default": "None"
+    }
+   },
+   "derived": {
+    "gfx95": "gfx[:5] == 'gfx95'",
+    "n_shared": "local_experts - n_routed",
+    "w3": "w3_a16w4 and gfx == 'gfx942' and use_aiter and fp4_experts and not fp4_dequant"
+   },
+   "op_params": {
+    "w_fmt": {
+     "expr": "'mxfp4'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "w_group": {
+     "expr": "32",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "scale_fmt": {
+     "expr": "'e8m0'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "scale_swizzle": {
+     "expr": "''",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "w13_strides": {
+     "expr": "{'e': w13_stride[0], 'k': w13_stride[1], 'n': w13_stride[2]}",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "w13_scale_strides": {
+     "expr": "{'e': w13_scale_stride[0], 'k': w13_scale_stride[1], 'n': w13_scale_stride[2]}",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "w2_strides": {
+     "expr": "{'e': w2_stride[0], 'k': w2_stride[1], 'n': w2_stride[2]}",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "w2_scale_strides": {
+     "expr": "{'e': w2_scale_stride[0], 'k': w2_scale_stride[1], 'n': w2_scale_stride[2]}",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "gate_up": {
+     "expr": "'interleaved'",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "act": {
+     "expr": "'silu'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "act_alpha": {
+     "expr": "1.0",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "act_limit": {
+     "expr": "float(swiglu_limit) if swiglu_limit is not None and swiglu_limit > 0 else None",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "act_residual": {
+     "expr": "False",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "gu_fmt": {
+     "expr": "''",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "gate_act_fmt": {
+     "expr": "''",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "acc": {
+     "expr": "'fp32'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "bias_fmt": {
+     "expr": "''",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "inter_fmt": {
+     "expr": "'bf16'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "gamma_at": {
+     "expr": "'gemm2_out'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "expert_out_fmt": {
+     "expr": "'bf16'",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "combine_fmt": {
+     "expr": "'fp32'",
+     "facts": [
+      "combine"
+     ]
+    },
+    "out_fmt": {
+     "expr": "'bf16'",
+     "facts": [
+      "combine"
+     ]
+    },
+    "n_experts": {
+     "expr": "local_experts",
+     "facts": [
+      "shared_fused"
+     ]
+    },
+    "inter": {
+     "expr": "inter_per_rank",
+     "facts": [
+      "w3_path"
+     ]
+    },
+    "out_scale": {
+     "expr": "1.0",
+     "facts": [
+      "no_rsf_post"
+     ]
+    },
+    "addend": {
+     "expr": "''",
+     "facts": [
+      "shared_fused"
+     ]
+    },
+    "shared_fusion": {
+     "expr": "'appended' if n_shared > 0 else ''",
+     "facts": [
+      "shared_fused"
+     ]
+    },
+    "shared_experts": {
+     "expr": "n_shared",
+     "facts": [
+      "shared_fused"
+     ]
+    },
+    "shared_id0": {
+     "expr": "n_routed",
+     "facts": [
+      "shared_fused"
+     ]
+    },
+    "shared_score": {
+     "expr": "float(shared_score)",
+     "facts": [
+      "shared_fused",
+      "score_router_ref"
+     ]
+    },
+    "act_beta": {
+     "expr": "0.0",
+     "facts": [
+      "gemm"
+     ]
+    },
+    "act_linear_beta": {
+     "expr": "None",
+     "facts": [
+      "gemm"
+     ]
+    }
+   },
+   "out_of_scope": [
+    {
+     "when": "gfx95",
+     "why": "gfx95x: aiter fused_moe per_1x32 a8w4 (fp8 activations for every M under AITER_BF16_FP8_MOE_BOUND=0; fact a8w4_gfx95): moe_experts has no fp8-activation mode for mxfp4 weights (MX_ACT_Q is 'mxfp4' only); kernel family UNKNOWN"
+    },
+    {
+     "when": "gfx != 'gfx942' and not gfx95",
+     "why": "read for gfx942 (and documented for gfx95) only"
+    },
+    {
+     "when": "gfx == 'gfx942' and not w3",
+     "why": "the native MXFP4 MoE has no gfx942 kernel (fact native_gfx942_fails); only the W3 eval patch (SGLANG_W3_GFX942_A16W4_MOE=1 with SGLANG_USE_AITER, fp4 experts, no fp4 dequant) runs"
+    },
+    {
+     "when": "fp4_dequant",
+     "why": "SGLANG_DSV4_FP4_DEQUANT: block-fp8 experts (the sgl_aiter_fp8_moe path, fact fp4_dequant)"
+    },
+    {
+     "when": "expert_parallel",
+     "why": "EP local-id mapping (W3 remaps remote picks to weight 0) is not read"
+    },
+    {
+     "when": "moe_a2a_backend != 'none'",
+     "why": "an MoE A2A backend (deepep / mori / ...) dispatches tokens to EP ranks (and spans ep_size = tp_size, sglang 5d9c arg_groups/overrides.py:1610-1621): A2A dispatch / combine is not modelled by this table"
+    },
+    {
+     "when": "has_bias",
+     "why": "the DSv4 experts have no biases; the W3 call passes none"
+    },
+    {
+     "when": "hidden_dtype != 'bf16'",
+     "why": "a16w4: bf16 activations"
+    },
+    {
+     "when": "activation != 'silu'",
+     "why": "the W3 call applies the silu SwiGLU (alpha 1)"
+    },
+    {
+     "when": "n_shared not in [0, 1]",
+     "why": "one fused shared expert at most"
+    }
+   ],
+   "facts": [
+    {
+     "id": "w3_path",
+     "claim": "gfx942 serve: the W3 eval patch (SGLANG_W3_GFX942_A16W4_MOE=1, gfx942, SGLANG_USE_AITER, fp4 experts, no fp4 dequant) re-lays the loaded MXFP4 experts in place: w13 [E, H/2, 2I] (gate / up interleaved), its e8m0 scale [E, H/32, 2I], w2 [E, I/2, H], its scale [E, I/32, H], all transposed views (k contiguous), and forwards through w3_a16w4_forward",
+     "source": [
+      "sglang/srt/layers/moe/fused_moe_triton/w3_aiter_a16w4_moe.py:37-87",
+      "sglang/srt/layers/moe/fused_moe_triton/w3_aiter_a16w4_moe.py:130-167",
+      "sglang/srt/layers/quantization/fp8.py:1801-1813",
+      "sglang/srt/layers/quantization/fp8.py:2998-3011"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; w3_aiter_a16w4_moe.py and fp8.py:1801-1813, 2998-3011 re-read"
+    },
+    {
+     "id": "gemm",
+     "claim": "aiter Triton moe_gemm_a16w4 (backend 'triton'): bf16 x . e2m1 weights with e8m0 scales per 32, fp32 accumulation, split_k 1; GEMM1 fuses the SwiGLU silu(min(g, L)) * clamp(u, -L, L) with alpha 1 (L = swiglu_limit 10) and stores bf16; GEMM2 multiplies by the gammas (the routing weights) and stores bf16 rows, scattered and summed per token by reduce_grouped",
+     "source": [
+      "sglang/srt/layers/moe/fused_moe_triton/w3_aiter_a16w4_moe.py:153-164"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/ops/triton/_triton_kernels/moe/moe_op_gemm_a16w4.py:303-390",
+      "aiter 2bb549102:aiter/ops/triton/_triton_kernels/moe/activations.py:41-60",
+      "aiter 2bb549102:aiter/ops/triton/moe/moe_op_gemm_a16w4.py:61-168",
+      "aiter 2bb549102:aiter/ops/triton/moe/moe_op_gemm_a16w4.py:336-785"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; moe_op_gemm_a16w4 kernel store / swiglu / gammas and allocate_output re-read"
+    },
+    {
+     "id": "combine",
+     "claim": "reduce_grouped sums a token's picks in fp32 and stores bf16 (out_dtype)",
+     "external": [
+      "aiter 2bb549102:aiter/ops/triton/_triton_kernels/moe/reduce.py:152-216",
+      "aiter 2bb549102:aiter/ops/triton/moe/moe_op_gemm_a16w4.py:755-777"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; the same kernel the vllm/aiter_w4a16_moe fact combine read on aiter 0.1.26; moe_op_gemm_a16w4.py:755-777 re-read"
+    },
+    {
+     "id": "routing_rebuild",
+     "claim": "W3 rebuilds aiter routing from SGLang's top-k: a dense [T, E] fp32 scatter_add of the weights, aiter identity topk (K = 7 picks incl. the shared), sort_tokens(_fused) with block_m from T * K / E (fused sort for T <= 16): the per-pick order inside the combine may differ from SGLang's pick order",
+     "source": [
+      "sglang/srt/layers/moe/fused_moe_triton/w3_aiter_a16w4_moe.py:90-127"
+     ],
+     "status": "source_read",
+     "checked": "read in source (sglang 5d9c956f8e, aiter 2bb549102) by the D2 implementer, CPU only; not GPU-checked; w3_aiter_a16w4_moe.py:90-127 re-read"
+    },
+    {
+     "id": "shared_fused",
+     "claim": "With enforce-shared-experts-fusion at TP8 / EP1 the shared expert is expert 384 of mlp.experts (385 experts); its FP8 checkpoint weights are re-quantised to MXFP4 (RNE) at load",
+     "source": [
+      "sglang/srt/layers/moe/fused_moe_triton/layer.py:893-975",
+      "sglang/srt/layers/quantization/fp8_utils.py:1974-2002",
+      "sglang/srt/models/deepseek_v4.py:5093-5100",
+      "sglang/srt/models/deepseek_v4.py:4584-4610",
+      "sglang/srt/models/deepseek_v2.py:657-679"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "no_rsf_post",
+     "claim": "The post-MoE x routed_scaling_factor is skipped under SGLANG_USE_AITER",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:1383-1390"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "mlp_ar",
+     "claim": "The MoE output is all-reduced inside the mlp (post_experts_all_reduce)",
+     "source": [
+      "sglang/srt/models/deepseek_v2.py:1419-1420"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "native_gfx942_fails",
+     "claim": "Without the W3 patch the native MXFP4 MoE has no gfx942 aiter kernel (Unsupported kernel config for moe heuristic dispatch): the recipe-as-written deployment aborts; only the W3-patched serve runs",
+     "source": [
+      "sglang/srt/layers/quantization/fp8.py:1836-1960"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked; deployment record $R/results/dsv4p/deviations.md B1''"
+    },
+    {
+     "id": "a8w4_gfx95",
+     "claim": "gfx950: the native path runs aiter fused_moe per_1x32 with fp8 activations for every M under AITER_BF16_FP8_MOE_BOUND=0 (a8w4); its kernel family is not read",
+     "source": [
+      "sglang/srt/layers/quantization/fp8.py:1836-1960"
+     ],
+     "external": [
+      "aiter 2bb549102:aiter/fused_moe.py:729-808"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "fp4_dequant",
+     "claim": "SGLANG_DSV4_FP4_DEQUANT dequantises the fp4 experts to block fp8 (the sgl_aiter_fp8_moe path)",
+     "source": [
+      "sglang/srt/environ.py:1624",
+      "sglang/srt/configs/model_config.py:654-668"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    },
+    {
+     "id": "score_router_ref",
+     "claim": "The appended shared expert's routing weight is 1.0 on score layers (fused_append_shared_experts) and 1 / rsf on hash layers (hash_topk_triton), as SGLang builds topk_weights before the W3 call",
+     "source": [
+      "sglang/srt/layers/moe/topk.py:2486-2512",
+      "sglang/kernels/ops/moe/triton_hash_topk.py:52-53"
+     ],
+     "status": "source_read",
+     "checked": "citation from notes/PLAN_D2 / PLAN_D3 (CRITIC-reviewed), lines range-checked against sglang 5d9c956f8e / aiter 2bb549102; CPU only, not GPU-checked"
+    }
+   ]
+  }
+ }
+}

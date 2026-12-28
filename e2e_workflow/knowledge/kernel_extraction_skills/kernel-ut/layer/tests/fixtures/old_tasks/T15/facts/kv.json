@@ -1,0 +1,35 @@
+{
+ "schema": "mk.facts/1",
+ "multi_cache": false,
+ "caches": [
+  {
+   "key": "self_attn.attn",
+   "path": "self_attn.attn",
+   "legacy": true,
+   "framework": "sglang",
+   "layer_name": null,
+   "attn_module": "self_attn.attn",
+   "registered_by_prefix": false,
+   "block_size": 1,
+   "kv_block_dim": 0,
+   "window": null,
+   "window_source": null,
+   "tokens_per_entry": 1,
+   "entries_per_block": 1,
+   "seq_lens_source": "own",
+   "page_shape": [
+    2,
+    1,
+    512
+   ],
+   "page_dtype": "uint8",
+   "kv_cache_dtype": "torch.bfloat16",
+   "value_format": "bytes:uint8",
+   "spec": null,
+   "cls": null,
+   "metadata_cls": null,
+   "scales": {}
+  }
+ ],
+ "seq_lens_source": null
+}

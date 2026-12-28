@@ -1,0 +1,65 @@
+{
+ "rank": 1,
+ "framework": "sglang",
+ "generator": "prefix_live_sglang.py",
+ "version": "1",
+ "worker_s": 7.34,
+ "generate_s": 8.73,
+ "cases": [
+  {
+   "sig": "w1_ctx1024",
+   "seed": 0,
+   "prefill_s": 6.78,
+   "decode_s": 0.45,
+   "tokens": 1024
+  },
+  {
+   "sig": "w1_ctx8192",
+   "seed": 1,
+   "prefill_s": 0.01,
+   "decode_s": 0.09,
+   "tokens": 8192
+  },
+  {
+   "sig": "w4_ctx1024",
+   "seed": 2,
+   "prefill_s": 0.02,
+   "decode_s": 0.35,
+   "tokens": 4096
+  },
+  {
+   "sig": "w4_ctx8192",
+   "seed": 3,
+   "prefill_s": 0.1,
+   "decode_s": 0.37,
+   "tokens": 32768
+  },
+  {
+   "sig": "w4_ctx8192_mix",
+   "seed": 4,
+   "prefill_s": 0.11,
+   "decode_s": 0.13,
+   "tokens": 15360,
+   "phase": "decode",
+   "R": 4,
+   "Q": 1,
+   "ctx_list": [
+    1024,
+    2048,
+    4096,
+    8192
+   ]
+  }
+ ],
+ "model_dir": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3/prune_cache/Qwen3-30B-A3B-Base_L3_505cc6c113f8",
+ "keep_layers": 3,
+ "prefill_chunk": 16384,
+ "canonicalised_layers": [],
+ "prefix_moe": "topk_split",
+ "prefix_moe_calls": 0,
+ "prefix_moe_prefill": "two_stage",
+ "prefix_moe_forced": {},
+ "index": 1,
+ "n_steps": 35,
+ "max_mem_gib": 4.2
+}

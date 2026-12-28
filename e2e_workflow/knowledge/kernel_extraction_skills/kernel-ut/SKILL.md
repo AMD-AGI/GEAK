@@ -3,6 +3,11 @@ name: kernel-ut
 description: Build and qualify standalone GPU kernel UTs from a kernel-profile handoff -- declare task boundaries, extract actual kernel source, author seeded-input UTs and qualify their correctness, then deliver them for optimization. Correctness only; timing belongs to optimization. Never profiles or captures numerical oracles.
 ---
 
+> Branch note (feat/mk_skills, based on GEAK v4.3.0): the per-kernel path below expects
+> `kernel-profile` (`profile_handoff.json`), which this branch does not carry; on this branch use
+> [kernel-extract](../kernel-extract/SKILL.md) for per-kernel tasks. The layer path (§5) does not
+> depend on kernel-profile.
+
 # Kernel UT generation
 
 The input is `profile_handoff.json` from [kernel-profile](../kernel-profile/SKILL.md) and
@@ -22,6 +27,12 @@ python3 "$SKILL_ROOT/../kernel-profile/scripts/profile_handoff.py" verify \
 
 A failing `verify` means the profile evidence changed after export: re-export from
 profile, never edit the handoff.
+
+A whole decoder layer (`level=L4`, one monokernel per layer call) is one task built by the
+**layer path** of §5 and [layer UT](references/layer-ut.md), not by the per-kernel steps below:
+the candidate is new code bound by rebinding the layer class (`source_delivery_required=false`),
+the oracle is the native layer of the installed framework, and the verdict is computed by the
+pinned layer judge in `layer/` on a locked snapshot. Its author is `kernel_workflow/layer_author/`.
 
 ## 1. Declare complete task boundaries
 
@@ -43,9 +54,6 @@ prefill and decode branches. Read [joint indexer UT](references/joint-indexer-ut
 For collectives read [multi-rank UT](references/collective-ut.md). Consult the
 [GLM example](references/glm-agentx-example.md) only for matching features;
 it supplies no default shapes, layer multipliers or kernel identities.
-A whole decoder layer (`level=L4`, one monokernel per layer) is one task built by
-[layer UT](references/layer-ut.md) (`kernel_workflow/layer/scripts/freeze_layer.py`), not by the
-per-kernel steps below; its author is the top-level `kernel_workflow/layer/layer_author.js`.
 
 Verify the live callable with `$SHARED_TOOLS/seam_trace.py` and
 `python3 "$SHARED_TOOLS/kernel_selection.py" --strict-launch` (`--help` for its inputs)
@@ -146,3 +154,58 @@ coverage, uncovered mass and limitations. Separate inventory completion, task co
 GPU UT status and delivery consistency. A CPU-only check or a subset of passing tasks is
 not full acceptance. Do not report E2E improvement without a separately authorized and
 measured E2E result.
+
+## 5. Layer tasks (L4, one decoder layer)
+
+Read [layer UT](references/layer-ut.md) first; it is the method. This section is the contract.
+
+**What you build.** One task per layer kind under `$EVAL_DIR/layers/<model>_<kind>_tp<TP>_task/`,
+frozen from the in-process truncated model (`ut_mode=lite`, `input_source=prefix`): the checkpoint
+is pruned to layers `0..L`, seeded token streams run through the prefix, layer `L` is recorded live,
+and every leg rebuilds the layer from the pruned checkpoint. No server, no activation dump.
+
+**What is yours and what is fixed.**
+
+| yours (write it, fix it, rewrite it) | fixed (pinned, sha-checked; never edit) |
+|---|---|
+| `layer_hooks.py` (+ `hooks/`): the rank protocol (`setup`, `call`, `compare_call`, case lists, `kv_written`, `kv_format`) plus `kv_rows`, `split_out`/`join_out`, `locate`, `probe_sequences`, `control_body` | `layer/judge/` and the task's vendored copy `mk_ut/` |
+| the live reference and `facts/*.json` (capture), `meta.compare` / `meta.io`, `cases.json` (case manifest), task controls under `controls/` | `layer/families/*.json` (the task's `run/family.json`) |
+| `meta.json` `judge_options` (stricter-only) and `agent` notes | `unittest.py` (template launcher), `layer/mkut.py` |
+| harness bugs in your hook; framework-version quirks | gates, tolerances, bands, control rules (`layer/judge/CONSTANTS.json`) |
+
+A defect in the judge is never patched: write `JUDGE_BUG: <file>:<line> <what>` in the task's
+`REPORT.md` and stop; a human fixes and re-signs it. A tool defect outside `judge/` is `TOOL_BUG:`.
+
+**Steps.**
+
+1. Pick the family whose interface matches the layer (`layer/families/README.md`; one JSON per
+   interface shape). None fits → stop and report a new family is needed (a reviewed JSON, never
+   code); never force a near family.
+2. `python3 -B layer/mkut.py scaffold --task T --family F ... -- <deployed serve flags>`.
+3. Write `layer_hooks.py` (layer UT §4); `mkut.py lint --task T` until clean. Implement
+   `probe_sequences` for every phase you freeze: the author cannot add it later.
+4. Capture and generate (layer UT §5-§6, yours): the live reference through the pruned prefix
+   (your `setup` in generation mode), `facts/`, `meta.compare` / router tie samples, `cases.json`,
+   task controls covering the family's required categories.
+5. `mkut.py run --task T --gpu-ids G` (detached; poll `run/freeze_status.json`): `capture`
+   drives your hook, `generate` checks and pins your files, then the judge-owned `smoke`,
+   `controls`, `static`. Fix and resume with `--from STEP`. This PASS is advisory.
+6. `mkut.py lock ut --task T --gpu-ids G`, then `mkut.py verify ut --task T --gpu-ids G`. Only
+   `verdict/ut.json` with `ok: true`, written by that command, is a frozen task. Read it with
+   `mkut.py explain --task T`.
+
+**Never.** Loosen a tol, band, noise ratio or control; drop a control, context, width or phase to
+get past a failure; re-run a judged FAIL until it passes (only a `no_verdict` is re-run, and it is
+recorded); edit anything after `lock ut` except by re-locking a deliberately changed task; run GPU
+work outside `kernel_workflow/scripts/gpu_lock.sh group:<ids> -- ...`.
+
+**Return.** The task dir with `verdict/ut.json` ok, `run/requested_kernel.json` (`level: L4`,
+`op_kind: decoder_layer_monokernel`, `entity_kind: decoder_layer`, `required_gpu_count` = TP,
+`target_callable`, `source_delivery_required: false`), `run/RETURN.json`, `run/ut_result.json`,
+`meta.required_gpus`, and the UT section of `REPORT.md`: per kind the task dir, verdict path, tol
+and native noise, controls added, the probe sequences implemented per phase, uncovered buckets
+or phases (`blocked` with the reason, never `fail`), and the framework caveats you hit. The
+per-kernel delivery gate (`kernel_extraction_delivery.mjs`) does not apply to L4 tasks.
+
+The frozen task is immutable. Hand it to `kernel_workflow/layer_author/` (its README.md), which
+reads it and never writes it.

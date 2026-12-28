@@ -1,0 +1,153 @@
+{
+ "schema": "mk.facts/1",
+ "layer": "vllm.models.deepseek_v32.amd.model:DeepseekV32DecoderLayer",
+ "layer_index": 3,
+ "boundaries": [
+  "self_attn",
+  "mlp",
+  "input_layernorm",
+  "post_attention_layernorm"
+ ],
+ "call_names": null,
+ "top_keys": [
+  "boundaries",
+  "framework",
+  "layer",
+  "layer_index",
+  "mk_cases",
+  "mk_prefix_topk",
+  "skipped",
+  "steps"
+ ],
+ "step_keys": [
+  "args",
+  "boundaries",
+  "extra",
+  "kwargs",
+  "out"
+ ],
+ "args": [
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int64"
+  },
+  {
+   "shape": [
+    1,
+    6144
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    6144
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "kwargs": {},
+ "out": [
+  {
+   "shape": [
+    1,
+    6144
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1,
+    6144
+   ],
+   "dtype": "bfloat16"
+  }
+ ],
+ "arg_roles": [
+  "positions",
+  "act",
+  "act"
+ ],
+ "boundary_args": {
+  "self_attn": [
+   {
+    "args": [],
+    "kwargs": {
+     "positions": {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     "hidden_states": {
+      "shape": [
+       1,
+       6144
+      ],
+      "dtype": "bfloat16"
+     }
+    }
+   }
+  ],
+  "mlp": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       6144
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "input_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       6144
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       6144
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "post_attention_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       6144
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "shape": [
+       1,
+       6144
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ]
+ },
+ "stream_in": null,
+ "stream_out": null
+}

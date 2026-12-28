@@ -1,0 +1,13 @@
+{
+ "schema": "mk.facts/1",
+ "declaration": {
+  "topk_indices_buffer": {
+   "rule": "sorted_rows_negative_last",
+   "writers": [
+    "self_attn",
+    "self_attn.indexer_op"
+   ],
+   "width": 2048
+  }
+ }
+}

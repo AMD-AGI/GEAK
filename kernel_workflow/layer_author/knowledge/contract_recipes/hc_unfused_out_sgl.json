@@ -1,0 +1,112 @@
+{
+ "id": "hc_unfused_out_sgl",
+ "about": "SGLang DeepSeek-V4 (5d9c, gfx942) layer end, UNFUSED: aiter mhc_post of the all-reduced MoE output into the streams; the layer returns (streams, None, None, None).",
+ "match": {
+  "require_boundaries": [
+   "hc_pre",
+   "hc_post"
+  ],
+  "require_boundary_calls": {
+   "hc_pre": 2,
+   "hc_post": 2
+  },
+  "require_weight_roles": [
+   "hc.ffn_fn"
+  ],
+  "require_facts": [
+   "sgl_dsv4",
+   "sgl_dsv4_hc_unfused"
+  ]
+ },
+ "frameworks": [
+  "sglang"
+ ],
+ "written_for": {
+  "framework": "sglang",
+  "version": "0.0.0+g5d9c956f8e",
+  "commit": "5d9c956f8e",
+  "gfx": "gfx942",
+  "model": "DeepSeek-V4-Flash (MKE2E / MKUT8 T05)",
+  "evidence": "the about text (5d9c, gfx942); matched only on the facts sgl_dsv4 / sgl_dsv4_hc_unfused of layer-contract examples/sglang/dsv4_sglang_5d9c956f8e.py (WRITTEN_FOR 5d9c956f8e); the sglang tables it names were read at their own source.commit (knowledge_recheck.py recipes)",
+  "rederive": "after an SGLang bump: knowledge_recheck.py recipes --framework sglang --src <python root>; re-read the DSv4 decoder layer and its boundaries at the new commit, write a new recipe (new id + written_for) or update this one with its tables (references/backend_tables.md); never in a run"
+ },
+ "other_framework_skip": "silent",
+ "skip_report": "partial",
+ "order": 25,
+ "stages": [
+  {
+   "id": "hc_post_ffn",
+   "tp": 1,
+   "native_op": "stream-mix post: aiter mhc_post (new streams = comb^T streams + post * x) on the all-reduced sub-block output",
+   "inputs": [
+    {
+     "name": "mlp_out",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "residual1",
+     "shape": "[w,$hc_mult,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "post_mix2",
+     "shape": "[w,$hc_mult]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    },
+    {
+     "name": "res_mix2",
+     "shape": "[w,$hc_mult,$hc_mult]",
+     "dtype": "fp32",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "residual2",
+     "shape": "[w,$hc_mult,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "weights": [],
+   "consumes": [
+    "layer_out",
+    "stream"
+   ],
+   "produces": [
+    "stream"
+   ],
+   "template": null,
+   "note": "the all-reduced sub-block output enters replicated (wo_b / the mlp all-reduce at TP8). SGLang DSv4 on gfx942 runs mHC unfused: aiter mhc_pre (no norm weight) and aiter mhc_post per sub-block (backend table sgl_aiter_mhc). hc_pre / hc_post are decoder-layer methods, not submodules: the DSv4 capture records them under the step key hc_calls and the contract projects them as captured boundaries with 2 calls per step (contract_sgl_dsv4.hc_projection, RECONCILE_D R3). No reference family yet (stub) and the stage gate cannot replay a method boundary (REPORT).",
+   "native": {
+    "backend": "sgl_aiter_mhc",
+    "op": "hc_post"
+   },
+   "ref_helpers": [
+    "L.hc_post"
+   ],
+   "ref_note": "L.hc_post(x, residual, post, comb) -> bf16 streams; the store rounding of aiter 2bb549102's mhc_post is UNKNOWN (fact store_round_unknown, GPU item G9).",
+   "ref_weights": {},
+   "ref": "hc_post_ffn"
+  }
+ ],
+ "checks": [
+  {
+   "name": "hc_post_ffn",
+   "stages": [
+    "hc_post_ffn"
+   ],
+   "boundary": "hc_post",
+   "call": 1
+  }
+ ]
+}

@@ -167,16 +167,6 @@ well (Tier C), not just tuned — that is the lever the old design skipped.
   only burns a lane that fails on import and then gets mislabeled "infeasible" / silently dropped. `triton`
   is always available; `flydsl`/`ck`/`hip` only when present. If `available_backends` is empty/unknown,
   fall back to probing (`is_flydsl_available()`, `command -v ckProfiler`) before emitting that language.
-- **Gate every author language on the UT's own gates too.** A prepared UT from kernel extraction (its
-  `meta.json` has a `kernel_extraction` block and `kernel_src/` holds the delivered leaves) fails a
-  candidate whose kernels it cannot attribute to the task's own `kernel_src/`. When its
-  `meta.candidate_gates.launchers` lists languages, the UT attributes and controls kernels built in them:
-  plan `route: rewrite` in the leaves' own language and `route: author` only in a listed language. A UT
-  without `candidate_gates` proves on every run that each editable leaf executes and that a reversible
-  mutation of each leaf is caught, so only an in-place rewrite of those leaves can pass it: plan the
-  rewrite and no `route: author` entry. The orchestrator drops the author entries a UT cannot accept
-  while a rewrite is planned. The "at minimum triton" rule above does not apply to such a task; name the
-  languages the gates rule out in `reason`.
 - **When a backend is the MANDATED/highest-ROI lever for this op but is ABSENT, do NOT silently drop it —
   emit a `backend_absent` advisory and fall back to the next language.** Add an entry to the output
   `backend_absent[]` with the language, the missing-piece probe, and the actionable two-part remedy
@@ -204,8 +194,7 @@ well (Tier C), not just tuned — that is the lever the old design skipped.
 
 Inputs: `EVAL_DIR`, `OP_TASK_DIR` (from the Kernel Extractor `extract_op`), `OP_KIND` (gemm|attn),
 `PCT_GPU_TIME`, `CANDIDATE_BACKENDS` (Architect's ranked list), `GPU_ID`, `ENABLE_FP8`,
-`KERNEL_WF_DIR` (for Tier-C recursion), `KERNEL_BUDGET`, `SKILL_DIR`, `CURRENT_ENV` (the env the server
-runs with now; absent when there is no server, e.g. a standalone kernel_workflow bake-off).
+`KERNEL_WF_DIR` (for Tier-C recursion), `KERNEL_BUDGET`, `SKILL_DIR`.
 
 1. **Provenance**: re-hash `reference_io.pt`, compare to `meta.json.reference_io_sha256`. If mismatch →
    STOP, return `gate:"tamper"`.
@@ -214,17 +203,11 @@ runs with now; absent when there is no server, e.g. a standalone kernel_workflow
    HIP_VISIBLE_DEVICES=<GPU_ID> CUDA_VISIBLE_DEVICES=<GPU_ID> \
    python3 "$SKILL_DIR/scripts/op_bench.py" --task "<OP_TASK_DIR>" \
      --backends "<ranked,backends>" --repeats 50 --warmup 10 \
-     --server-env "<CURRENT_ENV>" --out "<OP_TASK_DIR>/opbench_result.json" \
+     --out "<OP_TASK_DIR>/opbench_result.json" \
      2>&1 | tee "$EVAL_DIR/logs/opbench_<short>.log"
    ```
-   Pass `CURRENT_ENV` verbatim as one argument (quote it for the shell); drop `--server-env` when
-   `CURRENT_ENV` is absent.
    Read `opbench_result.json`: per-backend {available, correct, ms, wall_ms, max_rel_err}, the winner, the
-   `isolated_speedup` vs the live BLAS default (`live_blas_default`: `TORCH_BLAS_PREFER_HIPBLASLT` or
-   `TORCH_BLAS_PREFER_CUBLASLT` in `CURRENT_ENV` when set there, else torch's default on this image,
-   rocBLAS on gfx1151; `live_blas_default_source` says which, and `assumed` means it could not be read;
-   an fp8 blockscale GEMM is scored against its live `aiter_blockscale` path instead), `winner_editable`,
-   `winner_kind`, `verdict_withheld` (+ `verdict_withheld_reason`: the live-default arm did not time), and
+   `isolated_speedup` vs the default (hipblaslt) backend, `winner_editable`, `winner_kind`, and
    > **`ms` is CUDA-EVENT DEVICE time (GPU-timeline duration); `wall_ms` is host+device REFERENCE.** The
    > winner and `isolated_speedup` are scored on `ms`, timed with one eviction pass over the L2/Infinity
    > cache before each sample so the number is not read off lines the previous sample left resident. The
@@ -303,9 +286,8 @@ runs with now; absent when there is no server, e.g. a standalone kernel_workflow
      capture (do NOT return a known-0-engagement env; it wastes the Integrator's gate). **Never TunableOp /
      `HIPBLASLT_TUNING_FILE`** (zero engagement on this stack).
 4. **ALWAYS build `author_plan` for the head op (Tier C, the workflows route)** — at minimum
-   `{language: triton, route: author|rewrite, rationale}`, or for a prepared UT, the rewrite of its
-   leaves plus author entries only in its `candidate_gates.launchers` (see DECIDE). **For a GEMM head,
-   add `{language: flydsl, route: author}` and list it FIRST** (SOTA GEMM DSL; baseline reuses aiter's flydsl GEMM). Add
+   `{language: triton, route: author|rewrite, rationale}`. **For a GEMM head, add `{language: flydsl,
+   route: author}` and list it FIRST** (SOTA GEMM DSL; baseline reuses aiter's flydsl GEMM). Add
    `hip`/`ck` when headroom is large and the image supports them. `route=author` (no existing editable impl) → orchestrator runs `kernel_workflow`
    `mode=author target_language=<lang>` on the op task dir (writes a fresh baseline, then optimizes it
    against the immutable oracle); `route=rewrite` (existing editable impl) → `mode=optimize`. You do NOT
@@ -357,10 +339,6 @@ Return JSON:
   yourself. `measured:false` means no backend produced a timing, and then `isolated_speedup` is `null`,
   not `0.0`. `0.0` means the bake-off ran and nothing was faster — a different fact, and the acceptance
   gate needs to tell them apart.
-- `verdict_withheld:true` — op_bench timed something, but the live-default arm, its baseline, produced
-  no correct timing. `isolated_speedup` is then `null` with `measured:true`. Rerun once with `--backends` that time here; if it is still withheld, there is no
-  direct winner: return `gate:"author_recommended"` with the `author_plan` (never `have_winner` or
-  `no_win`), and put `verdict_withheld_reason` in `reason`.
 - `gate:"have_winner"` — a direct_light (env/flag) winner is ready to integrate now.
 - `gate:"author_recommended"` — no direct win, but `author_plan` is non-empty: the orchestrator should
   run `kernel_workflow` per the plan and integrate the fastest authored result that beats `best_known_ms`.

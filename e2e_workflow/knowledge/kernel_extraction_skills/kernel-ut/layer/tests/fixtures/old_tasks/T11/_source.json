@@ -1,0 +1,9 @@
+{
+ "task": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3j/mk/la_glm_51vnt_moec/eval/layers/la_glm_51vnt_moec_moe_tp2_task",
+ "verify": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3j/mk/la_glm_51vnt_moec/eval/verify/la_glm_51vnt_moec_moe_tp2_task.json",
+ "ut_manifest.json": "copied as cases.json (D-4)",
+ "reduced": {
+  "facts/act_stats.json": "kept only the keys facts.check reads; profiles / pools stubbed",
+  "facts/kv.json": "kept only the keys facts.check reads; profiles / pools stubbed"
+ }
+}

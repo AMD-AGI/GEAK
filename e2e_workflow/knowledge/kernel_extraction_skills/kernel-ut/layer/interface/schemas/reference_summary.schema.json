@@ -1,0 +1,20 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/reference_summary",
+ "title": "reference_io/rank<r>.json",
+ "description": "OLD per-rank summary of the reference (no longer written, U-L4); fixed code reads none of it.",
+ "type": "object",
+ "required": [],
+ "properties": {
+  "layer": {
+   "type": "string"
+  },
+  "layer_index": {
+   "type": "integer"
+  },
+  "n_steps": {
+   "type": "integer"
+  }
+ },
+ "additionalProperties": true
+}

@@ -1,0 +1,41 @@
+{
+  "skip_all_reduce": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "tensor-parallel all-reduce replaced by identity, each rank keeps its partial sum"
+  },
+  "scale_input_layernorm": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "input_layernorm.weight scaled by 1.5 during forward"
+  },
+  "scale_post_attention_layernorm": {
+    "checks": [
+      "eager",
+      "random",
+      "sequence",
+      "graph_replay"
+    ],
+    "bug": "post_attention_layernorm.weight scaled by 1.5 during forward"
+  },
+  "negate_self_attn_k_norm": {
+    "checks": [
+      "sequence"
+    ],
+    "bug": "self_attn.k_norm.weight set so that the norm's gain (w, or 1 + w for a (1 + w) RMSNorm) is negated during forward: self_attn.k_norm's output changes sign (what is computed from it, or a KV entry written from it, is wrong; the sequence check reads and compares what the layer wrote)"
+  },
+  "negate_self_attn_q_norm": {
+    "checks": [
+      "sequence"
+    ],
+    "bug": "self_attn.q_norm.weight set so that the norm's gain (w, or 1 + w for a (1 + w) RMSNorm) is negated during forward: self_attn.q_norm's output changes sign (what is computed from it, or a KV entry written from it, is wrong; the sequence check reads and compares what the layer wrote)"
+  }
+}

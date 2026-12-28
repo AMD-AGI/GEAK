@@ -1,0 +1,818 @@
+{
+ "model_path": "/nfs/data/DeepSeek-V4-Flash",
+ "tp": 2,
+ "tp_groups": "0+1",
+ "widths": [
+  1,
+  4
+ ],
+ "context_buckets": [
+  1022,
+  8190
+ ],
+ "layer_kind": "csa_hash",
+ "layer_indices": [
+  2
+ ],
+ "representative_index": 2,
+ "target_callable": "sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer.forward",
+ "candidate_bind": {
+  "kind": "rebind",
+  "target": "sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer",
+  "impl_module": "mk_adapter",
+  "impl_attr": "MkDeepseekV4PlatformDecoderLayer",
+  "file": "kernel_src/mk_adapter.py"
+ },
+ "regime": {
+  "framework": "sglang",
+  "cuda_graph": true,
+  "enforce_eager": false,
+  "kv_cache_dtype": "fp8_e4m3",
+  "env": {
+   "SGLANG_W3_UNBALANCED_LOAD_TIMEOUT_S": "3600",
+   "PYTHONNOUSERSITE": "1",
+   "SGLANG_TIMEOUT_KEEP_ALIVE": "900",
+   "SGLANG_DEFAULT_THINKING": "1",
+   "SGLANG_DSV4_REASONING_EFFORT": "high",
+   "SGLANG_USE_ROCM700A": "0",
+   "SGLANG_HACK_FLASHMLA_BACKEND": "unified_kv_triton",
+   "SGLANG_DSV4_UNIFIED_KV_FP8": "1",
+   "AITER_BF16_FP8_MOE_BOUND": "0",
+   "TORCH_BLAS_PREFER_HIPBLASLT": "1",
+   "HSA_NO_SCRATCH_RECLAIM": "0",
+   "SGLANG_OPT_USE_AITER_BATCHED_GEMM": "1",
+   "SGLANG_OPT_FP8_WO_A_FUSED_INVROPE": "1",
+   "SGLANG_ENABLE_UNIFIED_RADIX_TREE": "1",
+   "SGLANG_OPT_UNIFIED_CACHE_FREE_OUT_OF_WINDOW_SLOTS": "1",
+   "GPU_MAX_HW_QUEUES": "2",
+   "SGLANG_HIP_DSV4_C4_INDEXER_ROWGROUP": "1",
+   "SGLANG_W3_GFX942_A16W4_MOE": "1",
+   "SGLANG_OPT_FP8_WO_A_GEMM": "False"
+  },
+  "serve_flags": [
+   "--trust-remote-code",
+   "--tensor-parallel-size",
+   "2",
+   "--data-parallel-size",
+   "1",
+   "--expert-parallel-size",
+   "1",
+   "--attention-backend",
+   "dsv4",
+   "--page-size",
+   "256",
+   "--swa-full-tokens-ratio",
+   "0.1",
+   "--kv-cache-dtype",
+   "fp8_e4m3",
+   "--enforce-shared-experts-fusion",
+   "--tool-call-parser",
+   "deepseekv4",
+   "--reasoning-parser",
+   "deepseek-v4",
+   "--chunked-prefill-size",
+   "16384",
+   "--mem-fraction-static",
+   "0.86",
+   "--prefill-decode-interval",
+   "20",
+   "--speculative-algorithm",
+   "EAGLE",
+   "--speculative-num-steps",
+   "3",
+   "--speculative-eagle-topk",
+   "1",
+   "--speculative-num-draft-tokens",
+   "4",
+   "--watchdog-timeout",
+   "3600",
+   "--enable-metrics",
+   "--max-running-requests",
+   "8",
+   "--cuda-graph-max-bs-decode",
+   "8",
+   "--cuda-graph-backend-prefill",
+   "disabled"
+  ],
+  "deployed_engine": {
+   "trust_remote_code": true,
+   "kv_cache_dtype": "fp8_e4m3",
+   "mem_fraction_static": 0.86,
+   "max_running_requests": 8,
+   "chunked_prefill_size": 16384,
+   "prefill_decode_interval": 20,
+   "page_size": 256,
+   "swa_full_tokens_ratio": 0.1,
+   "tp_size": 2,
+   "watchdog_timeout": 3600.0,
+   "enable_metrics": true,
+   "attention_backend": "dsv4",
+   "cuda_graph_backend_prefill": "disabled",
+   "cuda_graph_max_bs_decode": 8,
+   "speculative_algorithm": "EAGLE",
+   "speculative_num_steps": 3,
+   "speculative_eagle_topk": 1,
+   "speculative_num_draft_tokens": 4,
+   "enforce_shared_experts_fusion": true,
+   "reasoning_parser": "deepseek-v4",
+   "tool_call_parser": "deepseekv4"
+  },
+  "attention_backend": "dsv4",
+  "cuda_graph_mode": "FULL (one decode graph per padded batch size)",
+  "engine": {
+   "trust_remote_code": true,
+   "context_length": 8468,
+   "kv_cache_dtype": "fp8_e4m3",
+   "mem_fraction_static": 0.86,
+   "max_running_requests": 8,
+   "chunked_prefill_size": 16384,
+   "prefill_decode_interval": 20,
+   "page_size": 256,
+   "swa_full_tokens_ratio": 0.1,
+   "tp_size": 2,
+   "watchdog_timeout": 3600.0,
+   "enable_metrics": true,
+   "attention_backend": "dsv4",
+   "cuda_graph_max_bs_decode": 8,
+   "speculative_algorithm": "EAGLE",
+   "speculative_num_steps": 3,
+   "speculative_eagle_topk": 1,
+   "speculative_num_draft_tokens": 4,
+   "enforce_shared_experts_fusion": true,
+   "reasoning_parser": "deepseek-v4",
+   "tool_call_parser": "deepseekv4",
+   "disable_cuda_graph": true
+  }
+ },
+ "random_draws": 8,
+ "tol": 0.02,
+ "framework": {
+  "name": "sglang",
+  "commit": "5d9c956f8e",
+  "src_commit": "5d9c956f8e309a2f60bfd4472bb25447e9b63129",
+  "image_digest": "",
+  "version": "0.0.0+g5d9c956f8e",
+  "packages": {
+   "aiter": {
+    "dist": "amd-aiter",
+    "version": "0.1.26.dev0+g2bb549102",
+    "commit": "2bb549102ba2d9e51da8ef21107361827075d8b6"
+   },
+   "triton": {
+    "dist": "triton",
+    "version": "3.7.0+amd.rocm7.2.0.git89002410",
+    "commit": ""
+   },
+   "torch": {
+    "dist": "torch",
+    "version": "2.9.1+rocm7.2.0.lw.git7e1940d4",
+    "commit": ""
+   }
+  }
+ },
+ "gfx": "gfx942",
+ "leg_timeout_s": 1800,
+ "capture_settle_s": 0.3,
+ "loaded_formats": {
+  "params": {
+   "hc_attn_fn": [
+    [
+     24,
+     16384
+    ],
+    "float32",
+    [
+     16384,
+     1
+    ]
+   ],
+   "hc_ffn_fn": [
+    [
+     24,
+     16384
+    ],
+    "float32",
+    [
+     16384,
+     1
+    ]
+   ],
+   "hc_attn_base": [
+    [
+     24
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "hc_ffn_base": [
+    [
+     24
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "hc_attn_scale": [
+    [
+     3
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "hc_ffn_scale": [
+    [
+     3
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "self_attn.attn_sink": [
+    [
+     64
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "self_attn.wqkv_a.weight": [
+    [
+     1536,
+     4096
+    ],
+    "float8_e4m3fnuz",
+    [
+     4096,
+     1
+    ]
+   ],
+   "self_attn.wqkv_a.weight_scale_inv": [
+    [
+     12,
+     32
+    ],
+    "float32",
+    [
+     32,
+     1
+    ]
+   ],
+   "self_attn.q_norm.weight": [
+    [
+     1024
+    ],
+    "bfloat16",
+    [
+     1
+    ]
+   ],
+   "self_attn.wq_b.weight": [
+    [
+     16384,
+     1024
+    ],
+    "float8_e4m3fnuz",
+    [
+     1024,
+     1
+    ]
+   ],
+   "self_attn.wq_b.weight_scale_inv": [
+    [
+     128,
+     8
+    ],
+    "float32",
+    [
+     8,
+     1
+    ]
+   ],
+   "self_attn.kv_norm.weight": [
+    [
+     512
+    ],
+    "bfloat16",
+    [
+     1
+    ]
+   ],
+   "self_attn.wo_a.weight": [
+    [
+     4096,
+     4096
+    ],
+    "bfloat16",
+    [
+     4096,
+     1
+    ]
+   ],
+   "self_attn.wo_b.weight": [
+    [
+     4096,
+     4096
+    ],
+    "float8_e4m3fnuz",
+    [
+     4096,
+     1
+    ]
+   ],
+   "self_attn.wo_b.weight_scale_inv": [
+    [
+     32,
+     32
+    ],
+    "float32",
+    [
+     32,
+     1
+    ]
+   ],
+   "self_attn.compressor.ape": [
+    [
+     4,
+     1024
+    ],
+    "float32",
+    [
+     1024,
+     1
+    ]
+   ],
+   "self_attn.compressor.wkv_gate.weight": [
+    [
+     2048,
+     4096
+    ],
+    "bfloat16",
+    [
+     4096,
+     1
+    ]
+   ],
+   "self_attn.compressor.norm.weight": [
+    [
+     512
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "self_attn.indexer.wq_b.weight": [
+    [
+     8192,
+     1024
+    ],
+    "float8_e4m3fnuz",
+    [
+     1024,
+     1
+    ]
+   ],
+   "self_attn.indexer.wq_b.weight_scale_inv": [
+    [
+     64,
+     8
+    ],
+    "float32",
+    [
+     8,
+     1
+    ]
+   ],
+   "self_attn.indexer.weights_proj.weight": [
+    [
+     64,
+     4096
+    ],
+    "bfloat16",
+    [
+     4096,
+     1
+    ]
+   ],
+   "self_attn.indexer.compressor.ape": [
+    [
+     4,
+     256
+    ],
+    "float32",
+    [
+     256,
+     1
+    ]
+   ],
+   "self_attn.indexer.compressor.wkv_gate.weight": [
+    [
+     512,
+     4096
+    ],
+    "bfloat16",
+    [
+     4096,
+     1
+    ]
+   ],
+   "self_attn.indexer.compressor.norm.weight": [
+    [
+     128
+    ],
+    "float32",
+    [
+     1
+    ]
+   ],
+   "self_attn.attn_mqa.k_scale": [
+    [],
+    "float32",
+    []
+   ],
+   "self_attn.attn_mqa.v_scale": [
+    [],
+    "float32",
+    []
+   ],
+   "mlp.gate.weight": [
+    [
+     256,
+     4096
+    ],
+    "bfloat16",
+    [
+     4096,
+     1
+    ]
+   ],
+   "mlp.experts.w13_weight": [
+    [
+     257,
+     2048,
+     2048
+    ],
+    "uint8",
+    [
+     4194304,
+     1,
+     2048
+    ]
+   ],
+   "mlp.experts.w2_weight": [
+    [
+     257,
+     512,
+     4096
+    ],
+    "uint8",
+    [
+     2097152,
+     1,
+     512
+    ]
+   ],
+   "mlp.experts.w13_weight_scale_inv": [
+    [
+     257,
+     128,
+     2048
+    ],
+    "uint8",
+    [
+     262144,
+     1,
+     128
+    ]
+   ],
+   "mlp.experts.w2_weight_scale_inv": [
+    [
+     257,
+     32,
+     4096
+    ],
+    "uint8",
+    [
+     131072,
+     1,
+     32
+    ]
+   ],
+   "mlp.topk.tid2eid": [
+    [
+     129280,
+     6
+    ],
+    "int32",
+    [
+     6,
+     1
+    ]
+   ],
+   "input_layernorm.weight": [
+    [
+     4096
+    ],
+    "bfloat16",
+    [
+     1
+    ]
+   ],
+   "post_attention_layernorm.weight": [
+    [
+     4096
+    ],
+    "bfloat16",
+    [
+     1
+    ]
+   ]
+  },
+  "buffers": {
+   "self_attn.freqs_cis": [
+    [
+     1048576,
+     32
+    ],
+    "complex64",
+    [
+     32,
+     1
+    ]
+   ],
+   "self_attn.cos_cache": [
+    [
+     1048576,
+     1,
+     1,
+     32
+    ],
+    "bfloat16",
+    [
+     32,
+     32,
+     32,
+     1
+    ]
+   ],
+   "self_attn.sin_cache": [
+    [
+     1048576,
+     1,
+     1,
+     32
+    ],
+    "bfloat16",
+    [
+     32,
+     32,
+     32,
+     1
+    ]
+   ],
+   "self_attn.rotary_emb.cos_cache": [
+    [
+     1048576,
+     1,
+     1,
+     32
+    ],
+    "bfloat16",
+    [
+     32,
+     32,
+     32,
+     1
+    ]
+   ],
+   "self_attn.rotary_emb.sin_cache": [
+    [
+     1048576,
+     1,
+     1,
+     32
+    ],
+    "bfloat16",
+    [
+     32,
+     32,
+     32,
+     1
+    ]
+   ]
+  },
+  "deep": {}
+ },
+ "stage_boundaries_captured": [
+  "self_attn",
+  "mlp",
+  "input_layernorm",
+  "post_attention_layernorm"
+ ],
+ "mt": {
+  "schema": "mk.mt/1",
+  "phases": [
+   "decode",
+   "target_verify"
+  ],
+  "ctx_mix": [
+   [
+    1020,
+    2048,
+    4096,
+    8190
+   ]
+  ],
+  "verify": {
+   "q_per_req": 4,
+   "num_reqs": [
+    1,
+    4,
+    8
+   ],
+   "ctx_mix": [
+    [
+     1120,
+     2048,
+     4096,
+     8150
+    ]
+   ],
+   "context_buckets": [
+    1010,
+    8180
+   ],
+   "algorithm": "EAGLE",
+   "topk": 1,
+   "ragged": "static"
+  }
+ },
+ "layer_harness": "cases_sglang_dsv4_mt",
+ "sgl_dsv4": {
+  "schema": "mk.sgl_dsv4/1",
+  "model_type": "deepseek_v4",
+  "compress_ratio_of_layer": {
+   "0": 0,
+   "1": 0,
+   "2": 4,
+   "3": 128,
+   "4": 4,
+   "5": 128,
+   "6": 4,
+   "7": 128,
+   "8": 4,
+   "9": 128,
+   "10": 4,
+   "11": 128,
+   "12": 4,
+   "13": 128,
+   "14": 4,
+   "15": 128,
+   "16": 4,
+   "17": 128,
+   "18": 4,
+   "19": 128,
+   "20": 4,
+   "21": 128,
+   "22": 4,
+   "23": 128,
+   "24": 4,
+   "25": 128,
+   "26": 4,
+   "27": 128,
+   "28": 4,
+   "29": 128,
+   "30": 4,
+   "31": 128,
+   "32": 4,
+   "33": 128,
+   "34": 4,
+   "35": 128,
+   "36": 4,
+   "37": 128,
+   "38": 4,
+   "39": 128,
+   "40": 4,
+   "41": 128,
+   "42": 4,
+   "43": 0
+  },
+  "kv_format": "sglang_dsv4_unified_bf16",
+  "gfx": "gfx942",
+  "env_pin": {
+   "env": {
+    "SGLANG_OPT_FP8_WO_A_GEMM": "False"
+   },
+   "gfx": "gfx942:sramecc+:xnack-"
+  }
+ },
+ "pool_parallel": 2,
+ "sgl_fix": {
+  "schema": "mk.sgl_fix/1",
+  "generation": "r1",
+  "version": "3",
+  "fixes": [
+   "MM-I10",
+   "QW-I7",
+   "DS-I9",
+   "QW-I8",
+   "QW-I4",
+   "QW-I6",
+   "GLM-I6",
+   "GLM-I8",
+   "QW-I10",
+   "GLM-I4",
+   "GLM-I16",
+   "DS-I10",
+   "DS-I12",
+   "DS-I6",
+   "GV-F4",
+   "GV-F9",
+   "GV-F10",
+   "GLM-I7"
+  ]
+ },
+ "ut_mode": "lite",
+ "input_source": "prefix",
+ "io": {
+  "args": [
+   {
+    "name": "positions",
+    "index": 0,
+    "role": "context",
+    "sub": "ids"
+   },
+   {
+    "name": "hidden_states",
+    "index": 1,
+    "role": "carried",
+    "out": 0,
+    "draw": {
+     "kind": "gauss"
+    }
+   },
+   {
+    "name": "input_ids",
+    "index": 2,
+    "role": "context",
+    "sub": "ids"
+   },
+   {
+    "name": "prev_residual",
+    "index": 3,
+    "role": "none"
+   },
+   {
+    "name": "prev_post",
+    "index": 4,
+    "role": "none"
+   },
+   {
+    "name": "prev_comb",
+    "index": 5,
+    "role": "none"
+   }
+  ],
+  "outputs": [
+   {
+    "arg": 1
+   }
+  ]
+ },
+ "compare": {
+  "form": "carried",
+  "outputs": [
+   {
+    "arg": 1,
+    "name": "hidden_states",
+    "rule": "increment",
+    "unit": 0.00390625,
+    "ratio": 0.431,
+    "ratio_max": 0.5221,
+    "base": {
+     "arg": 1
+    }
+   }
+  ]
+ },
+ "control_set": 2,
+ "controls_not_generated": {
+  "wrong_v_scale": {
+   "kind": "kv_scale",
+   "path": "self_attn.attn_mqa",
+   "evidence": "self_attn.attn_mqa.v_scale is never read on the 5d9c gfx942 DSv4 path (bf16 unified KV; the HIP radix backend reads no k_scale / v_scale): the perturbation cannot change the forward"
+  }
+ },
+ "capabilities": {
+  "multi_rank": {
+   "world_size": 2
+  }
+ }
+}

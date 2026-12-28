@@ -1,0 +1,124 @@
+{
+ "schema": "mk.fields/1",
+ "written_for": "the proven hooks package (layer/tools/vendor_hooks.py PROVEN_REV 6b20dde5, ac592ea6 bytes): its KV handle classes predate mk_fields. vendor_hooks.py --proven writes frameworks[<fw>] as <task>/hooks/mk_fields.json; prepare_direct gives it to the op template launchers by class name. Same paths as the in-tree classes (tests/test_mk_fields_hooks.py); the tv1 VerifyKV / VerifyMultiKV and the DSv4 classes declare what their bases do (= what the launchers read from them before mk_fields: tv1 keeps Q as kv.q, which no launcher reads).",
+ "frameworks": {
+  "vllm": {
+   "classes": {
+    "DecodeKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache": "cache",
+     "metadata": "md",
+     "slot_mapping": "slots",
+     "block_table": ["md.block_table", "md.block_tables", "md.block_table_tensor", "md.decode.block_table"],
+     "seq_lens": ["md.seq_lens", "md.seq_lens_tensor", "md.context_lens", "seq_lens"]
+    },
+    "MultiKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache_bufs": "bufs",
+     "cache_tables": "tables",
+     "cache_slots": "slots",
+     "cache_seq_lens": "seq_lens",
+     "module_cache": "kv_cache",
+     "module_name": "prefix"
+    },
+    "VerifyKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache": "cache",
+     "metadata": "md",
+     "slot_mapping": "slots",
+     "block_table": ["md.block_table", "md.block_tables", "md.block_table_tensor", "md.decode.block_table"],
+     "seq_lens": ["md.seq_lens", "md.seq_lens_tensor", "md.context_lens", "seq_lens"]
+    },
+    "VerifyMultiKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache_bufs": "bufs",
+     "cache_tables": "tables",
+     "cache_slots": "slots",
+     "cache_seq_lens": "seq_lens",
+     "module_cache": "kv_cache",
+     "module_name": "prefix"
+    }
+   }
+  },
+  "sglang": {
+   "classes": {
+    "DecodeKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache": "cache",
+     "metadata": "md",
+     "k_cache": "k_cache",
+     "v_cache": "v_cache",
+     "token_table": "req_to_token",
+     "table_rows": "req_pool_indices",
+     "seq_lens_i32": "seq_lens_i32",
+     "slot_mapping": "slots",
+     "seq_lens": "seq_lens"
+    },
+    "VerifyKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache": "cache",
+     "metadata": "md",
+     "k_cache": "k_cache",
+     "v_cache": "v_cache",
+     "token_table": "req_to_token",
+     "table_rows": "req_pool_indices",
+     "seq_lens_i32": "seq_lens_i32",
+     "slot_mapping": "slots",
+     "seq_lens": "seq_lens",
+     "q_per_req": "q_per_req",
+     "verify_seq_lens": "verify_seq_lens"
+    },
+    "Dsv4KV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache": "cache",
+     "metadata": "md",
+     "k_cache": "k_cache",
+     "v_cache": "v_cache",
+     "token_table": "req_to_token",
+     "table_rows": "req_pool_indices",
+     "seq_lens_i32": "seq_lens_i32",
+     "slot_mapping": "slots",
+     "seq_lens": "seq_lens"
+    },
+    "Dsv4VerifyKV": {
+     "k_scale": ["self_attn.attn._k_scale", "self_attn.attn.k_scale", "attn._k_scale", "attn.k_scale", "self_attn._k_scale", "self_attn.k_scale"],
+     "v_scale": ["self_attn.attn._v_scale", "self_attn.attn.v_scale", "attn._v_scale", "attn.v_scale", "self_attn._v_scale", "self_attn.v_scale"],
+     "sinks": ["self_attn.sinks", "self_attn.attn_sinks", "sinks", "attn_sinks"],
+     "cos_sin_cache": ["self_attn.rotary_emb.cos_sin_cache", "rotary_emb.cos_sin_cache", "attn.rotary_emb.cos_sin_cache"],
+     "cache": "cache",
+     "metadata": "md",
+     "k_cache": "k_cache",
+     "v_cache": "v_cache",
+     "token_table": "req_to_token",
+     "table_rows": "req_pool_indices",
+     "seq_lens_i32": "seq_lens_i32",
+     "slot_mapping": "slots",
+     "seq_lens": "seq_lens",
+     "q_per_req": "q_per_req",
+     "verify_seq_lens": "verify_seq_lens"
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,109 @@
+{
+  "kind": "dense",
+  "target": "vllm.models.deepseek_v32.amd.model:DeepseekV32DecoderLayer",
+  "index": 1,
+  "layer_indices": [
+    1,
+    2
+  ],
+  "model": "/nfs/data/GLM-5.1-FP8",
+  "tp": 2,
+  "tp_groups": "4+5",
+  "gpu_pool": "4",
+  "contexts": [
+    1024,
+    8192
+  ],
+  "widths": [
+    1,
+    4
+  ],
+  "prefix": "",
+  "steps": 8,
+  "capture_args": [],
+  "framework": {
+    "name": "vllm",
+    "commit": "5d35ce393",
+    "src_commit": "",
+    "image_digest": "sha256:0c030ba9e2e5fd2f45f2a048a1c8bb239d9674b63297166b79e258b4ce65c6cc",
+    "version": "0.32.1rc1.dev602+g5d35ce393.rocm100",
+    "packages": {
+      "aiter": {
+        "dist": "amd-aiter",
+        "version": "0.1.26",
+        "commit": ""
+      },
+      "triton": {
+        "dist": "triton",
+        "version": "3.8.0+git669b31ac",
+        "commit": ""
+      },
+      "torch": {
+        "dist": "torch",
+        "version": "2.13.0+rocm10.0.0",
+        "commit": ""
+      }
+    }
+  },
+  "gfx": "gfx942",
+  "env": {
+    "VLLM_ROCM_USE_AITER": "1",
+    "VLLM_ROCM_USE_AITER_LINEAR": "0",
+    "VLLM_ROCM_USE_AITER_MOE": "0"
+  },
+  "workload": "",
+  "tol": 0.02,
+  "gpu_lock": "/nfs/data/dev_ji/avo/monokernel_dev/_scratch/w300_eval/dev_t0fix/p3_tree/kernel_workflow/scripts/gpu_lock.sh",
+  "serve_flags": [
+    "--tensor-parallel-size",
+    "2",
+    "--trust-remote-code",
+    "--distributed-executor-backend",
+    "mp",
+    "--gpu-memory-utilization",
+    "0.85",
+    "--max-num-seqs",
+    "64",
+    "--max-num-batched-tokens",
+    "8192",
+    "--compilation-config",
+    "{\"mode\": 3, \"cudagraph_mode\": \"FULL_DECODE_ONLY\"}",
+    "--speculative-config",
+    "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"
+  ],
+  "ut_mode": "lite",
+  "weights_source": "checkpoint",
+  "input_source": "prefix",
+  "tokens": "text",
+  "compress_ratios": [],
+  "ctx_mix": [
+    [
+      1024,
+      2048,
+      4096,
+      8192
+    ]
+  ],
+  "phases": [
+    "decode",
+    "target_verify"
+  ],
+  "q_per_req": 4,
+  "verify_num_reqs": [
+    1,
+    4
+  ],
+  "verify_ctx_mix": [
+    [
+      1024,
+      2048,
+      4096,
+      8192
+    ]
+  ],
+  "speculative": {
+    "algorithm": "mtp",
+    "num_draft_tokens": 4,
+    "topk": 1
+  }
+}

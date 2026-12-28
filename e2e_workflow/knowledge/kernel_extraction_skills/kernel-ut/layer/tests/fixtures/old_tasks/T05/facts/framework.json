@@ -1,0 +1,10 @@
+{
+ "schema": "mk.facts/1",
+ "name": "sglang",
+ "layer_flags": {},
+ "dsv4": {
+  "input_ids_global": "alias_input_ids",
+  "hc_fused": false,
+  "kv_format": "sglang_dsv4_unified_bf16"
+ }
+}

@@ -1,0 +1,89 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/record_meta",
+ "title": "cache/ref.rank<r>.<key20>.json",
+ "description": "JSON side of one rank's live reference (synth_ref.build writes it next to the .pt): what the record is a function of. Readers: synth_ref (key lookup), check_interface (n_steps / manifest).",
+ "type": "object",
+ "required": [
+  "key",
+  "rank",
+  "n_steps",
+  "manifest",
+  "tp"
+ ],
+ "properties": {
+  "key": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$"
+  },
+  "rank": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "n_steps": {
+   "type": "integer",
+   "minimum": 1
+  },
+  "generator_version": {
+   "type": "string"
+  },
+  "input_source": {
+   "type": "string",
+   "const": "prefix"
+  },
+  "generator": {
+   "type": "object"
+  },
+  "manifest": {
+   "type": "string",
+   "description": "sha256 of cases.json (sorted keys, compact)"
+  },
+  "checkpoint": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "model_path": {
+   "type": "string"
+  },
+  "engine": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "env": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "target": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "layer": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "weights_source": {
+   "type": "string"
+  },
+  "seed": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "tp": {
+   "type": "integer",
+   "minimum": 1
+  }
+ },
+ "additionalProperties": true
+}

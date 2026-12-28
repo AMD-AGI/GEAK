@@ -1,0 +1,31 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.framework",
+ "title": "facts/framework.json",
+ "description": "Framework facts of the capture (mk.facts/1). Presence required by ut_gates.facts_check; content read by family expressions (facts.framework.*) only.",
+ "type": "object",
+ "required": [],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "name": {
+   "type": "string"
+  },
+  "layer_flags": {
+   "type": "object"
+  },
+  "ir_op_priority": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "dsv4": {
+   "type": "object"
+  }
+ },
+ "additionalProperties": true
+}

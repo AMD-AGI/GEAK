@@ -1,0 +1,25 @@
+{
+ "schema": "mk.facts/1",
+ "ir_op_priority": {
+  "gelu_and_mul_sparse": [
+   "native"
+  ],
+  "rms_norm": [
+   "vllm_c",
+   "native"
+  ],
+  "fused_add_rms_norm": [
+   "vllm_c",
+   "native"
+  ],
+  "rotary_embedding": [
+   "vllm_c",
+   "native"
+  ],
+  "rotary_embedding_query_only": [
+   "vllm_c",
+   "native"
+  ]
+ },
+ "ir_torch_wrap": false
+}

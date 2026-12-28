@@ -1,0 +1,116 @@
+{
+ "params": {
+  "self_attn.qkv_proj.weight": [
+   [
+    2560,
+    2048
+   ],
+   "bfloat16",
+   [
+    2048,
+    1
+   ]
+  ],
+  "self_attn.o_proj.weight": [
+   [
+    2048,
+    2048
+   ],
+   "bfloat16",
+   [
+    2048,
+    1
+   ]
+  ],
+  "self_attn.q_norm.weight": [
+   [
+    128
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "self_attn.k_norm.weight": [
+   [
+    128
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "mlp.experts.w13_weight": [
+   [
+    128,
+    768,
+    2048
+   ],
+   "bfloat16",
+   [
+    1572864,
+    2048,
+    1
+   ]
+  ],
+  "mlp.experts.w2_weight": [
+   [
+    128,
+    2048,
+    384
+   ],
+   "bfloat16",
+   [
+    786432,
+    384,
+    1
+   ]
+  ],
+  "mlp.gate.weight": [
+   [
+    128,
+    2048
+   ],
+   "bfloat16",
+   [
+    2048,
+    1
+   ]
+  ],
+  "input_layernorm.weight": [
+   [
+    2048
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ],
+  "post_attention_layernorm.weight": [
+   [
+    2048
+   ],
+   "bfloat16",
+   [
+    1
+   ]
+  ]
+ },
+ "buffers": {
+  "self_attn.rotary_emb.cos_sin_cache": [
+   [
+    33024,
+    128
+   ],
+   "float32",
+   [
+    128,
+    1
+   ]
+  ]
+ },
+ "attrs": {},
+ "deep": {},
+ "layer_class": "sglang.srt.models.qwen3_moe:Qwen3MoeDecoderLayer",
+ "nbytes": 640295424
+}

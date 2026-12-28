@@ -1,0 +1,158 @@
+{
+  "schema": "mk.ut_manifest/1",
+  "dims": [
+    "regime",
+    "width",
+    "ctx"
+  ],
+  "seed": 0,
+  "input_source": "prefix",
+  "layer_cases": [
+    {
+      "sig": "w1_ctx1024",
+      "regime": "decode",
+      "width": 1,
+      "ctx": 1024,
+      "steps": 7,
+      "seeds": [
+        0
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w1_ctx8192",
+      "regime": "decode",
+      "width": 1,
+      "ctx": 8192,
+      "steps": 7,
+      "seeds": [
+        1
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w4_ctx1024",
+      "regime": "decode",
+      "width": 4,
+      "ctx": 1024,
+      "steps": 7,
+      "seeds": [
+        2
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w4_ctx8192",
+      "regime": "decode",
+      "width": 4,
+      "ctx": 8192,
+      "steps": 7,
+      "seeds": [
+        3
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    },
+    {
+      "sig": "w4_ctx8192_mix",
+      "regime": "decode",
+      "width": 4,
+      "num_reqs": 4,
+      "q_per_req": 1,
+      "ctx_list": [
+        1024,
+        2048,
+        4096,
+        8192
+      ],
+      "steps": 7,
+      "seeds": [
+        4
+      ],
+      "roles": [
+        "timing",
+        "correctness"
+      ]
+    }
+  ],
+  "sequence": {
+    "steps": 5,
+    "min_steps": 4,
+    "from": "w1_ctx1024"
+  },
+  "eager_per_sig": 2,
+  "inputs": {
+    "tokens": {
+      "kind": "text",
+      "sha256": "176986c50897116d338ea4d07e23b2562cd00099cd440db57290e00b1da399ea",
+      "chars": 1555,
+      "order": "cycle_shuffle",
+      "split": "(?<=[.])\\s+",
+      "sentences": 11,
+      "shuffle_seed": 1000
+    },
+    "layer_args": "the truncated model's own call of the layer (prefix layers 0..L-1)"
+  },
+  "kv": {
+    "fill": "prefill",
+    "writer": "the layer itself (prefill of the case's token history, every cache)",
+    "block_table": "contiguous from position 0",
+    "pages": "post_write (recorded after the native step's own KV write, as a capture)"
+  },
+  "weights_source": "checkpoint",
+  "workload": {
+    "weighting": "uniform",
+    "weights": {
+      "w1_ctx1024": 0.2,
+      "w1_ctx8192": 0.2,
+      "w4_ctx1024": 0.2,
+      "w4_ctx8192": 0.2,
+      "w4_ctx8192_mix": 0.2
+    },
+    "evidence": "uniform over the deployed buckets"
+  },
+  "multi_rank": {
+    "tp": 2,
+    "required_gpu_count": 2
+  },
+  "generator": {
+    "script": "prefix_live.py",
+    "version": "3",
+    "synth_ref": "2",
+    "sglang": {
+      "script": "prefix_live_sglang.py",
+      "version": "1",
+      "prefix_moe": "topk_split",
+      "files": {
+        "prefix_live_sglang.py": "377d9d0ce469bc164dd5f02d866466611da2ac658a653ca85413bfe54a1266ce",
+        "cases_sglang.py": "9592933c6c3a8346a169df219332a7a191df00be5a58b42b600f9d7b7ef15522",
+        "layer_capture_sglang.py": "ffdd51b1814db14c312f9ae04639a0a8c8f232c290903703308034546fe79e44"
+      },
+      "prefix_moe_prefill": "two_stage"
+    },
+    "mt": {
+      "version": "1",
+      "files": {
+        "mt_cases.py": "506dcde76f8f3688d44c725770014d29e37a20c6c400a8ff4418dfa08b475226",
+        "prefix_live_mt.py": "2f30bc2c5bbd120ae758fa18ca28640632b3aeabb70d5d72e5118fe628aae432",
+        "prefix_live_sglang_mt.py": "ae9b60bf2e5e5ee5d315041bed717ab18c4ffade63f869bfb9353ac7f2455e9b",
+        "cases_sglang_mt.py": "d8709371ab6a0322364a48951ada157ae3f91d3bf4f610b5be00951a6d1d1818",
+        "cases_vllm_mt.py": "486eb2d824ed076827eb52b1d0fd4df7885e1ee3d522124d65d6c17d7d094698",
+        "fw_sglang_verify.py": "b0c615e3342fd75720f342b2b406ed1a6d5a430b70dbcf419d81ab2e420fb349",
+        "fw_vllm_verify.py": "588f84261760bf9234be99892b5207381720b22b2c9eb8ed4b783f2bca0b6fb8",
+        "layer_capture_sglang_mt.py": "3a4ba84547c800286628e5bb90be2e057c9cc1c49fb3fb6c8f5cd2047a7b76a6"
+      }
+    }
+  }
+}

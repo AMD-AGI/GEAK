@@ -2,10 +2,7 @@
 
 A deterministic **Workflow** (JS-orchestrated multi-agent pipeline) that raises the **sglang/vllm/ATOM
 serving throughput** of an LLM on AMD Instinct MI GPUs and the validated Radeon AI PRO R9700
-(gfx1201, vLLM or SGLang only). Generic gfx1201 is an ISA identity, not a supported serving product.
-The Radeon Pro W7900 (gfx1100, target `w7900`) accepts vLLM or SGLang, with product-scoped
-roofline peaks that have no BF16, FP8 or INT4 entry; any other gfx1100 board is refused.
-SGLang requires an explicit W7900-compatible image; the default backend is still vLLM.
+(gfx1201, vLLM only). Generic gfx1201 is an ISA identity, not a supported serving product.
 It is a *system layer* built on top of — and recursively
 calling — the UNCHANGED single-kernel `kernel_workflow` (`../kernel_workflow/`). The single-kernel workflow's
 quality is preserved verbatim; this layer adds everything above the kernel: profiling a running
@@ -22,11 +19,7 @@ optimizing them with the kernel layer, overlaying them back, and re-validating e
 
 Because the kernel layer is called as-is, single-kernel optimization effect cannot regress — and the
 workflow is **backward compatible**: pass `args.kernel_path` (no `model_path`) and it delegates
-straight to the kernel layer (single-kernel pass-through). For a whole decoder layer frozen by the kernel-ut skill
-(`<eval_dir>/layers/<task>`), pass `args.mode=layer` + `args.task_dir` + `args.gpu_ids` (a frozen TP group; optional
-`args.layer_mode` author|requalify): e2e calls `kernel_workflow/layer/layer_author.js` **directly** with `nested: true`
-(direct monokernel + up to 3 speed refines, no stages, no Optimize; via the dispatcher it would nest two levels) and returns
-`validation_status`, `speedup`, `direct_speed`, `guard`, `handback`, `adopted` / `fallback: "native"` (`kernel_workflow/layer/README.md` §5).
+straight to the kernel layer (single-kernel pass-through).
 
 ## Why a system layer at all (the doctrine)
 e2e throughput is **Amdahl-dominated**: only a speedup on a kernel that is a large share of GPU time,
@@ -65,28 +58,18 @@ Every accepted change compounds into the carried-forward overlay + config; throu
 measured on a warm server, in the same lifecycle as the TRUE baseline it is compared against.
 
 ## Pluggable serving backend
-The serving stack is NOT baked in. `args.backend` (sglang|vllm|atom|hip_ep, default sglang; vllm only on R9700, vllm or hip_ep on gfx115x) selects
+The serving stack is NOT baked in. `args.backend` (sglang|vllm|atom, default sglang; vllm, and only vllm, on R9700 and gfx115x) selects
 `scripts/adapters/<backend>.sh`, which `scripts/bench_e2e.sh` (a backend-agnostic dispatcher: owns
 server lifecycle, warmup, timed round(s), summary, free-port allocation) sources. Adding a new
 stack = adding one adapter that defines `adapter_launch / adapter_health / adapter_bench`
 (+ optional `adapter_default_port`). No role or orchestration change. `MODEL` is **required** — there
 is no rig-specific default that could silently bench the wrong target.
 
-A backend need not be a server. hip-ep is AMD's ONNX Runtime execution provider: its benchmark is a
-batch process that loads, measures and exits, so `adapters/hip_ep.sh` holds a placeholder for
-teardown to prove and answers health immediately, and a candidate arrives as
-`EXTRA_ENV="HIPEP_PKG=<rebuilt package>"` rather than through `OVERLAY_PYTHONPATH` — there is no
-Python module to patch. Grade such a run on `E2E_METRIC=ttft`; see
-[`tools/hip_ep_e2e/README.md`](../tools/hip_ep_e2e/README.md).
-
 ATOM profiling is configured through `--torch-profiler-dir` at server launch and
 `ATOM_PROFILER_MORE=1` for shape-bearing traces. It writes a trace below a separate `rank_<N>` (or
 `dp<D>_tp<N>`) directory for each worker; `adapter_profile_window` waits for every expected gzip to
 finalize and writes `atom_profile_manifest.json`. A missing or incomplete manifest is a failed ATOM
 profile rather than permission to continue with a partial rank-0 trace.
-
-Who starts the server is a separate choice: `BENCH_LAUNCHER=native`, `magpie` or `multinode`
-(one server across machines; see [`docs/multi_node.md`](docs/multi_node.md)).
 
 ## The three backend dimensions (per spec)
 A kernel's backend can be changed from three places, in increasing cost (knob names are backend-
@@ -141,8 +124,8 @@ Workflow({
     model_path: "/path/to/model",                    // REQUIRED for e2e mode (no default)
     workflow_dir: "<E2E_DIR>",                       // REQUIRED: this folder
     expected_gfx: "gfx950",                          // REQUIRED direct E2E identity
-    expected_target: "unknown",                      // REQUIRED: r9700|r9600d|w7900|unknown; gfx1201 never implies a product; gfx1100 requires w7900
-    backend: "sglang",                               // optional: sglang|vllm|atom|hip_ep (selects scripts/adapters/<backend>.sh) on Instinct (default sglang); R9700, R9600D and W7900 accept vllm or sglang (default vllm); gfx115x is vllm or hip_ep (default vllm)
+    expected_target: "unknown",                      // REQUIRED: r9700|r9600d|unknown; gfx1201 never implies a product
+    backend: "sglang",                               // optional: sglang|vllm|atom (selects scripts/adapters/<backend>.sh) on Instinct (default sglang); R9700 and gfx115x are vllm-only (default vllm)
     launch_script: "<...>/launch.sh",                // optional; else the stack's default config
     kernel_workflow_dir: "<...>/workflows",          // optional; default = sibling kernel_workflow/
     budget: 4,            // max kernel-optimization tasks (kernel-layer tasks; config sweep is free)
@@ -407,26 +390,25 @@ it as described below. Full contract:
 ## AgentX kernel extraction and UT delivery
 
 An explicit `workload_kind: "agentx_trace_replay"` (or matching workload specification)
-activates two skills, run in order by one extractor:
-[kernel-profile](knowledge/kernel_extraction_skills/kernel-profile/SKILL.md) (measured
-baseline logs → observed workload → sampling points → runtime census, ranking and
-selection → `profile_handoff.json`) and
-[kernel-ut](knowledge/kernel_extraction_skills/kernel-ut/SKILL.md) (task boundaries →
-source extraction → standalone GPU UTs qualified for correctness). Existing trace,
-harness, GPU-lock and delivery helpers are reused from the repository; their regression
-tests remain in one place.
+activates the [kernel-extract skill](knowledge/kernel_extraction_skills/kernel-extract/SKILL.md).
+The extractor follows the complete procedure: measured baseline logs
+→ observed workload → sampling points → runtime kernel selection → source extraction
+→ standalone GPU UTs. The method comes from the validated standalone skill at `ce1dbe5`. It retains the
+five-stage procedure and the additional sampling, coverage, reference-output and
+self-noise tools. Existing capture, trace, harness, GPU-lock and delivery helpers
+are reused from the repository; their regression tests remain in one place.
 
-UT inputs are fixed-seed generators at the handoff's shapes/dtypes/layouts; reference
-outputs come from the frozen baseline in an isolated process and are not persisted.
-UT execution does not launch serving, profile or capture, and extraction persists no
-tensors: routing, indices, page tables and other structural metadata are reused or
-reconstructed, and what cannot be is a reported gap. UT qualification runs
-`unittest.py --validation-mode correctness`; timing legs run in optimization, where
-the bare `unittest.py` measures them. Non-AgentX capture defaults are unchanged.
+UT inputs default to fixed-seed generators at the observed shapes/dtypes/layouts;
+reference outputs come from the frozen baseline in an isolated process. UT execution
+does not launch serving, profile or capture shapes. Reuse or reliably reconstruct
+routing, indices, page tables and other structural metadata; capture only missing
+state. Necessary captures default to `structure_only`, with reference regeneration
+before validation. An explicit `capture_persist_policy` overrides the fallback
+storage policy; non-AgentX capture defaults are unchanged.
 
 GEAK supplies baseline/configuration paths, GPU allocation, accepted overlays and
-budgets through the [workflow handoff](knowledge/kernel_extraction_skills/kernel-ut/references/workflow-handoff.md).
-The extractor completes scheduled UT work before returning a delivery path. The packaging
+budgets through the [workflow handoff](knowledge/kernel_extraction_skills/kernel-extract/references/workflow-handoff.md).
+The skill completes scheduled UT work before returning a delivery path. The packaging
 adapter reads each task's saved declaration and return, preserves failed/deferred
 tasks and coverage, and feeds verified tasks into the existing optimization queues.
 It checks source/binding/UT evidence without repeating selection or GPU tests; changes
@@ -504,7 +486,7 @@ args: { ...same..., accuracy_gate:"gsm8k", accuracy_limit:200, accuracy_tol:0.01
 
 An accuracy-gated speedup above the Amdahl estimate triggers **one independent A/B review**, not a
 correctness rewrite. The existing `implausible_speedup_margin` option remains supported (default
-`2.0`, review above three times the estimate; the runner forwards `GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN`). A
+`1.0`, review above twice the estimate; the runner forwards `GEAK_IMPLAUSIBLE_SPEEDUP_MARGIN`). A
 confirmation uses fresh reference/candidate servers, at least two timed replicas per leg, and the
 same correctness and engagement gates. If the gain reproduces, it is accepted even above the estimate.
 Already confirmed evidence is reused only for the same candidate, reference, workload and measurement
@@ -543,7 +525,7 @@ roles/                 director, system_architect, profiler, config_tuner, tunin
 knowledge/             e2e_optimization, profile_parse, preflight (env self-check), backend_playbook + gemm_attention_backends (persistent), sglang_internals, shape_capture
 knowledge/analysis_skills/  pluggable profile-analysis skills (INDEX.md + one dir per skill; `roofline` ships by default)
 knowledge/tuning_skillset_integration.md  how the VENDORED ../tuning_skillset/ is wired in (+ its manifest)
-scripts/               bench_e2e.sh (backend-agnostic dispatcher), adapters/{sglang,vllm,atom,hip_ep}.sh, parse_profile.py (Top-N), op_bench.py, capture_shapes.py, overlay_setup.py
+scripts/               bench_e2e.sh (backend-agnostic dispatcher), adapters/{sglang,vllm,atom}.sh, parse_profile.py (Top-N), op_bench.py, capture_shapes.py, overlay_setup.py
 scripts/adapters/clients/  pluggable BENCH CLIENTS (the timed load): agentx.sh (AgentX trace replay via aiperf) + map_aiperf.py vendored beside it so a standalone run needs no InferenceX checkout
 scripts/agentx_smoke.sh  AgentX readiness check: run it BEFORE a trace-replay run (never launches a server). See "Standalone AgentX" above.
 scripts/tuning_skillset_sync.py  integrity gate on the vendored skillset (--verify / --update / --sync)

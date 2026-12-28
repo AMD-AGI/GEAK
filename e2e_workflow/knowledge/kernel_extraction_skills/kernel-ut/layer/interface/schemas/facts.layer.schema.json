@@ -1,0 +1,93 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "mk/interface/facts.layer",
+ "title": "facts/layer.json",
+ "description": "Call signature of the captured layer (mk.facts/1). Readers: ut_gates.facts_check (boundaries, args, arg_roles), handback_check.dtypes_of (out), synth_ref.",
+ "type": "object",
+ "required": [
+  "boundaries",
+  "args",
+  "arg_roles"
+ ],
+ "properties": {
+  "schema": {
+   "type": "string",
+   "description": "mk.facts/1",
+   "const": "mk.facts/1"
+  },
+  "layer": {
+   "type": "string",
+   "description": "<module>:<class> of the layer"
+  },
+  "layer_index": {
+   "type": "integer"
+  },
+  "boundaries": {
+   "type": "array",
+   "description": "captured sub-module boundary names (may be empty)",
+   "items": {
+    "type": "string"
+   }
+  },
+  "args": {
+   "type": "array",
+   "description": "positional args as captured",
+   "items": {
+    "type": [
+     "object",
+     "null"
+    ]
+   }
+  },
+  "kwargs": {
+   "type": [
+    "object",
+    "array"
+   ]
+  },
+  "out": {
+   "type": [
+    "array",
+    "object",
+    "null"
+   ],
+   "description": "output signature(s)"
+  },
+  "arg_roles": {
+   "type": "array",
+   "description": "one role per arg",
+   "items": {
+    "type": "string",
+    "enum": [
+     "positions",
+     "ids",
+     "act",
+     "none",
+     "other"
+    ]
+   }
+  },
+  "call_names": {
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "type": "string"
+   }
+  },
+  "stream_in": {
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "stream_out": {
+   "type": [
+    "object",
+    "null"
+   ]
+  }
+ },
+ "additionalProperties": true
+}

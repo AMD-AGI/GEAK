@@ -1,0 +1,250 @@
+{
+ "id": "attn_sparse_latent_sgl",
+ "about": "SGLang DeepSeek-V4 (5d9c, gfx942) low-rank sparse attention: one captured attention call (wqkv_a, wq_b, norms, rope, SWA ring + compressor (+ C4 indexer) writes into the unified bf16 pool / state rings / index keys, split-K paged decode with the sink, inverse rope, wo_a einsum, wo_b + TP all-reduce). sglang-only sibling of attn_sparse_latent (vLLM); template-less (knowledge tables sgl_dsv4_sparse_mla / sgl_dsv4_compressor_indexer). Two variants: ratio 128 (compressor, every entry) and ratio 4 (compressor + indexer); DSv4-Pro has no ratio-0 target layer.",
+ "match": {
+  "require_boundaries": [
+   "self_attn"
+  ],
+  "require_weight_roles": [
+   "self_attn.sgl_wqkv_a",
+   "self_attn.o_a_proj",
+   "self_attn.o_b_proj"
+  ],
+  "forbid_weight_roles": [
+   "self_attn.qkv_proj",
+   "self_attn.o_proj"
+  ],
+  "require_facts": [
+   "sgl_dsv4"
+  ]
+ },
+ "frameworks": [
+  "sglang"
+ ],
+ "written_for": {
+  "framework": "sglang",
+  "version": "0.0.0+g5d9c956f8e",
+  "commit": "5d9c956f8e",
+  "gfx": "gfx942",
+  "model": "DeepSeek-V4-Flash (MKE2E / MKUT8 T05)",
+  "evidence": "the about text (5d9c, gfx942); matched only on the facts sgl_dsv4 / sgl_dsv4_hc_unfused of layer-contract examples/sglang/dsv4_sglang_5d9c956f8e.py (WRITTEN_FOR 5d9c956f8e); the sglang tables it names were read at their own source.commit (knowledge_recheck.py recipes)",
+  "rederive": "after an SGLang bump: knowledge_recheck.py recipes --framework sglang --src <python root>; re-read the DSv4 decoder layer and its boundaries at the new commit, write a new recipe (new id + written_for) or update this one with its tables (references/backend_tables.md); never in a run"
+ },
+ "other_framework_skip": "silent",
+ "skip_report": "partial",
+ "order": 13,
+ "stages": [
+  {
+   "id": "attn",
+   "when": [
+    "has_compressor",
+    "!has_indexer"
+   ],
+   "tp": "$tp",
+   "native_op": "SGLang DSv4 attention call: wqkv_a / q_lora norm / wq_b, q per-head norm + rope, kv norm + rope, SWA ring store, compressor (every compressed entry), split-K paged decode over the unified bf16 rows with the per-head sink, inverse rope, wo_a einsum, wo_b + all-reduce",
+   "inputs": [
+    {
+     "name": "positions",
+     "shape": "[w]",
+     "dtype": "int64",
+     "layout": "row",
+     "rank": "all (replicated)",
+     "draw": "keep"
+    },
+    {
+     "name": "ln1_out",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "attn_out",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated after all-reduce)"
+    }
+   ],
+   "weights": "$attn_weights",
+   "kv": true,
+   "kv_write_skip": "no kv_write form declares these writes (the kv_write layout describes one paged K / V cache of bf16 / fp8 elements; this call writes bf16 unified rows (SWA ring + compressed entries), fp32 compressor state rings and an fp8 index-key cache): this call writes $kv_cache_list. The writes are checked by the layer unittest's sequence cases, not by the stage gate (known gap: a candidate that skips a cache write passes single-step stage cases).",
+   "consumes": [
+    "core_in"
+   ],
+   "produces": [
+    "core_out",
+    "kv_written"
+   ],
+   "allreduce": {
+    "round": "$ar_round"
+   },
+   "template_note": "no template: sparse_latent_attn refuses SGLang's layout (bf16 [rows, 512] unified K = V rows addressed through the request ring / page table, raw-score compressor state rings with the ape added at pool time, a bf16-rounded compressor projection, Hadamard + fnuz index keys with non-pow2 fp32 scales in a 16x16 preshuffled page, an e4m3fn Hadamard index query with the scale folded into the head weights, a bf16 q_lora store before the per-1x128 quant, bf16 Q/K vs fp32 compressor / inverse rope tables, a bf16 wo_a without scale, a rank slice of the full sink): kernel changes (PLAN_D3 5)",
+   "reference_templates": [
+    "sparse_latent_attn",
+    "decode_attention"
+   ],
+   "note": "compress ratio $compress_ratio; SGLang passes x / positions by keyword (x_quant None, forward_batch).",
+   "native": [
+    {
+     "backend": "sgl_dsv4_sparse_mla",
+     "op": "sparse_mla_decode"
+    },
+    {
+     "backend": "sgl_dsv4_compressor_indexer",
+     "op": "compress"
+    },
+    {
+     "backend": "sgl_dsv4_sparse_mla",
+     "op": "proj_linear"
+    }
+   ],
+   "native_ar": {
+    "backend": "sgl_tp_all_reduce",
+    "op": "all_reduce"
+   },
+   "ref_helpers": [
+    "L.act_quant_fp8",
+    "L.rmsnorm",
+    "L.rope_tail(is_neox=False)",
+    "L.compress_pool",
+    "L.indexer_scores(relu_nan=)",
+    "L.topk_ties",
+    "L.inverse_rope",
+    "L.grouped_linear",
+    "L.allreduce"
+   ],
+   "ref_note": "SGLang 5d9c gfx942 numerics (tables sgl_dsv4_sparse_mla / sgl_dsv4_compressor_indexer): q_lora | kv = wqkv_a (aiter per-1x128 fnuz act quant, Triton blockscale GEMM, bf16 out, row-major weights); q_lora RMSNorm (q_norm weight) stored bf16, wq_b, per-head RMSNorm WITHOUT weight, GPT-J rope on the last 64 dims of the fp32 normed value with the bf16 cos / sin caches; kv RMSNorm (kv_norm) + rope likewise. Attention over the per-row stream (SWA positions max(0, p-127)..p ascending, then every compressed entry (ratio 128) or the indexer's top-$index_topk (ratio 4)) of bf16 unified rows: Triton split-K paged decode, BLOCK_K 16, splits = SGLANG_MLA_HCA_KV_SPLITS (default 4) for ratio 128 else prev_pow2(min(int(1.5*CU) // (T*ceil(H/block_h)), 16)), exp2 online softmax from -FLT_MAX, P rounded to bf16 for P.V, the sink (rank slice of the full parameter) as a zero-value virtual key in the combine, bf16 out; inverse rope (fp32 freqs_cis, Triton), wo_a bf16 einsum, wo_b fp8 + the TP all-reduce. Compressor: raw kv_score rows (bf16-rounded GEMM) in fp32 state rings, ape added at pool time (ratio 4 halves-hotfix layout), per-element softmax pool, fp32 RMSNorm, rope at the group start (fp32 freqs_cis), bf16 row store. Indexer: Hadamard e4m3fn query with the scale folded into the fp32 head weights, fnuz keys (logical rows), logits sum_h w_h * maxnum(q.k * kscale, 0), top-k (every entry when <= index_topk). Verify: every in-block write precedes the attention; verify token j equals the last row of j+1 sequential decodes (split count aside).",
+   "ref_weights": {
+    "qkv": "self_attn.sgl_wqkv_a",
+    "q_norm": "self_attn.q_norm",
+    "kv_norm": "self_attn.kv_norm",
+    "q_b": "self_attn.sgl_wq_b",
+    "o_a": "self_attn.o_a_proj",
+    "o_b": "self_attn.o_b_proj",
+    "sink": "$sink_weight",
+    "rotary": "self_attn.sgl_freqs_cis",
+    "freqs": "self_attn.sgl_freqs_cis",
+    "cos": "self_attn.cos_cache",
+    "sin": "self_attn.sin_cache",
+    "compressor": "self_attn.compressor"
+   },
+   "ref": "attn"
+  },
+  {
+   "id": "attn",
+   "when": [
+    "has_compressor",
+    "has_indexer"
+   ],
+   "tp": "$tp",
+   "native_op": "SGLang DSv4 attention call: wqkv_a / q_lora norm / wq_b, q per-head norm + rope, kv norm + rope, SWA ring store, compressor (+ C4 indexer top-k), split-K paged decode over the unified bf16 rows with the per-head sink, inverse rope, wo_a einsum, wo_b + all-reduce",
+   "inputs": [
+    {
+     "name": "positions",
+     "shape": "[w]",
+     "dtype": "int64",
+     "layout": "row",
+     "rank": "all (replicated)",
+     "draw": "keep"
+    },
+    {
+     "name": "ln1_out",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "attn_out",
+     "shape": "[w,$hidden]",
+     "dtype": "bf16",
+     "layout": "row",
+     "rank": "all (replicated after all-reduce)"
+    }
+   ],
+   "weights": "$attn_weights",
+   "kv": true,
+   "kv_write_skip": "no kv_write form declares these writes (the kv_write layout describes one paged K / V cache of bf16 / fp8 elements; this call writes bf16 unified rows (SWA ring + compressed entries), fp32 compressor state rings and an fp8 index-key cache): this call writes $kv_cache_list. The writes are checked by the layer unittest's sequence cases, not by the stage gate (known gap: a candidate that skips a cache write passes single-step stage cases).",
+   "consumes": [
+    "core_in"
+   ],
+   "produces": [
+    "core_out",
+    "kv_written"
+   ],
+   "allreduce": {
+    "round": "$ar_round"
+   },
+   "template_note": "no template: sparse_latent_attn refuses SGLang's layout (bf16 [rows, 512] unified K = V rows addressed through the request ring / page table, raw-score compressor state rings with the ape added at pool time, a bf16-rounded compressor projection, Hadamard + fnuz index keys with non-pow2 fp32 scales in a 16x16 preshuffled page, an e4m3fn Hadamard index query with the scale folded into the head weights, a bf16 q_lora store before the per-1x128 quant, bf16 Q/K vs fp32 compressor / inverse rope tables, a bf16 wo_a without scale, a rank slice of the full sink): kernel changes (PLAN_D3 5)",
+   "reference_templates": [
+    "sparse_latent_attn",
+    "decode_attention"
+   ],
+   "note": "compress ratio $compress_ratio; C4 indexer: the top-$index_topk entries per query row are an unordered index set (compare as a set); SGLang passes x / positions by keyword (x_quant None, forward_batch).",
+   "native": [
+    {
+     "backend": "sgl_dsv4_sparse_mla",
+     "op": "sparse_mla_decode"
+    },
+    {
+     "backend": "sgl_dsv4_compressor_indexer",
+     "op": "compress"
+    },
+    {
+     "backend": "sgl_dsv4_compressor_indexer",
+     "op": "index_topk"
+    },
+    {
+     "backend": "sgl_dsv4_sparse_mla",
+     "op": "proj_linear"
+    }
+   ],
+   "native_ar": {
+    "backend": "sgl_tp_all_reduce",
+    "op": "all_reduce"
+   },
+   "ref_helpers": [
+    "L.act_quant_fp8",
+    "L.rmsnorm",
+    "L.rope_tail(is_neox=False)",
+    "L.compress_pool",
+    "L.indexer_scores(relu_nan=)",
+    "L.topk_ties",
+    "L.inverse_rope",
+    "L.grouped_linear",
+    "L.allreduce"
+   ],
+   "ref_note": "SGLang 5d9c gfx942 numerics (tables sgl_dsv4_sparse_mla / sgl_dsv4_compressor_indexer): q_lora | kv = wqkv_a (aiter per-1x128 fnuz act quant, Triton blockscale GEMM, bf16 out, row-major weights); q_lora RMSNorm (q_norm weight) stored bf16, wq_b, per-head RMSNorm WITHOUT weight, GPT-J rope on the last 64 dims of the fp32 normed value with the bf16 cos / sin caches; kv RMSNorm (kv_norm) + rope likewise. Attention over the per-row stream (SWA positions max(0, p-127)..p ascending, then every compressed entry (ratio 128) or the indexer's top-$index_topk (ratio 4)) of bf16 unified rows: Triton split-K paged decode, BLOCK_K 16, splits = SGLANG_MLA_HCA_KV_SPLITS (default 4) for ratio 128 else prev_pow2(min(int(1.5*CU) // (T*ceil(H/block_h)), 16)), exp2 online softmax from -FLT_MAX, P rounded to bf16 for P.V, the sink (rank slice of the full parameter) as a zero-value virtual key in the combine, bf16 out; inverse rope (fp32 freqs_cis, Triton), wo_a bf16 einsum, wo_b fp8 + the TP all-reduce. Compressor: raw kv_score rows (bf16-rounded GEMM) in fp32 state rings, ape added at pool time (ratio 4 halves-hotfix layout), per-element softmax pool, fp32 RMSNorm, rope at the group start (fp32 freqs_cis), bf16 row store. Indexer: Hadamard e4m3fn query with the scale folded into the fp32 head weights, fnuz keys (logical rows), logits sum_h w_h * maxnum(q.k * kscale, 0), top-k (every entry when <= index_topk). Verify: every in-block write precedes the attention; verify token j equals the last row of j+1 sequential decodes (split count aside).",
+   "ref_weights": {
+    "qkv": "self_attn.sgl_wqkv_a",
+    "q_norm": "self_attn.q_norm",
+    "kv_norm": "self_attn.kv_norm",
+    "q_b": "self_attn.sgl_wq_b",
+    "o_a": "self_attn.o_a_proj",
+    "o_b": "self_attn.o_b_proj",
+    "sink": "$sink_weight",
+    "rotary": "self_attn.sgl_freqs_cis",
+    "freqs": "self_attn.sgl_freqs_cis",
+    "cos": "self_attn.cos_cache",
+    "sin": "self_attn.sin_cache",
+    "compressor": "self_attn.compressor",
+    "indexer": "self_attn.indexer"
+   },
+   "ref": "attn"
+  }
+ ],
+ "checks": [
+  {
+   "name": "self_attn",
+   "stages": [
+    "attn"
+   ],
+   "boundary": "self_attn"
+  }
+ ]
+}

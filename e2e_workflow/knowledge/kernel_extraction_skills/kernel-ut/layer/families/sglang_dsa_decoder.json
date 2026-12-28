@@ -1,0 +1,95 @@
+{
+ "schema": "mk.layer_family/2",
+ "family": "sglang_dsa_decoder",
+ "_s1d_note": "S1d draft. Rows: T06 (dense_l0, layer 0), T07 (dense_topk, returns its own top-k), T08 (moe_shared, consumes prev_topk_indices), T12 (dense; never frozen in OLD, p3 freeze_failed x3). Generalises OLD cases_sglang_mt + topk_out.FILES (--topk-harness) + control_bodies_ext SGLang corrupt_prev_topk. Not validated by any code.",
+ "description": "A GLM-5.x (glm_moe_dsa) / DeepSeek-V3.2-style decoder layer on SGLang (DeepseekV2DecoderLayer with NSA / DSA sparse attention). One RadixAttention KV pool (attn_mqa, fp8 latent). The layer may (a) run its own indexer and RETURN its top-k (topk_out, compared by set equality in sequence-position space, OLD topk_out.py:233-300), (b) CONSUME the previous layer's top-k through the prev_topk_indices argument, or (c) neither. Decode and SGLang chain target_verify (topk 1, static Q).",
+ "applies_to": {
+  "framework": ["sglang"],
+  "model_type": ["glm_moe_dsa", "deepseek_v32"],
+  "config_subkeys": ["text_config"],
+  "layer_role": {"name": "sglang_dsa_layer", "when": [{"cfg": "index_topk", "ne": null}]},
+  "layer_index_min": 0,
+  "refuse_when": [
+   {"deploy": "image == 'v0.5.23-rocm720-mi30x-20261126' and gfx == 'gfx942'", "why": "GLM-I9: stock SGLang 1126 DSA indexer k-only path crashes on gfx942 (model_support.md OLD §6); use ca4bedfffa"},
+   {"deploy": "topk_out and phase target_verify and not hook.verify_rows_RxQ", "why": "GLM-I4: a top-k-returning layer's verify reference counts R x Q rows per step; the hook must implement it (OLD: sgl_fix r1 only, layer-ut.md OLD :291-297)"},
+   {"facts": "kv.multi_cache == true", "why": "SGLang captures one RadixAttention cache per layer (MULTI_KV, layer-ut.md OLD :87-90)"}
+  ]
+ },
+ "frameworks": {
+  "sglang": {"versions_seen": ["ca4bedfffa"], "target_classes": ["sglang.srt.models.deepseek_v2:DeepseekV2DecoderLayer"], "quirks_doc": "references/layer-ut.md §8.2 (SGLang), §6.3 (top-k in / out)"}
+ },
+ "phases_supported": ["decode", "target_verify"],
+ "call": {
+  "args": ["positions", "hidden_states", "residual", "prev_topk_indices?"],
+  "_args_note": "forward_batch is a framework argument (framework_args below), not a captured tensor argument: OLD T06-T08 facts/layer.json call_names = positions, hidden_states, residual[, prev_topk_indices]",
+  "order": "from_signature",
+  "kwargs_only": false,
+  "framework_args": {"sglang": ["forward_batch"]},
+  "aliases": {},
+  "returns": "tuple"
+ },
+ "inputs": {
+  "positions": {"role": "position", "shape": ["T"], "dtype": "int64", "draw": "keep_captured"},
+  "hidden_states": {"role": "stream", "shape": ["T", "H"], "dtype": "bf16", "draw": "mined", "clone_before_call": true},
+  "residual": {"role": "residual", "shape": ["T", "H"], "dtype": "like:hidden_states", "draw": "mined", "clone_before_call": true, "null_when": "layer_index == 0"},
+  "prev_topk_indices": {"role": "deferred", "shape": ["T", "index_topk"], "dtype": "int32", "draw": "keep_captured", "optional": true, "meaning": "top-k of the producer layer below (consumer layers only); kept captured on random draws: redrawing indices invents a selection no producer made (incident #11 / T08 topk_weights)"}
+ },
+ "inputs_derived": [],
+ "state": {
+  "kv_pools": [
+   {"name": "attn_mqa", "path_hint": "self_attn.attn_mqa", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"},
+   {"name": "index_k", "path_hint": "self_attn.attn_mqa.index_k", "kind": "paged", "fmt": "from_capture", "page_size": "from_capture", "entries_per_block": "from_capture", "layout": "from_capture", "replay": {"rows": "captured", "page_order": "captured_relative"}, "compare": "kv_write"}
+  ],
+  "shared_state": [],
+  "deferred_state": {"inputs": {"prev_topk_indices": ["T", "index_topk"]}, "outputs_pair": {}, "producer": "nearest lower layer with its own indexer", "required_from_layer": 1, "optional": true},
+  "in_place": {"may_write": ["hidden_states", "residual"], "must_not_write": ["prev_topk_indices"]}
+ },
+ "outputs": [
+  {"name": "hidden_states", "shape_like": "hidden_states", "compare": {"rule": "decoder_branch"}},
+  {"name": "residual", "shape_like": "hidden_states", "compare": {"rule": "decoder_residual"}},
+  {"name": "topk_indices", "optional": true, "shape": ["T", "index_topk"], "dtype": "int32", "compare": {"rule": "index_set", "via": "compare.topk_out"}}
+ ],
+ "outputs_derived": [],
+ "compare": {"form": "decoder_residual", "router": "auto", "index_sets": [], "topk_out": "when_output_present", "_src": "topk_out.py:set_mismatch:233, mismatch_err:263, wrap_correct:268; TOPK_TIE_REL 0, native boundary ties redrawn"},
+ "informativeness": [
+  {"id": "topk_selecting_step", "require": "if iface.outputs.topk_indices is not null or iface.inputs.prev_topk_indices is not null: exists step: max(seq_lens) > index_topk", "at": ["capture", "verify", "probe"], "hint": "below index_topk every row is arange: a kernel ignoring the selection passes (same argument as CVS:grid_coverage_problem:338-351); freeze a context >= 2 * index_topk"}
+ ],
+ "negative_controls": {
+  "required_categories": [
+   {"category": "tp_allreduce", "when": "iface.tp > 1", "_src": "plan_controls:1284"},
+   {"category": "norm", "when": "iface.norms >= 1", "_src": "plan_controls:1284 + norm_control_plan:1603 (negate_self_attn_q_a_layernorm / kv_a_layernorm in T06-T12)"},
+   {"category": "router", "when": "iface.router != null", "_src": "plan_controls:1284 wrong_experts (T08)"},
+   {"category": "kv_scale", "when": "iface.kv_fp8 == true", "_src": "control_set 2: wrong_kv_dequant_scale for an fp8 MLA latent (GLM-I12; T06 T07 T08 T12)"},
+   {"category": "topk_out", "when": "iface.outputs.topk_indices is not null", "_src": "topk_out.py REQUIRED_CONTROL corrupt_topk_out (verify_freeze S16 check_topk_out:3548); T07 also drop_topk_out, unsort_topk_out"},
+   {"category": "prev_topk", "when": "iface.inputs.prev_topk_indices is not null", "_src": "freeze_layer.write_prev_topk_control:1627 corrupt_prev_topk (T08)"},
+   {"category": "state:prev_topk_indices", "when": "iface.inputs.prev_topk_indices is not null", "record_only": true, "_src": "F-L4 / J-F5 for the declared deferred input (signature S-5). The OLD criterion on it is category prev_topk above (corrupt_prev_topk targets deferred_state.prev_topk_indices); record_only so the state:<name> form adds nothing beyond OLD"},
+   {"category": "index_k_write", "when": "iface.own_indexer == true", "record_only": true, "_src": "layer-ut.md OLD :719-721 asks for a hand control skip_index_k_write on every GLM-5.x DSA SGLang layer with its own indexer; the frozen T06/T07/T12 tasks do not have it. record_only until S2 shows it catchable (signature U-D6)"},
+   {"category": "tv_block", "when": "'target_verify' in task.phases", "_src": "MKDRAFT3-tv: a control aimed at the SGLang target_verify step itself (R x Q rows a block, causal inside the block); OLD had none for SGLang verify (vLLM: the tv category). Bodies: examples/sglang/control_bodies_sglang.py TV_BLOCK_CONTROL_BODIES; caught only on a target_verify case counts (judge/controls.py PHASE_AIMED). Stricter-only"}
+  ],
+  "controls": [
+   {"id": "corrupt_topk_out", "category": "topk_out", "target": "output:topk_indices", "kind": "shift", "params": {"amount": 1}, "checks": ["eager", "random", "sequence", "graph_replay?"], "required": true},
+   {"id": "corrupt_prev_topk", "category": "prev_topk", "target": "deferred_state.prev_topk_indices", "kind": "roll", "params": {"dim": -1, "shift": 1}, "checks": ["eager", "random"], "required": true},
+   {"id": "tv_block_pos0", "category": "tv_block", "target": "framework:self_attn.positions", "kind": "shift", "params": {"amount": "-(row index j of the row inside its verify block): every row gets its block's first position P_r"}, "checks": ["eager", "sequence"], "required": false, "when": "'target_verify' in task.phases", "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_pos0'] (positions of self_attn rewritten on a target_verify batch); required: false = the requirement is the category (at least one tv_block control caught on a target_verify case)"},
+   {"id": "tv_block_skip_last_slot", "category": "tv_block", "target": "pool:attn_mqa", "kind": "skip_write", "params": {"rows": "the last row of each verify block (out_cache_loc[r*Q + Q-1]) of every token-row pool kv_rows names"}, "checks": ["sequence"], "required": false, "when": "'target_verify' in task.phases", "_src": "body: TV_BLOCK_CONTROL_BODIES['tv_block_skip_last_slot'] (rows restored after the attention; a later accept-all step reads them)"}
+  ]
+ },
+ "param_aliases": {},
+ "vehicle": {"min_layers_after_target": 1, "_src": "SGLang cut keeps layer L+1 (layer-ut.md OLD :697-699)"},
+ "facts_required": [
+  {"file": "topk_out.json", "when": "iface.outputs.topk_indices is not null", "keys": ["declaration.width", "declaration.pad", "declaration.sentinels"], "about": "OLD facts/topk_out.json (topk_out.facts_problems:419; T07)"},
+  {"file": "verify.json", "when": "'target_verify' in task.phases", "keys": ["spec_algorithm", "q_per_req", "seq_lens_semantics"], "require": "facts.verify.topk == 1 and facts.verify.ragged_verify_mode == 'static'"}
+ ],
+ "contract_hints": {"recipes": ["attn_sparse_latent_sgl", "dense_mlp", "moe_routed"]},
+ "probe_hints": [
+  {"name": "index_scores", "after": "indexer scores before the top-k (own-indexer layers)", "observe": {"fn": "self_attn.indexer (score output)", "site_by": "hook"}, "carries": [], "state_write": false, "why": "cut before the discrete top-k so the local reference re-selects from the kernel's own scores (docs/direct_layer.md:271-277)"},
+  {"name": "topk", "after": "the selected top-k rows (returned or consumed)", "observe": {"fn": "topk output / prev_topk_indices input", "site_by": "hook"}, "carries": ["deferred_state.prev_topk_indices"], "state_write": false, "why": "J-P3: a consumer's downstream attention reference needs the consumed rows among its inputs"},
+  {"name": "attn_out", "after": "sparse attention output", "observe": {"fn": "self_attn", "site_by": "meta.stage_boundaries_captured"}, "carries": ["deferred_state.prev_topk_indices"], "state_write": false, "why": "observed natively"},
+  {"name": "kv_write", "after": "latent + index-k write of the current token(s)", "observe": {"fn": "kv_entries(env, step)['attn_mqa']", "site_by": "hook"}, "carries": [], "state_write": true, "why": "J-P5"}
+ ],
+ "pitfalls": [
+  "GLM-I4: verify reference rows are R x Q per step, not R.",
+  "GLM-I9: stock SGLang 1126 on gfx942 crashes in the DSA indexer: use the ca4bedfffa image.",
+  "T12 never froze in OLD (p3 freeze_failed x3): read its three failure logs before starting; a new hook does not by itself remove the cause.",
+  "T07: the returned top-k is compared in sequence-position space as a multiset with the -1 count; a candidate must emit canonical order (sorted_rows_negative_last)."
+ ]
+}

@@ -1,0 +1,180 @@
+{
+ "schema": "mk.facts/1",
+ "layer": "sglang.srt.models.deepseek_v4:DeepseekV4PlatformDecoderLayer",
+ "layer_index": 2,
+ "boundaries": [
+  "self_attn",
+  "mlp",
+  "input_layernorm",
+  "post_attention_layernorm"
+ ],
+ "call_names": [
+  "positions",
+  "hidden_states",
+  "input_ids",
+  "prev_residual",
+  "prev_post",
+  "prev_comb"
+ ],
+ "top_keys": [
+  "boundaries",
+  "call_names",
+  "framework",
+  "hc_calls",
+  "layer",
+  "layer_index",
+  "mk_cases",
+  "mk_sgl_fix",
+  "skipped",
+  "steps"
+ ],
+ "step_keys": [
+  "args",
+  "boundaries",
+  "extra",
+  "hc_calls",
+  "kwargs",
+  "out",
+  "stream_in",
+  "stream_out"
+ ],
+ "args": [
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int64"
+  },
+  {
+   "shape": [
+    1,
+    4,
+    4096
+   ],
+   "dtype": "bfloat16"
+  },
+  {
+   "shape": [
+    1
+   ],
+   "dtype": "int64"
+  },
+  null,
+  null,
+  null
+ ],
+ "kwargs": {},
+ "out": [
+  {
+   "shape": [
+    1,
+    4,
+    4096
+   ],
+   "dtype": "bfloat16"
+  },
+  null,
+  null,
+  null
+ ],
+ "arg_roles": [
+  "ids",
+  "act",
+  "ids",
+  "none",
+  "none",
+  "none"
+ ],
+ "boundary_args": {
+  "self_attn": [
+   {
+    "args": [],
+    "kwargs": {
+     "x": {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     "positions": {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     "forward_batch": {
+      "_unrecorded": "ForwardBatch"
+     },
+     "x_quant": null
+    }
+   }
+  ],
+  "mlp": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     },
+     {
+      "_unrecorded": "ForwardBatch"
+     }
+    ],
+    "kwargs": {
+     "input_ids": {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     "input_ids_global": {
+      "shape": [
+       1
+      ],
+      "dtype": "int64"
+     },
+     "skip_shared_experts": false,
+     "return_moe_output": false
+    }
+   }
+  ],
+  "input_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ],
+  "post_attention_layernorm": [
+   {
+    "args": [
+     {
+      "shape": [
+       1,
+       4096
+      ],
+      "dtype": "bfloat16"
+     }
+    ],
+    "kwargs": {}
+   }
+  ]
+ },
+ "stream_in": {
+  "type": "Tensor"
+ },
+ "stream_out": {
+  "type": "Tensor"
+ }
+}
