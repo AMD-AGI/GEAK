@@ -37,6 +37,10 @@ Open the [GEAK V5 skill](geakx/SKILL.md) in your coding agent and describe the t
 
 > Optimize the [Amazon Ergo AgentX curve](https://inferencex.semianalysis.com/infx/inference/amazon-ergo). Aim to beat the published B300 results at every point on the curve. Use two 8-GPU nodes and reuse existing results. You have 96 hours; deliver the optimized curve.
 
+## Running inside another host
+
+Arbor and Hyperloom can run GEAK as one component of a larger campaign. The [interface](interface/geak_usage.md) describes the config, the snapshots it returns and the two bindings.
+
 ## GEAK Omni
 
 GEAK Omni brings together the [Kernel Wiki](omni/kernelwiki/) for kernel optimization references and [custom skills](omni/README.md) for tuning specific workloads or backends. Teams maintain each skill independently and can use it directly or as part of a GEAK V5 plan.

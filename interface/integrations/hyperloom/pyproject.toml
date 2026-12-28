@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geak-hyperloom"
+version = "0.1.0"
+description = "GEAK's adapter for Hyperloom's multi-branch mode: declares the component agent MB runs a GEAK checkout as"
+requires-python = ">=3.10"
+# Hyperloom is not a dependency here: this is installed into the environment that already runs it.
+dependencies = []
+
+[project.entry-points."hyperloom_multibranch.component_agents"]
+geak = "geak_hyperloom.adapter:ADAPTER"
+
+[tool.setuptools.packages.find]
+include = ["geak_hyperloom*"]

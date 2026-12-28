@@ -81,6 +81,7 @@ jobs:
       - run: python geakx/engine/tools/skill_manifest.py verify-all
       - run: python geakx/run.py --config geakx/config/smoke_stub.json --dry-run
       - run: python -m pytest --import-mode=importlib geakx/engine geakx/stages
+      - run: python -m pip install jsonschema && python -m pytest interface
 
   secrets:
     name: Secret scan (gitleaks)

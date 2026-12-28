@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "geak.component_config/1",
+  "title": "GEAK component config",
+  "description": "The one config format interface/component.py and interface/snapshot.py read. Each host binding (interface/integrations/arbor, interface/integrations/hyperloom) generates it from its host's own task format. Optional parts drop the prompt section they feed.",
+  "type": "object",
+  "required": ["schema", "mode", "component", "task", "resources", "launch", "measurement"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "geak.component_config/1"},
+    "mode": {"const": "component"},
+    "docker_container": {"const": "@host", "description": "Hosts that inject this field run the Adapter in place. No other value is accepted: the Adapter never calls Docker."},
+    "session": {"type": "string", "minLength": 1, "description": "Directory of this run's files: prompt, work/, outbox, exit records. Relative to the config file; default its directory."},
+    "component": {
+      "type": "object",
+      "required": ["root", "deadline"],
+      "additionalProperties": false,
+      "properties": {
+        "root": {"type": "string", "pattern": "^[0-9a-f]{40,64}$", "description": "Workspace commit every served.patch is made against"},
+        "deadline": {"type": ["string", "number"], "description": "ISO 8601 with a zone, or Unix seconds. Never reset by a recovery."},
+        "outbox": {"type": "string", "minLength": 1, "description": "Snapshot directory, relative to the session; default keeps"},
+        "plan": {
+          "anyOf": [
+            {"type": "string", "minLength": 1, "description": "A JSON file holding a list of directions, or an object with a `directions` list"},
+            {"type": "array", "items": {"$ref": "#/$defs/direction"}}
+          ]
+        },
+        "notes": {"type": "string", "minLength": 1, "description": "A file the host updates while the run goes on"},
+        "profile": {"type": "string", "minLength": 1, "description": "A profile of the root, supplied by the host"}
+      }
+    },
+    "guidance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "policy": {"enum": ["guide", "strict"]},
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}}
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package_bases": {
+          "type": "array",
+          "description": "Present, even empty, selects packages/1",
+          "items": {
+            "type": "object",
+            "required": ["name", "path", "base", "base_tree"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+              "path": {"type": "string", "pattern": "^/"},
+              "base": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
+              "base_tree": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
+            }
+          }
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": ["model", "framework", "workspace", "metric", "goal"],
+      "additionalProperties": false,
+      "properties": {
+        "order": {"type": "string"},
+        "master": {"type": "string"},
+        "model": {"type": "string"},
+        "model_path": {"type": "string"},
+        "framework": {"type": "string"},
+        "image": {"type": "string"},
+        "workload": {"type": "string"},
+        "workspace": {"type": "string", "pattern": "^/"},
+        "metric": {"type": "string"},
+        "goal": {"enum": ["max", "min"]},
+        "baseline": {"type": ["number", "null"]},
+        "best": {"type": ["number", "null"]},
+        "constraints": {"type": "array", "items": {"type": "string"}},
+        "guarded": {"type": "array", "items": {"type": "string", "pattern": "^/"}, "description": "Trees outside the snapshot. A candidate made after one of them changed is refused."}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["tp", "gpu_ids", "port"],
+      "additionalProperties": false,
+      "properties": {
+        "tp": {"type": "integer", "minimum": 1},
+        "gpu_ids": {"type": "string"},
+        "port": {"type": "integer", "minimum": 1}
+      }
+    },
+    "launch": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string", "pattern": "^/", "description": "The JSON file Brain changes to change the launch. Its server_flags and server_env go into each snapshot's config.json; the file itself stays out of the patches."},
+        "create": {"type": "boolean", "description": "Write the file from server_flags and server_env when it is not there"}
+      }
+    },
+    "server_flags": {"type": "string"},
+    "server_env": {"type": "object", "additionalProperties": {"type": "string"}},
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serve": {"type": "string"},
+        "bench": {"type": "string"},
+        "quality": {"type": "string"},
+        "bench_command": {"type": "string", "description": "A client command, {port} and {out} filled per run"},
+        "bench_read": {
+          "type": "object",
+          "required": ["file", "field"],
+          "additionalProperties": false,
+          "properties": {"file": {"type": "string"}, "field": {"type": "string"}}
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
+      },
+      "anyOf": [{"required": ["bench"]}, {"required": ["bench_command"]}]
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "description": "geakx/runners/<name>.sh; default claude"},
+        "grace_seconds": {"type": "number", "minimum": 0, "description": "Time between the stop signal at the deadline and the kill"}
+      }
+    }
+  },
+  "$defs": {
+    "direction": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "title": {"type": "string"},
+        "why": {"type": "string"},
+        "rank": {"type": "integer"},
+        "ceiling": {"type": "string"},
+        "lane": {"type": "string"},
+        "kind": {"type": "string"},
+        "plan": {"type": "string"},
+        "depends_on": {"type": "array", "items": {"type": "string"}},
+        "ops": {"type": "array", "items": {"type": "string"}},
+        "upstream": {"type": "object"}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["type", "claim"],
+      "properties": {
+        "id": {"type": "string"},
+        "type": {"enum": ["FACT", "DEAD_END"]},
+        "claim": {"type": "string"},
+        "directions": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
