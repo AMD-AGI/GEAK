@@ -2,7 +2,7 @@
 
 This public dashboard tracks PR contributions by registered GitHub users in
 vllm-project/vllm, sgl-project/sglang, sgl-project/sgl-amd-mono, lightseekorg/tokenspeed, ROCm/ATOM, ROCm/aiter,
-ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER) and AMD-AGI/AKLR.
+ROCm/FlyDSL, Inferact/amd-kernels (the staging area for AMD kernels on top of AITER), SemiAnalysisAI/InferenceX and AMD-AGI/AKLR.
 The top of the page shows the overall status, a summary of the last 7 days (PRs submitted or merged,
 merged PRs, PRs submitted this week that are still open, and the best PR geomean for P90 interactivity and for token throughput separately; whole UTC days, so it
 matches the date filter from the week's first day), and separate totals for community projects and AKLR.
