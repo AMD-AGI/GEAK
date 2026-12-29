@@ -20,7 +20,7 @@ from llm import ExtractionError, configured, extract, extractor, metric_uplifts,
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOS = ("vllm-project/vllm", "sgl-project/sglang", "sgl-project/sgl-amd-mono", "lightseekorg/tokenspeed", "ROCm/ATOM",
-         "ROCm/aiter", "ROCm/FlyDSL", "Inferact/amd-kernels", "AMD-AGI/AKLR")
+         "ROCm/aiter", "ROCm/FlyDSL", "Inferact/amd-kernels", "SemiAnalysisAI/InferenceX", "AMD-AGI/AKLR")
 # How private repositories appear on the dashboard; their PR links keep the real repository.
 PRIVATE_REPO_NAMES = {"inferact/moo": "Inferact/vllm", "inferact/amd-kernels-day0": "vllm(amd-kernels)"}
 API = "https://api.github.com"
