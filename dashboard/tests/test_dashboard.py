@@ -27,7 +27,7 @@ def gain(**fields):
 
 
 class LlmTests(unittest.TestCase):
-    def test_keeps_every_grounded_result_and_ranks_by_geomean_uplift(self):
+    def test_keeps_every_grounded_result(self):
         body = "Ours vs stock: c1024 +13.5% P90 interactivity at c1024, TPOT p90 31.75 → 27.98 ms."
         reply = llm_reply(models=["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash"], model_gains=[
             gain(),
@@ -43,15 +43,19 @@ class LlmTests(unittest.TestCase):
         self.assertEqual([(g["family"], g["text"]) for g in d["model_gain"]], [("Interactivity", "13.5%"), ("TPOT", "13.5%")])
         self.assertEqual(d["model_gain"][1]["values"], "31.75 → 27.98 ms")
         self.assertEqual(d["model_gain"][0]["benchmark"], "c1024")
-        self.assertEqual(llm.e2e_uplift(d["model_gain"]), 13.5)
-        self.assertIsNone(llm.e2e_uplift([]))
-        ttft = {"family": "TTFT", "context": "TTFT p50", "uplift": 102.0}
-        p50 = {"family": "Interactivity", "context": "P50 interactivity", "uplift": 31.0}
-        self.assertEqual(llm.e2e_uplift([ttft, p50, {"family": "Interactivity", "context": "p90 interactivity", "uplift": 9.0},
-                                         {"family": "Token throughput", "context": "output tok/s", "uplift": 4.0}]), 6.5)
-        self.assertEqual(llm.e2e_uplift([ttft, p50]), 62.7)  # sqrt(2.02 × 1.31) − 1
-        self.assertIsNone(llm.e2e_uplift([{"family": "Other", "context": "server launch time", "uplift": 900.0}]))
-        self.assertIsNone(llm.e2e_range([]))
+        self.assertEqual(llm.metric_uplifts(d["model_gain"]), {"p90_uplift": 13.5, "throughput_uplift": None})
+
+    def test_p90_and_throughput_have_independent_geomeans(self):
+        p90 = {"family": "Interactivity", "context": "p90 interactivity", "uplift": -10.0}
+        throughput = {"family": "Token throughput", "uplift": 44.0}
+        others = [{"family": "TTFT", "context": "TTFT p90", "uplift": 102.0},
+                  {"family": "Interactivity", "context": "P50 interactivity", "uplift": 31.0},
+                  {"family": "Request throughput", "uplift": 5.0}]
+        self.assertEqual(llm.metric_uplifts(others), {"p90_uplift": None, "throughput_uplift": None})
+        self.assertEqual(llm.metric_uplifts(others + [p90, throughput, {**throughput, "uplift": 0}]),
+                         {"p90_uplift": -10.0, "throughput_uplift": 20.0})
+        self.assertEqual(llm.metric_uplifts([{**p90, "scope": "check"}, {**throughput, "scope": "target"}]),
+                         {"p90_uplift": None, "throughput_uplift": 44.0})
 
     def test_one_favourable_case_does_not_stand_for_the_pr(self):
         # sgl-amd-mono#341: a subset of requests at C1 read +69.9% while the other P90 cases sit far lower.
@@ -60,10 +64,10 @@ class LlmTests(unittest.TestCase):
                  "uplift": 69.9}  # read before uplift_low existed
         tput = [{"family": "Token throughput", "context": "tok/s/GPU", "uplift": u} for u in (35.9, 18.1, 28.5, 29.7, 39.9)]
         self.assertEqual(llm.uplift_bounds(alone), (66.6, 69.9))
-        self.assertEqual(llm.e2e_uplift(p90 + [alone] + tput), 31.1)
-        self.assertEqual(llm.e2e_range(p90 + [alone] + tput), [-1.0, 69.9])
+        self.assertEqual(llm.metric_uplifts(p90 + [alone] + tput), {"p90_uplift": 31.9, "throughput_uplift": 30.2})
         # A range counts at its geometric middle; the low end of a kernel range comes back as a percent.
-        self.assertEqual(llm.e2e_uplift([{"family": "Token throughput", "text": "14.1–46.0%", "uplift": 46.0}]), 29.1)
+        self.assertEqual(llm.metric_uplifts([{"family": "Token throughput", "text": "14.1–46.0%", "uplift": 46.0}]),
+                         {"p90_uplift": None, "throughput_uplift": 29.1})
         self.assertEqual(llm.uplift_bounds({"text": "1.28–1.44×", "uplift": 44.0}), (28.0, 44.0))
         self.assertEqual(llm.uplift_bounds({"text": "−3.0–6.5%", "uplift": 6.5}), (-3.0, 6.5))
         self.assertEqual(llm.uplift_bounds({"text": "−3.0%", "uplift": -3.0}), (-3.0, -3.0))
@@ -77,11 +81,10 @@ class LlmTests(unittest.TestCase):
         reply = llm_reply(model_gains=[gain(reported=r, low=u, high=u, quote=f"p90 {r}", scope=scope) for r, u, scope in cases])
         d = llm.extract("t", [(PR, body)], request=lambda _: reply)
         self.assertEqual([g["scope"] for g in d["model_gain"]], ["ablation", "target", "target", "target", "check"])
-        self.assertEqual(llm.e2e_uplift(d["model_gain"]), 9.0)  # (1.074 × 1.092 × 1.103)^(1/3) − 1
-        self.assertEqual(llm.e2e_range(d["model_gain"]), [7.4, 10.3])
+        self.assertEqual(llm.metric_uplifts(d["model_gain"])["p90_uplift"], 9.0)  # (1.074 × 1.092 × 1.103)^(1/3) − 1
         # Without a target result (or a scope at all), every result counts.
-        self.assertEqual(llm.e2e_uplift([{**g, "scope": "check"} for g in d["model_gain"]]),
-                         llm.e2e_uplift([{k: v for k, v in g.items() if k != "scope"} for g in d["model_gain"]]))
+        self.assertEqual(llm.metric_uplifts([{**g, "scope": "check"} for g in d["model_gain"]]),
+                         llm.metric_uplifts([{k: v for k, v in g.items() if k != "scope"} for g in d["model_gain"]]))
         self.assertIn("scope", llm.SCHEMA["properties"]["model_gains"]["items"]["required"])
 
     def test_quotes_must_come_from_the_cited_comment(self):
@@ -126,6 +129,13 @@ class LlmTests(unittest.TestCase):
 
 
 class BuildTests(unittest.TestCase):
+    def test_ranked_orders_by_p90_then_update_time_with_missing_last(self):
+        rows = [{"repo": "r", "number": i, "updated_at": day, "p90_uplift": p90, "throughput_uplift": throughput}
+                for i, (day, p90, throughput) in enumerate([
+                    ("2026-12-29", None, 100), ("2026-12-27", -3, None), ("2026-12-28", 0, None),
+                    ("2026-12-27", 20, 0), ("2026-12-28", 20, -5), ("2026-12-26", None, None)])]
+        self.assertEqual([row["number"] for row in build.ranked(rows)], [4, 3, 2, 1, 0, 5])
+
     def test_discovery_searches_only_pr_descriptions_in_tracked_repositories(self):
         repo = "vllm-project/vllm"
 
@@ -279,7 +289,7 @@ class BuildTests(unittest.TestCase):
                          "body": "Model perf: " + text} for login, text in [("Alice", "105 tok/s"), ("Reviewer", "999 tok/s")]]
             return []
         def read(title, sources):
-            perf = [{"text": "+5%", "url": url, "uplift": 5.0} for url, text in sources
+            perf = [{"text": "+5%", "url": url, "uplift": 5.0, "family": "Token throughput"} for url, text in sources
                     if "105" in text and sources[0][0] == PR + "1"]
             return {"summary": title, "models": [], "kernel_gain": [], "model_gain": perf, "sources": sources,
                     "extractor": build.extractor()}
@@ -301,7 +311,7 @@ class BuildTests(unittest.TestCase):
             # The LLM reads the description and the authors' comments, never a reviewer's.
             self.assertEqual([url for url, _ in merged["details"]["sources"]], [PR + "1", COMMENT])
             self.assertEqual([r["number"] for r in rows], [1])
-            self.assertEqual(merged["e2e_uplift"], 5.0)
+            self.assertEqual(merged["throughput_uplift"], 5.0)
             self.assertEqual([e["kind"] for e in merged["reviews"]], ["commented", "approved"])
             cache = {r["url"]: r for r in rows}
             with patch.object(build, "extract", side_effect=AssertionError("unexpected re-extraction")):
@@ -331,7 +341,8 @@ class BuildTests(unittest.TestCase):
                 pulls[3]["state"] = "closed"
                 # PR 2 was first read once it left draft, in `current`.
                 read_before = {r["url"]: r for r in current}
-                self.assertEqual([r["e2e_uplift"] for r in build.collect(["alice"], read_before)], [5.0, None])
+                self.assertEqual({r["number"]: r["throughput_uplift"] for r in build.collect(["alice"], read_before)},
+                                 {1: 5.0, 2: None})
 
     def test_new_prs_and_mention_required_members_count_only_prs_that_name_geak(self):
         repo = "ROCm/aiter"
@@ -460,7 +471,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)  # mallory is not registered
         row = rows[0]
         self.assertEqual((row["author"], row["co_authors"]), ("alice", [{"login": "Bob", "url": row["url"]}]))
-        self.assertEqual((row["state"], row["private"], row["e2e_uplift"]), ("merged", True, 10.0))
+        self.assertEqual((row["state"], row["private"], row["throughput_uplift"]), ("merged", True, 10.0))
         # Model names given in the record replace the LLM's reading.
         with patch.object(build, "extract", return_value={**details, "models": [{"text": "Other", "url": "u"}]}):
             named = build.collect_private([{**entries[0], "models": ["MiniMax-M4", "MiniMax-M4"]}], ["alice"], {})[0]

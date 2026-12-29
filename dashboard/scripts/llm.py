@@ -232,12 +232,6 @@ def extract(title, sources, *, request=call):
             "kernel_gain": gains("kernel_gains"), "model_gain": gains("model_gains"), "extractor": extractor()}
 
 
-def headline(entry):
-    """Token throughput and P90 interactivity are the end-to-end metrics the dashboard leads with."""
-    return entry.get("family") == "Token throughput" or (
-        entry.get("family") == "Interactivity" and re.search(r"\bp90\b", entry.get("context", ""), re.I) is not None)
-
-
 def uplift_bounds(entry):
     """(low, high) percent gain of one result. A result that covers several cases spans a range."""
     high = entry["uplift"]
@@ -251,19 +245,6 @@ def uplift_bounds(entry):
     return (round((low - 1) * 100, 1) if match[2] == "×" else low), high
 
 
-def counted(model_gain):
-    """The results at the PR's target workloads, or all of them when none is marked (or the reading predates scope)."""
-    return [e for e in model_gain if e.get("scope") == "target"] or model_gain
-
-
-def headline_results(model_gain):
-    """Token throughput and P90 interactivity target results, or every target end-to-end result when the PR
-    reports neither."""
-    # "Other" holds non-serving numbers such as startup time, KV capacity or acceptance length.
-    scored = counted([e for e in model_gain if isinstance(e.get("uplift"), (int, float)) and e.get("family") != "Other"])
-    return [e for e in scored if headline(e)] or scored
-
-
 def geomean_uplift(entries):
     """Geometric mean of the results as speedups, back as a percent gain. A result that covers several cases
     counts at the geometric middle of its range."""
@@ -271,13 +252,10 @@ def geomean_uplift(entries):
     return round((math.exp(sum(logs) / len(logs)) - 1) * 100, 1) if logs else None
 
 
-def e2e_uplift(model_gain):
-    """The PR's ranking gain: the geomean of its headline target results, so no single favourable case, ablation,
-    regression check or subset of requests stands for the PR."""
-    return geomean_uplift(headline_results(model_gain))
-
-
-def e2e_range(model_gain):
-    """The lowest and highest headline result, shown next to the geomean."""
-    ends = [end for e in headline_results(model_gain) for end in uplift_bounds(e)]
-    return [min(ends), max(ends)] if ends else None
+def metric_uplifts(model_gain):
+    """Separate PR geomeans, using the same target workloads for both metrics."""
+    scored = [e for e in model_gain if isinstance(e.get("uplift"), (int, float)) and e.get("family") != "Other"]
+    eligible = [e for e in scored if e.get("scope") == "target"] or scored
+    p90 = [e for e in eligible if e.get("family") == "Interactivity" and re.search(r"\bp90\b", e.get("context", ""), re.I)]
+    throughput = [e for e in eligible if e.get("family") == "Token throughput"]
+    return {"p90_uplift": geomean_uplift(p90), "throughput_uplift": geomean_uplift(throughput)}

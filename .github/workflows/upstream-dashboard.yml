@@ -55,8 +55,10 @@ jobs:
         with:
           path: .dashboard-cache
           key: upstream-prs-${{ hashFiles('dashboard/scripts/*.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # read_details validates the extractor and source digest before reusing a reading.
           restore-keys: |
             upstream-prs-${{ hashFiles('dashboard/scripts/*.py') }}-
+            upstream-prs-
       - name: Collect PRs and render the dashboard
         env:
           GITHUB_TOKEN: ${{ github.token }}

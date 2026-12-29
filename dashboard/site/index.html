@@ -20,7 +20,10 @@
       <section class="panel" aria-labelledby="week-title">
         <div class="panel-head"><h2 id="week-title">This week overall status</h2><span id="week-range"></span></div>
         <div class="mini-stats" id="week-stats"></div>
-        <ol class="week-list" id="week-list"></ol>
+        <div class="week-list"><table aria-labelledby="week-title">
+          <thead><tr><th scope="col">Contribution</th><th scope="col">P90 interactivity geomean</th><th scope="col">Token throughput geomean</th></tr></thead>
+          <tbody id="week-list"></tbody>
+        </table></div>
       </section>
     </div>
     <section class="ledger" aria-labelledby="ledger-title">
@@ -47,11 +50,11 @@
           <label><span class="sr">From (UTC)</span><input type="date" id="from"></label><span aria-hidden="true">–</span>
           <label><span class="sr">To (UTC)</span><input type="date" id="to"></label>
         </fieldset>
-        <label><span class="sr">Sort</span><select id="sort"><option value="">Sort by E2E uplift</option><option value="updated">Sort by updated time</option><option value="submitted">Sort by submitted time</option></select></label>
+        <label><span class="sr">Sort</span><select id="sort"><option value="">Sort by P90 interactivity geomean</option><option value="updated">Sort by updated time</option><option value="submitted">Sort by submitted time</option></select></label>
         <button type="button" id="reset" hidden>Clear filters</button>
         <label class="search"><span class="sr">Search PRs</span><input id="search" type="search" placeholder="Search…" title="Search PRs, kernels, models" autocomplete="off"></label>
       </form>
-      <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span>Repository</span><span>Status</span><span>Model name</span><span>Kernel gain</span><span>Model gain</span><span>Submitted time</span><span>Merged time</span><span>Updated time</span><span></span></div>
+      <div class="columns" aria-hidden="true"><span>Contribution</span><span>Author</span><span>Repository</span><span>Status</span><span>Model name</span><span>Kernel gain</span><span>P90 interactivity geomean</span><span>Token throughput geomean</span><span>Submitted time</span><span>Merged time</span><span>Updated time</span><span></span></div>
       <div id="list"></div>
       <div class="pagination" id="pagination" hidden><button id="prev" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
     </section>
