@@ -96,9 +96,42 @@ fi
 # process holds the GPU, i.e. it fails exactly when we need it. Set GEAK_GPU_REQUIRE_IDLE=0 to skip
 # (e.g. deliberately co-tenanted screening runs). The default is 1 on BOTH paths: pool mode steps to
 # another GPU when one is busy, single-GPU mode has nowhere to step and so fails loudly instead.
+_render_node_for() {
+    local idx="$1" entry="" m
+    local -a items=()
+    [[ "$idx" =~ ^[0-9]+$ ]] || return 1
+    if [ -n "${ROCR_VISIBLE_DEVICES:-}" ]; then
+        IFS=',' read -r -a items <<< "$ROCR_VISIBLE_DEVICES"
+        entry="${items[$idx]:-}"
+        [[ "$entry" =~ ^[0-9]+$ ]] || return 1
+        idx="$entry"; items=()
+    fi
+    if [ -n "${GEAK_GPU_RENDER_DEVICES:-}" ]; then
+        IFS=',' read -r -a items <<< "$GEAK_GPU_RENDER_DEVICES"
+        entry="${items[$idx]:-}"
+        [ -n "$entry" ] && printf '%s\n' "${entry##*/}" && return 0
+        return 1
+    fi
+    mapfile -t items < <(
+        for p in /dev/dri/renderD*; do
+            m="${p##*/renderD}"
+            if [ -e "$p" ] && [[ "$m" =~ ^[0-9]+$ ]] && [ -r "/sys/class/drm/renderD$m/device/gpu_busy_percent" ]; then
+                echo "$m"
+            fi
+        done | sort -n
+    )
+    if [ "${#items[@]}" -gt 0 ]; then
+        entry="${items[$idx]:-}"
+        [ -n "$entry" ] && printf 'renderD%s\n' "$entry" && return 0
+        return 1
+    fi
+    printf 'renderD%d\n' "$((128 + 8 * 10#$idx))"
+}
+
 _gpu_is_idle() {
-    local id="$1" dev busy vram
-    dev="$(readlink -f "/sys/class/drm/renderD$((128 + 8 * id))/device" 2>/dev/null)" || return 0
+    local id="$1" node dev busy vram
+    node="$(_render_node_for "$id")" || return 0
+    dev="$(readlink -f "/sys/class/drm/$node/device" 2>/dev/null)" || return 0
     [ -r "$dev/gpu_busy_percent" ] || return 0   # cannot tell -> do not block the run
     busy="$(cat "$dev/gpu_busy_percent" 2>/dev/null || echo 0)"
     vram="$(( $(cat "$dev/mem_info_vram_used" 2>/dev/null || echo 0) / 1048576 ))"
