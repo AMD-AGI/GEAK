@@ -103,12 +103,8 @@ function timeCell(label, timestamp) {
   return cell;
 }
 
-function uplift(pr) {
-  return pr.e2e_uplift == null ? "" : pr.e2e_uplift.toFixed(1).replace("-", "−") + "% E2E";
-}
-
-function upliftTitle(pr) {
-  return pr.e2e_range ? "Geomean of the headline end-to-end results; range " + spanText(...pr.e2e_range, false) : "";
+function upliftText(value) {
+  return value == null ? "—" : gainText(value, false) + "%";
 }
 
 // End-to-end results outside the PR's target workloads are listed with their scope; only targets stand for the PR.
@@ -154,39 +150,28 @@ function spread(entries, kernel) {
   return {range: spanText(Math.min(...ends), Math.max(...ends), kernel), geomean: spanText(geomean, geomean, kernel), count: scored.length};
 }
 
-// The row shows the target token throughput and P90 interactivity results when the PR reports them, otherwise all
-// its target end-to-end results.
-const headlineMetrics = [["Token throughput", g => metricFamily(g) === "Token throughput"],
-  ["P90 interactivity", g => metricFamily(g) === "Interactivity" && /\bp90\b/i.test(g.context || "")]];
-
-function headlines(entries = []) {
-  const pool = counted(entries.filter(g => g.family !== "Other"));
-  const groups = headlineMetrics.map(([label, test]) => [label, pool.filter(test)]).filter(([, group]) => group.length);
-  return groups.length ? groups : pool.length ? [["", pool]] : [];
+function kernelGainCell(entries = []) {
+  const cell = labeledCell("Kernel gain", "gain");
+  if (!entries.length) {
+    cell.append(element("span", "missing", "Not reported"));
+    return cell;
+  }
+  const summary = entries.length > 1 && spread(entries, true);
+  if (summary) {
+    cell.append(element("strong", "", summary.range),
+      element("span", "gain-context", "Geomean " + summary.geomean + " of " + summary.count + " measurements"));
+  } else {
+    const [entry] = entries;
+    cell.append(element("strong", "", entry.text));
+    if (entry.context) cell.append(element("span", "gain-context", [gainLabel(entry), entry.benchmark].filter(Boolean).join(" · ")));
+  }
+  cell.title = entries.map(e => [[e.text, e.context].filter(Boolean).join(" "), e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
+  return cell;
 }
 
-function gainCell(heading, entries = [], groups = entries.length ? [["", entries]] : []) {
-  const cell = labeledCell(heading, "gain");
-  const kernel = heading === "Kernel gain";
-  const shown = groups.flatMap(([, group]) => group);
-  for (const [label, group] of groups) {
-    const summary = group.length > 1 && spread(group, kernel);
-    if (summary) {
-      cell.append(element("strong", "", summary.range));
-      cell.append(element("span", "gain-context", label ? label + " · geomean " + summary.geomean :
-        "Geomean " + summary.geomean + " of " + summary.count + " measurements"));
-    } else {
-      const [entry] = group;
-      cell.append(element("strong", "", entry.text));
-      if (entry.context) cell.append(element("span", "gain-context", [gainLabel(entry), entry.benchmark].filter(Boolean).join(" · ")));
-    }
-  }
-  if (shown.length) {
-    cell.title = shown.map(e => [[e.text, e.context].filter(Boolean).join(" "), e.reported && "Reported: " + e.reported, e.evidence].filter(Boolean).join("\n")).join("\n\n");
-    if (entries.length > shown.length) cell.append(element("span", "gain-count", "of " + entries.length + " measurements"));
-  } else {
-    cell.append(element("span", "missing", "Not reported"));
-  }
+function geomeanCell(label, value) {
+  const cell = labeledCell(label + " geomean", "gain");
+  cell.append(element("strong", value == null ? "missing" : "", upliftText(value)));
   return cell;
 }
 
@@ -385,7 +370,8 @@ function prCard(pr) {
   }
   if (!pr.details.models.length) model.append(element("span", "missing", "Not reported"));
   heading.append(identity, author, element("span", "repo", repoName), status, model,
-    gainCell("Kernel gain", pr.details.kernel_gain), gainCell("Model gain", pr.details.model_gain, headlines(pr.details.model_gain)),
+    kernelGainCell(pr.details.kernel_gain), geomeanCell("P90 interactivity", pr.p90_uplift),
+    geomeanCell("Token throughput", pr.throughput_uplift),
     timeCell("Submitted time", pr.created_at), timeCell("Merged time", pr.merged_at), timeCell("Updated time", pr.updated_at));
   card.append(heading);
   card.addEventListener("toggle", () => {
@@ -446,7 +432,7 @@ function render() {
   // The dropdown mirrors the status cards; several toggled cards show as "Several statuses".
   $("status").value = states.size > 1 ? "several" : [...states][0] || "";
   const matches = filtered.filter(p => !states.size || states.has(p.state));
-  // The snapshot arrives ranked by E2E uplift.
+  // The snapshot arrives ranked by P90 interactivity geomean.
   if (sorts[$("sort").value]) matches.sort(sorts[$("sort").value]);
   const pages = Math.ceil(matches.length / pageSize);
   page = Math.max(0, Math.min(page, pages - 1));
@@ -475,9 +461,9 @@ function thisWeek(pr) {
   return [pr.created_at, pr.merged_at].some(sinceWeekStart);
 }
 
-function bestUplift(prs) {
-  const ranked = prs.filter(pr => pr.e2e_uplift != null);
-  return ranked.length ? uplift(ranked.reduce((a, b) => b.e2e_uplift > a.e2e_uplift ? b : a)) : "—";
+function bestUplift(prs, metric) {
+  const values = prs.map(pr => pr[metric]).filter(value => value != null);
+  return upliftText(values.length ? Math.max(...values) : null);
 }
 
 // A state colors the stat like the matching Overall status card.
@@ -496,23 +482,29 @@ function renderWeek() {
   $("week-range").textContent = weekStart + " → " + snapshot.generated_at.slice(0, 10) + " UTC";
   $("week-stats").replaceChildren(miniStat("All PRs", recent.length, "submitted or merged", "all"), miniStat("Merged", merged.length, "", "merged"),
     miniStat("Submitted", submitted.filter(pr => pr.state === "submitted").length, "this week, still open", "submitted"),
-    miniStat("Best E2E", bestUplift(recent).replace(" E2E", ""), "highest PR geomean"));
+    miniStat("Best P90 interactivity", bestUplift(recent, "p90_uplift"), "highest PR geomean"),
+    miniStat("Best token throughput", bestUplift(recent, "throughput_uplift"), "highest PR geomean"));
   const items = recent.map(pr => {
-    const item = element("li");
+    const item = element("tr");
+    const contribution = element("td");
     const merging = sinceWeekStart(pr.merged_at);
     const event = element("span", "status", merging ? "Merged" : statuses[pr.state]);
     event.dataset.state = merging ? "merged" : pr.state;
     const title = element("span", "week-title");
     title.append(link(shortRepo(pr.repo) + " #" + pr.number, pr.url), " " + pr.title);
-    item.append(event, title, element("span", "week-author", "@" + pr.author));
-    if (pr.e2e_uplift != null) {
-      const gain = element("b", "week-gain", uplift(pr));
-      gain.title = upliftTitle(pr);
-      item.append(gain);
-    }
+    title.title = pr.title;
+    contribution.append(title, event, element("span", "week-author", "@" + pr.author));
+    item.append(contribution, element("td", "week-gain", upliftText(pr.p90_uplift)),
+      element("td", "week-gain", upliftText(pr.throughput_uplift)));
     return item;
   });
-  if (!items.length) items.push(element("li", "missing", "No PRs submitted or merged in the last 7 days."));
+  if (!items.length) {
+    const row = element("tr");
+    const empty = element("td", "missing", "No PRs submitted or merged in the last 7 days.");
+    empty.colSpan = 3;
+    row.append(empty);
+    items.push(row);
+  }
   $("week-list").replaceChildren(...items);
 }
 
