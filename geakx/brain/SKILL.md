@@ -129,7 +129,8 @@ preserve the inputs and evidence of in-flight calls.
    checks use the actual native argument binding; similar labels from another module
    do not prove native preparation ran. Invoke the implementation
    and retain asynchronous handles. Dispatch ready independent work on disjoint measurement
-   resources as its native delivery permits. Inspect progress, valid measurements and
+   resources as its native delivery permits; lease cards as [GPU use](../stages/_shared/GPU.md)
+   describes. Inspect progress, valid measurements and
    remaining budget; a heartbeat alone is insufficient.
    Confirm steering reached the running method; a changed file is not an acknowledgement.
    If live updates are unsupported, carry the plan through its next safe native checkpoint.
