@@ -505,6 +505,42 @@ class RunPointsTest(unittest.TestCase):
         p = self.run_points(server, "--no-evidence", "--redo", "de_1")
         self.assertEqual(len(server.profile_bodies), n + 1)
 
+    def sign_plan(self):
+        path = self.root / "points.json"
+        plan = json.loads(path.read_text())
+        for p in plan["points"]:
+            p["measurement_signature"] = "sig-" + p["point_id"]
+        path.write_text(json.dumps(plan))
+
+    def test_point_id_run_keeps_the_other_points_resumable(self):
+        self.sign_plan()
+        server = FakeServer()
+        self.addCleanup(server.close)
+        self.assertEqual(self.run_points(server, "--no-evidence").returncode, 0)
+        n = len(server.profile_bodies)
+        p = self.run_points(server, "--no-evidence", "--point-id", "de_1", "--redo", "de_1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        p = self.run_points(server, "--no-evidence")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(server.profile_bodies), n + 1)
+
+    def test_points_not_reached_before_a_server_crash_stay_resumable(self):
+        self.sign_plan()
+        server = FakeServer()
+        self.addCleanup(server.close)
+        self.assertEqual(self.run_points(server, "--no-evidence").returncode, 0)
+        server.close()
+        server.httpd.server_close()
+        p = self.run_points(server, "--no-evidence", "--redo", "pr_64")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        run = json.loads((self.root / "eval" / "profile_run.json").read_text())
+        self.assertEqual(run["status"], "server down")
+        server = FakeServer()
+        self.addCleanup(server.close)
+        p = self.run_points(server, "--no-evidence")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(server.profile_bodies, [])
+
 
 class EagerEvidenceTest(unittest.TestCase):
     setUp = RunPointsTest.setUp
