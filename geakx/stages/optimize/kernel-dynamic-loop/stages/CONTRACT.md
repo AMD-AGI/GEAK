@@ -27,9 +27,7 @@ measurement resources. Preserve each task's required device/rank width and any a
 gang; pool capacity is not an implicit rank count. Resource allocation and release belong
 to the parent.
 
-`BUDGET` bounds explored directions per attempt, including parallel alternatives,
-not module calls or source-file counts. All calls consume wall time. `MIN_IMPROVE`
-governs inner advancement; native PASS, useful measured gains and parent KEEP remain
+All calls consume wall time. Native PASS, useful measured gains and parent KEEP remain
 separate. Preserve useful tested alternatives without claiming their admission.
 Use the native full-task aggregate and state each comparison source and scope.
 

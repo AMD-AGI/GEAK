@@ -330,6 +330,12 @@ while :; do
     exit 0
   fi
 
+  if [ -f "$RUN/STOP" ]; then
+    note "stopping: the session wrote RUN_DIR/STOP"
+    write_status done "$CRED" "$BEST" "$(ls "$RUN" 2>/dev/null | grep -c '^attempt_')" || exit 78
+    touch "$STATE/$K.done"
+    exit 0
+  fi
   N=$(( $(ls "$RUN" 2>/dev/null | grep -c '^attempt_') + 1 ))
   REMAIN=$(( TARGET - CRED ))
   ATTEMPT_CAP="$(read_override "$WORK_ROOT/ATTEMPT_CAP" "$ATTEMPT_CAP")"

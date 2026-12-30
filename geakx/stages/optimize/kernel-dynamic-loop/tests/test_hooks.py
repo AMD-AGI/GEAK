@@ -113,6 +113,20 @@ printf 'CPU fixture completed\n' > "$3"
                                  "3" if broken else "2")
                 self.assertTrue(list((work / "runs/task").glob(".prompt_*.txt")))
 
+    def test_shared_worker_ends_the_task_on_stop(self):
+        runner = self.base / "runner.sh"
+        runner.write_text('''#!/usr/bin/env bash
+printf x >> "$WORK_ROOT/sessions"
+touch "$WORK_ROOT/runs/task/STOP"
+''')
+        work = self.base / "stop-work"
+        env = dict(self.env, SKILL_ROOT=str(METHOD), RUNNER=str(runner), WORK_ROOT=str(work),
+                   TARGET="600", ATTEMPT_MIN="1")
+        result = self.call(ROOT / "geakx/engine/campaign/worker.sh", "task", "cpu-fixture", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((work / "sessions").read_text(), "x")
+        self.assertTrue((work / "state/task.done").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

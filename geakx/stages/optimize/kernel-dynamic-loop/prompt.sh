@@ -4,7 +4,7 @@
 set -euo pipefail
 : "${PROMPT_OUT:?}" "${TASK_DIR:?}" "${RUN_DIR:?}" "${EVAL_DIR:?}" "${WORK_ROOT:?}"
 : "${K:?}" "${ATTEMPT:?}" "${ATTEMPT_CAP:?}" "${GPU_IDS:?}" "${KERNEL_SRC_ALL:?}"
-: "${MIN_IMPROVE:?}" "${MEASURE_TIMEOUT:?}" "${BEST_SPEEDUP:?}" "${KEEP_THRESHOLD:?}"
+: "${MEASURE_TIMEOUT:?}" "${BEST_SPEEDUP:?}" "${KEEP_THRESHOLD:?}"
 METHOD_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GEAK_ROOT="${GEAK_ROOT:-$(cd "$METHOD_ROOT/../../../.." && pwd)}"
 handoff_note=
@@ -35,10 +35,8 @@ Worker status: $WORK_ROOT/state/$K.status.json
 Prior handoff: $RUN_DIR/HANDOFF.md
 ATTEMPT: $ATTEMPT
 ATTEMPT_CAP (this method-call window, seconds): $ATTEMPT_CAP$handoff_note
-MEASURE_TIMEOUT (outer measurement hard timeout, seconds): $MEASURE_TIMEOUT
+Native measurement: TASK_DIR=<task or a copy> RUN_DIR=<new scratch dir> MEASURE_TIMEOUT=$MEASURE_TIMEOUT bash $METHOD_ROOT/measure.sh
 GPU_IDS (complete assigned logical set): $GPU_IDS
-BUDGET (maximum directions this attempt): ${BUDGET:-choose as many as you can test before handoff}
-MIN_IMPROVE (relative inner-incumbent gain): $MIN_IMPROVE
 BEST_SPEEDUP (worker-accepted, using its measurement hook and reference): $BEST_SPEEDUP
 KEEP_THRESHOLD (outer baseline-relative gate): $KEEP_THRESHOLD
 
@@ -49,8 +47,10 @@ receipt. Once focused native checks support a complete candidate, place its exac
 $TASK_DIR/kernel_src. Try further variants on scratch copies. A timed-out call also hands
 the editable tree to the worker for its full native test. If a supported input breaks the
 caller's numerical tolerance, restore the fallback and check the repair on that input.
-Use an inner full run when debugging a specific native failure
-or when the caller explicitly asks. Resume from the worker's acceptance receipt.
+RUN_DIR/snapshots/before_attempt_<n> holds the source each session started from, and
+RUN_DIR/rejected/attempt_<n>.{diff,json} each rejected candidate with its measurement;
+any of them can be your starting point. If nothing worth trying remains, write
+RUN_DIR/STOP with the reason and the evidence. Resume from the worker's acceptance receipt.
 
 ${EXTRA_STEER:-}
 EOF

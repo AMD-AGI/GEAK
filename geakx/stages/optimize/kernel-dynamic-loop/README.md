@@ -8,9 +8,16 @@ owns acceptance, accounting and cold verification.
 
 ## Optional caller inputs
 
-`BUDGET` caps the number of directions per attempt. With no cap, Brain chooses
-what fits before handoff. The prompt gives a UTC deadline based on `ATTEMPT_CAP`
-and, when available, the time left in `TARGET` after credited work.
+The prompt gives a UTC deadline based on `ATTEMPT_CAP` and, when available, the
+time left in `TARGET` after credited work. Set `--attempt-cap` to `--target`: one
+session works the task, a new one resumes from the handoff only if it ends early,
+and the worker ends the task when a session writes `RUN_DIR/STOP`.
+
+For parallel lanes (for example one per agent runner), start one scheduler per
+lane with its own task copy, work root and GPUs, and name the other lanes'
+`<work root>/runs/<task>` directories in `EXTRA_STEER`; sessions can then start
+from or merge their snapshots and rejected candidates. Cold-verify each lane's
+best source and deliver the highest.
 
 `KERNEL_FEEDBACK_COMMAND` names an executable that prints feedback for the
 selected source at dispatch. A caller can instead provide text in
