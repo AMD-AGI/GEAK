@@ -6,7 +6,6 @@ controller death. Host flock descriptors stay open until the whole GPU job exits
 """
 import ctypes
 import fcntl
-import glob
 import os
 import signal
 import subprocess
@@ -16,7 +15,8 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / '_shared'))
-from gpu_lock_files import open_lock
+import gpu_cards as CARDS
+from gpu_cards import drain_children, release, try_lease  # noqa: F401 -- this module's API
 
 
 def identity(pid):
@@ -25,38 +25,6 @@ def identity(pid):
         return fields[19] if fields[0] not in ('Z', 'X') else None
     except (OSError, IndexError):
         return None
-
-
-def release(fds):
-    for fd in fds:
-        os.close(fd)
-
-
-def try_lease(pool, count, lock_dir, idle):
-    """Never wait while holding a partial set; share gpu_lock.sh's physical locks."""
-    fds, selected = [], []
-    try:
-        for gpu in sorted(pool):
-            fd = open_lock(os.path.join(lock_dir, 'gpu_%d.lock' % gpu))
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if not idle(gpu):
-                    os.close(fd)
-                    continue
-            except BlockingIOError:
-                os.close(fd)
-                continue
-            except BaseException:
-                os.close(fd)
-                raise
-            fds.append(fd)
-            selected.append(gpu)
-            if len(selected) == count:
-                return selected, fds
-        return [], []
-    finally:
-        if len(selected) != count:
-            release(fds)
 
 
 DEV_DRI, SYS_DRM = Path('/dev/dri'), Path('/sys/class/drm')
@@ -70,21 +38,25 @@ def visible_render_nodes():
     return [p.name for p in nodes if (SYS_DRM / p.name / 'device' / 'gpu_busy_percent').exists()]
 
 
+def render_node(gpu, cfg):
+    """Docker waves name host cards as gpu_cards does (KFD order, like the optimize scheduler);
+    an explicit --render-base/--render-step stride overrides it. Local waves index the nodes
+    mounted here. None when there is no such card."""
+    if cfg.get('backend') == 'local':
+        nodes = visible_render_nodes()
+    elif cfg.get('render_base') is not None:
+        return 'renderD%d' % (cfg['render_base'] + cfg['render_step'] * gpu)
+    else:
+        nodes = [p and os.path.basename(p) for p in CARDS.render_devices()]
+    return nodes[gpu] if gpu < len(nodes) else None
+
+
 def gpu_idle(gpu, cfg):
-    if os.environ.get('GEAK_GPU_REQUIRE_IDLE', '1') != '1':
-        return True
-    nodes = visible_render_nodes() if cfg.get('backend') == 'local' else []
-    name = (nodes[gpu] if gpu < len(nodes)
-            else 'renderD%d' % (cfg['render_base'] + cfg['render_step'] * gpu))
-    dev = SYS_DRM / name / 'device'
-    if not (dev / 'gpu_busy_percent').exists():
-        return True  # same unknown-device policy as gpu_lock.sh; allocation is still required
     try:
-        return (int((dev / 'gpu_busy_percent').read_text()) <= int(os.environ.get('GEAK_GPU_MAX_BUSY_PCT', 5))
-                and int((dev / 'mem_info_vram_used').read_text()) // 1048576
-                <= int(os.environ.get('GEAK_GPU_MAX_VRAM_MB', 1024)))
+        name = render_node(gpu, cfg)
     except OSError:
-        return False
+        name = None
+    return name is None or CARDS.idle(name, SYS_DRM)
 
 
 def backend_for(wave, cfg):
@@ -313,43 +285,6 @@ def broker_run(wave, controller_pid):
         if identity(controller_pid) != parent_id:
             for row in cfg['rows']:
                 backend.stop(row['label'])
-
-
-def descendants():
-    """All descendants of this Linux subreaper, including setsid/double-fork workers."""
-    parents = {}
-    for file in glob.glob('/proc/[0-9]*/stat'):
-        try:
-            fields = Path(file).read_text().split(') ', 1)[1].split()
-            parents[int(file.split('/')[2])] = int(fields[1])
-        except (OSError, ValueError, IndexError):
-            pass
-    found = {os.getpid()}
-    while True:
-        more = {pid for pid, ppid in parents.items() if ppid in found} - found
-        if not more:
-            return found - {os.getpid()}
-        found.update(more)
-
-
-def drain_children():
-    deadline = time.monotonic() + 2
-    while True:
-        children = descendants()
-        for pid in children:
-            try:
-                os.kill(pid, signal.SIGTERM if time.monotonic() < deadline else signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        while True:
-            try:
-                if os.waitpid(-1, os.WNOHANG)[0] == 0:
-                    break
-            except ChildProcessError:
-                break
-        if not descendants():
-            return
-        time.sleep(.05)
 
 
 def execute(path):

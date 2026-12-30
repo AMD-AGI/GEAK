@@ -140,6 +140,15 @@ class WaveHandoffTest(unittest.TestCase):
             self.assertTrue(Q.gpu_idle(0, cfg))
             self.assertFalse(Q.gpu_idle(0, dict(cfg, backend='docker')))   # physical numbering
 
+    def test_docker_wave_names_host_cards_in_kfd_order_like_the_scheduler(self):
+        # renderD128+8i is not the card order on every node; without an explicit stride the
+        # wave mounts and checks the node the optimize scheduler locks under the same number.
+        kfd = ['/dev/dri/renderD136', '/dev/dri/renderD128']
+        with patch.object(Q.CARDS, 'render_devices', return_value=kfd):
+            self.assertEqual(Q.render_node(0, {'backend': 'docker'}), 'renderD136')
+            self.assertIsNone(Q.render_node(2, {'backend': 'docker'}))
+            self.assertEqual(Q.render_node(0, {'render_base': 128, 'render_step': 8}), 'renderD128')
+
     def test_resume_reconciles_valid_delivery_interrupted_before_terminal_state(self):
         wave = str(self.root / 'ut_wave')
         W.set_status(wave, 'op', status='running', attempts=2, started=1)

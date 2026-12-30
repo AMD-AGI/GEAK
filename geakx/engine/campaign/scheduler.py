@@ -23,6 +23,9 @@ campaign:
   never starts.
 * **Credit lives on shared storage.** Losing a node costs only the current attempt; the
   task resumes on another GPU from its accumulated seconds rather than from zero.
+* **A slot leases its cards.** A Docker slot holds the host lock of each card
+  (stages/_shared/gpu_cards.py) until its container exits, so UT commands and other runs on
+  the node skip them; a card another lease holds is waited for, not blacklisted.
 * **Blacklist bad nodes.** A GPU that fails to start a container N times in a row leaves
   the rotation, so one bad GPU does not eat every task.
 
@@ -32,12 +35,14 @@ Usage:
     python3 scheduler.py --work-root <dir> status
 """
 import argparse, fcntl, hashlib, json, os, socket, subprocess, sys, time
-from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(HERE, "worker.sh")
 sys.path.insert(0, HERE)
 from durable_write import read_credit_pair
+sys.path.insert(0, os.path.join(HERE, "..", "..", "stages", "_shared"))
+import gpu_cards
+from gpu_cards import render_devices
 
 
 def parse_overrides(spec):
@@ -310,6 +315,9 @@ class Backend(object):
     def stop(self, kernel, gpus):
         raise NotImplementedError
 
+    def adopt(self, kernel, gpus):
+        """A live worker found after a scheduler restart."""
+
 
 def read_pidfile(path):
     """(pid, host) from a worker pid file; host is None for the older bare-pid format.
@@ -396,19 +404,9 @@ class LocalBackend(Backend):
                 pass
 
 
-def render_devices(topology="/sys/class/kfd/kfd/topology/nodes"):
-    """ROCm topology order, excluding CPU nodes; never assume a render-minor stride."""
-    devices = []
-    for node in sorted(Path(topology).iterdir(), key=lambda p: int(p.name)):
-        fields = dict(line.split() for line in (node / "properties").read_text().splitlines())
-        minor = int(fields.get("drm_render_minor", 0))
-        if minor:
-            devices.append("/dev/dri/renderD%d" % minor)
-    return devices
-
-
 class DockerBackend(Backend):
     render_paths = None
+    lock_dir = None
 
     def name_of(self, kernel, gpus):
         # Recover pre-namespace workers only when their recorded environment proves ownership.
@@ -429,7 +427,9 @@ class DockerBackend(Backend):
             if any(gpu < 0 or gpu >= len(paths) for gpu in gpus):
                 raise ValueError("requested GPU index is absent from the render device map")
             selected = [paths[gpu] for gpu in gpus]
-            if any(not os.path.exists(path) for path in selected):
+            # sysfs, not /dev: a scheduler inside a container without GPUs still names host cards.
+            if any(not path or not os.path.exists("/sys/class/drm/" + os.path.basename(path))
+                   for path in selected):
                 raise ValueError("a selected render device is absent")
         except (OSError, ValueError, IndexError) as exc:
             log(self.work_root, "cannot resolve GPU render devices: %s; use --render-devices "
@@ -467,14 +467,40 @@ class DockerBackend(Backend):
         cmd += ["-e", "GPU_IDS=" + logical_ids,
                 "-e", "HIP_VISIBLE_DEVICES=" + logical_ids,
                 "-e", "GEAK_GPU_ALLOWED=" + logical_ids,
+                "-e", "GEAK_GPU_LOCKED_SET=" + ",".join(str(g) for g in gpus),
                 "-e", "GEAK_GPU_RENDER_DEVICES=" + render_nodes, self.image,
                 *entry_prefix, "bash", WORKER, kernel, slot_label(gpus)]
+        lock_dir = self.lock_dir or gpu_cards.lock_dir()
+        _, fds = gpu_cards.try_lease(gpus, len(gpus), lock_dir, lambda gpu: True)
+        if not fds:
+            return None                 # another lease (a UT command, another run) holds a card
         rc, out = sh(cmd, timeout=180)
         if rc != 0:
+            gpu_cards.release(fds)
             log(self.work_root, "container failed to start slot=%s kernel=%s: %s"
                 % (slot_label(gpus), kernel, out.strip()[:300]))
             return False
+        self.hold(name, gpus, fds, lock_dir)
         return True
+
+    def hold(self, name, gpus, fds, lock_dir):
+        """The cards stay locked until the container exits, whether or not this scheduler lives."""
+        try:
+            waiter = subprocess.Popen(["docker", "wait", name], pass_fds=fds, start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+            gpu_cards.note(gpus, lock_dir, owner="optimize " + name, pid=waiter.pid)
+        except OSError as exc:
+            log(self.work_root, "cannot hold %s for %s: %s" % (slot_label(gpus), name, exc))
+        finally:
+            gpu_cards.release(fds)
+
+    def adopt(self, kernel, gpus):
+        """Hold an adopted worker's cards again unless its waiter still does."""
+        lock_dir = self.lock_dir or gpu_cards.lock_dir()
+        _, fds = gpu_cards.try_lease(gpus, len(gpus), lock_dir, lambda gpu: True)
+        if fds:
+            self.hold(self.name_of(kernel, gpus), gpus, fds, lock_dir)
 
     def stop(self, kernel, gpus):
         if self.retain_containers:
@@ -514,6 +540,7 @@ def tick(args, backend, tasks, assign, bad):
                 assign[label] = kernel
                 args.slot_of[label] = gpus
                 args.started_at[(label, kernel)] = now
+                backend.adopt(kernel, gpus)
         args.reconciled_workers = True
 
     # 1) Check reality: which slots still carry a live worker.
@@ -592,6 +619,9 @@ def tick(args, backend, tasks, assign, bad):
         if kernel in args.keep_overrides:
             env["KEEP_THRESHOLD"] = str(args.keep_overrides[kernel])
         ok = backend.start(kernel, gpus, env)
+        if ok is None:
+            free = [g for g in free if g not in gpus]       # held elsewhere: not a start failure
+            continue
         pending.remove(kernel)
         if ok:
             assign[label] = kernel

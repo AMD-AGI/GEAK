@@ -311,7 +311,7 @@ class Local(object):
 class Docker(object):
     """One container per lane, mounting exactly the lane's render nodes."""
 
-    def __init__(self, wave, image, render_base=128, render_step=8, container_prefix=None):
+    def __init__(self, wave, image, render_base=None, render_step=None, container_prefix=None):
         self.wave, self.image = wave, image
         self.base, self.step = render_base, render_step
         self.prefix = container_prefix or default_container_prefix(wave)
@@ -345,10 +345,13 @@ class Docker(object):
         if gpus:
             cmd += ["--device", "/dev/kfd"]
         for g in gpus:
-            node = "/dev/dri/renderD%d" % (self.base + self.step * g)
-            if not os.path.exists(node):
-                log(self.wave, "%s does not exist (renderD numbering is not %d+%d*i here)"
-                    % (node, self.base, self.step))
+            try:
+                name = GPU.render_node(g, {'render_base': self.base, 'render_step': self.step})
+            except OSError:
+                name = None
+            node = "/dev/dri/%s" % name
+            if name is None or not os.path.exists(node):
+                log(self.wave, "GPU %d has no render node here (%s)" % (g, node))
                 return False
             cmd += ["--device", node]
             cmd += ['--group-add', str(os.stat(node).st_gid)]
@@ -922,8 +925,9 @@ def main(argv=None):
             p.add_argument('--author-workers', type=int, default=8, help='maximum concurrent CPU authors')
             p.add_argument("--backend", choices=("docker", "local"), default="docker")
             p.add_argument("--image", default=None)
-            p.add_argument("--render-base", type=int, default=128)
-            p.add_argument("--render-step", type=int, default=8)
+            p.add_argument("--render-base", type=int, default=None,
+                           help="renderD stride override; default: ROCm KFD topology order")
+            p.add_argument("--render-step", type=int, default=None)
             p.add_argument("--lane-sec", type=int, default=7200, help="per runner session")
             p.add_argument("--attempts", type=int, default=3, help="runner sessions per lane")
             p.add_argument("--relaunch", type=int, default=1,

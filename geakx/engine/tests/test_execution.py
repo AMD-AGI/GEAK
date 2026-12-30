@@ -82,7 +82,8 @@ class ExecutionTests(unittest.TestCase):
 
         backend = scheduler.DockerBackend(str(self.root), image='test-image')
         backend.render_paths = ['/dev/dri/renderD137', '/dev/dri/renderD151']
-        calls = []
+        backend.lock_dir = str(self.root / 'locks')
+        calls, held = [], []
 
         def docker(argv, **kwargs):
             calls.append(argv)
@@ -90,13 +91,32 @@ class ExecutionTests(unittest.TestCase):
 
         with patch.object(scheduler, 'sh', side_effect=docker), \
              patch.object(scheduler.os.path, 'exists', return_value=True), \
+             patch.object(backend, 'hold', lambda name, gpus, fds, lock_dir: (
+                 held.append(gpus), scheduler.gpu_cards.release(fds))), \
              patch('container_runtime.runtime_options', return_value=([], [])):
             self.assertTrue(backend.start('task', [1], {'WORK_ROOT': str(self.root)}))
+            # A card another lease holds is waited for: no container, and no start failure.
+            _, fds = scheduler.gpu_cards.try_lease([0], 1, backend.lock_dir, lambda gpu: True)
+            self.addCleanup(scheduler.gpu_cards.release, fds)
+            runs = sum(c[:2] == ['docker', 'run'] for c in calls)
+            self.assertIsNone(backend.start('other', [0], {'WORK_ROOT': str(self.root)}))
+            self.assertEqual(sum(c[:2] == ['docker', 'run'] for c in calls), runs)
+        self.assertEqual(held, [[1]])
         command = next(c for c in calls if c[:2] == ['docker', 'run'])
         self.assertIn('/dev/dri/renderD151', command)
         self.assertNotIn('/dev/dri/renderD137', command)
         self.assertIn('GEAK_GPU_RENDER_DEVICES=renderD151', command)
+        self.assertIn('GEAK_GPU_LOCKED_SET=1', command)
         self.assertIn('GPU_IDS=0', command)
+
+        # The lock outlives the scheduler: a `docker wait` child inherits it.
+        _, fds = scheduler.gpu_cards.try_lease([1], 1, backend.lock_dir, lambda gpu: True)
+        with patch.object(scheduler.subprocess, 'Popen') as popen:
+            popen.return_value.pid = 4242
+            backend.hold('slot-c', [1], fds, backend.lock_dir)
+        self.assertEqual(popen.call_args.args[0], ['docker', 'wait', 'slot-c'])
+        self.assertEqual(popen.call_args.kwargs['pass_fds'], fds)
+        self.assertEqual(scheduler.gpu_cards.holder(1, backend.lock_dir), None)   # parent's copy closed
 
     def test_local_backend_pins_physical_gpus_with_rocr_and_logical_ids_with_hip(self):
         # ROCR renumbers the physical GPUs it keeps and HIP then indexes that filtered list, so
