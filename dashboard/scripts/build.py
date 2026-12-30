@@ -35,7 +35,7 @@ CONFIRMED_MEMBER = re.compile(rf"- \[[xX]\] @({LOGIN.pattern})")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,17})"
                     r"(?:/(?:files|changes|commits|checks))?/?(?:[?#][^\s]*)?", re.I)
 # PRs submitted from this UTC time on, and PRs by members checked under "GEAK mention required" in the registration
-# issue, count only when the description or an author's comment names GEAK.
+# issue, count only when the title, the description or an author's comment names GEAK.
 GEAK_MENTION = re.compile(r"(?<![a-z])geak(?![a-z])", re.I)
 GEAK_MENTION_REQUIRED_FROM = "2026-12-16T00:00:00Z"
 
@@ -272,7 +272,8 @@ def collect(members, cache, links=(), *, read=True, mention_required=frozenset()
         for comment in discussion:
             if (comment.get("user") or {}).get("login", "").casefold() in authors:
                 sources.append((comment["html_url"], comment.get("body") or ""))
-        if not geak_credited(author, coauthors, registered, sources, mention_required, pr["created_at"]):
+        if not geak_credited(author, coauthors, registered, [*sources, (url, pr["title"])], mention_required,
+                             pr["created_at"]):
             continue
         reviewers = {r["login"].casefold() for r in pr.get("requested_reviewers", [])}
         row = {"repo": repo, "number": number, "url": url, "title": pr["title"],
@@ -428,9 +429,10 @@ def collect_private(entries, members, cache, *, read=True, mention_required=froz
         if entry["author"].casefold() not in registered and not coauthors:
             print(f"Skipping {entry['repo']}#{entry['number']}: no registered author or co-author.")
             continue
-        if not geak_credited(entry["author"], coauthors, set(registered), [(entry["url"], entry["description"])],
+        if not geak_credited(entry["author"], coauthors, set(registered),
+                             [(entry["url"], entry["title"]), (entry["url"], entry["description"])],
                              mention_required, entry["created_at"]):
-            print(f"Skipping {entry['repo']}#{entry['number']}: the description does not name GEAK.")
+            print(f"Skipping {entry['repo']}#{entry['number']}: the title and description do not name GEAK.")
             continue
         row = {**entry, "author": registered.get(entry["author"].casefold(), entry["author"]), "co_authors": coauthors,
                "closed_at": entry["merged_at"], "description_blocks": [], "reviews": [], "private": True}
